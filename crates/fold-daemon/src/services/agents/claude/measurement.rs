@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use fold_core::context_size::TurnContext;
 use fold_core::cost::{HelperModel, Tokens};
 use serde_json::Value;
 
@@ -102,13 +103,18 @@ pub(crate) struct TurnUsage {
     incomplete: bool,
     /// The previous result left a subagent running; it outlives [`TurnUsage::clear`].
     straddled: bool,
+    /// The caller's requests of the turn so far; [`TurnUsage::take_context`] takes it at the turn's result.
+    context: Option<TurnContext>,
 }
 
 impl TurnUsage {
     pub(crate) fn observe(&mut self, message: &ClaudeMessage) -> Helpers {
         match message {
             ClaudeMessage::Assistant(assistant) => self.record(assistant),
-            ClaudeMessage::System(SystemMessage::Init(_)) => self.clear(),
+            ClaudeMessage::System(SystemMessage::Init(_)) => {
+                self.clear();
+                self.context = None;
+            }
             ClaudeMessage::Result(result) => {
                 let helpers = self.finish(result);
                 self.clear();
@@ -117,6 +123,16 @@ impl TurnUsage {
             _ => {}
         }
         Helpers::default()
+    }
+
+    /// Counts one caller request of `tokens` of context in the turn under way.
+    pub(crate) fn request(&mut self, tokens: u64) {
+        self.context = Some(TurnContext::with_request(self.context, tokens));
+    }
+
+    /// The context of the turn that ends, which starts the next turn without one.
+    pub(crate) fn take_context(&mut self) -> Option<TurnContext> {
+        self.context.take()
     }
 
     fn clear(&mut self) {

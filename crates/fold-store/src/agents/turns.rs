@@ -1,6 +1,7 @@
 use fold_core::config::Runtime;
 use std::collections::HashMap;
 
+use fold_core::context_size::{CacheWrites, TurnContext, TurnContextFacts};
 use fold_core::cost::{
     GroupHelpers, HelperModel, HelperRecord, HelperReports, HelperStatus, HelperUsage, ReworkCause,
     Tokens, TurnCoverage, TurnGroup, TurnHelpers, TurnModel, TurnPhase, VersionFacts,
@@ -38,6 +39,21 @@ pub(super) async fn insert_turn(
     let advisor = totals.advisor;
     let subagent = totals.subagent;
     let thinking = totals.thinking_tokens.map(db_count);
+    let context = totals
+        .context
+        .filter(|context| context.first <= context.peak);
+    let first_context = context.map(|context| db_count(context.first));
+    let peak_context = context.map(|context| db_count(context.peak));
+    let cache_writes = totals.cache_writes.filter(|split| {
+        CacheWrites::of(
+            split.five_minutes,
+            split.one_hour,
+            totals.cache_write_tokens,
+        )
+        .is_some()
+    });
+    let write_5m = cache_writes.map(|split| db_count(split.five_minutes));
+    let write_1h = cache_writes.map(|split| db_count(split.one_hour));
     // The cause is copied only on the CASE branch that makes the phase `rework`, which the column's constraint requires.
     let turn = sqlx::query_scalar!(
         r#"INSERT INTO worker_turns (
@@ -46,7 +62,8 @@ pub(super) async fn insert_turn(
                created_at, launch_id, owner_task_number, version_id, phase, cost_reported, tokens_reported,
                advisor_calls, advisor_input, advisor_output, advisor_read, advisor_write,
                subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write,
-               thinking_tokens, rework_cause
+               thinking_tokens, rework_cause, first_context_tokens, peak_context_tokens,
+               cache_write_5m_tokens, cache_write_1h_tokens
            )
            SELECT w.id, w.role, w.area_id, w.turn_task_id, b.proposal_id, w.model, ?2, ?3, ?4, ?5, ?6, ?7,
                   ?21 OR (?7 AND w.state NOT IN ('starting', 'working', 'idle')), ?8,
@@ -61,7 +78,8 @@ pub(super) async fn insert_turn(
                        ELSE 'build' END,
                   ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22,
                   CASE WHEN b.proposal_id IS NOT NULL OR w.turn_task_id IS NULL THEN NULL
-                       WHEN v.id IS NOT NULL THEN w.turn_rework_cause END
+                       WHEN v.id IS NOT NULL THEN w.turn_rework_cause END,
+                  ?23, ?24, ?25, ?26
            FROM worker_processes w
            JOIN worker_turn_subjects b ON b.id = w.id
            LEFT JOIN proposals p ON p.id = b.proposal_id
@@ -92,7 +110,11 @@ pub(super) async fn insert_turn(
         subagent.map(|h| db_count(h.tokens.cache_read)),
         subagent.map(|h| db_count(h.tokens.cache_write)),
         interrupted,
-        thinking
+        thinking,
+        first_context,
+        peak_context,
+        write_5m,
+        write_1h
     )
     .fetch_optional(tx.conn())
     .await?;
@@ -610,6 +632,46 @@ pub async fn cost_slots(
                 role: Role::parse(&row.role).ok_or(StoreError::Corrupt("worker_turns.role"))?,
                 cost_micro_usd: count(row.cost, "worker_turns.cost_micro_usd")?,
                 tokens: count(row.tokens, "worker_turns.input_tokens")?,
+            })
+        })
+        .collect()
+}
+
+/// What each turn that ended at or after `since`, or of all time, measured of its context, oldest first. A stop's interrupt is no turn and is left out.
+pub async fn turn_contexts(
+    executor: impl SqliteExecutor<'_>,
+    since: Option<Timestamp>,
+) -> Result<Vec<TurnContextFacts>, StoreError> {
+    let since = since.map_or(i64::MIN, Timestamp::as_millis);
+    let rows = sqlx::query!(
+        r#"SELECT role, first_context_tokens, peak_context_tokens,
+                  cache_write_5m_tokens, cache_write_1h_tokens
+           FROM worker_turns WHERE created_at >= ?1 AND NOT interrupted
+           ORDER BY created_at, id"#,
+        since
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let context = match (row.first_context_tokens, row.peak_context_tokens) {
+                (Some(first), Some(peak)) => Some(TurnContext {
+                    first: count(first, "worker_turns.first_context_tokens")?,
+                    peak: count(peak, "worker_turns.peak_context_tokens")?,
+                }),
+                _ => None,
+            };
+            let cache_writes = match (row.cache_write_5m_tokens, row.cache_write_1h_tokens) {
+                (Some(five_minutes), Some(one_hour)) => Some(CacheWrites {
+                    five_minutes: count(five_minutes, "worker_turns.cache_write_5m_tokens")?,
+                    one_hour: count(one_hour, "worker_turns.cache_write_1h_tokens")?,
+                }),
+                _ => None,
+            };
+            Ok(TurnContextFacts {
+                role: Role::parse(&row.role).ok_or(StoreError::Corrupt("worker_turns.role"))?,
+                context,
+                cache_writes,
             })
         })
         .collect()

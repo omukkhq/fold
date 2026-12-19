@@ -54,7 +54,7 @@ pub struct CostArgs {
     /// Print the advisor by caller model, as --by advisor does
     #[arg(long, conflicts_with_all = ["by", "task", "goal"])]
     advisors: bool,
-    /// Print each role's context, the size of each worker's newest request, and the cache reads and writes of the role's turns
+    /// Print by role the context of each turn's first and largest request, and the cache reads and writes of the role's turns with the writes by cache lifetime
     #[arg(long, conflicts_with_all = ["by", "task", "goal", "advisors", "json"])]
     context: bool,
     /// Print what each project of this host that you may read cost: all time, today and the last 7 days
@@ -188,7 +188,7 @@ pub fn run_cost(args: &CostArgs, out: &mut impl Write) -> Result<(), RemoteError
             Some(start) => ask(&format!("cost?since={}", start.as_millis()))?,
             None => ask("cost")?,
         };
-        context_lines(&ask("workers")?, &cost, range, &output::local_time)?
+        context_lines(&cost, range, &output::local_time)?
     } else if let Some(goal) = &args.goal {
         let goal: GoalId = goal.parse().map_err(fold_core::FoldError::from)?;
         let response = ask(&format!("goals/{goal}/cost"))?;
@@ -1555,99 +1555,124 @@ fn projects_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
     Ok(lines)
 }
 
-/// The value at `percent` of `sorted`, by the nearest rank.
-fn percentile(sorted: &[u64], percent: usize) -> Option<u64> {
-    let rank = (sorted.len() * percent).div_ceil(100).max(1);
-    sorted.get(rank - 1).copied()
-}
-
-/// The roles in the order the cost view lists them.
-const ROLES: [&str; 5] = [
-    "area_lead",
-    "review_lead",
-    "task_worker",
-    "reviewer",
-    "main",
-];
-
-/// What `fld cost --context` prints: by role, the size of the newest request of each listed worker's current session, then the cache reads and writes of the role's turns since `start`, or of all time.
+/// What `fld cost --context` prints for the turns since `start`, or of all time: by role, the context of each turn's first and largest request, then the prompt tokens, cache reads and cache writes of the role's turns with the writes by cache lifetime. A size or a split that no turn reported is unknown, not zero.
 fn context_lines(
-    workers: &Response,
     cost: &Response,
     start: Option<Timestamp>,
     time: &dyn Fn(Timestamp) -> String,
 ) -> Result<Vec<String>, RemoteError> {
-    refusal(workers)?;
     refusal(cost)?;
-    let mut rows = vec![
-        ["CONTEXT", "REPORTED", "MEDIAN", "P90", "PEAK"]
-            .map(str::to_owned)
-            .to_vec(),
-    ];
-    let listed = list(&workers.body, "workers")?;
-    for role in ROLES {
-        let mut sizes = Vec::new();
-        let mut count = 0_usize;
-        for worker in listed.iter().filter(|worker| worker["role"] == role) {
-            count += 1;
-            let size = number(worker, "context_tokens")?;
-            if size > 0 {
-                sizes.push(size);
-            }
-        }
-        if count == 0 {
-            continue;
-        }
-        sizes.sort_unstable();
-        let size = |value: Option<u64>| value.map_or_else(|| "-".to_owned(), tokens_text);
-        rows.push(vec![
-            role_name(role).to_owned(),
-            format!("{} of {count}", sizes.len()),
-            size(percentile(&sizes, 50)),
-            size(percentile(&sizes, 90)),
-            size(sizes.last().copied()),
-        ]);
-    }
-    let mut lines = headed_table(&rows, &[1, 2, 3, 4]);
-    if rows.len() == 1 {
-        lines.push("  no worker".to_owned());
-    }
-    lines.push("Each worker counts once, with the tokens of the newest request of its current session; fold keeps no earlier request sizes. The workers are the running ones and the 5 that stopped last; a worker without a request in its session is not reported.".to_owned());
-    lines.push(String::new());
-    let heading = match start {
-        Some(start) => format!("CACHE since {}", time(start)),
-        None => "CACHE all time".to_owned(),
+    let report = &cost.body;
+    let range = match start {
+        Some(start) => format!("since {}", time(start)),
+        None => "all time".to_owned(),
     };
-    let mut rows = vec![vec![
-        heading,
-        "TURNS".to_owned(),
-        "PROMPT".to_owned(),
-        "CACHE READ".to_owned(),
-        "CACHE WRITE".to_owned(),
-        "READ SHARE".to_owned(),
-    ]];
-    for entry in list(&cost.body, "by_role")? {
-        let tokens = &entry["tokens"];
-        let read = number(tokens, "cache_read")?;
-        let write = number(tokens, "cache_write")?;
-        let prompt = number(tokens, "input")?
-            .saturating_add(read)
-            .saturating_add(write);
+    let contexts = list(report, "context")?;
+    let mut rows = vec![
+        [
+            format!("CONTEXT {range}").as_str(),
+            "REPORTED",
+            "FIRST",
+            "MEDIAN",
+            "P90",
+            "PEAK",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    ];
+    for entry in contexts {
+        let size = |spread: &Value, key: &str| -> Result<String, RemoteError> {
+            if spread.is_null() {
+                return Ok("unknown".to_owned());
+            }
+            Ok(tokens_text(number(spread, key)?))
+        };
         rows.push(vec![
             role_name(text(entry, "role").ok_or(RemoteError::Answer)?).to_owned(),
-            number(entry, "turns")?.to_string(),
-            tokens_text(prompt),
-            tokens_text(read),
-            tokens_text(write),
-            if prompt == 0 {
-                "-".to_owned()
-            } else {
-                share(read, prompt)
-            },
+            format!(
+                "{} of {}",
+                number(entry, "context_reports")?,
+                turns_text(number(entry, "turns")?)
+            ),
+            size(&entry["first"], "median")?,
+            size(&entry["peak"], "median")?,
+            size(&entry["peak"], "p90")?,
+            size(&entry["peak"], "max")?,
         ]);
     }
-    lines.extend(headed_table(&rows, &[1, 2, 3, 4, 5]));
-    lines.push("Prompt tokens add up every request of each turn: the input the cache did not hold, the cache reads and the cache writes.".to_owned());
+    let mut lines = headed_table(&rows, &[1, 2, 3, 4, 5]);
+    if contexts.is_empty() {
+        lines.push("  no turns".to_owned());
+    }
+    lines.push("A request's context is its input, cache read and cache write tokens. FIRST is the median of each turn's first request; MEDIAN, P90 and PEAK spread each turn's largest request, by the nearest rank. A turn of omp, or one recorded before fold measured context, reports no request.".to_owned());
+    lines.push(String::new());
+    let mut rows = vec![
+        [
+            format!("CACHE {range}").as_str(),
+            "TURNS",
+            "PROMPT",
+            "CACHE READ",
+            "CACHE WRITE",
+            "READ SHARE",
+            "WRITE 5M",
+            "WRITE 1H",
+            "SPLIT",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    ];
+    for entry in list(report, "by_role")? {
+        let role = text(entry, "role").ok_or(RemoteError::Answer)?;
+        let turns = number(entry, "turns")?;
+        if turns == 0 {
+            continue;
+        }
+        let mut row = vec![role_name(role).to_owned(), turns.to_string()];
+        if tokens_reported(report, |row| row["role"] == role)? {
+            let tokens = &entry["tokens"];
+            let read = number(tokens, "cache_read")?;
+            let write = number(tokens, "cache_write")?;
+            let prompt = number(tokens, "input")?
+                .saturating_add(read)
+                .saturating_add(write);
+            row.extend([
+                tokens_text(prompt),
+                tokens_text(read),
+                tokens_text(write),
+                if prompt == 0 {
+                    "-".to_owned()
+                } else {
+                    share(read, prompt)
+                },
+            ]);
+        } else {
+            row.extend(std::iter::repeat_n("unavailable".to_owned(), 4));
+        }
+        let split = contexts.iter().find(|context| context["role"] == role);
+        match split {
+            Some(split) if number(split, "cache_reports")? > 0 => row.extend([
+                tokens_text(number(split, "cache_write_5m")?),
+                tokens_text(number(split, "cache_write_1h")?),
+                format!(
+                    "{} of {}",
+                    number(split, "cache_reports")?,
+                    turns_text(number(split, "turns")?)
+                ),
+            ]),
+            _ => row.extend([
+                "unknown".to_owned(),
+                "unknown".to_owned(),
+                format!("0 of {}", turns_text(turns)),
+            ]),
+        }
+        rows.push(row);
+    }
+    let mut cache = headed_table(&rows, &[1, 2, 3, 4, 5, 6, 7]);
+    if rows.len() == 1 {
+        cache.push("  no turns".to_owned());
+    }
+    lines.extend(cache);
+    lines.push("Prompt tokens add up every request of each turn: the input the cache did not hold, the cache reads and the cache writes. WRITE 5M and WRITE 1H split the cache writes of the turns that SPLIT counts by the lifetime Claude Code wrote them for.".to_owned());
     Ok(lines)
 }
 
@@ -2838,53 +2863,50 @@ mod tests {
     }
 
     #[test]
-    fn percentiles_take_the_nearest_rank() {
-        assert_eq!(percentile(&[], 50), None);
-        assert_eq!(percentile(&[7], 90), Some(7));
-        let sizes: Vec<u64> = (1..=10).collect();
-        assert_eq!(percentile(&sizes, 50), Some(5));
-        assert_eq!(percentile(&sizes, 90), Some(9));
-        assert_eq!(percentile(&sizes[..3], 50), Some(2));
-        assert_eq!(percentile(&sizes[..3], 90), Some(3));
-    }
-
-    #[test]
-    fn the_context_view_counts_each_worker_once_and_leaves_unreported_sizes_out() {
-        let worker = |role: &str, context: u64| json!({"name": "w", "role": role, "context_tokens": context});
-        let workers = json!({"workers": [
-            worker("area_lead", 64_000),
-            worker("area_lead", 120_000),
-            worker("area_lead", 0),
-            worker("task_worker", 30_000),
-            worker("reviewer", 0),
-        ]});
-        let lines = context_lines(&ok(workers), &ok(report(10_000_000)), None, &utc).unwrap();
+    fn the_context_view_spreads_each_turns_requests_and_splits_the_cache_writes() {
+        let spread =
+            |median: u64, p90: u64, max: u64| json!({"median": median, "p90": p90, "max": max});
+        let mut body = report(10_000_000);
+        body["context"] = json!([
+            {"role": "area_lead", "turns": 3, "context_reports": 2, "first": spread(30_000, 31_000, 31_000), "peak": spread(33_000, 60_000, 60_000), "cache_reports": 2, "cache_write_5m": 0, "cache_write_1h": 300},
+            {"role": "task_worker", "turns": 6, "context_reports": 0, "first": null, "peak": null, "cache_reports": 0, "cache_write_5m": 0, "cache_write_1h": 0},
+            {"role": "reviewer", "turns": 3, "context_reports": 3, "first": spread(40_000, 52_000, 52_000), "peak": spread(52_000, 90_000, 120_000), "cache_reports": 3, "cache_write_5m": 1_200, "cache_write_1h": 0},
+        ]);
+        let lines = context_lines(&ok(body.clone()), None, &utc).unwrap();
         assert_eq!(
             lines[..5],
             [
-                "CONTEXT          REPORTED   MEDIAN      P90     PEAK",
-                "  Area leads       2 of 3    64.0k   120.0k   120.0k",
-                "  Task workers     1 of 1    30.0k    30.0k    30.0k",
-                "  Reviewers        0 of 1        -        -        -",
-                "Each worker counts once, with the tokens of the newest request of its current session; fold keeps no earlier request sizes. The workers are the running ones and the 5 that stopped last; a worker without a request in its session is not reported.",
+                "CONTEXT all time         REPORTED     FIRST    MEDIAN       P90      PEAK",
+                "  Area leads         2 of 3 turns     30.0k     33.0k     60.0k     60.0k",
+                "  Task workers       0 of 6 turns   unknown   unknown   unknown   unknown",
+                "  Reviewers          3 of 3 turns     40.0k     52.0k     90.0k    120.0k",
+                "A request's context is its input, cache read and cache write tokens. FIRST is the median of each turn's first request; MEDIAN, P90 and PEAK spread each turn's largest request, by the nearest rank. A turn of omp, or one recorded before fold measured context, reports no request.",
             ]
         );
         assert_eq!(
-            lines[6..9],
+            lines[6..10],
             [
-                "CACHE all time     TURNS   PROMPT   CACHE READ   CACHE WRITE   READ SHARE",
-                "  Area leads           3     3.3k         3.0k           300          91%",
-                "  Review lead          0        0            0             0            -",
-            ]
+                "CACHE all time     TURNS   PROMPT   CACHE READ   CACHE WRITE   READ SHARE   WRITE 5M   WRITE 1H   SPLIT",
+                "  Area leads           3     3.3k         3.0k           300          91%          0        300   2 of 3 turns",
+                "  Task workers         6     6.6k         6.0k           600          91%    unknown    unknown   0 of 6 turns",
+                "  Reviewers            3     3.3k         3.0k           300          91%       1.2k          0   3 of 3 turns",
+            ],
+            "a role without a turn is left out"
         );
-        let since = context_lines(
-            &ok(json!({"workers": []})),
-            &ok(report(0)),
-            Some(at("2026-10-20T00:00:00Z")),
-            &utc,
-        )
-        .unwrap();
-        assert_eq!(since[1], "  no worker");
-        assert!(since[4].starts_with("CACHE since 20 Oct 2026, 00:00"));
+
+        body["measurements"] = json!([unreported("build", None, 6)]);
+        let unreported = context_lines(&ok(body), Some(at("2026-10-20T00:00:00Z")), &utc).unwrap();
+        assert!(unreported[0].starts_with("CONTEXT since 20 Oct 2026, 00:00"));
+        let workers = unreported
+            .iter()
+            .find(|line| line.starts_with("  Task workers") && line.contains("unavailable"))
+            .unwrap_or_else(|| panic!("{unreported:#?}"));
+        assert!(
+            !workers.contains("6.6k"),
+            "tokens no turn reported: {workers}"
+        );
+
+        let empty = context_lines(&ok(with(report(0), "context", json!([]))), None, &utc).unwrap();
+        assert_eq!(empty[1], "  no turns");
     }
 }

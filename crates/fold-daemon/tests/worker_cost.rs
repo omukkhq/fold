@@ -680,11 +680,24 @@ async fn a_late_result_and_permission_request_of_a_process_let_go_change_nothing
         (before.model.as_deref(), before.context_tokens),
         "the late session start and request change neither the model nor the context"
     );
+    let after_cost = get(&harness, &path).await;
     assert_eq!(
-        get(&harness, &path).await["total"],
-        total,
+        after_cost["total"], total,
         "the late result is no turn and no cost"
     );
+    // Each turn replays the `result` fixture: caller requests of 25,120, 25,120 and 25,310 tokens, and 12,751 cache writes of a 1-hour lifetime.
+    let lead = &after_cost["context"][0];
+    assert_eq!(lead["role"], "area_lead");
+    assert_eq!(lead["turns"], after.turns);
+    assert_eq!(lead["context_reports"], after.turns);
+    assert_eq!(
+        (&lead["first"]["median"], &lead["peak"]["max"]),
+        (&json!(25_120), &json!(25_310)),
+        "the late request of 900k tokens is in no turn"
+    );
+    assert_eq!(lead["cache_reports"], after.turns);
+    assert_eq!(lead["cache_write_5m"], 0);
+    assert_eq!(lead["cache_write_1h"], 12_751 * after.turns);
     let questions = agents::questions_of_worker(harness.handle.store.read(), after.id)
         .await
         .unwrap();

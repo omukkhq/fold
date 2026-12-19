@@ -4002,6 +4002,15 @@ export interface components {
              */
             run: string;
         };
+        /** @description The median, the 90th percentile and the largest of some context sizes in tokens, each one of the sizes by the nearest rank. */
+        ContextSpread: {
+            /** Format: int64 */
+            max: number;
+            /** Format: int64 */
+            median: number;
+            /** Format: int64 */
+            p90: number;
+        };
         /** @description A sum of turns. */
         CostAmount: {
             /**
@@ -6856,6 +6865,8 @@ export interface components {
             by_model: components["schemas"]["ModelCost"][];
             /** @description Every role, a role without a turn with 0. */
             by_role: components["schemas"]["RoleCost"][];
+            /** @description Each role with a turn in the range, in role order: the context of its turns' requests and its cache writes by lifetime. */
+            context: components["schemas"]["RoleContextView"][];
             /**
              * Format: int64
              * @description UTC milliseconds of the end of the oldest turn in the range; null without a turn.
@@ -8267,6 +8278,34 @@ export interface components {
             rework: components["schemas"]["ReworkCauses"];
             /** @description The most rework first. */
             tasks: components["schemas"]["TaskRework"][];
+        };
+        /** @description One role's context over its turns in the range. A request's context is its input, cache read and cache write tokens. */
+        RoleContextView: {
+            /**
+             * Format: int64
+             * @description The turns whose cache writes came split by lifetime.
+             */
+            cache_reports: number;
+            /**
+             * Format: int64
+             * @description The cache writes with a 1-hour lifetime of the turns in `cache_reports`.
+             */
+            cache_write_1h: number;
+            /**
+             * Format: int64
+             * @description The cache writes with a 5-minute lifetime of the turns in `cache_reports`.
+             */
+            cache_write_5m: number;
+            /**
+             * Format: int64
+             * @description The turns that reported their requests; a turn of omp, or one recorded before fold measured context, did not.
+             */
+            context_reports: number;
+            first: components["schemas"]["ContextSpread"] | null;
+            peak: components["schemas"]["ContextSpread"] | null;
+            role: components["schemas"]["WorkerRole"];
+            /** Format: int64 */
+            turns: number;
         };
         RoleCost: {
             /** Format: int64 */

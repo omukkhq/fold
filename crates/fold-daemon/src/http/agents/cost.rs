@@ -1,5 +1,6 @@
 use axum::Json;
 use axum::extract::Path;
+use fold_core::context_size::{RoleContext, Spread};
 use fold_core::cost::{
     Amount, Attribution, CostPart, FixClass, GoalCostReport, HelperBreakdown, HelperModel,
     HelperStatus, ReviewKind, ReviewSplit, ReworkCause, ReworkReport, ReworkSplit, TaskCostReport,
@@ -585,6 +586,62 @@ pub struct ProjectCostView {
     pub slots: Vec<CostSlot>,
     #[schema(example = 15)]
     pub slot_minutes: u32,
+    /// Each role with a turn in the range, in role order: the context of its turns' requests and its cache writes by lifetime.
+    pub context: Vec<RoleContextView>,
+}
+
+/// The median, the 90th percentile and the largest of some context sizes in tokens, each one of the sizes by the nearest rank.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ContextSpread {
+    pub median: u64,
+    pub p90: u64,
+    pub max: u64,
+}
+
+impl From<Spread> for ContextSpread {
+    fn from(spread: Spread) -> Self {
+        Self {
+            median: spread.median,
+            p90: spread.p90,
+            max: spread.max,
+        }
+    }
+}
+
+/// One role's context over its turns in the range. A request's context is its input, cache read and cache write tokens.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RoleContextView {
+    pub role: WorkerRole,
+    pub turns: u64,
+    /// The turns that reported their requests; a turn of omp, or one recorded before fold measured context, did not.
+    pub context_reports: u64,
+    /// The spread of each reporting turn's first request; null when no turn reported one.
+    #[schema(required = true)]
+    pub first: Option<ContextSpread>,
+    /// The spread of each reporting turn's largest request; null when no turn reported one.
+    #[schema(required = true)]
+    pub peak: Option<ContextSpread>,
+    /// The turns whose cache writes came split by lifetime.
+    pub cache_reports: u64,
+    /// The cache writes with a 5-minute lifetime of the turns in `cache_reports`.
+    pub cache_write_5m: u64,
+    /// The cache writes with a 1-hour lifetime of the turns in `cache_reports`.
+    pub cache_write_1h: u64,
+}
+
+impl From<RoleContext> for RoleContextView {
+    fn from(context: RoleContext) -> Self {
+        Self {
+            role: context.role.into(),
+            turns: context.turns,
+            context_reports: context.context_reports,
+            first: context.first.map(Into::into),
+            peak: context.peak.map(Into::into),
+            cache_reports: context.cache_reports,
+            cache_write_5m: context.cache_writes.five_minutes,
+            cache_write_1h: context.cache_writes.one_hour,
+        }
+    }
 }
 
 impl From<ProjectCost> for ProjectCostView {
@@ -597,6 +654,7 @@ impl From<ProjectCost> for ProjectCostView {
             measurements,
             slots,
             slot_millis,
+            context,
         } = cost;
         let name = |area: Option<fold_core::AreaName>| area.map(|area| area.to_string());
         Self {
@@ -680,6 +738,7 @@ impl From<ProjectCost> for ProjectCostView {
                 })
                 .collect(),
             slot_minutes: u32::try_from(slot_millis / 60_000).unwrap_or(15),
+            context: context.into_iter().map(Into::into).collect(),
         }
     }
 }

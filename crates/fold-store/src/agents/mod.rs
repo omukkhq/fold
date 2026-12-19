@@ -51,7 +51,7 @@ pub use start_queue::{
     waiting_starts,
 };
 pub use tool_schemas::{record_tool_schema_hashes, tool_schema_hashes};
-pub use turns::{CostSlot, CostTotals, cost_groups, cost_slots, cost_totals};
+pub use turns::{CostSlot, CostTotals, cost_groups, cost_slots, cost_totals, turn_contexts};
 pub use workers::{
     AreaRow, BoundWorker, NewWorkerProcess, ProcessEnd, TurnTotals, WorkerPark, WorkerProcessRow,
     areas_of_bound_proposals, bind_proposal, bind_task, claims_held, clear_worker_pid, find_area,

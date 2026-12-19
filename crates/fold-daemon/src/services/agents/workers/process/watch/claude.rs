@@ -13,10 +13,18 @@ pub(super) fn decode(
     let session = session_signal(&message, resumed);
     let helpers = usage.observe(&message);
     let mut output = effect_of(message);
+    // A frame with no counts is no request the model answered.
+    if let RowChange::Context { tokens, .. } = &output.change
+        && *tokens > 0
+    {
+        usage.request(*tokens);
+    }
     // A missing session ends the stream's calls but ran no turn to account for.
     if session == Some(false) {
+        usage.take_context();
         output.change = RowChange::None;
     } else if let RowChange::TurnEnded { totals, .. } = &mut output.change {
+        totals.context = usage.take_context();
         totals.advisor = helpers.advisor.as_deref().and_then(helper_total);
         totals.advisor_models = helpers.advisor.unwrap_or_default();
         // Subagent tokens cannot be attributed to the turn, so only its requests by model are kept. A turn that provably ran no subagent records zero, which tells it apart from a turn whose subagents are unknown.
@@ -279,6 +287,65 @@ mod tests {
         assert_eq!(off.advisor, None);
         assert!(off.advisor_models.is_empty());
         assert_eq!(off.models.len(), 1);
+    }
+
+    #[test]
+    fn a_turn_records_its_first_and_largest_caller_request_and_its_cache_writes_by_lifetime() {
+        use fold_core::context_size::{CacheWrites, TurnContext};
+
+        let context = |first, peak| Some(TurnContext { first, peak });
+        let one_hour = |tokens| {
+            Some(CacheWrites {
+                five_minutes: 0,
+                one_hour: tokens,
+            })
+        };
+        let turns = ended("subagent_background");
+        let seen: Vec<_> = turns
+            .iter()
+            .map(|turn| (turn.context, turn.cache_writes))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (context(30_336, 30_895), one_hour(17_442)),
+                // The subagent's own request of 16,987 tokens is no request of the caller.
+                (context(31_001, 31_001), one_hour(106)),
+                (context(32_090, 33_053), one_hour(2_052)),
+            ]
+        );
+        let [fresh] = ended("cache_5m").try_into().unwrap();
+        assert_eq!(
+            (fresh.context, fresh.cache_writes),
+            (
+                context(25_234, 25_234),
+                Some(CacheWrites {
+                    five_minutes: 12_550,
+                    one_hour: 0
+                })
+            )
+        );
+        let [consult, interrupted] = ended("advisor_consult").try_into().unwrap();
+        assert_eq!(consult.context, context(30_333, 30_333));
+        assert_eq!(
+            consult.cache_writes, None,
+            "a split of 16,880 does not add up to the turn's 16,974 cache writes"
+        );
+        assert_eq!(interrupted.context, context(30_473, 30_473));
+        assert_eq!(interrupted.cache_writes, Some(CacheWrites::default()));
+
+        let mut usage = TurnUsage::default();
+        let result = r#"{"type":"result","subtype":"success","session_id":"s","num_turns":0,"is_error":false,"total_cost_usd":0,
+            "usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}"#;
+        let (_, output) = decode(result, false, &mut usage).unwrap();
+        let RowChange::TurnEnded { totals, .. } = output.change else {
+            panic!("the result ends the turn");
+        };
+        assert_eq!(
+            (totals.context, totals.cache_writes),
+            (None, None),
+            "a turn without a caller request or a split is unknown, not zero"
+        );
     }
 
     #[test]

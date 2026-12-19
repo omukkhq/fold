@@ -1,3 +1,4 @@
+use fold_core::context_size::{self, RoleContext};
 use fold_core::cost::{self, CostReport, GoalCostReport, ReworkReport, TaskCostReport, TurnGroup};
 use fold_core::{FoldError, GoalId, TaskId, Timestamp, codes};
 use fold_store::StoreError;
@@ -21,6 +22,7 @@ pub struct ProjectCost {
     pub measurements: Vec<TurnGroup>,
     pub slots: Vec<CostSlot>,
     pub slot_millis: i64,
+    pub context: Vec<RoleContext>,
 }
 
 impl AgentService {
@@ -30,6 +32,7 @@ impl AgentService {
         let mut snapshot = self.store.read().begin().await.map_err(StoreError::from)?;
         let groups = agents::cost_groups(&mut *snapshot, since, None, None).await?;
         let slots = agents::cost_slots(&mut *snapshot, since, slot_millis).await?;
+        let contexts = agents::turn_contexts(&mut *snapshot, since).await?;
         snapshot.commit().await.map_err(StoreError::from)?;
         Ok(ProjectCost {
             since,
@@ -39,6 +42,7 @@ impl AgentService {
             measurements: groups,
             slots,
             slot_millis,
+            context: context_size::by_role(&contexts),
         })
     }
 

@@ -115,6 +115,29 @@ async fn fld_cost_prints_a_new_projects_empty_totals_and_refuses_an_unknown_task
     assert!(!unknown.status.success());
     let error = String::from_utf8_lossy(&unknown.stderr);
     assert!(error.contains("not_found"), "{error}");
+    let context = host
+        .fold(&["cost", "--context", "--since", "7d"], &root)
+        .env("FOLD_HUMAN", "ana")
+        .output()
+        .await
+        .unwrap();
+    assert!(context.status.success(), "{context:?}");
+    let text = String::from_utf8(context.stdout).unwrap();
+    assert!(text.starts_with("CONTEXT since "), "{text}");
+    assert_eq!(text.matches("\n  no turns\n").count(), 2, "{text}");
+    let projects = host
+        .fold(&["cost", "--projects"], &root)
+        .env("FOLD_HUMAN", "ana")
+        .output()
+        .await
+        .unwrap();
+    assert!(projects.status.success(), "{projects:?}");
+    let text = String::from_utf8(projects.stdout).unwrap();
+    assert!(text.contains("\n  site "), "{text}");
+    assert!(
+        text.contains("TOTAL  $0.00 all time · $0.00 today · $0.00 last 7 days · 0 tokens"),
+        "a project without turns is a known zero: {text}"
+    );
     let advisor = host
         .fold(&["cost", "--by", "advisor"], &root)
         .env("FOLD_HUMAN", "ana")

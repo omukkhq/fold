@@ -18,8 +18,8 @@ pub mod workspaces;
 
 // Every domain submodule is also reachable at the crate root, so callers outside the crate name it without its domain.
 pub use agents::{
-    accounts, assignment, carry, cost, effort, experiments, presence, profiles, push, roles,
-    start_queue, tool_schemas, transcript, turn_errors, turn_waits, worker_folders,
+    accounts, assignment, carry, context_size, cost, effort, experiments, presence, profiles, push,
+    roles, start_queue, tool_schemas, transcript, turn_errors, turn_waits, worker_folders,
 };
 pub use tasks::{claims, container, dag, goals, readiness, requests, status};
 pub use workspaces::{

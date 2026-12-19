@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use fold_core::agent_changes::may_write_files;
+use fold_core::context_size::CacheWrites;
 use fold_core::cost::{Tokens, TurnModel};
 use fold_core::layout::MCP_SERVER_NAME;
 use fold_core::stall::CallKind;
@@ -175,6 +176,17 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
                 output_tokens: result.usage.output_tokens,
                 cache_read_tokens: result.usage.cache_read_input_tokens,
                 cache_write_tokens: result.usage.cache_creation_input_tokens,
+                cache_writes: result
+                    .usage
+                    .cache_creation
+                    .filter(|_| result.usage.reported)
+                    .and_then(|split| {
+                        CacheWrites::of(
+                            split.ephemeral_5m_input_tokens,
+                            split.ephemeral_1h_input_tokens,
+                            result.usage.cache_creation_input_tokens,
+                        )
+                    }),
                 failed: error.is_some(),
                 waited: error.as_ref().is_some_and(|error| error.wait.is_some()),
                 ..TurnTotals::default()

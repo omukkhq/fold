@@ -1,5 +1,6 @@
 use fold_core::accounts::AccountName;
 use fold_core::config::Runtime;
+use fold_core::context_size::{CacheWrites, TurnContext, TurnContextFacts};
 use fold_core::cost::{
     HelperModel, HelperReports, HelperStatus, HelperUsage, LONG_SLOT_MILLIS,
     SHORT_SLOT_MILLIS as SLOT_MILLIS, Tokens, TurnModel, TurnPhase,
@@ -1240,6 +1241,106 @@ async fn a_turn_is_append_only_and_carries_its_workers_role_and_area() {
         );
     }
     assert_eq!(count(&store, "SELECT COUNT(*) FROM worker_turns").await, 2);
+}
+
+/// A turn keeps its first and largest request and its cache writes by lifetime only in a shape that holds: a peak with its first, no smaller than it, and a split that adds up to the turn's cache writes.
+#[tokio::test]
+async fn a_turn_stores_its_context_and_cache_split_only_in_shapes_that_hold() {
+    let (_dir, store) = seeded().await;
+    let lead = process(&store, 1, Role::AreaLead, Some(21)).await;
+    let measured = TurnTotals {
+        reported_micro_usd: 10,
+        cost_reported: true,
+        tokens_reported: true,
+        cache_write_tokens: 96,
+        context: Some(TurnContext {
+            first: 30_000,
+            peak: 45_000,
+        }),
+        cache_writes: Some(CacheWrites {
+            five_minutes: 0,
+            one_hour: 96,
+        }),
+        ..TurnTotals::default()
+    };
+    let unsound = TurnTotals {
+        reported_micro_usd: 20,
+        cost_reported: true,
+        tokens_reported: true,
+        cache_write_tokens: 50,
+        context: Some(TurnContext { first: 9, peak: 8 }),
+        cache_writes: Some(CacheWrites {
+            five_minutes: 10,
+            one_hour: 10,
+        }),
+        ..TurnTotals::default()
+    };
+    for (totals, millis) in [(measured, 100), (unsound, 200)] {
+        store
+            .write(async |tx| {
+                agents::mark_worker_working(tx, lead).await?;
+                agents::record_turn(tx, lead, totals, at(millis)).await
+            })
+            .await
+            .unwrap();
+    }
+    let measured = TurnContextFacts {
+        role: Role::AreaLead,
+        context: Some(TurnContext {
+            first: 30_000,
+            peak: 45_000,
+        }),
+        cache_writes: Some(CacheWrites {
+            five_minutes: 0,
+            one_hour: 96,
+        }),
+    };
+    let unknown = TurnContextFacts {
+        role: Role::AreaLead,
+        context: None,
+        cache_writes: None,
+    };
+    assert_eq!(
+        agents::turn_contexts(store.read(), None).await.unwrap(),
+        [measured, unknown]
+    );
+    assert_eq!(
+        agents::turn_contexts(store.read(), Some(at(150)))
+            .await
+            .unwrap(),
+        [unknown]
+    );
+
+    let insert = |columns: &str, values: &str| {
+        format!(
+            "INSERT INTO worker_turns (worker_process_id, role, area_id, cost_micro_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, failed, interrupted, created_at, {columns}) VALUES ({lead}, 'area_lead', 21, 0, 0, 0, 0, 96, 0, 0, 300, {values})"
+        )
+    };
+    for (columns, values) in [
+        ("first_context_tokens", "5"),
+        ("peak_context_tokens", "5"),
+        ("first_context_tokens, peak_context_tokens", "6, 5"),
+        ("first_context_tokens, peak_context_tokens", "-1, 5"),
+        ("cache_write_5m_tokens", "96"),
+        ("cache_write_1h_tokens", "96"),
+        ("cache_write_5m_tokens, cache_write_1h_tokens", "10, 10"),
+        ("cache_write_5m_tokens, cache_write_1h_tokens", "-4, 100"),
+    ] {
+        let error = exec(&store, &insert(columns, values)).await.unwrap_err();
+        assert!(
+            error.to_string().contains("CHECK"),
+            "{columns} {values}: {error}"
+        );
+    }
+    exec(
+        &store,
+        &insert(
+            "first_context_tokens, peak_context_tokens, cache_write_5m_tokens, cache_write_1h_tokens",
+            "5, 5, 90, 6",
+        ),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

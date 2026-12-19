@@ -341,6 +341,7 @@ export function projectCost(
       },
     ],
     slot_minutes: 15,
+    context: [],
     ...over,
   };
 }

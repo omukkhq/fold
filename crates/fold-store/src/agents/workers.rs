@@ -152,6 +152,10 @@ pub struct TurnTotals {
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    /// The context of the turn's caller requests; `None` when the runtime reported no caller request.
+    pub context: Option<fold_core::context_size::TurnContext>,
+    /// The turn's cache writes by lifetime; `None` when the runtime gave no split that adds up to `cache_write_tokens`.
+    pub cache_writes: Option<fold_core::context_size::CacheWrites>,
     /// The turn ended in Claude Code's error.
     pub failed: bool,
     /// The turn ended for a cause outside the worker, the network, a usage limit or a working login, and fold runs it again: it is no turn of the worker's own count, so a wait never uses up the turns a lead has for its hand-off note.
