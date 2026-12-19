@@ -198,6 +198,7 @@ fn all_equals_the_plans_event_types() {
         "goal.paused",
         "goal.resumed",
         "goal.cancelled",
+        "milestone.task_transferred",
     ]);
     assert_eq!(declared, expected);
 }
