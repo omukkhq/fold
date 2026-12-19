@@ -651,9 +651,9 @@ async fn a_split_childs_turns_keep_the_parent_receipt_they_were_recorded_with() 
     );
 
     for (task, owner, via, refusal) in [
-        (3, "NULL", 3, "worker_turns owner via"),
-        (2, "NULL", 2, "worker_turns owner via"),
-        (3, "3", 2, "worker_turns_owner_via"),
+        (3, "NULL", 3, "worker_turns owner"),
+        (2, "NULL", 2, "worker_turns owner"),
+        (3, "3", 2, "worker_turns owner"),
     ] {
         let refused = exec(
             &store,
@@ -715,6 +715,58 @@ fn published_goal(
     )
 }
 
+/// The approved adoption `name` that brings each task of `tasks` into milestone `milestone` of the goal with row id `goal`, the milestone's plan revision `revision`.
+#[cfg(test)]
+fn adopted(goal: i64, milestone: i64, revision: i64, name: &str, tasks: &[i64]) -> String {
+    let (operations, adoptions): (String, String) = tasks
+        .iter()
+        .enumerate()
+        .map(|(position, task)| {
+            let position = position + 1;
+            (
+                format!("INSERT INTO plan_operations(name,version,position,op,task_number) VALUES('{name}',1,{position},'adopt',{task});"),
+                format!("INSERT INTO milestone_adoptions VALUES('{name}',1,{position},{task});"),
+            )
+        })
+        .unzip();
+    format!(
+        r#"{operations}
+           INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key,
+                                       goal_id,goal_version,milestone_key,expected_plan_revision,kind,reason)
+             VALUES('{name}',1,'s','human:ana',0,'[]',0,'{name}-adopt',{goal},1,'first',{revision},'adoption','fits');
+           {adoptions}
+           INSERT INTO plan_decisions(name,version,action,actor,created_at,milestone_number,expected_plan_revision)
+             VALUES('{name}',1,'approve_and_publish','human:ana',0,{milestone},{revision});"#
+    )
+}
+
+/// The approved and published stand-alone plan `name`, which gives each task of `tasks` its receipt.
+#[cfg(test)]
+fn standalone(name: &str, tasks: &[i64]) -> String {
+    let command = tasks
+        .iter()
+        .map(|task| format!(r#"{{"key":"t{task}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let receipts: String = tasks
+        .iter()
+        .enumerate()
+        .map(|(position, task)| {
+            format!(
+                "INSERT INTO plan_candidate_tasks VALUES('{name}',1,{},'t{task}',{task});",
+                position + 1
+            )
+        })
+        .collect();
+    format!(
+        r#"INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key)
+             VALUES('{name}',1,'s','main',0,'[{command}]',0,'{name}-plan');
+           {receipts}
+           INSERT INTO plan_decisions(name,version,action,actor,created_at)
+             VALUES('{name}',1,'approve_and_publish','human:ana',0);"#
+    )
+}
+
 /// Parent links from each `(parent, child)` pair, one checklist for each parent.
 #[cfg(test)]
 fn parent_links(links: &[(i64, i64)]) -> String {
@@ -731,17 +783,17 @@ fn parent_links(links: &[(i64, i64)]) -> String {
         .collect()
 }
 
-/// G-7 publishes T-2 and G-9 publishes T-5 and T-164. Each build turn stores the receipt of the nearest published task above its subject: fewest links first, then the lowest number, through link cycles, and at most 64 links up. Review turns inherit through the reviewed proposal's task; batch and lead turns are shared and inherit nothing. Every turn counts in one goal at most, and the trigger refuses any other stored owner.
+/// G-7 publishes T-2 and G-9 publishes T-5 and T-164 and adopts T-12, a task split off T-2. A stand-alone plan publishes T-14, also split off T-2. Each build turn stores the adoption or milestone receipt of its subject, else of the nearest owned task above it: fewest links first, then the lowest number, through link cycles, and at most 64 links up. A stand-alone receipt owns nothing and does not stop the walk. Review turns inherit through the reviewed proposal's task; batch and lead turns are shared and inherit nothing. Every turn counts in one goal at most, and the trigger refuses any other stored owner.
 #[tokio::test]
-async fn inherited_owners_are_the_nearest_published_task_and_count_in_one_goal() {
+async fn inherited_owners_are_the_nearest_owned_task_and_count_in_one_goal() {
     let (_dir, store) = seeded().await;
-    let tasks: String = (5..=11)
+    let tasks: String = (5..=15)
         .chain(99..=164)
         .map(|n| {
             format!("INSERT INTO tasks (id,number,title,created_by,created_at,updated_at) VALUES ({n},{n},'t','fold',0,0);")
         })
         .collect();
-    let agents: String = (10..=21)
+    let agents: String = (10..=24)
         .map(|n| format!("INSERT INTO agents (id,name,created_at) VALUES ({n},'agent-{n}',0);"))
         .collect();
     let mut links = vec![
@@ -755,12 +807,18 @@ async fn inherited_owners_are_the_nearest_published_task_and_count_in_one_goal()
         (10, 11),
         (11, 10),
         (5, 11),
+        (2, 12),
+        (12, 13),
+        (2, 14),
+        (14, 15),
     ];
     links.extend((99..164).map(|child| (child + 1, child)));
     let seed = format!(
-        "{tasks}{agents}{}{}{}",
+        "{tasks}{agents}{}{}{}{}{}",
         published_goal(5, 7, 8, "seven", &[2]),
         published_goal(6, 9, 10, "nine", &[5, 164]),
+        adopted(6, 10, 1, "take", &[12]),
+        standalone("loose", &[14]),
         parent_links(&links)
     );
     exec(&store, &seed).await.unwrap();
@@ -775,6 +833,10 @@ async fn inherited_owners_are_the_nearest_published_task_and_count_in_one_goal()
         (15, 100, 32),
         (16, 99, 64),
         (17, 2, 1024),
+        (21, 12, 2048),
+        (22, 13, 4096),
+        (23, 14, 8192),
+        (24, 15, 16384),
     ];
     let mut owners = Vec::new();
     for (agent, task, cost) in builds {
@@ -801,13 +863,28 @@ async fn inherited_owners_are_the_nearest_published_task_and_count_in_one_goal()
     let lead = process(&store, 20, Role::AreaLead, Some(21)).await;
     turn(&store, lead, 512, 22).await;
 
-    let stored = sqlx::query_as::<_, (i64, String, Option<i64>, Option<i64>)>(
-        "SELECT cost_micro_usd, phase, owner_task_number, owner_via_task_number FROM worker_turns ORDER BY cost_micro_usd",
+    type Owned = (
+        i64,
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
+    let stored: Vec<_> = sqlx::query_as::<_, Owned>(
+        "SELECT cost_micro_usd, phase, owner_task_number, owner_via_task_number, owner_adoption_task_number,
+                owner_via_adoption_task_number
+         FROM worker_turns ORDER BY cost_micro_usd",
     )
     .fetch_all(store.read())
     .await
-    .unwrap();
-    let build = |cost: i64, via: Option<i64>| (cost, "build".to_owned(), None, via);
+    .unwrap()
+    .into_iter()
+    .map(|(cost, phase, owner, via, adoption, via_adoption)| {
+        (cost, phase, [owner, via, adoption, via_adoption])
+    })
+    .collect();
+    let build = |cost: i64, via: Option<i64>| (cost, "build".to_owned(), [None, via, None, None]);
     assert_eq!(
         stored,
         [
@@ -818,10 +895,14 @@ async fn inherited_owners_are_the_nearest_published_task_and_count_in_one_goal()
             build(16, Some(5)),
             build(32, Some(164)),
             build(64, None),
-            (128, "review".to_owned(), None, Some(2)),
-            (256, "shared".to_owned(), None, None),
-            (512, "shared".to_owned(), None, None),
-            (1024, "build".to_owned(), Some(2), None),
+            (128, "review".to_owned(), [None, Some(2), None, None]),
+            (256, "shared".to_owned(), [None; 4]),
+            (512, "shared".to_owned(), [None; 4]),
+            (1024, "build".to_owned(), [Some(2), None, None, None]),
+            (2048, "build".to_owned(), [None, None, Some(12), None]),
+            (4096, "build".to_owned(), [None, None, None, Some(12)]),
+            build(8192, Some(2)),
+            build(16384, Some(2)),
         ]
     );
 
@@ -835,16 +916,19 @@ async fn inherited_owners_are_the_nearest_published_task_and_count_in_one_goal()
     };
     let seven = total(Some(GoalId::from_number(7).unwrap())).await;
     let nine = total(Some(GoalId::from_number(9).unwrap())).await;
-    assert_eq!((seven, nine), (1 + 2 + 128 + 1024, 4 + 16 + 32));
+    assert_eq!(
+        (seven, nine),
+        (1 + 2 + 128 + 1024 + 8192 + 16384, 4 + 16 + 32 + 2048 + 4096)
+    );
     assert_eq!(seven & nine, 0, "no turn counts in both goals");
-    assert_eq!(total(None).await, 2047);
+    assert_eq!(total(None).await, 32767);
 
     let author = owners[2];
     for (task, via, refusal) in [
-        (7, "2", "worker_turns owner via"),
-        (7, "NULL", "worker_turns owner via"),
-        (99, "164", "worker_turns owner via"),
-        (3, "5", "worker_turns owner via"),
+        (7, "2", "worker_turns owner"),
+        (7, "NULL", "worker_turns owner"),
+        (99, "164", "worker_turns owner"),
+        (3, "5", "worker_turns owner"),
     ] {
         if via != "NULL" {
             let unphased = exec(
@@ -877,6 +961,36 @@ async fn inherited_owners_are_the_nearest_published_task_and_count_in_one_goal()
             "{task} {via}: {refused:?}"
         );
     }
+    // (task, phase, owner, via, adoption, via adoption): each names a wrong owner, or a right one beside a second.
+    for (task, phase, columns) in [
+        (12, "'build'", "NULL,NULL,NULL,NULL"),
+        (12, "'build'", "NULL,NULL,NULL,12"),
+        (12, "'build'", "NULL,NULL,12,12"),
+        (12, "'build'", "NULL,2,12,NULL"),
+        (13, "'build'", "NULL,NULL,12,NULL"),
+        (13, "'build'", "NULL,NULL,NULL,NULL"),
+        (13, "'build'", "NULL,2,NULL,NULL"),
+        (14, "'build'", "14,NULL,NULL,NULL"),
+        (14, "'build'", "NULL,NULL,NULL,NULL"),
+        (12, "NULL", "NULL,NULL,12,NULL"),
+        (13, "'unknown'", "NULL,NULL,NULL,12"),
+    ] {
+        let refused = exec(
+            &store,
+            &format!(
+                "INSERT INTO worker_turns(worker_process_id,role,area_id,task_id,cost_micro_usd,input_tokens,output_tokens,
+                     cache_read_tokens,cache_write_tokens,failed,interrupted,created_at,phase,owner_task_number,
+                     owner_via_task_number,owner_adoption_task_number,owner_via_adoption_task_number)
+                 VALUES({author},'task_worker',21,{task},0,0,0,0,0,0,0,30,{phase},{columns})"
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{refused:?}").contains("worker_turns owner"),
+            "{task} {phase} {columns}: {refused:?}"
+        );
+    }
     for sql in [
         "UPDATE worker_turns SET owner_via_task_number = 5 WHERE owner_via_task_number = 2",
         "DELETE FROM worker_turns WHERE owner_via_task_number IS NOT NULL",
@@ -889,9 +1003,9 @@ async fn inherited_owners_are_the_nearest_published_task_and_count_in_one_goal()
     }
 }
 
-/// A database that applied every migration but 0129, such as one that took 0131 first, gets the inherited owner column and its trigger on its next open, and its turns keep no inherited owner.
+/// A database that applied every migration but the turn owner ones, 0128 to 0130, such as one that took 0131 first, gets the owner columns and the one owner trigger on its next open, and its turns keep no owner.
 #[tokio::test]
-async fn the_inherited_owner_migration_applies_after_later_migrations() {
+async fn the_turn_owner_migrations_apply_after_later_migrations() {
     let dir = tempfile::TempDir::new().unwrap();
     let paths = fold_core::ProjectPaths::new(dir.path().join("project"));
     std::fs::create_dir_all(paths.db().parent().unwrap()).unwrap();
@@ -903,12 +1017,13 @@ async fn the_inherited_owner_migration_applies_after_later_migrations() {
         .await
         .unwrap();
     let mut without: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/project");
-    assert!(without.iter().any(|migration| migration.version > 129));
+    let owners = 128..=130;
+    assert!(without.iter().any(|migration| migration.version > 130));
     without.migrations = std::borrow::Cow::Owned(
         without
             .migrations
             .iter()
-            .filter(|migration| migration.version != 129)
+            .filter(|migration| !owners.contains(&migration.version))
             .cloned()
             .collect(),
     );
@@ -939,25 +1054,27 @@ async fn the_inherited_owner_migration_applies_after_later_migrations() {
         .iter()
         .map(|migration| migration.version)
         .collect();
-    assert!(applied.contains(&129));
+    assert!(owners.clone().all(|version| applied.contains(&version)));
     assert_eq!(applied, known);
-    let via: Vec<Option<i64>> =
-        sqlx::query_scalar("SELECT owner_via_task_number FROM worker_turns")
-            .fetch_all(store.read())
-            .await
-            .unwrap();
-    assert_eq!(via, [None]);
-    assert_eq!(
-        count(
-            &store,
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'worker_turns_owner_via'"
-        )
-        .await,
-        1
-    );
+    type Owners = (Option<i64>, Option<i64>, Option<i64>, Option<i64>);
+    let stored: Vec<Owners> = sqlx::query_as(
+        "SELECT owner_task_number, owner_via_task_number, owner_adoption_task_number, owner_via_adoption_task_number
+         FROM worker_turns",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    assert_eq!(stored, [(None, None, None, None)]);
+    let triggers: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'worker_turns_%owner%' ORDER BY name",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    assert_eq!(triggers, ["worker_turns_owner"]);
 }
 
-/// A task on the receipt of a stand-alone plan names it on every turn. Once a milestone adopts the task, its next turns name the adoption too and belong to the milestone; the earlier ones keep no owner and count in the goal as unattributed.
+/// A stand-alone plan's receipt owns no turn. Once a milestone adopts the task, its next turns name the adoption alone and belong to the milestone; the earlier ones keep no owner and count in the goal as unattributed.
 #[tokio::test]
 async fn turns_after_an_adoption_belong_to_its_milestone_and_earlier_ones_keep_no_owner() {
     let (_dir, store) = seeded().await;
@@ -1013,7 +1130,7 @@ async fn turns_after_an_adoption_belong_to_its_milestone_and_earlier_ones_keep_n
     .fetch_all(store.read())
     .await
     .unwrap();
-    assert_eq!(owners, [(Some(2), None, 40), (Some(2), Some(2), 60)]);
+    assert_eq!(owners, [(None, None, 40), (None, Some(2), 60)]);
     let goal = GoalId::from_number(7).unwrap();
     let groups = agents::cost_groups(store.read(), None, None, Some(goal))
         .await
@@ -1051,6 +1168,111 @@ async fn turns_after_an_adoption_belong_to_its_milestone_and_earlier_ones_keep_n
     assert!(
         format!("{refused:?}").contains("worker_turns owner"),
         "a turn names only its own task's adoption: {refused:?}"
+    );
+}
+
+/// G-7 publishes T-2 and G-9 publishes T-6. T-3 is split off T-2 and T-7 off T-1. Then G-9 adopts T-3 and G-7 adopts T-1. A turn of an adopted task belongs to the adoption, even under a planned parent; a turn of a task split off an adopted one belongs to the parent's adoption. Turns recorded before the adoptions keep the owner they had, so T-3's first turn stays in G-7 and is not listed in G-9, and T-1's first turn stays without an owner and is listed in G-7 as unattributed. Removing the links moves nothing.
+#[tokio::test]
+async fn adoptions_own_the_turns_recorded_after_them_and_move_none_before() {
+    let (_dir, store) = seeded().await;
+    let agents: String = (10..=16)
+        .map(|n| format!("INSERT INTO agents (id,name,created_at) VALUES ({n},'agent-{n}',0);"))
+        .collect();
+    let seed = format!(
+        "INSERT INTO tasks (id,number,title,created_by,created_at,updated_at) VALUES (6,6,'t','fold',0,0),(7,7,'t','fold',0,0);
+         {agents}{}{}{}",
+        published_goal(5, 7, 8, "seven", &[2]),
+        published_goal(6, 9, 10, "nine", &[6]),
+        parent_links(&[(2, 3), (1, 7)])
+    );
+    exec(&store, &seed).await.unwrap();
+    let build = async |agent: i64, task: u32, cost: u64| {
+        let id = process(&store, agent, Role::TaskWorker, Some(21)).await;
+        store
+            .write(async |tx| agents::bind_task(tx, id, TaskId::from_number(task).unwrap()).await)
+            .await
+            .unwrap();
+        turn(&store, id, cost, 20).await;
+    };
+    build(10, 3, 1).await;
+    build(11, 7, 2).await;
+    build(16, 1, 64).await;
+    exec(
+        &store,
+        &format!(
+            "{}{}",
+            adopted(6, 10, 1, "three", &[3]),
+            adopted(5, 8, 1, "one", &[1])
+        ),
+    )
+    .await
+    .unwrap();
+    build(12, 3, 4).await;
+    let reviewer = process(&store, 13, Role::Reviewer, None).await;
+    store
+        .write(async |tx| {
+            agents::bind_proposal(tx, reviewer, ProposalId::from_number(5).unwrap()).await
+        })
+        .await
+        .unwrap();
+    turn(&store, reviewer, 8, 21).await;
+    build(14, 7, 16).await;
+    build(15, 1, 32).await;
+
+    type Owned = (i64, Option<i64>, Option<i64>, Option<i64>, Option<i64>);
+    let stored: Vec<_> = sqlx::query_as::<_, Owned>(
+        "SELECT cost_micro_usd, owner_task_number, owner_via_task_number, owner_adoption_task_number,
+                owner_via_adoption_task_number
+         FROM worker_turns ORDER BY cost_micro_usd",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|(cost, owner, via, adoption, via_adoption)| (cost, [owner, via, adoption, via_adoption]))
+    .collect();
+    assert_eq!(
+        stored,
+        [
+            (1, [None, Some(2), None, None]),
+            (2, [None; 4]),
+            (4, [None, None, Some(3), None]),
+            (8, [None, None, Some(3), None]),
+            (16, [None, None, None, Some(1)]),
+            (32, [None, None, Some(1), None]),
+            (64, [None; 4]),
+        ]
+    );
+
+    let seven = GoalId::from_number(7).unwrap();
+    let nine = GoalId::from_number(9).unwrap();
+    let reports = async || {
+        let mut totals = Vec::new();
+        for goal in [seven, nine] {
+            let groups = agents::cost_groups(store.read(), None, None, Some(goal))
+                .await
+                .unwrap();
+            let report = fold_core::cost::goal_report(goal, &groups);
+            totals.push((
+                report.owned_total.cost_micro_usd,
+                report.unattributed_total.cost_micro_usd,
+                groups.iter().map(|g| g.cost_micro_usd).sum::<u64>(),
+            ));
+        }
+        totals
+    };
+    let expected = [(1 + 16 + 32, 64, 1 + 16 + 32 + 64), (4 + 8, 0, 4 + 8)];
+    assert_eq!(reports().await, expected);
+    assert_eq!(
+        (1 + 16 + 32 + 64) & (4 + 8),
+        0,
+        "no turn counts in both goals"
+    );
+    exec(&store, "DELETE FROM checklist_items").await.unwrap();
+    assert_eq!(
+        reports().await,
+        expected,
+        "removing the links moves no turn"
     );
 }
 

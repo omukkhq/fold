@@ -1124,7 +1124,6 @@ async fn the_rebuild_keeps_every_historical_row_and_rule() {
         "trigger plan_decisions_delegated",
         "trigger plan_decisions_retry_limit",
         "trigger plan_operations_sealed",
-        "trigger worker_turns_owner_via",
         "view milestone_task_owners",
         // The later migration of what a revision brings in.
         "table plan_candidate_exposure",

@@ -30,10 +30,12 @@ pub async fn rows(conn: &mut SqliteConnection) -> Result<Vec<AdoptionRow>, Store
     let costs: BTreeMap<i64, i64> = sqlx::query!(
         r#"SELECT COALESCE(x.task_id, p.task_id) AS "task!: i64", SUM(x.cost_micro_usd) AS "cost!: i64"
            FROM worker_turns x LEFT JOIN proposals p ON p.id = x.proposal_id
-           WHERE x.owner_adoption_task_number IS NULL AND COALESCE(x.task_id, p.task_id) IS NOT NULL
+           WHERE COALESCE(x.owner_adoption_task_number, x.owner_via_adoption_task_number) IS NULL
+             AND COALESCE(x.task_id, p.task_id) IS NOT NULL
              AND NOT EXISTS (
                  SELECT 1 FROM plan_candidate_tasks r JOIN plan_decisions d ON d.name = r.name AND d.version = r.version
-                 WHERE r.task_number = x.owner_task_number AND d.milestone_number IS NOT NULL
+                 WHERE r.task_number = COALESCE(x.owner_task_number, x.owner_via_task_number)
+                   AND d.milestone_number IS NOT NULL
              )
            GROUP BY COALESCE(x.task_id, p.task_id)"#
     )

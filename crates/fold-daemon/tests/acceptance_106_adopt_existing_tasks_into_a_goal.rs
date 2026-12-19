@@ -182,7 +182,7 @@ async fn work(h: &Harness) -> Value {
     json!({"tasks": graph["tasks"], "rows": format!("{rows:?}")})
 }
 
-/// The receipt and the adoption each turn on a task named when it was recorded, with its cost.
+/// The milestone receipt and the adoption each turn on a task named as its owner when it was recorded, with its cost.
 async fn turns(h: &Harness) -> Vec<(Option<i64>, Option<i64>, i64)> {
     sqlx::query_as(
         "SELECT owner_task_number, owner_adoption_task_number, cost_micro_usd FROM worker_turns
@@ -733,7 +733,7 @@ async fn acceptance_106_a_planned_task_joins_a_later_milestone_and_order_still_h
         "{card}"
     );
 
-    // The worker's next turn on T-1 belongs to MS-2; the turn before the adoption keeps naming only the stand-alone receipt.
+    // The worker's next turn on T-1 names only the adoption and belongs to MS-2; the turn before the adoption keeps no owner, because a stand-alone receipt owns no turn.
     let clock = h.project.clock().clone();
     h.handle
         .workers
@@ -754,8 +754,8 @@ async fn acceptance_106_a_planned_task_joins_a_later_milestone_and_order_still_h
     assert_eq!(
         turns(&h).await,
         [
-            (Some(1), None, before as i64),
-            (Some(1), Some(1), (after - before) as i64)
+            (None, None, before as i64),
+            (None, Some(1), (after - before) as i64)
         ]
     );
     let (status, cost) = h
