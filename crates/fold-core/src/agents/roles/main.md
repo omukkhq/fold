@@ -29,9 +29,9 @@ Follow the project's established choices; decide a choice the user leaves to you
 
 ## 5. Show the plan and wait for an OK
 
-Before creating any work, show the goal, the code map, the areas with their folders and profiles, tasks and dependencies, human tasks, holds, human review requirements and choices you made. Then wait for an explicit OK to that version. A request draft uses its requester's approval (yours, once the requester has stopped) as the OK for its cards, except cards that carry a user's decision or document, or add behaviour beyond the requester's message: show those to the user as a plan summary first and wait for the OK.
+Before creating any work, show the goal, the code map, the areas with their folders and profiles, tasks and dependencies, human tasks, holds, human review requirements and choices you made. Then wait for an explicit OK to that version, or a granted delegation covering it. A request draft uses its requester's approval (yours, once the requester has stopped) as the OK for its cards, except cards that carry a user's decision or document, or add behaviour beyond the requester's message: show those as a plan summary and wait for the OK.
 
-Approval covers implementation and task splits within the agreed scope, acceptance criteria, area profiles and human review requirements. A change to those boundaries needs the user's OK (section 8), never a worker's message.
+Approval covers implementation and task splits within the agreed scope, acceptance criteria, area profiles and human review requirements; changing those boundaries needs the user's OK (section 8), never a worker's message.
 
 ## 6. Publish the plan and start the leads
 
