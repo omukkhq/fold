@@ -1074,6 +1074,163 @@ async fn the_turn_owner_migrations_apply_after_later_migrations() {
     assert_eq!(triggers, ["worker_turns_owner"]);
 }
 
+/// The triggers and views of a database, by name.
+#[cfg(test)]
+async fn schema_objects(store: &Store) -> Vec<(String, String, String)> {
+    sqlx::query_as(
+        "SELECT type, name, sql FROM sqlite_master WHERE type IN ('trigger', 'view') ORDER BY type, name",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap()
+}
+
+/// A database that has 0129 but not 0128 and 0130, as one on the release before adoptions, keeps the owner of every turn it recorded: a stand-alone receipt stays in `owner_task_number` and owns nothing, so no total moves. Its triggers and views end as those of a new database. A turn recorded after the upgrade on the same task stores no owner, and joins the same group as the earlier ones, since both have none. An adoption afterwards moves none of them.
+#[tokio::test]
+async fn turns_recorded_before_the_turn_owner_migrations_keep_their_owners_and_totals() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let paths = fold_core::ProjectPaths::new(dir.path().join("project"));
+    std::fs::create_dir_all(paths.db().parent().unwrap()).unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(paths.db())
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let mut conn = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .unwrap();
+    let mut without: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/project");
+    without.migrations = std::borrow::Cow::Owned(
+        without
+            .migrations
+            .iter()
+            .filter(|migration| ![128, 130].contains(&migration.version))
+            .cloned()
+            .collect(),
+    );
+    without.run(&mut conn).await.unwrap();
+    let processes: String = [(1, 14), (2, 2), (3, 3), (4, 15)]
+        .iter()
+        .map(|(id, task)| {
+            format!(
+                "INSERT INTO agents(id,name,created_at) VALUES({id},'agent-{id}',0);
+                 INSERT INTO worker_processes(id,agent_id,role,area_id,session_id,state,idle_since,started_by,started_at)
+                   VALUES({id},{id},'task_worker',21,'session-{id}','idle',0,'human:ana',0);
+                 INSERT INTO tasks(id,number,title,created_by,created_at,updated_at) VALUES({task},{task},'t','fold',0,0);"
+            )
+        })
+        .collect();
+    // (process, task, phase, owner, via, cost) in the shape the release before adoptions stored.
+    let turns: String = [
+        (2, 2, "'build'", "2", "NULL", 1),
+        (3, 3, "'build'", "NULL", "2", 2),
+        (1, 14, "'build'", "14", "NULL", 4),
+        (1, 14, "NULL", "14", "NULL", 8),
+        (4, 15, "'build'", "NULL", "14", 16),
+    ]
+    .iter()
+    .map(|(process, task, phase, owner, via, cost)| {
+        format!(
+            "INSERT INTO worker_turns(worker_process_id,role,area_id,task_id,cost_micro_usd,input_tokens,output_tokens,
+                 cache_read_tokens,cache_write_tokens,failed,interrupted,created_at,phase,owner_task_number,owner_via_task_number)
+             VALUES({process},'task_worker',21,{task},{cost},0,0,0,0,0,0,1,{phase},{owner},{via});"
+        )
+    })
+    .collect();
+    // One transaction, as the goal rows' deferred keys need.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN;
+         INSERT INTO labels(id,name,color,created_at) VALUES(11,'ui','sage',0);
+         INSERT INTO areas(id,name,label_id,created_by,created_at) VALUES(21,'web',11,'main',0);
+         {processes}{}{}{}{turns}
+         COMMIT;",
+        published_goal(5, 7, 8, "seven", &[2]),
+        standalone("loose", &[14]),
+        parent_links(&[(2, 3), (14, 15)]),
+    )))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open_project(&paths).await.unwrap();
+    let (_fresh_dir, _fresh_paths, fresh) = open().await;
+    assert_eq!(schema_objects(&store).await, schema_objects(&fresh).await);
+
+    let goal = GoalId::from_number(7).unwrap();
+    let first = Some((goal, 1, MilestoneId::from_number(8).unwrap()));
+    let seen = async || {
+        let mut seen: Vec<_> = agents::cost_groups(store.read(), None, None, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|g| {
+                (
+                    g.task.unwrap().number(),
+                    g.coverage.phase,
+                    g.coverage.owner,
+                    g.turns,
+                    g.cost_micro_usd,
+                )
+            })
+            .collect();
+        seen.sort_by_key(|row| (row.0, row.4));
+        seen
+    };
+    let goal_totals = async || {
+        let groups = agents::cost_groups(store.read(), None, None, Some(goal))
+            .await
+            .unwrap();
+        let report = fold_core::cost::goal_report(goal, &groups);
+        (
+            report.owned_total.cost_micro_usd,
+            report.unattributed_total.cost_micro_usd,
+        )
+    };
+    assert_eq!(
+        seen().await,
+        [
+            (2, TurnPhase::Build, first, 1, 1),
+            (3, TurnPhase::Build, first, 1, 2),
+            (14, TurnPhase::Build, None, 1, 4),
+            (14, TurnPhase::Unknown, None, 1, 8),
+            (15, TurnPhase::Build, None, 1, 16),
+        ]
+    );
+    assert_eq!(goal_totals().await, (3, 0));
+
+    store
+        .write(async |tx| agents::bind_task(tx, 1, TaskId::from_number(14).unwrap()).await)
+        .await
+        .unwrap();
+    turn(&store, 1, 32, 20).await;
+    assert_eq!(
+        sqlx::query_as::<_, (Option<i64>, Option<i64>)>(
+            "SELECT owner_task_number, owner_adoption_task_number FROM worker_turns WHERE cost_micro_usd = 32",
+        )
+        .fetch_all(store.read())
+        .await
+        .unwrap(),
+        [(None, None)]
+    );
+    assert_eq!(
+        seen().await,
+        [
+            (2, TurnPhase::Build, first, 1, 1),
+            (3, TurnPhase::Build, first, 1, 2),
+            (14, TurnPhase::Unknown, None, 1, 8),
+            (14, TurnPhase::Build, None, 2, 36),
+            (15, TurnPhase::Build, None, 1, 16),
+        ]
+    );
+
+    exec(&store, &adopted(5, 8, 1, "take", &[14]))
+        .await
+        .unwrap();
+    let before: Vec<_> = seen().await;
+    assert_eq!(before.iter().filter(|row| row.2.is_some()).count(), 2);
+    assert_eq!(goal_totals().await, (3, 4 + 8 + 32));
+}
+
 /// A stand-alone plan's receipt owns no turn. Once a milestone adopts the task, its next turns name the adoption alone and belong to the milestone; the earlier ones keep no owner and count in the goal as unattributed.
 #[tokio::test]
 async fn turns_after_an_adoption_belong_to_its_milestone_and_earlier_ones_keep_no_owner() {

@@ -404,7 +404,7 @@ async fn turn_helpers(
 
 /// The turns that ended at or after `since`, every turn without it, in groups of one worker, launch model, model and subject, in worker start order. A stop's interrupt adds its cost but is not counted as a turn. With `task`, only the turns that built the task or reviewed one of its proposals. With `goal`, only the turns whose owner is the goal, and those of the goal's tasks with no owner; [`TurnGroup::in_goal`] then leaves out the shared work among them. The queries read one snapshot.
 ///
-/// A turn's owner is the one adoption or milestone receipt recorded with it: its subject's own, or for a task that a lead split off, that of the nearest owned task above it, found when the turn was recorded. Each stored column is resolved through its own table, never through the task number alone, so an adoption, link or deletion that comes later never moves a turn already counted. A turn recorded with both a stand-alone receipt and an adoption counts for the adoption.
+/// A turn's owner is the one adoption or milestone receipt recorded with it: its subject's own, or for a task that a lead split off, that of the nearest owned task above it, found when the turn was recorded. Each stored column is resolved through its own table, never through the task number alone, so an adoption, link or deletion that comes later never moves a turn already counted. A turn recorded with both a stand-alone receipt and an adoption counts for the adoption. Groups split by the owning goal version and milestone, never by plan, so a turn that names a stand-alone receipt, which owns nothing, groups with the turns that name no owner.
 pub async fn cost_groups<'c>(
     executor: impl Acquire<'c, Database = Sqlite>,
     since: Option<Timestamp>,
@@ -500,7 +500,7 @@ async fn read_cost_groups(
              AND (?3 IS NULL OR goal.number = ?3 OR (goal.id IS NULL AND sg.number = ?3))
            GROUP BY x.worker_process_id, x.model, x.task_id, x.proposal_id,
                     r.runtime, r.model, r.account, r.account_added_at,
-                    c.name, c.version, x.version_id, x.phase, x.rework_cause
+                    goal.id, c.goal_version, d.milestone_number, x.version_id, x.phase, x.rework_cause
            ORDER BY x.worker_process_id, MIN(x.created_at), MIN(x.id)"#,
         since,
         task,
