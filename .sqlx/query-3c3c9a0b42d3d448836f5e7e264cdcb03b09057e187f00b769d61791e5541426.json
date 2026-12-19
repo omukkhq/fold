@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO knowledge_decisions (entry_id, action, superseded_by_id, decided_by, reason, created_at)\n         VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "3c3c9a0b42d3d448836f5e7e264cdcb03b09057e187f00b769d61791e5541426"
+}

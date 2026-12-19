@@ -221,6 +221,9 @@ define_event_types! {
     EXPERIMENT_DECIDED = "experiment.decided",
     WORKER_ROUTE_PLANNED = "worker.route_planned",
     TEAM_MODE_CHANGED = "team_mode.changed",
+    KNOWLEDGE_RECORDED = "knowledge.recorded",
+    KNOWLEDGE_DECIDED = "knowledge.decided",
+    KNOWLEDGE_SWITCHED = "knowledge.switched",
 }
 
 /// The event types by which main or a human changes the plan or a decision, which the next main session sees when they follow the newest hand-off note. `integration.succeeded` counts only with [`INTEGRATION_KIND_DIRECT`] as the `kind` of its data, so main's integration of a reviewed proposal does not count; a published plan stores as `task.created` events, and a direct change by a human stores as `human_change.recorded`.
@@ -245,6 +248,8 @@ pub const MAIN_SINCE_NOTE_TYPES: &[EventType] = &[
     types::GOAL_DELEGATION_GRANTED,
     types::GOAL_DELEGATION_REVOKED,
     types::TEAM_MODE_CHANGED,
+    types::KNOWLEDGE_DECIDED,
+    types::KNOWLEDGE_SWITCHED,
 ];
 
 /// The `kind` in the data of an `integration.succeeded` event of a direct change from the main workspace.

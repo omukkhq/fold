@@ -733,6 +733,14 @@ pub(super) async fn turn_area(
     Ok((Some(area.label), coordinator))
 }
 
+/// Whether the project has knowledge on, which a first turn names.
+pub(super) async fn knowledge_on(store: &Store) -> Result<bool, fold_store::StoreError> {
+    let mut conn = store.read().acquire().await?;
+    Ok(fold_store::tasks::knowledge::switch(&mut conn)
+        .await?
+        .is_some_and(|row| row.enabled))
+}
+
 /// The open batch that the reviewer of `row` holds, which fold made of its two or more proposals at its start, for a first turn built again. It is found by its holder, not by a member, because the reviewer may have taken any member out of it.
 pub(super) async fn reviewer_batch(
     store: &Store,

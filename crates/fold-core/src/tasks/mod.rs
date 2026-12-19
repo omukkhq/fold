@@ -19,6 +19,7 @@ pub mod delegation;
 pub mod evidence;
 pub mod goals;
 pub mod holds;
+pub mod knowledge;
 pub mod milestones;
 pub mod overlap;
 mod plan;

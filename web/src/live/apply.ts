@@ -25,6 +25,7 @@ const DOMAINS = new Set([
   "goal",
   "experiment",
   "team_mode",
+  "knowledge",
   "plan",
   "milestone",
   "task",
@@ -513,6 +514,10 @@ function invalidationKeys(
       return [keys.experiments(slug)];
     case "team_mode":
       return [keys.workers(slug)];
+    case "knowledge":
+      return type === "knowledge.switched"
+        ? [keys.knowledge(slug), keys.workers(slug)]
+        : [keys.knowledge(slug)];
     case "workers":
       // The usage-limit and refused-login items of Needs you offer a switch to every account but the project's.
       return [keys.workers(slug), keys.needsYou(slug)];

@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 132] = [
+const FOLD_TOOLS: [&str; 135] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -113,6 +113,9 @@ const FOLD_TOOLS: [&str; 132] = [
     "get_ready_tasks",
     "get_task",
     "list_decisions",
+    "search_knowledge",
+    "record_observation",
+    "propose_project_rule",
     "get_conflict_report",
     "draft_goal",
     "submit_goal",
@@ -230,7 +233,9 @@ const FOLD_TOOLS: [&str; 132] = [
 const PENDING_TOOLS: [&str; 2] = ["get_replan", "get_adoption_preview"];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 248] = [
+const FOLD_ERROR_CODES: [&str; 250] = [
+    "knowledge_off",
+    "knowledge_closed",
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -543,9 +548,10 @@ const INVALID_REQUEST_REASONS: [&str; 55] = [
     "adoption_shape",
 ];
 
-const NON_TOOL_NAMES: [&str; 163] = [
+const NON_TOOL_NAMES: [&str; 164] = [
     "awaiting_approval",
     "preview_changed",
+    "check_run",
     "team_mode",
     "expected_scope",
     "expected_paths",
@@ -2285,7 +2291,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 71] = [
+const REFERENCE_NAMES: [&str; 75] = [
     "in_progress",
     "turns_without_cost",
     "owned_micro_usd",
@@ -2298,6 +2304,10 @@ const REFERENCE_NAMES: [&str; 71] = [
     "open_proposals",
     "open_proposal",
     "unowned_cost_micro_usd",
+    "include_ended",
+    "superseded_by",
+    "decisions_count",
+    "recorded_by",
     "repeated_failure",
     "plan_by_plan",
     "add_prerequisite",

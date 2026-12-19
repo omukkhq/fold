@@ -12,6 +12,7 @@ mod delegation;
 mod experiments;
 mod human_review;
 mod integrate;
+mod knowledge;
 mod projects;
 mod questions;
 mod repeats;
@@ -37,6 +38,9 @@ pub use human_review::{
 pub use integrate::{
     CallerFacts, Gate, GateRefusal, GateState, GateStatus, IntegrateInput, ProposalFacts,
     can_integrate, gate_report, human_check_done, prerequisites_done,
+};
+pub use knowledge::{
+    can_decide_knowledge, can_set_knowledge, can_supersede_as_agent, can_use_knowledge,
 };
 pub use projects::{
     can_act_on_setup_preflight, can_change_exclude_patterns, can_change_notifications,

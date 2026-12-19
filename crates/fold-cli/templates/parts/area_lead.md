@@ -37,4 +37,5 @@ These files are next to the `fold` skill, in `.claude/skills/fold/`. Read a file
 - `KINDS.md`: the task kinds `no_proposal` and `human`. Read it before you plan, complete or send back such a task.
 - `DRAFT_PLANS.md`: draft plans of more than 100 tasks. Read it before you plan more than 100 tasks, and before you call `get_task_plan`, `publish_task_plan` or `discard_task_plan`.
 - `SECURITY.md`: security at a trust boundary. Read it before you write a task whose work is at a trust boundary, so its Acceptance names the abuse case as the task template says.
+- `KNOWLEDGE.md`: knowledge. Read it when your first turn or `list_workers` says Knowledge is on, before you search, record or propose knowledge.
 - `SHARED.md`: the shared rules in full. Read it before you ask a human or acknowledge a message, and when a request, a subagent or a recovery needs more than the shared rules below say.

@@ -516,6 +516,8 @@ pub struct StartFacts<'a> {
     pub batch: Option<ReviewBatchId>,
     /// The agent a task worker reports to when its area has no lead: the main agent that started it in the compact team.
     pub coordinator: Option<&'a AgentName>,
+    /// The project has knowledge on, so the worker reads how to search and record it.
+    pub knowledge: bool,
     pub instructions: Option<&'a str>,
 }
 
@@ -563,6 +565,11 @@ pub fn first_turn(facts: &StartFacts<'_>) -> String {
             }
         }
     };
+    let line = if facts.knowledge {
+        format!("{line} {KNOWLEDGE_ON}")
+    } else {
+        line
+    };
     match facts
         .instructions
         .map(str::trim)
@@ -572,6 +579,10 @@ pub fn first_turn(facts: &StartFacts<'_>) -> String {
         None => line,
     }
 }
+
+/// The line of a first turn while the project has knowledge on.
+pub const KNOWLEDGE_ON: &str =
+    "Knowledge is on in this project: read KNOWLEDGE.md, next to the fold skill, and follow it.";
 
 /// What waits for a lead whose process starts again in its own session: for an area lead the ready tasks of its area in the ready order, for the review lead the open proposals that have no verdict on their current version and that no reviewer works on. A claim hides its task or proposal only while its worker runs or the same start runs it again, because a start moves the claim of a worker that has ended; a review claim also hides its proposal while fold owes its ended reviewer a resume for the newest version, since that reviewer gets the version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1264,6 +1275,7 @@ mod tests {
             proposals: &[],
             batch: None,
             coordinator: None,
+            knowledge: false,
             instructions: None,
         });
         assert!(
@@ -1615,6 +1627,7 @@ mod tests {
             proposals: &[],
             batch: None,
             coordinator: None,
+            knowledge: false,
             instructions: None,
         });
         assert!(turn.contains("you never review a proposal yourself"));
@@ -1653,6 +1666,7 @@ mod tests {
             proposals: &[],
             batch: None,
             coordinator: None,
+            knowledge: false,
             instructions: None,
         });
         assert!(turn.contains("make a review plan with create_review_plan first"));
@@ -1680,6 +1694,7 @@ mod tests {
             proposals: &proposals,
             batch,
             coordinator: None,
+            knowledge: false,
             instructions: None,
         };
         let worker = first_turn(&facts(Role::TaskWorker, None));
@@ -1861,6 +1876,7 @@ mod tests {
             proposals: &[],
             batch: None,
             coordinator: None,
+            knowledge: false,
             instructions: Some("  Start with the board.  "),
         });
         assert!(lead_turn.contains("area lead of area web"));
@@ -1874,6 +1890,7 @@ mod tests {
             proposals: &[],
             batch: None,
             coordinator: None,
+            knowledge: false,
             instructions: Some(" "),
         });
         assert!(task_worker_turn.contains("task worker for T-4"));
@@ -1888,6 +1905,7 @@ mod tests {
             proposals: &[],
             batch: None,
             coordinator: Some(&main),
+            knowledge: false,
             instructions: None,
         });
         assert!(
@@ -1895,6 +1913,22 @@ mod tests {
             "{direct_turn}"
         );
         assert!(direct_turn.contains("the review lead gives your proposal to a reviewer"));
+        assert!(!direct_turn.contains(KNOWLEDGE_ON));
+        let knowing = first_turn(&StartFacts {
+            role: Role::TaskWorker,
+            name: &task_worker,
+            area: Some((&web, &label)),
+            tasks: &[task],
+            proposals: &[],
+            batch: None,
+            coordinator: None,
+            knowledge: true,
+            instructions: Some("Start with the board."),
+        });
+        assert!(
+            knowing.contains(&format!("{KNOWLEDGE_ON}\n\nStart with the board.")),
+            "{knowing}"
+        );
         let reviewer_turn = first_turn(&StartFacts {
             role: Role::Reviewer,
             name: &task_worker,
@@ -1903,6 +1937,7 @@ mod tests {
             proposals: &[proposal],
             batch: None,
             coordinator: None,
+            knowledge: false,
             instructions: None,
         });
         assert!(reviewer_turn.contains("reviewer for P-2"));
@@ -1916,6 +1951,7 @@ mod tests {
             proposals: &[proposal, other],
             batch: ReviewBatchId::from_number(7),
             coordinator: None,
+            knowledge: false,
             instructions: None,
         });
         assert!(batch_turn.contains("reviewer for P-2, P-3"));
@@ -1932,6 +1968,7 @@ mod tests {
                 proposals: &[],
                 batch: None,
                 coordinator: None,
+                knowledge: false,
                 instructions: None,
             });
             assert!(turn.starts_with("fold started you as web-lead"));

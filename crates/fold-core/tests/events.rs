@@ -192,6 +192,9 @@ fn all_equals_the_plans_event_types() {
         "experiment.decided",
         "worker.route_planned",
         "team_mode.changed",
+        "knowledge.recorded",
+        "knowledge.decided",
+        "knowledge.switched",
     ]);
     assert_eq!(declared, expected);
 }

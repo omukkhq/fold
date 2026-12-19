@@ -22,6 +22,7 @@ pub mod flow_tests;
 pub mod goals;
 mod hold;
 mod human_review;
+pub mod knowledge;
 mod overlap;
 pub mod plans;
 mod ready;

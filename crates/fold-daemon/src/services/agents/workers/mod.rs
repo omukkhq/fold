@@ -954,6 +954,17 @@ impl AgentService {
         let coordinator = own.filter(|_| {
             role == Role::TaskWorker && area_now.as_ref().is_some_and(|area| area.lead.is_none())
         });
+        let knowledge = {
+            let mut conn = self
+                .store
+                .read()
+                .acquire()
+                .await
+                .map_err(StoreError::from)?;
+            fold_store::tasks::knowledge::switch(&mut conn)
+                .await?
+                .is_some_and(|row| row.enabled)
+        };
         let turn = |name: &AgentName| {
             first_turn(&StartFacts {
                 role,
@@ -963,6 +974,7 @@ impl AgentService {
                 proposals: &assigned.proposals,
                 batch: assigned.batch,
                 coordinator,
+                knowledge,
                 instructions: request.instructions.as_deref(),
             })
         };

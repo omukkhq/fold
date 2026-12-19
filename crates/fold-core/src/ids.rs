@@ -55,10 +55,11 @@ pub enum IdKind {
     Goal,
     Milestone,
     Experiment,
+    Knowledge,
 }
 
 impl IdKind {
-    pub const ALL: [IdKind; 18] = [
+    pub const ALL: [IdKind; 19] = [
         IdKind::Task,
         IdKind::Proposal,
         IdKind::Changeset,
@@ -77,6 +78,7 @@ impl IdKind {
         IdKind::Goal,
         IdKind::Milestone,
         IdKind::Experiment,
+        IdKind::Knowledge,
     ];
 
     pub const fn prefix(self) -> &'static str {
@@ -99,6 +101,7 @@ impl IdKind {
             IdKind::Goal => "G-",
             IdKind::Milestone => "MS-",
             IdKind::Experiment => "X-",
+            IdKind::Knowledge => "K-",
         }
     }
 
@@ -122,6 +125,7 @@ impl IdKind {
             IdKind::Goal => "goal",
             IdKind::Milestone => "milestone",
             IdKind::Experiment => "experiment",
+            IdKind::Knowledge => "knowledge",
         }
     }
 }
@@ -335,6 +339,11 @@ define_id!(
     IdKind::Experiment
 );
 define_id!(
+    /// The public id of a knowledge entry, an observation or a proposed project rule; the `knowledge` counter numbers them.
+    KnowledgeId,
+    IdKind::Knowledge
+);
+define_id!(
     @prefixed
     /// The public id of a web sign-in token: `web_tokens.number`, unique across the host registry rather than one project. A revoked token keeps its row and its number, so a number is never handed out twice.
     WebTokenId,
@@ -378,6 +387,7 @@ mod tests {
             round_trip!(GoalId, n);
             round_trip!(MilestoneId, n);
             round_trip!(ExperimentId, n);
+            round_trip!(KnowledgeId, n);
             round_trip!(ProposalId, n);
             round_trip!(ChangesetId, n);
             round_trip!(RevisionId, n);

@@ -424,6 +424,39 @@ describe("eventLine", () => {
       "chose the standard team: area leads start task workers",
     );
     expect(line("team_mode.changed", {})).toBe("changed the team mode");
+    expect(line("knowledge.recorded", { entry: "K-2", kind: "rule" })).toBe(
+      "proposed the project rule K-2",
+    );
+    expect(
+      line("knowledge.recorded", { entry: "K-1", kind: "observation" }),
+    ).toBe("recorded the observation K-1");
+    expect(line("knowledge.recorded", {})).toBe("recorded an observation");
+    expect(line("knowledge.recorded", { kind: "rule" })).toBe(
+      "proposed a project rule",
+    );
+    for (const [action, wanted] of [
+      ["verify", "verified K-1"],
+      ["reject", "rejected K-1"],
+      ["retire", "retired K-1"],
+      ["supersede", "superseded K-1"],
+      ["other", "decided K-1"],
+    ]) {
+      expect(line("knowledge.decided", { entry: "K-1", action })).toBe(wanted);
+    }
+    expect(
+      line("knowledge.decided", {
+        entry: "K-1",
+        action: "supersede",
+        superseded_by: "K-3",
+      }),
+    ).toBe("superseded K-1 with K-3");
+    expect(line("knowledge.decided", {})).toBe("decided an entry");
+    expect(line("knowledge.switched", { enabled: true })).toBe(
+      "turned knowledge on for the agents",
+    );
+    expect(line("knowledge.switched", { enabled: false })).toBe(
+      "turned knowledge off for the agents",
+    );
     expect(line("worker.route_planned", { agent: "review-1" })).toBe(
       "pinned the current role settings to review-1 for its next start",
     );

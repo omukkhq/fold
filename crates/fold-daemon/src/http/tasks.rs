@@ -31,6 +31,7 @@ use crate::services::tasks::{self as service, ItemContent};
 
 pub mod conflicts;
 pub mod decisions;
+pub mod knowledge;
 pub mod plans;
 pub mod requests;
 
@@ -38,6 +39,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(conflicts::routes())
         .merge(decisions::routes())
+        .merge(knowledge::routes())
         .merge(plans::routes())
         .merge(requests::routes())
         .routes(routes!(board))

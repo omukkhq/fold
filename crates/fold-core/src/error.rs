@@ -284,6 +284,8 @@ define_codes! {
     EXPERIMENT_NOT_FOUND = "experiment_not_found",
     EXPERIMENT_RUNNING = "experiment_running",
     EXPERIMENT_DECIDED = "experiment_decided",
+    KNOWLEDGE_CLOSED = "knowledge_closed",
+    KNOWLEDGE_OFF = "knowledge_off",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

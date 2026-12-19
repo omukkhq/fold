@@ -39,6 +39,7 @@ describe("activeNav", () => {
     ["/p/demo/proposals", "proposals"],
     ["/p/demo/proposals/P-3", "proposals"],
     ["/p/demo/batches/rb-3", "proposals"],
+    ["/p/demo/knowledge", "requests"],
     ["/p/demo/requests", "requests"],
     ["/p/demo/requests/RQ-4", "requests"],
     ["/p/demo/agents", "agents"],

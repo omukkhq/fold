@@ -45,9 +45,9 @@ pub use events::{
 };
 pub use ids::{
     ChangesetId, CheckRunId, ChecklistItemId, CheckpointId, CommentId, ExperimentId, GoalId,
-    IdKind, IdParseError, IntegrationId, MessageId, MilestoneId, NotifySendId, NotifyTargetId,
-    PermissionQuestionId, ProposalId, RequestId, ReviewBatchId, ReviewPlanId, RevisionId, TaskId,
-    WebTokenId, WorkspaceId,
+    IdKind, IdParseError, IntegrationId, KnowledgeId, MessageId, MilestoneId, NotifySendId,
+    NotifyTargetId, PermissionQuestionId, ProposalId, RequestId, ReviewBatchId, ReviewPlanId,
+    RevisionId, TaskId, WebTokenId, WorkspaceId,
 };
 pub use layout::{
     HostPaths, ProjectPaths, main_workspace_path, review_batch_checkout_path, review_checkout_path,

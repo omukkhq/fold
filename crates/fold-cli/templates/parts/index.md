@@ -32,9 +32,10 @@ This skill is the index of fold's workflow and the skill of a session opened by 
 - `SECURITY.md`, next to this file: building, reviewing and planning work at a trust boundary.
 - `AUDIT.md`, next to this file: code reviews and audits of a repository.
 - `FLOW_TEST.md`, next to this file: flow tests, for the main agent.
+- `KNOWLEDGE.md`, next to this file: knowledge, while it is on.
 - `SHARED.md`, next to this file: the shared rules in full, for every agent.
 
-Each role skill holds only its role's steps, and names the files next to this one for its rarer procedures, with when to read each.
+Each role skill names which of these files to read, and when.
 
 ## Sessions opened by hand
 

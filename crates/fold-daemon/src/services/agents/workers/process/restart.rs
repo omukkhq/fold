@@ -17,7 +17,7 @@ use fold_store::tasks::requests;
 use fold_store::{StoreError, tasks};
 
 use super::own_work::OwnWork;
-use super::{Supervisor, lock, resume, reviewer_batch, turn_area};
+use super::{Supervisor, knowledge_on, lock, resume, reviewer_batch, turn_area};
 use crate::services::agents::AgentError;
 use crate::services::agents::workers::code_of;
 use crate::services::messages::unread_needing_turn;
@@ -475,6 +475,7 @@ impl Supervisor {
             proposals: &row.proposals,
             batch: reviewer_batch(&self.inner.store, row).await?,
             coordinator: coordinator.as_ref(),
+            knowledge: knowledge_on(&self.inner.store).await?,
             instructions: None,
         }))
     }

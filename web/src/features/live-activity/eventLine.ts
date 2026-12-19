@@ -1413,6 +1413,45 @@ const SPECS: Record<EventType, Spec> = {
           : `decided ${id}`;
     },
   },
+  "knowledge.recorded": {
+    icon: Bot,
+    text: (e) => {
+      const id = text(e.data.entry);
+      const rule = e.data.kind === "rule";
+      if (id === null) {
+        return rule ? "proposed a project rule" : "recorded an observation";
+      }
+      return rule
+        ? `proposed the project rule ${id}`
+        : `recorded the observation ${id}`;
+    },
+  },
+  "knowledge.decided": {
+    icon: Bot,
+    text: (e) => {
+      const id = text(e.data.entry) ?? "an entry";
+      const by = text(e.data.superseded_by);
+      switch (e.data.action) {
+        case "verify":
+          return `verified ${id}`;
+        case "reject":
+          return `rejected ${id}`;
+        case "retire":
+          return `retired ${id}`;
+        case "supersede":
+          return by ? `superseded ${id} with ${by}` : `superseded ${id}`;
+        default:
+          return `decided ${id}`;
+      }
+    },
+  },
+  "knowledge.switched": {
+    icon: Bot,
+    text: (e) =>
+      e.data.enabled === true
+        ? "turned knowledge on for the agents"
+        : "turned knowledge off for the agents",
+  },
   "team_mode.changed": {
     icon: Bot,
     text: (e) =>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatDateTime } from "@/format/time";
-import { teamModeFor, teamModeText } from "./teamModel";
+import { knowledgeText, teamModeFor, teamModeText } from "./teamModel";
 
 describe("teamModel", () => {
   it("asks for the compact team only when the box is checked", () => {
@@ -22,5 +22,18 @@ describe("teamModel", () => {
     expect(
       teamModeText({ mode: "standard", set_by: "human:ana", set_at: at }),
     ).toBe(`Standard team · chosen by ana on ${formatDateTime(at)}`);
+  });
+
+  it("names who turned knowledge on or off, or the default", () => {
+    const at = 1_760_000_000_000;
+    expect(knowledgeText({ enabled: false, set_by: null, set_at: null })).toBe(
+      "Off · the default. Agents neither search nor record knowledge.",
+    );
+    expect(
+      knowledgeText({ enabled: true, set_by: "human:ana", set_at: at }),
+    ).toBe(`On · chosen by ana on ${formatDateTime(at)}`);
+    expect(
+      knowledgeText({ enabled: false, set_by: "human:ana", set_at: at }),
+    ).toBe(`Off · chosen by ana on ${formatDateTime(at)}`);
   });
 });

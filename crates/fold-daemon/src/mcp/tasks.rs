@@ -40,6 +40,7 @@ use crate::services::tasks::{
 mod adoption;
 pub mod candidates;
 mod goals;
+mod knowledge;
 pub mod requests;
 
 pub const GET_TASK_GRAPH: &str = "get_task_graph";
@@ -671,6 +672,7 @@ pub fn tools() -> Vec<Tool> {
     ];
     tools.extend(goals::tools());
     tools.push(adoption::tool());
+    tools.extend(knowledge::tools());
     tools
 }
 
@@ -876,6 +878,9 @@ pub async fn call(
         return Ok(Some(value));
     }
     if let Some(value) = goals::run_cost(&server.agents, tool, arguments).await? {
+        return Ok(Some(value));
+    }
+    if let Some(value) = knowledge::run(&server.tasks, tool, &actor, arguments).await? {
         return Ok(Some(value));
     }
     if let Some(value) = requests::run(server, tool, &actor, arguments).await? {

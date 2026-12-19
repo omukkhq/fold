@@ -113,9 +113,12 @@ INSERT INTO goal_delegation_payers VALUES (2, 1, 'work');
 INSERT INTO goal_delegation_resources VALUES (2, 1, 'bucket');
 INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key) VALUES (2, 1, 'bounded', '', 'human:ana', 0, 'second');
 INSERT INTO team_modes (mode,set_by,created_at) VALUES ('compact','human:ana',0);
+INSERT INTO knowledge_entries (id,number,kind,title,body,scope,revision_id,task_id,recorded_by,created_at) VALUES (1,1,'observation','t','b','project',1,1,'frontend',0),(2,2,'observation','t2','b2','project',1,1,'frontend',0);
+INSERT INTO knowledge_decisions (entry_id,action,superseded_by_id,decided_by,created_at) VALUES (1,'supersede',2,'frontend',0);
+INSERT INTO knowledge_switches (enabled,set_by,created_at) VALUES (1,'human:ana',0);
 ";
 
-const APPEND_ONLY: [&str; 76] = [
+const APPEND_ONLY: [&str; 79] = [
     "milestone_adoptions",
     "goal_delegation_providers",
     "goal_delegation_payers",
@@ -124,7 +127,10 @@ const APPEND_ONLY: [&str; 76] = [
     "plan_candidate_spend",
     "verification_obligations",
     "goal_wakes",
+    "knowledge_switches",
     "team_modes",
+    "knowledge_entries",
+    "knowledge_decisions",
     "goal_delegations",
     "goal_delegation_areas",
     "goal_delegation_kinds",
@@ -323,6 +329,9 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "human_changes",
         "integration_requests",
         "integrations",
+        "knowledge_decisions",
+        "knowledge_entries",
+        "knowledge_switches",
         "labels",
         "main_conversations",
         "main_copy_counters",

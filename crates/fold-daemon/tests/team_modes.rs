@@ -67,7 +67,7 @@ fn direct(task: &str) -> Value {
     json!({"role": "task_worker", "tasks": [task], "queue": false})
 }
 
-fn agent(name: &str) -> Actor {
+pub fn agent_actor(name: &str) -> Actor {
     let worker = WorkerName::parse(name).unwrap();
     Actor::Agent(fold_core::actor::AgentActor {
         agent: worker.agent(),
@@ -169,7 +169,7 @@ async fn only_a_human_chooses_the_team_mode_and_a_repeated_choice_changes_nothin
     let agents = harness.handle.agents();
     for name in [MAIN, "api-lead"] {
         let refused = agents
-            .set_team_mode(&agent(name), TeamMode::Compact)
+            .set_team_mode(&agent_actor(name), TeamMode::Compact)
             .await
             .unwrap_err();
         let fold_daemon::services::agents::AgentError::Fold(refused) = refused else {

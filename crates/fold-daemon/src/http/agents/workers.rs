@@ -67,6 +67,7 @@ pub struct WorkerList {
     pub limits: Option<LimitsEntry>,
     pub pause: PauseEntry,
     pub team: TeamModeEntry,
+    pub knowledge: crate::http::tasks::knowledge::KnowledgeSwitchEntry,
     /// Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on.
     pub main_supervised: bool,
     pub account: ProjectAccountEntry,
@@ -1342,6 +1343,7 @@ pub async fn list_workers(
         limits: config.as_ref().map(|config| config.workers.limits().into()),
         pause: agents.pause_state().await?.into(),
         team: agents.team_mode().await?.into(),
+        knowledge: project.0.tasks.knowledge_switch().await?.into(),
         main_supervised: config.as_ref().is_some_and(|config| config.main.supervised),
         account: account.into(),
         providers: providers

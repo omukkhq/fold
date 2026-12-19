@@ -19,6 +19,7 @@ import { Route as PSlugBoardRouteImport } from './routes/p.$slug.board'
 import { Route as PSlugChecksRouteImport } from './routes/p.$slug.checks'
 import { Route as PSlugDiffRouteImport } from './routes/p.$slug.diff'
 import { Route as PSlugGoalsRouteImport } from './routes/p.$slug.goals'
+import { Route as PSlugKnowledgeRouteImport } from './routes/p.$slug.knowledge'
 import { Route as PSlugMessagesRouteImport } from './routes/p.$slug.messages'
 import { Route as PSlugPlanReviewsRouteImport } from './routes/p.$slug.plan-reviews'
 import { Route as PSlugProposalsRouteImport } from './routes/p.$slug.proposals'
@@ -84,6 +85,11 @@ const PSlugDiffRoute = PSlugDiffRouteImport.update({
 const PSlugGoalsRoute = PSlugGoalsRouteImport.update({
   id: '/goals',
   path: '/goals',
+  getParentRoute: () => PSlugRoute,
+} as any)
+const PSlugKnowledgeRoute = PSlugKnowledgeRouteImport.update({
+  id: '/knowledge',
+  path: '/knowledge',
   getParentRoute: () => PSlugRoute,
 } as any)
 const PSlugMessagesRoute = PSlugMessagesRouteImport.update({
@@ -179,6 +185,7 @@ export interface FileRoutesByFullPath {
   '/p/$slug/checks': typeof PSlugChecksRoute
   '/p/$slug/diff': typeof PSlugDiffRoute
   '/p/$slug/goals': typeof PSlugGoalsRoute
+  '/p/$slug/knowledge': typeof PSlugKnowledgeRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
   '/p/$slug/plan-reviews': typeof PSlugPlanReviewsRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
@@ -207,6 +214,7 @@ export interface FileRoutesByTo {
   '/p/$slug/checks': typeof PSlugChecksRoute
   '/p/$slug/diff': typeof PSlugDiffRoute
   '/p/$slug/goals': typeof PSlugGoalsRoute
+  '/p/$slug/knowledge': typeof PSlugKnowledgeRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
   '/p/$slug/plan-reviews': typeof PSlugPlanReviewsRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
@@ -236,6 +244,7 @@ export interface FileRoutesById {
   '/p/$slug/checks': typeof PSlugChecksRoute
   '/p/$slug/diff': typeof PSlugDiffRoute
   '/p/$slug/goals': typeof PSlugGoalsRoute
+  '/p/$slug/knowledge': typeof PSlugKnowledgeRoute
   '/p/$slug/messages': typeof PSlugMessagesRoute
   '/p/$slug/plan-reviews': typeof PSlugPlanReviewsRoute
   '/p/$slug/proposals': typeof PSlugProposalsRoute
@@ -266,6 +275,7 @@ export interface FileRouteTypes {
     | '/p/$slug/checks'
     | '/p/$slug/diff'
     | '/p/$slug/goals'
+    | '/p/$slug/knowledge'
     | '/p/$slug/messages'
     | '/p/$slug/plan-reviews'
     | '/p/$slug/proposals'
@@ -294,6 +304,7 @@ export interface FileRouteTypes {
     | '/p/$slug/checks'
     | '/p/$slug/diff'
     | '/p/$slug/goals'
+    | '/p/$slug/knowledge'
     | '/p/$slug/messages'
     | '/p/$slug/plan-reviews'
     | '/p/$slug/proposals'
@@ -322,6 +333,7 @@ export interface FileRouteTypes {
     | '/p/$slug/checks'
     | '/p/$slug/diff'
     | '/p/$slug/goals'
+    | '/p/$slug/knowledge'
     | '/p/$slug/messages'
     | '/p/$slug/plan-reviews'
     | '/p/$slug/proposals'
@@ -417,6 +429,13 @@ declare module '@tanstack/react-router' {
       path: '/goals'
       fullPath: '/p/$slug/goals'
       preLoaderRoute: typeof PSlugGoalsRouteImport
+      parentRoute: typeof PSlugRoute
+    }
+    '/p/$slug/knowledge': {
+      id: '/p/$slug/knowledge'
+      path: '/knowledge'
+      fullPath: '/p/$slug/knowledge'
+      preLoaderRoute: typeof PSlugKnowledgeRouteImport
       parentRoute: typeof PSlugRoute
     }
     '/p/$slug/messages': {
@@ -541,6 +560,7 @@ interface PSlugRouteChildren {
   PSlugChecksRoute: typeof PSlugChecksRoute
   PSlugDiffRoute: typeof PSlugDiffRoute
   PSlugGoalsRoute: typeof PSlugGoalsRoute
+  PSlugKnowledgeRoute: typeof PSlugKnowledgeRoute
   PSlugMessagesRoute: typeof PSlugMessagesRoute
   PSlugPlanReviewsRoute: typeof PSlugPlanReviewsRoute
   PSlugProposalsRoute: typeof PSlugProposalsRoute
@@ -566,6 +586,7 @@ const PSlugRouteChildren: PSlugRouteChildren = {
   PSlugChecksRoute: PSlugChecksRoute,
   PSlugDiffRoute: PSlugDiffRoute,
   PSlugGoalsRoute: PSlugGoalsRoute,
+  PSlugKnowledgeRoute: PSlugKnowledgeRoute,
   PSlugMessagesRoute: PSlugMessagesRoute,
   PSlugPlanReviewsRoute: PSlugPlanReviewsRoute,
   PSlugProposalsRoute: PSlugProposalsRoute,

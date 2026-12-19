@@ -239,6 +239,7 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::OMP_ROUTE_CHANGED => Some(StatusCode::CONFLICT),
         codes::EXPERIMENT_NOT_FOUND => Some(StatusCode::NOT_FOUND),
         codes::EXPERIMENT_RUNNING | codes::EXPERIMENT_DECIDED => Some(StatusCode::CONFLICT),
+        codes::KNOWLEDGE_CLOSED | codes::KNOWLEDGE_OFF => Some(StatusCode::CONFLICT),
         codes::ACCOUNTS_IO => Some(StatusCode::INTERNAL_SERVER_ERROR),
         codes::ACCOUNT_EXISTS => Some(StatusCode::CONFLICT),
         codes::ACCOUNT_RESERVED | codes::PAID_CHECK_UNCONFIRMED => Some(StatusCode::BAD_REQUEST),

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO knowledge_entries (\n             number, kind, title, body, scope, area_id, goal_id, milestone_id, revision_id,\n             task_id, proposal_id, comment_id, check_run_id, evidence, recorded_by, created_at)\n           VALUES (?1, ?2, ?3, ?4, ?5,\n             (SELECT id FROM areas WHERE name = ?6),\n             (SELECT id FROM goals WHERE number = ?7),\n             (SELECT id FROM milestones WHERE number = ?8),\n             (SELECT id FROM revisions WHERE number = ?9),\n             (SELECT id FROM tasks WHERE number = ?10),\n             (SELECT id FROM proposals WHERE number = ?11),\n             (SELECT id FROM review_comments WHERE number = ?12),\n             (SELECT id FROM check_runs WHERE number = ?13),\n             ?14, ?15, ?16)\n           RETURNING id AS \"id!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 16
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c602d7d46a257359ba9d9bc1fdc3452d15157ee757b4d5d585262d54979461af"
+}

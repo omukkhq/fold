@@ -1,3 +1,4 @@
+import type { KnowledgeSwitch } from "@/api/knowledge";
 import type { TeamMode, TeamModeEntry } from "@/api/workers";
 import { formatDateTime } from "@/format/time";
 import { bareName } from "@/people/names";
@@ -19,4 +20,18 @@ export function teamModeText(team: TeamModeEntry): string {
     return `${mode} · the default. Area leads start every task worker.`;
   }
   return `${mode} · chosen by ${bareName(team.set_by)} on ${formatDateTime(team.set_at)}`;
+}
+
+export const KNOWLEDGE_LABEL = "Knowledge";
+
+export const KNOWLEDGE_HINT =
+  "Agents search the lessons other agents recorded and record their own with sources, and propose project rules. A rule binds them only after you make it one in Requests → Knowledge. Entries stay when you turn this off.";
+
+/** Who turned knowledge on or off and when; the default for a project that never chose. */
+export function knowledgeText(knowledge: KnowledgeSwitch): string {
+  const state = knowledge.enabled ? "On" : "Off";
+  if (knowledge.set_by === null || knowledge.set_at === null) {
+    return `${state} · the default. Agents neither search nor record knowledge.`;
+  }
+  return `${state} · chosen by ${bareName(knowledge.set_by)} on ${formatDateTime(knowledge.set_at)}`;
 }

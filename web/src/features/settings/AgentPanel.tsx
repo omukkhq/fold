@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { apiErrorCode } from "@/api/errors";
+import { setKnowledgeSwitch } from "@/api/knowledge";
 import { keys } from "@/api/keys";
 import { ompModelsQuery, workersQuery } from "@/api/queries";
 import {
@@ -44,6 +45,9 @@ import {
 import {
   COMPACT_TEAM_HINT,
   COMPACT_TEAM_LABEL,
+  KNOWLEDGE_HINT,
+  KNOWLEDGE_LABEL,
+  knowledgeText,
   teamModeFor,
   teamModeText,
 } from "./teamModel";
@@ -308,6 +312,48 @@ function TeamModeRow({
   );
 }
 
+/** Like the team mode, the checkbox shows the saved setting until the daemon answers. */
+function KnowledgeRow({
+  slug,
+  list,
+  locked,
+}: {
+  slug: string;
+  list: WorkerList;
+  locked: boolean;
+}) {
+  const client = useQueryClient();
+  const save = useMutation({
+    mutationFn: (checked: boolean) => setKnowledgeSwitch(slug, checked),
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: keys.workers(slug) }),
+        client.invalidateQueries({ queryKey: keys.knowledge(slug) }),
+      ]),
+  });
+  return (
+    <div className="flex min-w-0 flex-col gap-6">
+      <Checkbox
+        label={KNOWLEDGE_LABEL}
+        hint={KNOWLEDGE_HINT}
+        checked={list.knowledge.enabled}
+        disabled={locked || save.isPending}
+        onCheckedChange={(checked) => {
+          save.mutate(checked);
+        }}
+      />
+      <p role="status" className="text-14 text-text-2">
+        {save.isPending
+          ? "Saving the knowledge setting…"
+          : knowledgeText(list.knowledge)}
+      </p>
+      {save.isError ? (
+        <ErrorNote failure={settingsFailure(save.error)} />
+      ) : null}
+    </div>
+  );
+}
+
 export function AgentPanel({
   slug,
   canWrite,
@@ -398,6 +444,13 @@ export function AgentPanel({
   return (
     <div className={`${className} wrap-anywhere`}>
       <TeamModeRow
+        slug={slug}
+        list={list}
+        locked={
+          !canWrite || workers.isFetching || workers.isError || reconnecting
+        }
+      />
+      <KnowledgeRow
         slug={slug}
         list={list}
         locked={

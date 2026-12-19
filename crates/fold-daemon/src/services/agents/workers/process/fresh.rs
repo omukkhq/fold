@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::own_work::OwnWork;
 use super::stop::stopped_event;
-use super::{Supervisor, lock, resume, reviewer_batch, turn_area};
+use super::{Supervisor, knowledge_on, lock, resume, reviewer_batch, turn_area};
 use crate::services::agents::workers::limits::{Turn, check_running};
 use crate::services::agents::workers::{new_session, not_supervised, refuse_while_paused};
 use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, Told, assignment_text};
@@ -313,6 +313,7 @@ impl Supervisor {
             proposals: &fresh.proposals,
             batch: reviewer_batch(&self.inner.store, fresh).await?,
             coordinator: coordinator.as_ref(),
+            knowledge: knowledge_on(&self.inner.store).await?,
             instructions: Some(text),
         }))
     }

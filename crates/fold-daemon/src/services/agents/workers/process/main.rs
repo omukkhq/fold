@@ -689,6 +689,7 @@ impl Supervisor {
             proposals: &[],
             batch: None,
             coordinator: None,
+            knowledge: super::knowledge_on(&self.inner.store).await?,
             instructions: None,
         });
         let direct = if turn.is_none() {

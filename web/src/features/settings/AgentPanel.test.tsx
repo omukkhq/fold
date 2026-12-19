@@ -134,6 +134,44 @@ describe("AgentPanel", () => {
     ).toEqual([{ mode: "compact" }]);
   });
 
+  it("turns knowledge on with a pending state", async () => {
+    let answer!: () => void;
+    const response = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const on = {
+      enabled: true,
+      set_by: "human:ana",
+      set_at: 1_760_000_000_000,
+    };
+    const calls = stubFetch({
+      "PUT /api/v1/projects/demo/knowledge-switch": async () => {
+        await response;
+        return { body: on };
+      },
+      [WORKERS]: { body: { ...original, knowledge: on } },
+    });
+    await show(original);
+    const box = screen.getByRole<HTMLButtonElement>("checkbox", {
+      name: /^Knowledge/,
+    });
+    expect(screen.getByText(/Off · the default/)).toBeTruthy();
+    await userEvent.click(box);
+    expect(
+      await screen.findByText("Saving the knowledge setting…"),
+    ).toBeTruthy();
+    expect(box.disabled).toBe(true);
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    answer();
+    await waitFor(() => {
+      expect(box.getAttribute("aria-checked")).toBe("true");
+    });
+    expect(await screen.findByText(/On · chosen by ana/)).toBeTruthy();
+    expect(
+      calls.filter((call) => call.method === "PUT").map((call) => call.body),
+    ).toEqual([{ enabled: true }]);
+  });
+
   it("shows a refused team mode choice and keeps the saved mode", async () => {
     stubFetch({
       "PUT /api/v1/projects/demo/team-mode": errorReply(

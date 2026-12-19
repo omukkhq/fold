@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT enabled AS \"enabled!: bool\", set_by, created_at\n           FROM knowledge_switches ORDER BY id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "enabled!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_switches",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "name": "set_by",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_switches",
+            "name": "set_by"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_switches",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "21957549b0545f429337a0a45435184470bfd20d164e01d8f647e79953d059bc"
+}

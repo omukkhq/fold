@@ -264,3 +264,5 @@ omp_effort_not_listed
 experiment_not_found
 experiment_running
 experiment_decided
+knowledge_closed
+knowledge_off

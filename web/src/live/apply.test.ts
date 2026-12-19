@@ -1501,6 +1501,20 @@ describe("invalidation rules", () => {
     }
   });
 
+  it("refreshes the knowledge when an entry is recorded or decided", () => {
+    for (const type of ["knowledge.recorded", "knowledge.decided"]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type));
+      expect(hit(keys.knowledge(slug)), type).toBe(true);
+      expect(refreshes(keys.knowledge("other")), type).toBe(false);
+      expect(hit(keys.workers(slug)), type).toBe(false);
+    }
+    invalidated = [];
+    applyEvent(client, slug, ev("knowledge.switched"));
+    expect(hit(keys.knowledge(slug))).toBe(true);
+    expect(hit(keys.workers(slug))).toBe(true);
+  });
+
   it("refreshes the workers when a person chooses the team mode", () => {
     applyEvent(client, slug, ev("team_mode.changed"));
     expect(hit(keys.workers(slug))).toBe(true);
