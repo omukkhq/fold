@@ -4933,7 +4933,6 @@ export interface components {
             unattributed: components["schemas"]["UnattributedTaskCost"][];
             unattributed_total: components["schemas"]["CostAmount"];
         };
-        /** @enum {string} */
         /**
          * @description A decision as it is recorded on a version. A grant of the version's delegation is its own record, shown in `delegation`.
          * @enum {string}
@@ -16525,7 +16524,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;

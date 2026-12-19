@@ -377,6 +377,8 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "worker_start_queue_proposals",
         "worker_start_queue_tasks",
         "worker_tasks",
+        "worker_turn_helper_models",
+        "worker_turn_models",
         "worker_turns",
         "workers",
         "workspace_conflicts",
