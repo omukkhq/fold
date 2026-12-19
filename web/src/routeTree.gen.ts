@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as ProjectsRouteImport } from './routes/projects'
 import { Route as SignInRouteImport } from './routes/sign-in'
 import { Route as PSlugRouteImport } from './routes/p.$slug'
+import { Route as PSlugIndexRouteImport } from './routes/p.$slug.index'
 import { Route as PSlugActivityRouteImport } from './routes/p.$slug.activity'
 import { Route as PSlugAgentsRouteImport } from './routes/p.$slug.agents'
 import { Route as PSlugBoardRouteImport } from './routes/p.$slug.board'
@@ -56,6 +57,11 @@ const PSlugRoute = PSlugRouteImport.update({
   id: '/p/$slug',
   path: '/p/$slug',
   getParentRoute: () => rootRouteImport,
+} as any)
+const PSlugIndexRoute = PSlugIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => PSlugRoute,
 } as any)
 const PSlugActivityRoute = PSlugActivityRouteImport.update({
   id: '/activity',
@@ -192,6 +198,7 @@ export interface FileRoutesByFullPath {
   '/p/$slug/repository': typeof PSlugRepositoryRoute
   '/p/$slug/requests': typeof PSlugRequestsRoute
   '/p/$slug/settings': typeof PSlugSettingsRoute
+  '/p/$slug/': typeof PSlugIndexRoute
   '/p/$slug/batches/$id': typeof PSlugBatchesIdRoute
   '/p/$slug/goals/$goal': typeof PSlugGoalsGoalRoute
   '/p/$slug/milestones/$id': typeof PSlugMilestonesIdRoute
@@ -207,7 +214,6 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/projects': typeof ProjectsRoute
   '/sign-in': typeof SignInRoute
-  '/p/$slug': typeof PSlugRouteWithChildren
   '/p/$slug/activity': typeof PSlugActivityRoute
   '/p/$slug/agents': typeof PSlugAgentsRoute
   '/p/$slug/board': typeof PSlugBoardRoute
@@ -221,6 +227,7 @@ export interface FileRoutesByTo {
   '/p/$slug/repository': typeof PSlugRepositoryRoute
   '/p/$slug/requests': typeof PSlugRequestsRoute
   '/p/$slug/settings': typeof PSlugSettingsRoute
+  '/p/$slug': typeof PSlugIndexRoute
   '/p/$slug/batches/$id': typeof PSlugBatchesIdRoute
   '/p/$slug/goals/$goal': typeof PSlugGoalsGoalRoute
   '/p/$slug/milestones/$id': typeof PSlugMilestonesIdRoute
@@ -251,6 +258,7 @@ export interface FileRoutesById {
   '/p/$slug/repository': typeof PSlugRepositoryRoute
   '/p/$slug/requests': typeof PSlugRequestsRoute
   '/p/$slug/settings': typeof PSlugSettingsRoute
+  '/p/$slug/': typeof PSlugIndexRoute
   '/p/$slug/batches/$id': typeof PSlugBatchesIdRoute
   '/p/$slug/goals_/$goal': typeof PSlugGoalsGoalRoute
   '/p/$slug/milestones/$id': typeof PSlugMilestonesIdRoute
@@ -282,6 +290,7 @@ export interface FileRouteTypes {
     | '/p/$slug/repository'
     | '/p/$slug/requests'
     | '/p/$slug/settings'
+    | '/p/$slug/'
     | '/p/$slug/batches/$id'
     | '/p/$slug/goals/$goal'
     | '/p/$slug/milestones/$id'
@@ -297,7 +306,6 @@ export interface FileRouteTypes {
     | '/'
     | '/projects'
     | '/sign-in'
-    | '/p/$slug'
     | '/p/$slug/activity'
     | '/p/$slug/agents'
     | '/p/$slug/board'
@@ -311,6 +319,7 @@ export interface FileRouteTypes {
     | '/p/$slug/repository'
     | '/p/$slug/requests'
     | '/p/$slug/settings'
+    | '/p/$slug'
     | '/p/$slug/batches/$id'
     | '/p/$slug/goals/$goal'
     | '/p/$slug/milestones/$id'
@@ -340,6 +349,7 @@ export interface FileRouteTypes {
     | '/p/$slug/repository'
     | '/p/$slug/requests'
     | '/p/$slug/settings'
+    | '/p/$slug/'
     | '/p/$slug/batches/$id'
     | '/p/$slug/goals_/$goal'
     | '/p/$slug/milestones/$id'
@@ -388,6 +398,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/p/$slug'
       preLoaderRoute: typeof PSlugRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/p/$slug/': {
+      id: '/p/$slug/'
+      path: '/'
+      fullPath: '/p/$slug/'
+      preLoaderRoute: typeof PSlugIndexRouteImport
+      parentRoute: typeof PSlugRoute
     }
     '/p/$slug/activity': {
       id: '/p/$slug/activity'
@@ -567,6 +584,7 @@ interface PSlugRouteChildren {
   PSlugRepositoryRoute: typeof PSlugRepositoryRoute
   PSlugRequestsRoute: typeof PSlugRequestsRoute
   PSlugSettingsRoute: typeof PSlugSettingsRoute
+  PSlugIndexRoute: typeof PSlugIndexRoute
   PSlugBatchesIdRoute: typeof PSlugBatchesIdRoute
   PSlugGoalsGoalRoute: typeof PSlugGoalsGoalRoute
   PSlugMilestonesIdRoute: typeof PSlugMilestonesIdRoute
@@ -593,6 +611,7 @@ const PSlugRouteChildren: PSlugRouteChildren = {
   PSlugRepositoryRoute: PSlugRepositoryRoute,
   PSlugRequestsRoute: PSlugRequestsRoute,
   PSlugSettingsRoute: PSlugSettingsRoute,
+  PSlugIndexRoute: PSlugIndexRoute,
   PSlugBatchesIdRoute: PSlugBatchesIdRoute,
   PSlugGoalsGoalRoute: PSlugGoalsGoalRoute,
   PSlugMilestonesIdRoute: PSlugMilestonesIdRoute,

@@ -20,7 +20,7 @@ export interface NavEntry {
 
 const BOARD: NavEntry = { id: "board", label: "Board", segment: "board" };
 
-/** Board remains the project home; Goals is a separate destination. */
+/** The top bar's order. Board leads because every project has one; which screen a bare project address opens is `projectHome`'s choice. */
 export const NAV_ENTRIES: readonly NavEntry[] = [
   BOARD,
   { id: "goals", label: "Goals", segment: "goals" },
@@ -62,9 +62,21 @@ export function activeNav(pathname: string): NavId | null {
   return NAV_ENTRIES.find((entry) => entry.segment === segment)?.id ?? null;
 }
 
-/** Switching project keeps the current screen; a path no entry owns lands on the board. */
+/** Switching project keeps the current screen; a path no entry owns lands on the other project's home, which its bare address chooses. */
 export function switchProjectPath(pathname: string, slug: string): string {
   const active = activeNav(pathname);
-  const entry = NAV_ENTRIES.find((e) => e.id === active) ?? BOARD;
-  return navPath(slug, entry);
+  const entry = NAV_ENTRIES.find((e) => e.id === active);
+  return entry ? navPath(slug, entry) : projectPath(slug);
+}
+
+/** The screens a bare project address can open. */
+export type ProjectHome = "goals" | "board";
+
+/** A project with an approved goal is goal-led and opens on Goals; every other project opens on the board. A goal counts once a person approved one of its versions, whatever it went through since. Only the bare address follows this: a bookmark or a link to a screen always opens that screen. */
+export function projectHome(
+  goals: readonly { review: { active_version: number | null } }[],
+): ProjectHome {
+  return goals.some((goal) => goal.review.active_version !== null)
+    ? "goals"
+    : BOARD.id;
 }

@@ -181,7 +181,7 @@ function ProjectCard({
       <div className="flex flex-col overflow-hidden rounded-l bg-surface">
         <div className="flex items-start gap-8 pt-16 pr-12 pb-14 pl-20 max-md:pl-16">
           <HrefLink
-            href={projectPath(project.slug, "board")}
+            href={projectPath(project.slug)}
             className={cn(
               "group grid min-w-0 flex-1 grid-cols-1 gap-x-32 gap-y-8 rounded-m md:grid-cols-[minmax(0,1fr)_auto]",
               focusRing,
