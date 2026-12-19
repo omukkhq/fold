@@ -9,7 +9,7 @@ use fold_core::{GoalId, TaskId, Timestamp};
 use hyper::Method;
 use serde_json::Value;
 
-use super::remote::{RemoteError, refusal, request_project};
+use super::remote::{RemoteError, refusal, request_host, request_project};
 use crate::output;
 
 const HOUR_MILLIS: i64 = 60 * 60 * 1000;
@@ -51,6 +51,15 @@ pub struct CostArgs {
     /// Print what the work on one goal cost, by goal version, milestone and phase, such as G-7
     #[arg(long, value_name = "GOAL", conflicts_with_all = ["since", "by", "task"])]
     goal: Option<String>,
+    /// Print the advisor by caller model, as --by advisor does
+    #[arg(long, conflicts_with_all = ["by", "task", "goal"])]
+    advisors: bool,
+    /// Print each role's context, the size of each worker's newest request, and the cache reads and writes of the role's turns
+    #[arg(long, conflicts_with_all = ["by", "task", "goal", "advisors", "json"])]
+    context: bool,
+    /// Print what each project of this host that you may read cost: all time, today and the last 7 days
+    #[arg(long, conflicts_with_all = ["since", "by", "task", "goal", "advisors", "context", "project"])]
+    projects: bool,
     /// Print the daemon's answer as JSON
     #[arg(long)]
     json: bool,
@@ -147,7 +156,40 @@ pub fn run_cost(args: &CostArgs, out: &mut impl Write) -> Result<(), RemoteError
             action,
         )
     };
-    let lines = if let Some(goal) = &args.goal {
+    let by = if args.advisors {
+        Some(Split::Advisor)
+    } else {
+        args.by
+    };
+    let lines = if args.projects {
+        let now = now();
+        let day = days_ago(now, 0, &chrono::Local).unwrap_or(now);
+        let week = days_ago(now, 6, &chrono::Local).unwrap_or(now);
+        let response = request_host(
+            args.socket.as_deref(),
+            Method::GET,
+            &format!(
+                "/api/v1/projects?today={}&week={}",
+                day.as_millis(),
+                week.as_millis()
+            ),
+        )?;
+        if args.json {
+            json_lines(&response)?
+        } else {
+            projects_lines(&response)?
+        }
+    } else if args.context {
+        let range = match &args.since {
+            Some(text) => Some(since(text, now(), &chrono::Local)?),
+            None => None,
+        };
+        let cost = match range {
+            Some(start) => ask(&format!("cost?since={}", start.as_millis()))?,
+            None => ask("cost")?,
+        };
+        context_lines(&ask("workers")?, &cost, range, &output::local_time)?
+    } else if let Some(goal) = &args.goal {
         let goal: GoalId = goal.parse().map_err(fold_core::FoldError::from)?;
         let response = ask(&format!("goals/{goal}/cost"))?;
         if args.json {
@@ -175,7 +217,7 @@ pub fn run_cost(args: &CostArgs, out: &mut impl Write) -> Result<(), RemoteError
                     range_lines(
                         &response,
                         start,
-                        args.by,
+                        by,
                         main_supervised(&ask("workers")?)?,
                         &output::local_time,
                     )?
@@ -196,7 +238,7 @@ pub fn run_cost(args: &CostArgs, out: &mut impl Write) -> Result<(), RemoteError
                         &all,
                         &day,
                         &week,
-                        args.by,
+                        by,
                         main_supervised(&ask("workers")?)?,
                         &output::local_time,
                     )?
@@ -520,6 +562,48 @@ fn amount_cost(amount: &Value) -> Result<u64, RemoteError> {
     number(amount, "cost_micro_usd")
 }
 
+/// Whether the measurements that `belongs` picks reported a cost: known when one of their turns did, or when they hold no turn at all.
+fn reported(report: &Value, belongs: impl Fn(&Value) -> bool) -> Result<bool, RemoteError> {
+    let (mut reports, mut expected) = (0_u64, 0_u64);
+    for row in list(report, "measurements")?
+        .iter()
+        .filter(|row| belongs(row))
+    {
+        reports = reports.saturating_add(number(row, "cost_reports")?);
+        expected = expected
+            .saturating_add(number(row, "turns")?)
+            .saturating_add(number(row, "interrupted")?);
+    }
+    Ok(reports > 0 || expected == 0)
+}
+
+/// Whether a measurement is shared work, which belongs to no goal even when its turns name an owner.
+fn is_shared(row: &Value) -> bool {
+    row["phase"] == "shared"
+}
+
+/// Whether a measurement belongs to `goal`, and to `version` and `milestone` when they are given.
+fn owned_by(row: &Value, goal: &str, version: Option<u64>, milestone: Option<&str>) -> bool {
+    !is_shared(row)
+        && row["goal"] == goal
+        && version.is_none_or(|version| row["goal_version"].as_u64() == Some(version))
+        && milestone.is_none_or(|milestone| row["milestone"] == milestone)
+}
+
+/// Whether a measurement is task work without a recorded owner.
+fn unattributed(row: &Value) -> bool {
+    !is_shared(row) && row["goal"].is_null()
+}
+
+/// The cells of an amount and its share of `total`: unknown amounts read `unavailable` with no share.
+fn money_cells(cost: u64, known: bool, total: u64) -> [String; 2] {
+    if known {
+        [dollars(cost), share(cost, total)]
+    } else {
+        [known_dollars(cost, false), "-".to_owned()]
+    }
+}
+
 /// The line that shows the attribution adds up: what goals own, what is shared and what has no owner, against the total.
 fn reconciliation(report: &Value) -> Result<String, RemoteError> {
     let split = &report["attribution"];
@@ -527,12 +611,19 @@ fn reconciliation(report: &Value) -> Result<String, RemoteError> {
     for entry in list(split, "owned")? {
         owned = owned.saturating_add(amount_cost(&entry["amount"])?);
     }
+    let goals_known = reported(report, |row| !is_shared(row) && !row["goal"].is_null())?;
     Ok(format!(
         "goals {} + shared {} + unattributed {} = {}",
-        dollars(owned),
-        dollars(amount_cost(&split["shared"])?),
-        dollars(amount_cost(&split["unattributed"])?),
-        dollars(number(&report["total"], "cost_micro_usd")?)
+        known_dollars(owned, goals_known),
+        known_dollars(amount_cost(&split["shared"])?, reported(report, is_shared)?),
+        known_dollars(
+            amount_cost(&split["unattributed"])?,
+            reported(report, unattributed)?
+        ),
+        known_dollars(
+            number(&report["total"], "cost_micro_usd")?,
+            reported(report, |_| true)?
+        )
     ))
 }
 
@@ -553,16 +644,19 @@ fn by_goal(report: &Value) -> Result<Vec<String>, RemoteError> {
         }
     }
     goals.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let mut rows: Vec<Vec<String>> = goals
-        .into_iter()
-        .map(|(goal, cost)| vec![goal, dollars(cost), share(cost, total)])
-        .collect();
-    for (label, key) in [
-        (SHARED_LABEL, "shared"),
-        (UNATTRIBUTED_LABEL, "unattributed"),
+    let mut rows = Vec::new();
+    for (goal, cost) in goals {
+        let known = reported(report, |row| owned_by(row, &goal, None, None))?;
+        let [money, part] = money_cells(cost, known, total);
+        rows.push(vec![goal, money, part]);
+    }
+    for (label, key, belongs) in [
+        (SHARED_LABEL, "shared", is_shared as fn(&Value) -> bool),
+        (UNATTRIBUTED_LABEL, "unattributed", unattributed),
     ] {
         let cost = amount_cost(&split[key])?;
-        rows.push(vec![label.to_owned(), dollars(cost), share(cost, total)]);
+        let [money, part] = money_cells(cost, reported(report, belongs)?, total);
+        rows.push(vec![label.to_owned(), money, part]);
     }
     let mut lines = vec!["BY GOAL".to_owned()];
     lines.extend(table(&rows, &[1, 2]));
@@ -577,30 +671,31 @@ fn by_milestone(report: &Value) -> Result<Vec<String>, RemoteError> {
     let mut rows = Vec::new();
     for entry in list(split, "owned")? {
         let amount = &entry["amount"];
-        let cost = amount_cost(amount)?;
+        let goal = text(entry, "goal").ok_or(RemoteError::Answer)?;
+        let version = number(entry, "goal_version")?;
+        let milestone = text(entry, "milestone").ok_or(RemoteError::Answer)?;
+        let known = reported(report, |row| {
+            owned_by(row, goal, Some(version), Some(milestone))
+        })?;
+        let [money, part] = money_cells(amount_cost(amount)?, known, total);
         rows.push(vec![
-            format!(
-                "{} v{} · {}",
-                text(entry, "goal").ok_or(RemoteError::Answer)?,
-                number(entry, "goal_version")?,
-                text(entry, "milestone").ok_or(RemoteError::Answer)?
-            ),
+            format!("{goal} v{version} · {milestone}"),
             turns_text(number(amount, "turns")?),
-            dollars(cost),
-            share(cost, total),
+            money,
+            part,
         ]);
     }
-    for (label, key) in [
-        (SHARED_LABEL, "shared"),
-        (UNATTRIBUTED_LABEL, "unattributed"),
+    for (label, key, belongs) in [
+        (SHARED_LABEL, "shared", is_shared as fn(&Value) -> bool),
+        (UNATTRIBUTED_LABEL, "unattributed", unattributed),
     ] {
         let amount = &split[key];
-        let cost = amount_cost(amount)?;
+        let [money, part] = money_cells(amount_cost(amount)?, reported(report, belongs)?, total);
         rows.push(vec![
             label.to_owned(),
             turns_text(number(amount, "turns")?),
-            dollars(cost),
-            share(cost, total),
+            money,
+            part,
         ]);
     }
     let mut lines = vec!["BY MILESTONE".to_owned()];
@@ -630,40 +725,87 @@ fn split_total(split: &Value, parts: &[(&str, &str)]) -> Result<u64, RemoteError
     })
 }
 
-/// The known cost of the measurements whose `key` is `value`.
-fn measured_cost(report: &Value, key: &str, value: &str) -> Result<u64, RemoteError> {
+/// The known cost of the measurements that `belongs` picks.
+fn measured_cost(report: &Value, belongs: impl Fn(&Value) -> bool) -> Result<u64, RemoteError> {
     let mut sum = 0_u64;
-    for row in list(report, "measurements")? {
-        if row[key] == value {
-            sum = sum.saturating_add(row["cost_micro_usd"].as_u64().unwrap_or(0));
-        }
+    for row in list(report, "measurements")?
+        .iter()
+        .filter(|row| belongs(row))
+    {
+        sum = sum.saturating_add(row["cost_micro_usd"].as_u64().unwrap_or(0));
     }
     Ok(sum)
 }
 
-/// The phases of the turns, with rework by its cause and review by the version it reviewed.
+/// Whether a shared measurement is the coordination of a lead or the supervised main, rather than a worker's turn with several subjects.
+fn coordinates(row: &Value) -> bool {
+    is_shared(row)
+        && matches!(
+            text(row, "role"),
+            Some("area_lead" | "review_lead" | "main")
+        )
+}
+
+/// The phases of the turns, with rework by its cause, review by the version it reviewed, and shared work split into the coordination of leads and the main agent and the turns of workers with several subjects.
 fn by_phase(report: &Value) -> Result<Vec<String>, RemoteError> {
     let total = number(&report["total"], "cost_micro_usd")?;
     let rework = &report["rework"];
-    let row = |label: String, cost: u64| vec![label, dollars(cost), share(cost, total)];
-    let mut rows = vec![row("Build".to_owned(), amount_cost(&rework["build"])?)];
-    for (heading, key, parts) in [
-        ("Rework", "rework", &REWORK_CAUSES),
-        ("Review", "review", &REVIEW_KINDS),
+    let row = |label: String, cost: u64, known: bool| {
+        let [money, part] = money_cells(cost, known, total);
+        vec![label, money, part]
+    };
+    let phase = |name: &'static str| move |row: &Value| row["phase"] == name;
+    let mut rows = vec![row(
+        "Build".to_owned(),
+        amount_cost(&rework["build"])?,
+        reported(report, phase("build"))?,
+    )];
+    for (heading, key, parts, field) in [
+        ("Rework", "rework", &REWORK_CAUSES, "rework_cause"),
+        ("Review", "review", &REVIEW_KINDS, "review_kind"),
     ] {
         let split = &rework[key];
-        rows.push(row(heading.to_owned(), split_total(split, parts)?));
+        rows.push(row(
+            heading.to_owned(),
+            split_total(split, parts)?,
+            reported(report, phase(key))?,
+        ));
         for (part, label) in parts {
-            rows.push(row(format!("  {label}"), amount_cost(&split[*part])?));
+            let known = reported(report, |row| {
+                row["phase"] == key
+                    && if *part == "unknown" {
+                        row[field].is_null()
+                    } else {
+                        row[field] == *part
+                    }
+            })?;
+            rows.push(row(
+                format!("  {label}"),
+                amount_cost(&split[*part])?,
+                known,
+            ));
         }
     }
     rows.push(row(
         "Shared".to_owned(),
-        measured_cost(report, "phase", "shared")?,
+        measured_cost(report, is_shared)?,
+        reported(report, is_shared)?,
+    ));
+    let several = |row: &Value| is_shared(row) && !coordinates(row);
+    rows.push(row(
+        "  coordination (leads, main)".to_owned(),
+        measured_cost(report, coordinates)?,
+        reported(report, coordinates)?,
+    ));
+    rows.push(row(
+        "  workers with several subjects".to_owned(),
+        measured_cost(report, several)?,
+        reported(report, several)?,
     ));
     rows.push(row(
         "Unknown phase".to_owned(),
-        measured_cost(report, "phase", "unknown")?,
+        measured_cost(report, phase("unknown"))?,
+        reported(report, phase("unknown"))?,
     ));
     let mut lines = vec!["BY PHASE".to_owned()];
     lines.extend(table(&rows, &[1, 2]));
@@ -1038,6 +1180,14 @@ fn main_supervised(workers: &Response) -> Result<bool, RemoteError> {
         .ok_or(RemoteError::Answer)
 }
 
+/// The total of a cost answer, or `unavailable` when none of its turns reported a cost.
+fn total_dollars(report: &Value) -> Result<String, RemoteError> {
+    Ok(known_dollars(
+        number(&report["total"], "cost_micro_usd")?,
+        reported(report, |_| true)?,
+    ))
+}
+
 /// What `fld cost` prints without `--since`: the project's total of all time, today and the last 7 days, then the splits of all time.
 fn summary_lines(
     all: &Response,
@@ -1050,13 +1200,13 @@ fn summary_lines(
     for response in [all, today, week] {
         refusal(response)?;
     }
-    let cost = |response: &Response| number(&response.body["total"], "cost_micro_usd");
+    let cost = |response: &Response| total_dollars(&response.body);
     let mut lines = vec![
         format!(
             "COST  {} all time · {} today · {} last 7 days",
-            dollars(cost(all)?),
-            dollars(cost(today)?),
-            dollars(cost(week)?)
+            cost(all)?,
+            cost(today)?,
+            cost(week)?
         ),
         since_line(&all.body, time)?,
         tokens_line(&all.body)?,
@@ -1077,11 +1227,7 @@ fn range_lines(
     refusal(response)?;
     let report = &response.body;
     let mut lines = vec![
-        format!(
-            "COST  {} since {}",
-            dollars(number(&report["total"], "cost_micro_usd")?),
-            time(start)
-        ),
+        format!("COST  {} since {}", total_dollars(report)?, time(start)),
         since_line(report, time)?,
         tokens_line(report)?,
     ];
@@ -1135,6 +1281,164 @@ fn task_lines(response: &Response, main_supervised: bool) -> Result<Vec<String>,
     }
     lines.extend(table(&rows, &[2]));
     main_note(&mut lines, main_supervised);
+    Ok(lines)
+}
+
+/// What `fld cost --projects` prints: each project of the host that the daemon lets the caller read, with its cost of all time, today and the last 7 days, and their sum.
+fn projects_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
+    refusal(response)?;
+    let mut rows = vec![
+        ["PROJECT", "ALL TIME", "TODAY", "LAST 7 DAYS", "TOKENS"]
+            .map(str::to_owned)
+            .to_vec(),
+    ];
+    let mut sums = [0_u64; 4];
+    let mut missing = 0_usize;
+    let projects = list(&response.body, "projects")?;
+    for project in projects {
+        let name = output::escape_control(text(project, "name").ok_or(RemoteError::Answer)?);
+        let cost = &project["overview"]["cost"];
+        if cost.is_null() {
+            missing += 1;
+            let mut row = vec![name];
+            row.extend(std::iter::repeat_n("unavailable".to_owned(), 4));
+            rows.push(row);
+            continue;
+        }
+        let values = [
+            number(cost, "all_time_micro_usd")?,
+            number(cost, "today_micro_usd")?,
+            number(cost, "week_micro_usd")?,
+            number(cost, "all_time_tokens")?,
+        ];
+        for (sum, value) in sums.iter_mut().zip(values) {
+            *sum = sum.saturating_add(value);
+        }
+        rows.push(vec![
+            name,
+            dollars(values[0]),
+            dollars(values[1]),
+            dollars(values[2]),
+            tokens_text(values[3]),
+        ]);
+    }
+    let mut lines = headed_table(&rows, &[1, 2, 3, 4]);
+    if projects.is_empty() {
+        lines.push("  no project".to_owned());
+    }
+    lines.push(String::new());
+    lines.push(format!(
+        "TOTAL  {} all time · {} today · {} last 7 days · {} tokens",
+        dollars(sums[0]),
+        dollars(sums[1]),
+        dollars(sums[2]),
+        tokens_text(sums[3])
+    ));
+    if missing > 0 {
+        lines.push(format!(
+            "{} not in the total: the daemon could not read {}.",
+            output::count(missing, "project is", "projects are"),
+            if missing == 1 { "it" } else { "them" }
+        ));
+    }
+    lines.push("The projects of this host that the daemon lets you read, without the projects a person removed. The amounts are the reported equivalents of supervised workers, not a bill.".to_owned());
+    lines.push(DAYS_NOTE.to_owned());
+    Ok(lines)
+}
+
+/// The value at `percent` of `sorted`, by the nearest rank.
+fn percentile(sorted: &[u64], percent: usize) -> Option<u64> {
+    let rank = (sorted.len() * percent).div_ceil(100).max(1);
+    sorted.get(rank - 1).copied()
+}
+
+/// The roles in the order the cost view lists them.
+const ROLES: [&str; 5] = [
+    "area_lead",
+    "review_lead",
+    "task_worker",
+    "reviewer",
+    "main",
+];
+
+/// What `fld cost --context` prints: by role, the size of the newest request of each listed worker's current session, then the cache reads and writes of the role's turns since `start`, or of all time.
+fn context_lines(
+    workers: &Response,
+    cost: &Response,
+    start: Option<Timestamp>,
+    time: &dyn Fn(Timestamp) -> String,
+) -> Result<Vec<String>, RemoteError> {
+    refusal(workers)?;
+    refusal(cost)?;
+    let mut rows = vec![
+        ["CONTEXT", "REPORTED", "MEDIAN", "P90", "PEAK"]
+            .map(str::to_owned)
+            .to_vec(),
+    ];
+    let listed = list(&workers.body, "workers")?;
+    for role in ROLES {
+        let mut sizes = Vec::new();
+        let mut count = 0_usize;
+        for worker in listed.iter().filter(|worker| worker["role"] == role) {
+            count += 1;
+            let size = number(worker, "context_tokens")?;
+            if size > 0 {
+                sizes.push(size);
+            }
+        }
+        if count == 0 {
+            continue;
+        }
+        sizes.sort_unstable();
+        let size = |value: Option<u64>| value.map_or_else(|| "-".to_owned(), tokens_text);
+        rows.push(vec![
+            role_name(role).to_owned(),
+            format!("{} of {count}", sizes.len()),
+            size(percentile(&sizes, 50)),
+            size(percentile(&sizes, 90)),
+            size(sizes.last().copied()),
+        ]);
+    }
+    let mut lines = headed_table(&rows, &[1, 2, 3, 4]);
+    if rows.len() == 1 {
+        lines.push("  no worker".to_owned());
+    }
+    lines.push("Each worker counts once, with the tokens of the newest request of its current session; fold keeps no earlier request sizes. The workers are the running ones and the 5 that stopped last; a worker without a request in its session is not reported.".to_owned());
+    lines.push(String::new());
+    let heading = match start {
+        Some(start) => format!("CACHE since {}", time(start)),
+        None => "CACHE all time".to_owned(),
+    };
+    let mut rows = vec![vec![
+        heading,
+        "TURNS".to_owned(),
+        "PROMPT".to_owned(),
+        "CACHE READ".to_owned(),
+        "CACHE WRITE".to_owned(),
+        "READ SHARE".to_owned(),
+    ]];
+    for entry in list(&cost.body, "by_role")? {
+        let tokens = &entry["tokens"];
+        let read = number(tokens, "cache_read")?;
+        let write = number(tokens, "cache_write")?;
+        let prompt = number(tokens, "input")?
+            .saturating_add(read)
+            .saturating_add(write);
+        rows.push(vec![
+            role_name(text(entry, "role").ok_or(RemoteError::Answer)?).to_owned(),
+            number(entry, "turns")?.to_string(),
+            tokens_text(prompt),
+            tokens_text(read),
+            tokens_text(write),
+            if prompt == 0 {
+                "-".to_owned()
+            } else {
+                share(read, prompt)
+            },
+        ]);
+    }
+    lines.extend(headed_table(&rows, &[1, 2, 3, 4, 5]));
+    lines.push("Prompt tokens add up every request of each turn: the input the cache did not hold, the cache reads and the cache writes.".to_owned());
     Ok(lines)
 }
 
@@ -1201,6 +1505,7 @@ mod tests {
             ],
             "slots": [],
             "slot_minutes": 15,
+            "measurements": [],
         })
     }
 
@@ -1804,19 +2109,21 @@ mod tests {
             lines,
             [
                 "BY PHASE",
-                "  Build                        $3.00   30%",
-                "  Rework                       $2.00   20%",
-                "    review asked for changes   $1.00   10%",
-                "    checks failed              $0.50    5%",
-                "    changes and checks         $0.00    0%",
-                "    cause not recorded         $0.50    5%",
-                "  Review                       $2.00   20%",
-                "    first version              $1.00   10%",
-                "    later version              $0.50    5%",
-                "    conflict only              $0.50    5%",
-                "    version not recorded       $0.00    0%",
-                "  Shared                       $3.00   30%",
-                "  Unknown phase                $0.00    0%",
+                "  Build                             $3.00   30%",
+                "  Rework                            $2.00   20%",
+                "    review asked for changes        $1.00   10%",
+                "    checks failed                   $0.50    5%",
+                "    changes and checks              $0.00    0%",
+                "    cause not recorded              $0.50    5%",
+                "  Review                            $2.00   20%",
+                "    first version                   $1.00   10%",
+                "    later version                   $0.50    5%",
+                "    conflict only                   $0.50    5%",
+                "    version not recorded            $0.00    0%",
+                "  Shared                            $3.00   30%",
+                "    coordination (leads, main)      $0.00    0%",
+                "    workers with several subjects   $3.00   30%",
+                "  Unknown phase                     $0.00    0%",
                 "Reviewer fixes made 1 version.",
             ]
         );
@@ -1981,5 +2288,221 @@ mod tests {
             .unwrap()
             .args;
         assert_eq!(advisor.by, Some(Split::Advisor));
+        let alias = Cost::try_parse_from(["fld", "--advisors", "--since", "7d"])
+            .unwrap()
+            .args;
+        assert!(alias.advisors);
+        for refused in [
+            &["fld", "--advisors", "--by", "model"][..],
+            &["fld", "--advisors", "--task", "T-1"],
+            &["fld", "--context", "--json"],
+            &["fld", "--context", "--by", "role"],
+            &["fld", "--projects", "--project", "."],
+            &["fld", "--projects", "--since", "7d"],
+            &["fld", "--projects", "--context"],
+        ] {
+            assert!(Cost::try_parse_from(refused).is_err(), "{refused:?}");
+        }
+        let context = Cost::try_parse_from(["fld", "--context", "--since", "today"])
+            .unwrap()
+            .args;
+        assert!(context.context);
+        let projects = Cost::try_parse_from(["fld", "--projects", "--json"])
+            .unwrap()
+            .args;
+        assert!(projects.projects && projects.json);
+    }
+
+    /// A measurement of `turns` turns, none of which reported a cost, of `goal` when given.
+    fn unreported(phase: &str, goal: Option<(&str, u64, &str)>, turns: u64) -> Value {
+        let mut row = json!({
+            "role": "task_worker", "phase": phase, "turns": turns, "interrupted": 0,
+            "cost_micro_usd": null, "cost_reports": 0, "token_reports": 0,
+            "goal": null, "goal_version": null, "milestone": null,
+            "rework_cause": null, "review_kind": null,
+        });
+        if let Some((goal, version, milestone)) = goal {
+            row["goal"] = json!(goal);
+            row["goal_version"] = json!(version);
+            row["milestone"] = json!(milestone);
+        }
+        row
+    }
+
+    #[test]
+    fn an_amount_whose_turns_reported_no_cost_is_unavailable_not_zero() {
+        let mut empty = report(0);
+        empty["total"] = amount(0, 2, 1);
+        empty["measurements"] = json!([unreported("build", None, 2)]);
+        let start = at("2026-10-20T00:00:00Z");
+        let range = range_lines(&ok(empty.clone()), start, Some(Split::Role), true, &utc).unwrap();
+        assert_eq!(range[0], "COST  unavailable since 20 Oct 2026, 00:00");
+        let summary = summary_lines(
+            &ok(empty.clone()),
+            &ok(empty.clone()),
+            &ok(report(1_200_000)),
+            None,
+            true,
+            &utc,
+        )
+        .unwrap();
+        assert_eq!(
+            summary[0],
+            "COST  unavailable all time · unavailable today · $1.20 last 7 days"
+        );
+
+        let mut body = attributed();
+        body["measurements"] = json!([
+            unreported("build", Some(("G-7", 1, "MS-2")), 4),
+            unreported("rework", Some(("G-7", 2, "MS-3")), 2),
+            unreported("shared", None, 3),
+        ]);
+        body["measurements"][1]["cost_reports"] = json!(2);
+        body["measurements"][1]["cost_micro_usd"] = json!(2_000_000);
+        body["measurements"][1]["rework_cause"] = json!("changes");
+        assert_eq!(
+            by_goal(&body).unwrap(),
+            [
+                "BY GOAL",
+                "  G-7                                     $6.00   60%",
+                "  Shared (leads, main, batches)     unavailable     -",
+                "  Unattributed (no recorded goal)         $1.00   10%",
+                "goals $6.00 + shared unavailable + unattributed $1.00 = $10.00",
+            ],
+            "one reported turn makes the goal's amount known"
+        );
+        assert_eq!(
+            by_milestone(&body).unwrap()[1..3],
+            [
+                "  G-7 v1 · MS-2                     4 turns   unavailable     -",
+                "  G-7 v2 · MS-3                     2 turns         $2.00   20%",
+            ]
+        );
+        let phases = by_phase(&body).unwrap();
+        assert_eq!(
+            phases[1],
+            "  Build                             unavailable     -"
+        );
+        assert_eq!(
+            phases[2],
+            "  Rework                                  $2.00   20%"
+        );
+        assert_eq!(
+            phases[3],
+            "    review asked for changes              $1.00   10%"
+        );
+        assert_eq!(
+            phases[12..15],
+            [
+                "  Shared                            unavailable     -",
+                "    coordination (leads, main)            $0.00    0%",
+                "    workers with several subjects   unavailable     -",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_phase_split_names_coordination_apart_from_workers_with_several_subjects() {
+        let mut body = attributed();
+        body["measurements"][3]["role"] = json!("review_lead");
+        let mut batch = body["measurements"][3].clone();
+        batch["role"] = json!("reviewer");
+        batch["cost_micro_usd"] = json!(500_000);
+        body["measurements"].as_array_mut().unwrap().push(batch);
+        let lines = by_phase(&body).unwrap();
+        assert_eq!(
+            lines[12..16],
+            [
+                "  Shared                            $3.50   35%",
+                "    coordination (leads, main)      $3.00   30%",
+                "    workers with several subjects   $0.50    5%",
+                "  Unknown phase                     $0.00    0%",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_projects_list_sums_what_each_readable_project_cost() {
+        let cost = |all: u64, today: u64, week: u64, tokens: u64| json!({"cost": {"all_time_micro_usd": all, "today_micro_usd": today, "week_micro_usd": week, "all_time_tokens": tokens}});
+        let body = json!({"projects": [
+            {"slug": "ledger", "name": "ledger", "overview": cost(12_340_000, 1_000_000, 5_000_000, 2_500_000)},
+            {"slug": "web", "name": "web\u{1b}[2J", "overview": cost(660_000, 0, 660_000, 64_546)},
+            {"slug": "old", "name": "old", "overview": null},
+        ]});
+        assert_eq!(
+            projects_lines(&ok(body)).unwrap(),
+            [
+                "PROJECT             ALL TIME         TODAY   LAST 7 DAYS        TOKENS",
+                "  ledger              $12.34         $1.00         $5.00          2.5M",
+                "  web\\u{1b}[2J         $0.66         $0.00         $0.66         64.5k",
+                "  old            unavailable   unavailable   unavailable   unavailable",
+                "",
+                "TOTAL  $13.00 all time · $1.00 today · $5.66 last 7 days · 2.6M tokens",
+                "1 project is not in the total: the daemon could not read it.",
+                "The projects of this host that the daemon lets you read, without the projects a person removed. The amounts are the reported equivalents of supervised workers, not a bill.",
+                DAYS_NOTE,
+            ]
+        );
+        let none = projects_lines(&ok(json!({"projects": []}))).unwrap();
+        assert_eq!(none[1], "  no project");
+        let refused = Response {
+            status: 404,
+            body: json!({"error": {"code": "not_found", "message": "no such route"}}),
+        };
+        assert!(matches!(
+            projects_lines(&refused),
+            Err(RemoteError::Refused { .. })
+        ));
+    }
+
+    #[test]
+    fn percentiles_take_the_nearest_rank() {
+        assert_eq!(percentile(&[], 50), None);
+        assert_eq!(percentile(&[7], 90), Some(7));
+        let sizes: Vec<u64> = (1..=10).collect();
+        assert_eq!(percentile(&sizes, 50), Some(5));
+        assert_eq!(percentile(&sizes, 90), Some(9));
+        assert_eq!(percentile(&sizes[..3], 50), Some(2));
+        assert_eq!(percentile(&sizes[..3], 90), Some(3));
+    }
+
+    #[test]
+    fn the_context_view_counts_each_worker_once_and_leaves_unreported_sizes_out() {
+        let worker = |role: &str, context: u64| json!({"name": "w", "role": role, "context_tokens": context});
+        let workers = json!({"workers": [
+            worker("area_lead", 64_000),
+            worker("area_lead", 120_000),
+            worker("area_lead", 0),
+            worker("task_worker", 30_000),
+            worker("reviewer", 0),
+        ]});
+        let lines = context_lines(&ok(workers), &ok(report(10_000_000)), None, &utc).unwrap();
+        assert_eq!(
+            lines[..5],
+            [
+                "CONTEXT          REPORTED   MEDIAN      P90     PEAK",
+                "  Area leads       2 of 3    64.0k   120.0k   120.0k",
+                "  Task workers     1 of 1    30.0k    30.0k    30.0k",
+                "  Reviewers        0 of 1        -        -        -",
+                "Each worker counts once, with the tokens of the newest request of its current session; fold keeps no earlier request sizes. The workers are the running ones and the 5 that stopped last; a worker without a request in its session is not reported.",
+            ]
+        );
+        assert_eq!(
+            lines[6..9],
+            [
+                "CACHE all time     TURNS   PROMPT   CACHE READ   CACHE WRITE   READ SHARE",
+                "  Area leads           3     3.3k         3.0k           300          91%",
+                "  Review lead          0        0            0             0            -",
+            ]
+        );
+        let since = context_lines(
+            &ok(json!({"workers": []})),
+            &ok(report(0)),
+            Some(at("2026-10-20T00:00:00Z")),
+            &utc,
+        )
+        .unwrap();
+        assert_eq!(since[1], "  no worker");
+        assert!(since[4].starts_with("CACHE since 20 Oct 2026, 00:00"));
     }
 }

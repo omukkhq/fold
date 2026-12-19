@@ -721,6 +721,19 @@ pub(crate) fn request_project_with(
     })
 }
 
+/// Sends a request for a route of the host rather than of one project, such as the project list, over the socket as the human in the environment, starting the daemon when none runs. The daemon answers with what that human may read.
+pub(crate) fn request_host(
+    socket: Option<&Path>,
+    method: Method,
+    path: &str,
+) -> Result<Response, RemoteError> {
+    let dirs = Dirs::from_env();
+    let config = serve::client_config(socket, &dirs)?;
+    let client = DaemonClient::new(config, crate::fold_name::current());
+    let runtime = serve::current_thread_runtime().map_err(RemoteError::Runtime)?;
+    Ok(runtime.block_on(client.request(method, path, None))?)
+}
+
 /// The error a refusal carries.
 pub(crate) fn refusal(response: &Response) -> Result<(), RemoteError> {
     if response.is_success() {
