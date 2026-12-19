@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Delegation, GoalProgress, GoalVersion } from "@/api/goals";
-import { planningLabel, usageLines, workLine } from "./progress";
+import {
+  criteriaLine,
+  planningLabel,
+  usageLines,
+  workLine,
+} from "./progress";
 
 const terms: Delegation = {
   operations: ["publish", "retry"],
@@ -138,5 +143,58 @@ describe("delegation usage", () => {
         }),
       ).at(-1),
     ).toBe("Retries of a failure: 1 of 2");
+  });
+});
+
+describe("criteriaLine", () => {
+  type Row = GoalProgress["criteria"][number];
+  const row = (key: string, required: boolean, state: string): Row => ({
+    key,
+    required,
+    state,
+    proof: "check",
+    ready: true,
+    scope: "",
+    history: [],
+  });
+
+  it("says a version without criteria has none, never zero of zero", () => {
+    expect(criteriaLine({ required: 0, verified: 0, criteria: [] })).toBe(
+      "No criteria defined",
+    );
+  });
+
+  it("counts the verified required criteria over the required ones", () => {
+    expect(
+      criteriaLine({
+        required: 2,
+        verified: 1,
+        criteria: [row("a", true, "passed"), row("b", true, "missing")],
+      }),
+    ).toBe("1 of 2 required criteria verified");
+  });
+
+  it("counts optional criteria apart from the outcome", () => {
+    expect(
+      criteriaLine({
+        required: 1,
+        verified: 0,
+        criteria: [
+          row("a", true, "stale"),
+          row("b", false, "passed"),
+          row("c", false, "failed"),
+        ],
+      }),
+    ).toBe("0 of 1 required criteria verified · 1 of 2 optional verified");
+  });
+
+  it("names a version with only optional criteria", () => {
+    expect(
+      criteriaLine({
+        required: 0,
+        verified: 0,
+        criteria: [row("b", false, "missing")],
+      }),
+    ).toBe("No required criteria · 0 of 1 optional verified");
   });
 });

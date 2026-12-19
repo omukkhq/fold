@@ -38,3 +38,25 @@ export function usageLines(delegation: DelegationProgress): string[] {
     ),
   ];
 }
+
+/** The outcome line of a version: verified required criteria over all required ones, with optional criteria counted apart, so an optional pass never moves the outcome. A version without criteria says so instead of showing a count of zero. */
+export function criteriaLine({
+  required,
+  verified,
+  criteria,
+}: Pick<GoalProgress, "required" | "verified" | "criteria">): string {
+  if (!criteria.length) return "No criteria defined";
+  const optional = criteria.filter((row) => !row.required);
+  const parts = [
+    required > 0
+      ? `${String(verified)} of ${String(required)} required criteria verified`
+      : "No required criteria",
+  ];
+  if (optional.length) {
+    const passed = optional.filter((row) => row.state === "passed").length;
+    parts.push(
+      `${String(passed)} of ${String(optional.length)} optional verified`,
+    );
+  }
+  return parts.join(" · ");
+}

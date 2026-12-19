@@ -19,7 +19,7 @@ import {
 } from "./EvidenceDialog";
 import { obligationOf, obligationText } from "./obligations";
 import { GoalLoadState } from "./presentation";
-import { workLine } from "./progress";
+import { criteriaLine, workLine } from "./progress";
 
 type Criterion = GoalProgress["criteria"][number];
 type Evidence = Criterion["history"][number];
@@ -96,9 +96,7 @@ export function ProgressSummary({
             <span>
               Health: <State value={data.health} />
             </span>
-            <span>
-              {data.verified} of {data.required} required criteria verified
-            </span>
+            <span className="tabular-nums">{criteriaLine(data)}</span>
           </div>
           {data.achieved_revision && (
             <p className="text-text-2">
