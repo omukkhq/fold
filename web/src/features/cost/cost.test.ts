@@ -596,10 +596,8 @@ describe("reported usage", () => {
         subagent: helper("not_applicable"),
       }),
     ]);
-    expect(helperText(omp.advisor, omp.turns)).toBe("Not applicable");
-    expect(helperText(omp.subagent, omp.turns, "request")).toBe(
-      "Not applicable",
-    );
+    expect(helperText(omp.advisor, omp.turns)).toBe("None");
+    expect(helperText(omp.subagent, omp.turns, "request")).toBe("None");
     const mixed = usageOf([
       measurement({ turns: 2, advisor: helper("not_applicable") }),
       measurement({
@@ -851,6 +849,10 @@ describe("project cost", () => {
       allProjectsCost([project(1_000_000), project(null), project(2_500_000)]),
     ).toEqual({ cost: "$3.50", tokens: "2.5M tokens" });
     expect(allProjectsCost([])).toEqual({ cost: "$0.00", tokens: "0 tokens" });
+    expect(allProjectsCost([project(null)])).toEqual({
+      cost: "Unavailable",
+      tokens: "0 tokens",
+    });
   });
 });
 

@@ -1073,7 +1073,7 @@ impl AdvisorSum {
     fn cells(&self) -> Vec<String> {
         let applicable = self.turns.saturating_sub(self.not_applicable);
         if self.turns > 0 && applicable == 0 {
-            return vec!["not applicable".to_owned()];
+            return vec!["none".to_owned()];
         }
         if self.reports == 0 {
             return vec!["breakdown unavailable".to_owned()];
@@ -1530,11 +1530,16 @@ fn projects_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
         lines.push("  no project".to_owned());
     }
     lines.push(String::new());
-    let [all, day, week] =
-        sums.map(|(sum, any)| known_dollars(sum, any || projects.len() == missing));
+    // With no project read, the sums cover nothing, which is unknown, not zero.
+    let none_read = !projects.is_empty() && projects.len() == missing;
+    let [all, day, week] = sums.map(|(sum, any)| known_dollars(sum, any || projects.is_empty()));
     lines.push(format!(
         "TOTAL  {all} all time · {day} today · {week} last 7 days · {} tokens",
-        tokens_text(tokens)
+        if none_read {
+            "unavailable".to_owned()
+        } else {
+            tokens_text(tokens)
+        }
     ));
     if missing > 0 {
         lines.push(format!(
@@ -2406,7 +2411,7 @@ mod tests {
                 "CALLER                         ADVISOR                 CONSULTATIONS   TOKENS        OWN COST   REPORTS",
                 "  claude-haiku-5-5             unknown                             1     1.1k   not separable   1 of 1",
                 "  claude-sonnet-5              claude-opus-5-5 ×2                  2     2.2k           $0.40   2 of 2",
-                "  openai-codex/gpt-6.3-astra   not applicable",
+                "  openai-codex/gpt-6.3-astra   none",
                 "  unknown                      breakdown unavailable",
                 "The advisor's cost is part of its caller's turns; it never adds to the totals.",
             ]
@@ -2828,6 +2833,19 @@ mod tests {
         );
         let none = projects_lines(&ok(json!({"projects": []}))).unwrap();
         assert_eq!(none[1], "  no project");
+        assert_eq!(
+            none[3],
+            "TOTAL  $0.00 all time · $0.00 today · $0.00 last 7 days · 0 tokens"
+        );
+        let unread = projects_lines(&ok(
+            json!({"projects": [{"slug": "old", "name": "old", "overview": null}]}),
+        ))
+        .unwrap();
+        assert_eq!(
+            unread[3],
+            "TOTAL  unavailable all time · unavailable today · unavailable last 7 days · unavailable tokens",
+            "no project read is unknown, not $0.00"
+        );
 
         let mut unreported = body;
         unreported["projects"][1]["overview"]["cost"]["today_reported"] = json!(false);

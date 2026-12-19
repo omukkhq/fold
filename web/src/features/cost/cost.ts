@@ -111,14 +111,14 @@ function modelsText(models: Map<string, number>): string {
     .join(", ");
 }
 
-/** A helper's line: not applicable when every turn's runtime or launch rules it out, unavailable without a measured turn, else its calls, tokens, models, own cost and coverage. Unknown tokens and dollars read as unknown, never as zero. */
+/** A helper's line: none when every turn's runtime or launch runs without it, unavailable without a measured turn, else its calls, tokens, models, own cost and coverage. Unknown tokens and dollars read as unknown, never as zero. */
 export function helperText(
   helper: Usage["advisor"],
   turns: number,
   noun: "call" | "request" = "call",
 ): string {
   const applicable = turns - helper.notApplicable;
-  if (turns > 0 && applicable <= 0) return "Not applicable";
+  if (turns > 0 && applicable <= 0) return "None";
   if (helper.reports === 0) return "Breakdown unavailable";
   const parts = [
     plural(helper.calls, noun),
@@ -757,7 +757,7 @@ export function projectCostLines(
   };
 }
 
-/** The cost and the tokens of every project whose overview the list read. A project whose turns reported no cost adds nothing; when no project's cost is known, the sum is unavailable. */
+/** The cost and the tokens of every project whose overview the list read. A project whose turns reported no cost adds nothing; when no listed project's cost is known, as when the list could read none of them, the sum is unavailable. */
 export function allProjectsCost(projects: readonly ProjectSummary[]): {
   cost: string;
   tokens: string;
@@ -771,7 +771,7 @@ export function allProjectsCost(projects: readonly ProjectSummary[]): {
   const partial = known.length < read.length;
   return {
     cost:
-      read.length > 0 && known.length === 0
+      projects.length > 0 && known.length === 0
         ? "Unavailable"
         : partial
           ? `${costText(total)} (partial)`
