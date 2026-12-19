@@ -433,6 +433,72 @@ async fn a_private_review_wakes_only_for_its_inbox_and_no_pointer_acknowledges_a
 }
 
 #[tokio::test]
+async fn a_message_that_a_private_review_hid_is_owed_once_the_review_ends() {
+    use crate::common::roles::give_review_claim;
+    use fold_core::config::Runtime;
+    use fold_store::agents::{self, ProcessEnd};
+    use fold_store::{messages, reviews};
+
+    let fx = crate::proposal_tools_support::Fixture::new().await;
+    fx.proposal(&actor("frontend"), 1, "pub fn y() {}\n").await;
+    fx.proposal(&actor("backend"), 2, "pub fn z() {}\n").await;
+    let review = name("review");
+    let assigned = "P-1".parse().unwrap();
+    let store = &fx.handle.store;
+    let now = fx.handle.clock.now();
+    give_role(store, "review", Role::Reviewer, None).await;
+    give_review_claim(store, "review", assigned, now).await;
+    store
+        .write(async |tx| {
+            let row = agents::find_worker_process(tx.conn(), &review)
+                .await?
+                .unwrap();
+            agents::bind_proposal(tx, row.id, assigned).await?;
+            agents::routes::plan(tx, row.id, Runtime::Omp, Some("openai-codex/gpt-6.3-astra"))
+                .await?;
+            agents::record_exit(tx, row.id, ProcessEnd::Stopped, Some(0), now).await
+        })
+        .await
+        .unwrap();
+    let service = MessageService::new(
+        store.clone(),
+        fx.state.registry.clone(),
+        EventBus::new(),
+        fx.handle.clock.clone(),
+    );
+    let hidden = service
+        .send(
+            &actor("backend"),
+            SendMessage {
+                to: Address::parse_all(&["review"]).unwrap(),
+                body: MessageBody::parse("unrelated code").unwrap(),
+                task: None,
+                proposal: Some("P-2".parse().unwrap()),
+                reply_to: None,
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+    let owed = async || {
+        messages::owed_to_stopped(store.read(), Some(&review))
+            .await
+            .unwrap()
+            .iter()
+            .map(|item| item.message)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(owed().await, []);
+
+    // An integration releases the claim; the message no turn of the reviewer can show then goes on to a lead.
+    store
+        .write(async |tx| reviews::release_review_claim(tx, assigned, "integrated", now).await)
+        .await
+        .unwrap();
+    assert_eq!(owed().await, [hidden]);
+}
+
+#[tokio::test]
 async fn a_message_to_every_agent_is_carried_to_each_recipient() {
     let fixture = Fixture::new().await;
     let mut backend = fixture.inbox("backend", "backend.sock").await;

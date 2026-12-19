@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 
+use fold_core::config::Runtime;
 use fold_core::events::types;
 use fold_core::roles::{BoundTask, MessageStart, MessageStartFacts, check_limits, message_start};
 use fold_core::{AgentName, Event, LiveEvent, Role, Sender, WorkerState, codes};
@@ -97,6 +98,14 @@ impl Supervisor {
         if self.owes_own_resume(&row).await? {
             drop(resuming);
             return self.after_own_resume(&row, &owed).await;
+        }
+        // An omp reviewer runs only on its review pin, which its launch reads too: without one, such as after its verdict or once its proposal integrated, no turn of its can answer, so the messages go on to a lead without a start that would only stop or fail it.
+        if row.planned_runtime == Runtime::Omp
+            && row.role == Role::Reviewer
+            && self.pin(&row).await.is_err()
+        {
+            drop(resuming);
+            return self.forward(&row, &owed, false).await;
         }
         #[cfg(feature = "failpoints")]
         fail::fail_point!("worker_answer_owed_work_read");

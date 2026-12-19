@@ -803,14 +803,13 @@ pub struct OwedMessage {
     pub sender: Sender,
 }
 
-/// Every [`OwedMessage`] in message number order, of `agent` alone when it is given. Only rows addressed to the agent by name count, also those to a row named `agent/name` that a project still holds, so a message to a tag or to every agent starts no stopped worker, and fold's own messages never do. A message marked `no_reply` to an agent with the `main` tag is not owed work: the main agent reads it in its digest of notices that need no action, and it stays unread until the main agent reads its inbox. An agent with a connected session, or with a session opened since its process stopped, such as one a person runs in a terminal of their own, is left out: that session takes the message, and a second process must not run beside it.
+/// Every [`OwedMessage`] in message number order, of `agent` alone when it is given. Only rows addressed to the agent by name count, also those to a row named `agent/name` that a project still holds, so a message to a tag or to every agent starts no stopped worker, and fold's own messages never do. A message marked `no_reply` to an agent with the `main` tag is not owed work: the main agent reads it in its digest of notices that need no action, and it stays unread until the main agent reads its inbox. An agent with a connected session, or with a session opened since its process stopped, such as one a person runs in a terminal of their own, is left out: that session takes the message, and a second process must not run beside it. An omp reviewer owes only the messages of its private review while that review is live, as its guarded inbox shows; once its claim is released or stale or its proposal is no longer open, every message to it is owed again, so one that its review no longer shows still goes on to a lead instead of staying unserved.
 pub async fn owed_to_stopped(
     executor: impl SqliteExecutor<'_>,
     agent: Option<&AgentName>,
 ) -> Result<Vec<OwedMessage>, StoreError> {
     let agent = agent.map(AgentName::as_str);
-    let rows = inbox_query!(
-        query,
+    let rows = sqlx::query!(
         r#"SELECT DISTINCT g.name AS "agent!: String", m.number AS "number!: i64",
                   m.thread_id AS "thread!: i64", t.number AS "task?: i64", m.sender_kind,
                   sw.name AS "worker?: String", m.sender_human
@@ -832,8 +831,39 @@ pub async fn owed_to_stopped(
              AND NOT EXISTS (
                  SELECT 1 FROM sessions s
                  WHERE s.agent_id = g.id AND (s.ended_at IS NULL OR s.started_at > p.stopped_at)
-             )"#,
-        "ORDER BY m.number, g.name",
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM workers recipient
+                 JOIN worker_processes wp ON wp.agent_id = recipient.agent_id
+                 WHERE recipient.id = r.worker_id
+                   AND (wp.planned_runtime = 'omp' OR (
+                       SELECT runtime FROM worker_session_routes
+                       WHERE worker_process_id = wp.id AND session_id = wp.session_id
+                       ORDER BY id DESC LIMIT 1
+                   ) = 'omp')
+                   AND EXISTS (
+                       SELECT 1 FROM worker_proposals b
+                       JOIN proposals proposal ON proposal.id = b.proposal_id
+                       JOIN claims c ON c.proposal_id = b.proposal_id AND c.worker_id = recipient.id
+                       WHERE b.worker_process_id = wp.id AND wp.role = 'reviewer'
+                         AND c.kind = 'review' AND c.released_at IS NULL AND c.stale_at IS NULL
+                         AND proposal.state = 'open'
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM worker_proposals b
+                       JOIN proposals proposal ON proposal.id = b.proposal_id
+                       JOIN claims c ON c.proposal_id = b.proposal_id AND c.worker_id = recipient.id
+                       WHERE b.worker_process_id = wp.id AND wp.role = 'reviewer'
+                         AND c.kind = 'review' AND c.released_at IS NULL AND c.stale_at IS NULL
+                         AND proposal.state = 'open'
+                         AND (m.proposal_id IS NULL OR m.proposal_id = b.proposal_id)
+                         AND (m.task_id IS NULL OR m.task_id = proposal.task_id)
+                         AND m.request_id IS NULL
+                         AND NOT EXISTS (SELECT 1 FROM worker_proposals other
+                                         WHERE other.worker_process_id = wp.id AND other.proposal_id <> b.proposal_id)
+                   )
+             )
+           ORDER BY m.number, g.name"#,
         agent
     )
     .fetch_all(executor)
