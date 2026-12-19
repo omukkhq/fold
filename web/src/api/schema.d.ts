@@ -3265,7 +3265,7 @@ export interface components {
         AttentionKind: "question" | "human_review" | "stalled" | "stale_claim";
         /** @description The total split by owner: `owned`, `shared` and `unattributed` add up to the total's cost, tokens and turns. Their worker counts overlap. */
         AttributionView: {
-            /** @description By goal, goal version and milestone, the owner recorded when each turn started. */
+            /** @description By goal, goal version and milestone, the owner recorded with each turn when it ended: its task's receipt, or for a task split off a published task, the receipt of the nearest published task above it. */
             owned: components["schemas"]["OwnedCost"][];
             /** @description Leads, the supervised main and batches: work for no single task, never split across the tasks it touched. */
             shared: components["schemas"]["CostAmount"];

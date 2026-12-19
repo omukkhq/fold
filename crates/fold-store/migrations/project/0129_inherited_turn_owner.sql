@@ -5,15 +5,29 @@ ALTER TABLE worker_turns ADD COLUMN owner_via_task_number INTEGER REFERENCES pla
         OR (owner_task_number IS NULL AND phase IN ('build', 'rework', 'review'))
     );
 
--- SQLite takes no recursive query in a trigger, so the writer alone holds that the task is above the turn's subject.
+-- A build, rework or review turn without its own owner stores exactly the receipt of the nearest published task above its subject, fewest parent links first, then the lowest number, at most 64 links up; none when its subject has a receipt of its own or no such task exists.
 CREATE TRIGGER worker_turns_owner_via BEFORE INSERT ON worker_turns
-WHEN NEW.owner_via_task_number IS NOT NULL
+WHEN NEW.owner_task_number IS NULL AND NEW.phase IN ('build', 'rework', 'review')
 BEGIN
     SELECT RAISE(ABORT, 'worker_turns owner via')
-    WHERE NOT EXISTS (
-        SELECT 1 FROM tasks s
-        WHERE s.id = COALESCE(NEW.task_id, (SELECT task_id FROM proposals WHERE id = NEW.proposal_id))
-            AND s.number <> NEW.owner_via_task_number
-            AND NOT EXISTS (SELECT 1 FROM plan_candidate_tasks WHERE task_number = s.number)
+    WHERE NEW.owner_via_task_number IS NOT (
+        WITH RECURSIVE above (task_id, depth) AS (
+            SELECT COALESCE(NEW.task_id, (SELECT task_id FROM proposals WHERE id = NEW.proposal_id)), 0
+            UNION
+            SELECT c.task_id, h.depth + 1 FROM above h
+            JOIN checklist_items i ON i.linked_task_id = h.task_id
+            JOIN checklists c ON c.id = i.checklist_id
+            WHERE h.depth < 64
+        )
+        SELECT n.number FROM above h JOIN tasks n ON n.id = h.task_id
+        JOIN plan_candidate_tasks r ON r.task_number = n.number
+        JOIN plan_decisions d ON d.name = r.name AND d.version = r.version
+        WHERE h.depth > 0 AND NOT EXISTS (
+            SELECT 1 FROM above s JOIN tasks st ON st.id = s.task_id
+            JOIN plan_candidate_tasks sr ON sr.task_number = st.number
+            WHERE s.depth = 0
+        )
+        ORDER BY h.depth, n.number
+        LIMIT 1
     );
 END;

@@ -672,6 +672,275 @@ async fn a_split_childs_turns_keep_the_parent_receipt_they_were_recorded_with() 
     }
 }
 
+/// The goal with row id `goal` and number `goal_number`, approved, and the approved and published plan `name` of its milestone `milestone`, which gives each task of `tasks` its receipt.
+#[cfg(test)]
+fn published_goal(
+    goal: i64,
+    goal_number: i64,
+    milestone: i64,
+    name: &str,
+    tasks: &[i64],
+) -> String {
+    let command = tasks
+        .iter()
+        .map(|task| format!(r#"{{"key":"t{task}"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let receipts: String = tasks
+        .iter()
+        .enumerate()
+        .map(|(position, task)| {
+            format!(
+                "INSERT INTO plan_candidate_tasks VALUES('{name}',1,{},'t{task}',{task});",
+                position + 1
+            )
+        })
+        .collect();
+    format!(
+        r#"INSERT INTO goals(id,number,owner,created_at) VALUES({goal},{goal_number},'human:ana',0);
+           INSERT INTO milestones(number,goal_id,key,created_at) VALUES({milestone},{goal},'first',0);
+           INSERT INTO goal_criteria(goal_id,version,key,position,required,proof,expect,target)
+             VALUES({goal},1,'C1',1,1,'human','works','');
+           INSERT INTO milestone_versions VALUES({goal},1,'first',1,'works');
+           INSERT INTO goal_versions(goal_id,version,outcome,rationale,created_by,created_at,request_key)
+             VALUES({goal},1,'works','','human:ana',0,'{name}-goal');
+           INSERT INTO goal_submissions VALUES({goal},1,'main',0);
+           INSERT INTO goal_decisions VALUES({goal},1,'approve','human:ana',0,NULL);
+           INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key,
+                                       goal_id,goal_version,milestone_key,expected_plan_revision)
+             VALUES('{name}',1,'s','main',0,'[{command}]',0,'{name}-plan',{goal},1,'first',0);
+           {receipts}
+           INSERT INTO plan_decisions(name,version,action,actor,created_at,milestone_number,expected_plan_revision)
+             VALUES('{name}',1,'approve_and_publish','human:ana',0,{milestone},0);"#
+    )
+}
+
+/// Parent links from each `(parent, child)` pair, one checklist for each parent.
+#[cfg(test)]
+fn parent_links(links: &[(i64, i64)]) -> String {
+    links
+        .iter()
+        .enumerate()
+        .map(|(item, (parent, child))| {
+            format!(
+                "INSERT OR IGNORE INTO checklists (id,task_id,name,position,created_at) VALUES ({parent},{parent},'Subtasks',1,0);
+                 INSERT INTO checklist_items (number,checklist_id,linked_task_id,position,created_at) VALUES ({n},{parent},{child},{n},0);",
+                n = item + 1
+            )
+        })
+        .collect()
+}
+
+/// G-7 publishes T-2 and G-9 publishes T-5 and T-164. Each build turn stores the receipt of the nearest published task above its subject: fewest links first, then the lowest number, through link cycles, and at most 64 links up. Review turns inherit through the reviewed proposal's task; batch and lead turns are shared and inherit nothing. Every turn counts in one goal at most, and the trigger refuses any other stored owner.
+#[tokio::test]
+async fn inherited_owners_are_the_nearest_published_task_and_count_in_one_goal() {
+    let (_dir, store) = seeded().await;
+    let tasks: String = (5..=11)
+        .chain(99..=164)
+        .map(|n| {
+            format!("INSERT INTO tasks (id,number,title,created_by,created_at,updated_at) VALUES ({n},{n},'t','fold',0,0);")
+        })
+        .collect();
+    let agents: String = (10..=21)
+        .map(|n| format!("INSERT INTO agents (id,name,created_at) VALUES ({n},'agent-{n}',0);"))
+        .collect();
+    let mut links = vec![
+        (2, 3),
+        (2, 6),
+        (5, 6),
+        (3, 7),
+        (5, 7),
+        (8, 9),
+        (9, 8),
+        (10, 11),
+        (11, 10),
+        (5, 11),
+    ];
+    links.extend((99..164).map(|child| (child + 1, child)));
+    let seed = format!(
+        "{tasks}{agents}{}{}{}",
+        published_goal(5, 7, 8, "seven", &[2]),
+        published_goal(6, 9, 10, "nine", &[5, 164]),
+        parent_links(&links)
+    );
+    exec(&store, &seed).await.unwrap();
+
+    // (agent, role, subject, cost): a subject task, a proposal number for a review, or none for a lead.
+    let builds = [
+        (10, 3, 1),
+        (11, 6, 2),
+        (12, 7, 4),
+        (13, 8, 8),
+        (14, 10, 16),
+        (15, 100, 32),
+        (16, 99, 64),
+        (17, 2, 1024),
+    ];
+    let mut owners = Vec::new();
+    for (agent, task, cost) in builds {
+        let id = process(&store, agent, Role::TaskWorker, Some(21)).await;
+        store
+            .write(async |tx| agents::bind_task(tx, id, TaskId::from_number(task).unwrap()).await)
+            .await
+            .unwrap();
+        turn(&store, id, cost, 20).await;
+        owners.push(id);
+    }
+    let reviewer = process(&store, 18, Role::Reviewer, None).await;
+    let batch = process(&store, 19, Role::Reviewer, None).await;
+    store
+        .write(async |tx| {
+            agents::bind_proposal(tx, reviewer, ProposalId::from_number(5).unwrap()).await?;
+            agents::bind_proposal(tx, batch, ProposalId::from_number(4).unwrap()).await?;
+            agents::bind_proposal(tx, batch, ProposalId::from_number(5).unwrap()).await
+        })
+        .await
+        .unwrap();
+    turn(&store, reviewer, 128, 21).await;
+    turn(&store, batch, 256, 21).await;
+    let lead = process(&store, 20, Role::AreaLead, Some(21)).await;
+    turn(&store, lead, 512, 22).await;
+
+    let stored = sqlx::query_as::<_, (i64, String, Option<i64>, Option<i64>)>(
+        "SELECT cost_micro_usd, phase, owner_task_number, owner_via_task_number FROM worker_turns ORDER BY cost_micro_usd",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    let build = |cost: i64, via: Option<i64>| (cost, "build".to_owned(), None, via);
+    assert_eq!(
+        stored,
+        [
+            build(1, Some(2)),
+            build(2, Some(2)),
+            build(4, Some(5)),
+            build(8, None),
+            build(16, Some(5)),
+            build(32, Some(164)),
+            build(64, None),
+            (128, "review".to_owned(), None, Some(2)),
+            (256, "shared".to_owned(), None, None),
+            (512, "shared".to_owned(), None, None),
+            (1024, "build".to_owned(), Some(2), None),
+        ]
+    );
+
+    let total = async |goal: Option<GoalId>| {
+        agents::cost_groups(store.read(), None, None, goal)
+            .await
+            .unwrap()
+            .iter()
+            .map(|group| group.cost_micro_usd)
+            .sum::<u64>()
+    };
+    let seven = total(Some(GoalId::from_number(7).unwrap())).await;
+    let nine = total(Some(GoalId::from_number(9).unwrap())).await;
+    assert_eq!((seven, nine), (1 + 2 + 128 + 1024, 4 + 16 + 32));
+    assert_eq!(seven & nine, 0, "no turn counts in both goals");
+    assert_eq!(total(None).await, 2047);
+
+    let author = owners[2];
+    for (task, via, refusal) in [
+        (7, "2", "worker_turns owner via"),
+        (7, "NULL", "worker_turns owner via"),
+        (99, "164", "worker_turns owner via"),
+        (3, "5", "worker_turns owner via"),
+    ] {
+        let refused = exec(
+            &store,
+            &format!(
+                "INSERT INTO worker_turns(worker_process_id,role,area_id,task_id,cost_micro_usd,input_tokens,output_tokens,
+                     cache_read_tokens,cache_write_tokens,failed,interrupted,created_at,phase,owner_via_task_number)
+                 VALUES({author},'task_worker',21,{task},0,0,0,0,0,0,0,30,'build',{via})"
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{refused:?}").contains(refusal),
+            "{task} {via}: {refused:?}"
+        );
+    }
+    for sql in [
+        "UPDATE worker_turns SET owner_via_task_number = 5 WHERE owner_via_task_number = 2",
+        "DELETE FROM worker_turns WHERE owner_via_task_number IS NOT NULL",
+    ] {
+        let error = exec(&store, sql).await.unwrap_err();
+        assert!(
+            error.to_string().contains("worker_turns is append-only"),
+            "{error}"
+        );
+    }
+}
+
+/// A database that applied every migration but 0129, such as one that took 0131 first, gets the inherited owner column and its trigger on its next open, and its turns keep no inherited owner.
+#[tokio::test]
+async fn the_inherited_owner_migration_applies_after_later_migrations() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let paths = fold_core::ProjectPaths::new(dir.path().join("project"));
+    std::fs::create_dir_all(paths.db().parent().unwrap()).unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(paths.db())
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let mut conn = <sqlx::SqliteConnection as sqlx::Connection>::connect_with(&options)
+        .await
+        .unwrap();
+    let mut without: sqlx::migrate::Migrator = sqlx::migrate!("./migrations/project");
+    assert!(without.iter().any(|migration| migration.version > 129));
+    without.migrations = std::borrow::Cow::Owned(
+        without
+            .migrations
+            .iter()
+            .filter(|migration| migration.version != 129)
+            .cloned()
+            .collect(),
+    );
+    without.run(&mut conn).await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO agents(id,name,created_at) VALUES(1,'web-worker',0);
+         INSERT INTO labels(id,name,color,created_at) VALUES(11,'ui','sage',0);
+         INSERT INTO areas(id,name,label_id,created_by,created_at) VALUES(21,'web',11,'main',0);
+         INSERT INTO tasks(id,number,title,created_by,created_at,updated_at) VALUES(1,1,'one','fold',0,0);
+         INSERT INTO worker_processes(id,agent_id,role,area_id,session_id,state,idle_since,started_by,started_at)
+           VALUES(1,1,'task_worker',21,'session','idle',0,'human:ana',0);
+         INSERT INTO worker_turns(worker_process_id,role,area_id,task_id,cost_micro_usd,input_tokens,output_tokens,
+                                  cache_read_tokens,cache_write_tokens,failed,interrupted,created_at,phase)
+           VALUES(1,'task_worker',21,1,20,0,0,0,0,0,0,1,'build');",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open_project(&paths).await.unwrap();
+    let applied: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(store.read())
+            .await
+            .unwrap();
+    let known: Vec<i64> = sqlx::migrate!("./migrations/project")
+        .iter()
+        .map(|migration| migration.version)
+        .collect();
+    assert!(applied.contains(&129));
+    assert_eq!(applied, known);
+    let via: Vec<Option<i64>> =
+        sqlx::query_scalar("SELECT owner_via_task_number FROM worker_turns")
+            .fetch_all(store.read())
+            .await
+            .unwrap();
+    assert_eq!(via, [None]);
+    assert_eq!(
+        count(
+            &store,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'worker_turns_owner_via'"
+        )
+        .await,
+        1
+    );
+}
+
 #[tokio::test]
 async fn helper_dollars_come_from_reconciled_model_rows_and_a_known_subagent_count() {
     let (_dir, store) = seeded().await;
