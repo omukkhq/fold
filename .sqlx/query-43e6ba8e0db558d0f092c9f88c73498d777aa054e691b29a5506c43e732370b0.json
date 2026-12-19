@@ -1,15 +1,15 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT p.task_number, g.number AS \"goal!: i64\", c.goal_version AS \"goal_version!: i64\",\n                  d.milestone_number AS \"milestone!: i64\"\n           FROM plan_decisions d\n           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version\n           JOIN goals g ON g.id = c.goal_id\n           JOIN plan_candidate_tasks p ON p.name = d.name AND p.version = d.version\n           JOIN tasks t ON t.number = p.task_number\n           WHERE d.milestone_number IS NOT NULL AND t.archived_at IS NULL",
+  "query": "SELECT p.task_number AS \"task_number!: i64\", g.number AS \"goal!: i64\",\n                  c.goal_version AS \"goal_version!: i64\", p.milestone_number AS \"milestone!: i64\"\n           FROM milestone_task_owners p\n           JOIN plan_candidates c ON c.name = p.name AND c.version = p.version\n           JOIN goals g ON g.id = c.goal_id\n           JOIN tasks t ON t.number = p.task_number\n           WHERE t.archived_at IS NULL",
   "describe": {
     "columns": [
       {
-        "name": "task_number",
+        "name": "task_number!: i64",
         "ordinal": 0,
         "type_info": "Integer",
         "origin": {
           "Table": {
-            "table": "plan_candidate_tasks",
+            "table": "milestone_adoptions",
             "name": "task_number"
           }
         }
@@ -58,5 +58,5 @@
       true
     ]
   },
-  "hash": "90df1282f4184cb51db7b1b97fcbd57376ed3a7f619204ea5d71be8e9dee22f0"
+  "hash": "43e6ba8e0db558d0f092c9f88c73498d777aa054e691b29a5506c43e732370b0"
 }

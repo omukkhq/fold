@@ -1366,7 +1366,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Make existing tasks the milestone's own as the signed-in person. One write records the adoption, its approval and the receipt; statuses, completions, claims and workspaces stay as they are, no delegation is granted, and earlier turns keep no owner. A retry with the same key returns the same receipt. */
+        /** Make existing tasks the milestone's own as the signed-in person. One write records the adoption, its approval and an adoption record for each task; statuses, completions, claims, workspaces and the receipt of a stand-alone plan stay as they are, no delegation is granted, and earlier turns keep no owner. Any milestone of the active version takes existing work, also before its prerequisite milestones are verified, if the tasks' needs keep the milestone order. A retry with the same key returns the same adoption. */
         post: operations["adopt_tasks"];
         delete?: never;
         options?: never;
@@ -3174,7 +3174,7 @@ export interface components {
         };
         /** @description What adopting existing tasks into a milestone of the goal's active version would mean now. */
         AdoptionPreviewView: {
-            /** @description Names the facts of `tasks` at this revision. An adoption of exactly these tasks gives it as `preview_digest`, and is refused with `adoption_conflict` when they changed. */
+            /** @description Names the facts of `tasks` at this goal version and revision. An adoption of exactly these tasks gives it as `preview_digest`, and is refused with `adoption_conflict` when they or the active goal version changed. */
             digest: string;
             /** @example G-1 */
             goal: string;
@@ -3183,7 +3183,7 @@ export interface components {
              * @description The active approved version, whose milestone the tasks would join.
              */
             goal_version: number;
-            /** @description Every task that no receipt names and no archive closed, in groups. */
+            /** @description Every task that no milestone owns and no archive closed, in groups. */
             groups: components["schemas"]["AdoptionGroupView"][];
             /** @example MS-1 */
             milestone: string;
@@ -3211,7 +3211,7 @@ export interface components {
              */
             milestone: string | null;
             open_proposal: boolean;
-            /** @description A receipt already names it, a milestone's or a decided stand-alone plan's, so no milestone can adopt it. */
+            /** @description A milestone owns it, by its receipt or an adoption, so no milestone can adopt it. A task of a stand-alone plan is not owned. */
             owned: boolean;
             /**
              * @description The task whose checklist links it.
@@ -17553,7 +17553,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle`, `dependency_exists`, `goal_not_approved`, `goal_evidence_stale`, `task_closed`, `amendment_target_started` or `adoption_conflict`: a task of an adoption belongs to a milestone or a stand-alone plan now */
+            /** @description `plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle`, `dependency_exists`, `goal_not_approved`, `goal_evidence_stale`, `task_closed`, `amendment_target_started` or `adoption_conflict`: a task of an adoption belongs to a milestone now */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17841,7 +17841,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The adoption and its receipt, including on an identical retry */
+            /** @description The adoption and the tasks it adopted, including on an identical retry */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -17886,7 +17886,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `adoption_conflict`: a task belongs to a milestone or a stand-alone plan, or changed after the preview (`details.reason` `preview_changed`); `plan_version_stale`: the milestone's revision changed; `plan_request_conflict`, `goal_not_approved`, `milestone_blocked`, `dependency_cycle` or `task_closed` */
+            /** @description `adoption_conflict`: a task belongs to a milestone, or changed after the preview (`details.reason` `preview_changed`); `plan_version_stale`: the milestone's revision changed; `dependency_cycle`: a task's needs would reverse the milestone order; `milestone_blocked`: the milestone is outside the active version, or the goal version is achieved; `plan_request_conflict`, `goal_not_approved` or `task_closed` */
             409: {
                 headers: {
                     [name: string]: unknown;

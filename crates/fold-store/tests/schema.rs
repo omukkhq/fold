@@ -91,6 +91,10 @@ INSERT INTO plan_candidate_criteria VALUES ('fix',1,'C1');
 INSERT INTO plan_candidate_exposure VALUES ('fix',1,'provider','openai-codex');
 INSERT INTO plan_candidate_spend VALUES ('fix',1,5);
 INSERT INTO plan_candidates(name,version,summary,author,created_at,goal_id,goal_version,milestone_key,expected_plan_revision,command,review_all,request_key,kind,reason) VALUES ('fix',1,'s','main',0,1,1,'start',0,'[]',0,'fix','amendment','reorder');
+INSERT INTO plan_operations(name,version,position,op,task_number) VALUES ('take',1,1,'adopt',1);
+INSERT INTO plan_candidates(name,version,summary,author,created_at,goal_id,goal_version,milestone_key,expected_plan_revision,command,review_all,request_key,kind,reason) VALUES ('take',1,'s','human:ana',0,1,1,'start',0,'[]',0,'take','adoption','adopt');
+INSERT INTO milestone_adoptions(name,version,position,task_number) VALUES ('take',1,1,1);
+INSERT INTO plan_decisions(name,version,action,actor,created_at,milestone_number,expected_plan_revision) VALUES ('take',1,'approve_and_publish','human:ana',0,1,0);
 INSERT INTO goal_verification_notices VALUES (1,1,'C1','scope',0);
 INSERT INTO criterion_evidence(goal_id,version,criterion_key,number,actor,created_at,passed,revision_number,note,scope,request_key) VALUES (1,1,'C1',1,'human:ana',0,1,1,'verified','scope','proof');
 INSERT INTO milestone_verifications VALUES (1,1,'finish','scope',0);
@@ -110,7 +114,8 @@ INSERT INTO goal_delegation_resources VALUES (2, 1, 'bucket');
 INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key) VALUES (2, 1, 'bounded', '', 'human:ana', 0, 'second');
 ";
 
-const APPEND_ONLY: [&str; 74] = [
+const APPEND_ONLY: [&str; 75] = [
+    "milestone_adoptions",
     "goal_delegation_providers",
     "goal_delegation_payers",
     "goal_delegation_resources",
@@ -188,7 +193,8 @@ const APPEND_ONLY: [&str; 74] = [
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
-const WITHOUT_CREATED_AT: [&str; 35] = [
+const WITHOUT_CREATED_AT: [&str; 36] = [
+    "milestone_adoptions",
     "goal_delegation_providers",
     "goal_delegation_payers",
     "goal_delegation_resources",
@@ -329,6 +335,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "message_questions",
         "message_recipients",
         "messages",
+        "milestone_adoptions",
         "milestone_criteria",
         "milestone_needs",
         "milestone_verifications",

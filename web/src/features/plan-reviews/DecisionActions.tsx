@@ -32,7 +32,7 @@ function refusal(error: unknown) {
     case "plan_decision_conflict":
       return "This version was already decided. Check the recorded decision.";
     case "milestone_blocked":
-      return "The milestone is blocked. Check its prerequisites before publishing.";
+      return "The milestone is blocked: a prerequisite milestone is not verified, or the goal version is achieved. Check the goal before publishing.";
     case "goal_not_approved":
       return "The goal version in this plan is not active. Ask main to revise the plan.";
     case null:

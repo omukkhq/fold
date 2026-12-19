@@ -16,14 +16,12 @@ pub struct AdoptionRow {
     pub parent: Option<TaskId>,
     pub feature: bool,
     pub archived: bool,
-    /// The milestone whose receipt names the task.
+    /// The milestone that owns the task, by its receipt or its adoption. A task on the receipt of a stand-alone plan has none, and can join a milestone.
     pub milestone: Option<MilestoneId>,
-    /// Any receipt names the task: a milestone's, or a stand-alone plan's that a person decided. A task has at most one receipt.
-    pub receipted: bool,
     pub open_proposal: bool,
     /// An unreleased implementation claim, stale or not.
     pub live_claim: bool,
-    /// The cost of the turns on the task or its proposals that no milestone owns; an adoption leaves them so.
+    /// The cost of the turns on the task or its proposals that no milestone owned when they were recorded; an adoption leaves them so.
     pub unowned_cost_micro_usd: u64,
 }
 
@@ -32,7 +30,11 @@ pub async fn rows(conn: &mut SqliteConnection) -> Result<Vec<AdoptionRow>, Store
     let costs: BTreeMap<i64, i64> = sqlx::query!(
         r#"SELECT COALESCE(x.task_id, p.task_id) AS "task!: i64", SUM(x.cost_micro_usd) AS "cost!: i64"
            FROM worker_turns x LEFT JOIN proposals p ON p.id = x.proposal_id
-           WHERE x.owner_task_number IS NULL AND COALESCE(x.task_id, p.task_id) IS NOT NULL
+           WHERE x.owner_adoption_task_number IS NULL AND COALESCE(x.task_id, p.task_id) IS NOT NULL
+             AND NOT EXISTS (
+                 SELECT 1 FROM plan_candidate_tasks r JOIN plan_decisions d ON d.name = r.name AND d.version = r.version
+                 WHERE r.task_number = x.owner_task_number AND d.milestone_number IS NOT NULL
+             )
            GROUP BY COALESCE(x.task_id, p.task_id)"#
     )
     .fetch_all(&mut *conn)
@@ -48,10 +50,8 @@ pub async fn rows(conn: &mut SqliteConnection) -> Result<Vec<AdoptionRow>, Store
                    WHERE i.linked_task_id = t.id ORDER BY pt.number LIMIT 1) AS "parent?: i64",
                   (SELECT a.name FROM task_labels l JOIN areas a ON a.label_id = l.label_id
                    WHERE l.task_id = t.id ORDER BY a.name LIMIT 1) AS "area?: String",
-                  (SELECT d.milestone_number FROM plan_candidate_tasks r
-                   JOIN plan_decisions d ON d.name = r.name AND d.version = r.version
-                   WHERE r.task_number = t.number) AS "milestone?: i64",
-                  EXISTS (SELECT 1 FROM plan_candidate_tasks r WHERE r.task_number = t.number) AS "receipted!: bool",
+                  (SELECT o.milestone_number FROM milestone_task_owners o
+                   WHERE o.task_number = t.number) AS "milestone?: i64",
                   EXISTS (SELECT 1 FROM proposals p WHERE p.task_id = t.id AND p.state = 'open') AS "open_proposal!: bool",
                   EXISTS (SELECT 1 FROM claims c
                           WHERE c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL) AS "live_claim!: bool"
@@ -85,7 +85,6 @@ pub async fn rows(conn: &mut SqliteConnection) -> Result<Vec<AdoptionRow>, Store
                             .ok_or(StoreError::Corrupt("plan_decisions.milestone_number"))
                     })
                     .transpose()?,
-                receipted: row.receipted,
                 open_proposal: row.open_proposal,
                 live_claim: row.live_claim,
                 unowned_cost_micro_usd: u64::try_from(costs.get(&row.id).copied().unwrap_or(0))
@@ -97,22 +96,4 @@ pub async fn rows(conn: &mut SqliteConnection) -> Result<Vec<AdoptionRow>, Store
 
 fn task_id(number: i64) -> Result<TaskId, StoreError> {
     TaskId::try_from_db(number).ok_or(StoreError::Corrupt("tasks.number"))
-}
-
-/// Whether the receipt of a stand-alone plan that a person decided names `task`. Such a task can join no milestone, since a task has one receipt.
-pub async fn standalone_receipt(
-    conn: &mut SqliteConnection,
-    task: TaskId,
-) -> Result<bool, StoreError> {
-    let number = task.to_db();
-    Ok(sqlx::query_scalar!(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM plan_candidate_tasks r
-               JOIN plan_decisions d ON d.name = r.name AND d.version = r.version
-               WHERE r.task_number = ? AND d.milestone_number IS NULL
-           ) AS "receipted!: bool""#,
-        number
-    )
-    .fetch_one(conn)
-    .await?)
 }

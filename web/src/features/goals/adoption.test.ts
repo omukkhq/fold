@@ -113,9 +113,7 @@ describe("what a person sees of a task", () => {
       "Under T-2",
       "$0.25 so far stays outside the goal",
     ]);
-    expect(taskNotes(task("T-5", { owned: true }))).toEqual([
-      "Belongs to a stand-alone plan",
-    ]);
+    expect(taskNotes(task("T-5"))).toEqual([]);
   });
 });
 
@@ -184,6 +182,12 @@ describe("a failed adoption", () => {
     expect(adoptionFailure(new ApiError("plan_version_stale", "x"))).toBe(
       "The milestone's plan changed. Review the new preview and choose again.",
     );
+    expect(adoptionFailure(new ApiError("dependency_cycle", "x"))).toMatch(
+      /^A task needs work of a later milestone/,
+    );
+    expect(adoptionFailure(new ApiError("milestone_blocked", "x"))).toBe(
+      "This milestone takes no more work: the goal has a newer version or is achieved. Open the goal again.",
+    );
     expect(adoptionFailure(new ApiError("auth_required", "x"))).toBe(
       "Sign in again as the person who opened the preview, then try again.",
     );
@@ -191,10 +195,8 @@ describe("a failed adoption", () => {
       "This request was already used for a different adoption. Close the dialog and start again.",
     );
     expect(
-      adoptionFailure(
-        new ApiError("milestone_blocked", "the milestone is outside"),
-      ),
-    ).toBe("the milestone is outside");
-    expect(adoptionFailure(new ApiError("milestone_blocked", ""))).not.toBe("");
+      adoptionFailure(new ApiError("task_closed", "the task is archived")),
+    ).toBe("the task is archived");
+    expect(adoptionFailure(new ApiError("task_closed", ""))).not.toBe("");
   });
 });

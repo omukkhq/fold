@@ -460,12 +460,17 @@ pub fn check_amendment(change: &ChangeFacts) -> Vec<FoldError> {
             "name at least one operation in an amendment",
         ));
     }
+    let mut adopted = std::collections::BTreeSet::new();
+    let twice = change
+        .operations
+        .iter()
+        .any(|operation| matches!(operation, Operation::Adopt { task } if !adopted.insert(*task)));
     if change.kind == CandidateKind::Adoption
-        && (!change.plan.is_empty() || change.operations.is_empty())
+        && (!change.plan.is_empty() || change.operations.is_empty() || twice)
     {
         problems.push(shape(
             "adoption_shape",
-            "adopt at least one existing task and create none",
+            "adopt at least one existing task, each once, and create none",
         ));
     }
     problems

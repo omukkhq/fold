@@ -208,11 +208,9 @@ pub async fn needs_transitively(
                UNION
                SELECT d.needs_task_id, NULL, NULL FROM dependencies d JOIN reach r ON d.task_id = r.id
                UNION
-               SELECT NULL, d.milestone_number, NULL FROM reach r
+               SELECT NULL, o.milestone_number, NULL FROM reach r
                JOIN tasks t ON t.id = r.id
-               JOIN plan_candidate_tasks p ON p.task_number = t.number
-               JOIN plan_decisions d ON d.name = p.name AND d.version = p.version
-               WHERE d.milestone_number IS NOT NULL
+               JOIN milestone_task_owners o ON o.task_number = t.number
                UNION
                SELECT NULL, NULL, p.number FROM reach r
                JOIN milestones m ON m.number = r.start
@@ -223,9 +221,8 @@ pub async fn needs_transitively(
                SELECT NULL, finish, NULL FROM reach WHERE finish IS NOT NULL
                UNION
                SELECT t.id, NULL, NULL FROM reach r
-               JOIN plan_decisions d ON d.milestone_number = r.finish
-               JOIN plan_candidate_tasks p ON p.name = d.name AND p.version = d.version
-               JOIN tasks t ON t.number = p.task_number
+               JOIN milestone_task_owners o ON o.milestone_number = r.finish
+               JOIN tasks t ON t.number = o.task_number
            )
            SELECT EXISTS (
                SELECT 1 FROM reach r JOIN tasks t ON t.id = r.id WHERE t.number = ?2

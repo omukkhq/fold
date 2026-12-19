@@ -11,7 +11,7 @@ pub struct AdoptionFact {
     pub area: Option<AreaName>,
     pub parent: Option<TaskId>,
     pub feature: bool,
-    /// A milestone receipt already names the task.
+    /// A milestone owns the task, by its receipt or its adoption. A task of a stand-alone plan is not owned.
     pub owned: bool,
     pub archived: bool,
     pub open_proposal: bool,
@@ -117,12 +117,18 @@ impl Sets {
     }
 }
 
-/// Names what a person saw in an adoption preview, so an adoption of tasks that changed since then is refused.
-pub fn preview_digest(milestone: MilestoneId, revision: u32, tasks: &[AdoptionFact]) -> String {
+/// Names what a person saw in an adoption preview, so an adoption of tasks that changed since then, or into a milestone of a goal version approved since then, is refused.
+pub fn preview_digest(
+    milestone: MilestoneId,
+    goal_version: u32,
+    revision: u32,
+    tasks: &[AdoptionFact],
+) -> String {
     let mut sorted: Vec<&AdoptionFact> = tasks.iter().collect();
     sorted.sort_by_key(|f| f.task);
-    let mut hash = blake3::Hasher::new_derive_key("fold adoption preview v1");
+    let mut hash = blake3::Hasher::new_derive_key("fold adoption preview v2");
     hash.update(&milestone.number().to_le_bytes());
+    hash.update(&goal_version.to_le_bytes());
     hash.update(&revision.to_le_bytes());
     hash.update(&(sorted.len() as u64).to_le_bytes());
     for fact in sorted {
@@ -253,22 +259,28 @@ mod tests {
     #[test]
     fn the_preview_digest_is_pinned_for_fixed_facts() {
         assert_eq!(
-            preview_digest(MilestoneId::from_number(3).unwrap(), 1, &[fact(1), fact(2)]),
-            "754a462ef11166753429f135f7ec74c8d97dd513be2a37d657e166e9104e18df"
+            preview_digest(
+                MilestoneId::from_number(3).unwrap(),
+                1,
+                1,
+                &[fact(1), fact(2)]
+            ),
+            "54b847f394bcf188cb110f7efee30ca7c3542d369ef835b375af96340a327b75"
         );
     }
 
     #[test]
     fn the_preview_digest_sees_each_fact_and_not_the_order() {
         let base = vec![fact(1), fact(2)];
-        let digest = preview_digest(MilestoneId::from_number(3).unwrap(), 1, &base);
+        let digest = preview_digest(MilestoneId::from_number(3).unwrap(), 1, 1, &base);
         let reversed: Vec<_> = base.iter().rev().cloned().collect();
         let milestone = MilestoneId::from_number(3).unwrap();
-        assert_eq!(digest, preview_digest(milestone, 1, &reversed));
-        assert_ne!(digest, preview_digest(milestone, 2, &base));
+        assert_eq!(digest, preview_digest(milestone, 1, 1, &reversed));
+        assert_ne!(digest, preview_digest(milestone, 1, 2, &base));
+        assert_ne!(digest, preview_digest(milestone, 2, 1, &base));
         assert_ne!(
             digest,
-            preview_digest(MilestoneId::from_number(4).unwrap(), 1, &base)
+            preview_digest(MilestoneId::from_number(4).unwrap(), 1, 1, &base)
         );
         let changes: [fn(&mut AdoptionFact); 7] = [
             |f| f.status = TaskStatus::InProgress,
@@ -282,7 +294,7 @@ mod tests {
         for change in changes {
             let mut changed = base.clone();
             change(&mut changed[1]);
-            assert_ne!(digest, preview_digest(milestone, 1, &changed));
+            assert_ne!(digest, preview_digest(milestone, 1, 1, &changed));
         }
     }
 

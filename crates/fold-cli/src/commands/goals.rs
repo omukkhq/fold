@@ -729,11 +729,8 @@ fn adoption_lines(preview: &AdoptionPreviewView) -> Vec<String> {
         if let Some(parent) = task.parent {
             item.detail(format_args!("under {parent}"));
         }
-        if task.owned {
-            item.detail(match task.milestone {
-                Some(owner) => format!("owned by {owner}: cannot be adopted"),
-                None => "owned by a decided stand-alone plan: cannot be adopted".to_owned(),
-            });
+        if let Some(owner) = task.milestone {
+            item.detail(format_args!("owned by {owner}: cannot be adopted"));
         }
         if task.archived {
             item.detail("archived: cannot be adopted");

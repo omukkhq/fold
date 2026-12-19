@@ -152,7 +152,7 @@ export function AdoptionDialog({
       )}
       {all.data && !all.data.groups.length && (
         <p className="text-14 text-text-2">
-          Every task belongs to a milestone or a plan already.
+          Every task belongs to a milestone already or is archived.
         </p>
       )}
       {all.data && all.data.groups.length > 0 && (

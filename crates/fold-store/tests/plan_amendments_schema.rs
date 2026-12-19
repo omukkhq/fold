@@ -88,6 +88,20 @@ fn mapping(name: &str, version: u32, rows: &[(&str, u32)]) -> String {
         .collect()
 }
 
+/// The adoption records of an adoption, at the positions of its operations.
+fn adopted(name: &str, version: u32, tasks: &[u32]) -> String {
+    tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| {
+            format!(
+                "INSERT INTO milestone_adoptions VALUES ('{name}', {version}, {}, {task});",
+                index + 1
+            )
+        })
+        .collect()
+}
+
 fn delegated(name: &str, revision: u32, at: i64) -> String {
     format!(
         "INSERT INTO plan_decisions (name, version, action, actor, created_at, reason, milestone_number, expected_plan_revision, delegation_digest)
@@ -636,7 +650,7 @@ async fn an_adoption_maps_each_adopted_task_and_needs_a_person() {
         &store,
         &format!(
             "{}{}",
-            mapping("adopt", 1, &[("T-4", 4), ("T-5", 5)]),
+            adopted("adopt", 1, &[4, 5]),
             delegated("adopt", 0, 10)
         ),
         "plan_decisions_",
@@ -647,7 +661,7 @@ async fn an_adoption_maps_each_adopted_task_and_needs_a_person() {
         &format!(
             "{}INSERT INTO plan_decisions (name, version, action, actor, created_at, reason, milestone_number, expected_plan_revision)
              VALUES ('adopt', 1, 'terminal_consent', 'main', 10, 'yes', 21, 0);",
-            mapping("adopt", 1, &[("T-4", 4), ("T-5", 5)])
+            adopted("adopt", 1, &[4, 5])
         ),
         "plan_decisions_adoption_human",
     )
@@ -656,7 +670,7 @@ async fn an_adoption_maps_each_adopted_task_and_needs_a_person() {
         &store,
         &format!(
             "{}{}",
-            mapping("adopt", 1, &[("T-5", 5), ("T-4", 4)]),
+            adopted("adopt", 1, &[5, 4]),
             approved("adopt", 1, 0)
         ),
         "plan_decisions_mapping",
@@ -664,9 +678,16 @@ async fn an_adoption_maps_each_adopted_task_and_needs_a_person() {
     .await;
     refused(
         &store,
+        &format!("{}{}", adopted("adopt", 1, &[4]), approved("adopt", 1, 0)),
+        "plan_decisions_mapping",
+    )
+    .await;
+    // An adoption is no publication: receipt rows instead of adoption records do not seal it.
+    refused(
+        &store,
         &format!(
             "{}{}",
-            mapping("adopt", 1, &[("T-4", 4)]),
+            mapping("adopt", 1, &[("T-4", 4), ("T-5", 5)]),
             approved("adopt", 1, 0)
         ),
         "plan_decisions_mapping",
@@ -676,7 +697,7 @@ async fn an_adoption_maps_each_adopted_task_and_needs_a_person() {
         &store,
         &format!(
             "{}{}",
-            mapping("adopt", 1, &[("T-4", 4), ("T-5", 5)]),
+            adopted("adopt", 1, &[4, 5]),
             approved("adopt", 1, 0)
         ),
     )
@@ -693,6 +714,112 @@ async fn an_adoption_maps_each_adopted_task_and_needs_a_person() {
             (TaskId::from_number(5).unwrap(), cache)
         ]
     );
+    let read = candidates::get(&mut conn, "adopt", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        read.decision.unwrap().tasks,
+        [
+            ("T-4".to_owned(), TaskId::from_number(4).unwrap()),
+            ("T-5".to_owned(), TaskId::from_number(5).unwrap())
+        ]
+    );
+    drop(conn);
+    assert_append_only(&store, "milestone_adoptions").await;
+    refused(
+        &store,
+        &adopted("adopt", 1, &[6]),
+        "milestone_adoptions_sealed",
+    )
+    .await;
+}
+
+/// A task on the receipt of a stand-alone plan joins a milestone by an adoption record and keeps its receipt; a task joins at most one milestone, by its receipt or its adoption, and only an adoption has adoption records.
+#[tokio::test]
+async fn a_task_joins_one_milestone_and_keeps_the_receipt_of_its_stand_alone_plan() {
+    let (_dir, store) = base().await;
+    execute(
+        &store,
+        &format!(
+            "INSERT INTO plan_candidates (name, version, summary, author, created_at, command, review_all, request_key)
+                 VALUES ('loose', 1, 's', 'main', 9, '[{{\"key\":\"two\"}}]', 0, 'l1');
+             {}
+             INSERT INTO plan_decisions (name, version, action, actor, created_at) VALUES ('loose', 1, 'approve_and_publish', 'human:ana', 10);
+             {}{}{}{}{}{}{}{}",
+            mapping("loose", 1, &[("two", 2)]),
+            candidate("cache", 1, "plan", &["one"], 0),
+            mapping("cache", 1, &[("one", 1)]),
+            approved("cache", 1, 0),
+            op("adopt", 1, "adopt", "2, NULL, NULL, NULL, NULL, NULL"),
+            op("adopt", 2, "adopt", "3, NULL, NULL, NULL, NULL, NULL"),
+            candidate("adopt", 1, "adoption", &[], 1),
+            adopted("adopt", 1, &[2, 3]),
+            approved("adopt", 1, 1),
+        ),
+    )
+    .await;
+    let mut conn = store.read().acquire().await.unwrap();
+    let mut owners = candidates::owners(&mut conn).await.unwrap();
+    owners.sort_unstable();
+    let cache = MilestoneId::from_number(21).unwrap();
+    assert_eq!(
+        owners,
+        [
+            (TaskId::from_number(1).unwrap(), cache),
+            (TaskId::from_number(2).unwrap(), cache),
+            (TaskId::from_number(3).unwrap(), cache)
+        ]
+    );
+    assert!(
+        candidates::owned_by_active_goal(&mut conn, TaskId::from_number(2).unwrap())
+            .await
+            .unwrap()
+    );
+    let loose = candidates::get(&mut conn, "loose", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        loose.decision.unwrap().tasks,
+        [("two".to_owned(), TaskId::from_number(2).unwrap())]
+    );
+    drop(conn);
+
+    let staged = |name: &str, task: u32| {
+        format!(
+            "{}{}",
+            op(
+                name,
+                1,
+                "adopt",
+                &format!("{task}, NULL, NULL, NULL, NULL, NULL")
+            ),
+            candidate(name, 1, "adoption", &[], 2)
+        )
+    };
+    execute(&store, &staged("again", 2)).await;
+    refused(&store, &adopted("again", 1, &[2]), "UNIQUE").await;
+    execute(&store, &staged("planned", 1)).await;
+    refused(
+        &store,
+        &adopted("planned", 1, &[1]),
+        "milestone_adoptions_one_owner",
+    )
+    .await;
+    execute(&store, &candidate("more", 1, "plan", &["three"], 2)).await;
+    refused(
+        &store,
+        &adopted("more", 1, &[4]),
+        "milestone_adoptions_kind",
+    )
+    .await;
+    refused(
+        &store,
+        &mapping("more", 1, &[("three", 3)]),
+        "plan_candidate_tasks_one_owner",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -983,8 +1110,13 @@ async fn the_rebuild_keeps_every_historical_row_and_rule() {
     let mut conn = store.read().acquire().await.unwrap();
     let after = objects(&mut conn).await;
     let added = [
+        "table milestone_adoptions",
         "table plan_candidate_criteria",
         "table plan_operations",
+        "trigger milestone_adoptions_kind",
+        "trigger milestone_adoptions_one_owner",
+        "trigger milestone_adoptions_sealed",
+        "trigger plan_candidate_tasks_one_owner",
         "trigger plan_candidate_criteria_sealed",
         "trigger plan_candidates_criteria",
         "trigger plan_candidates_operations",
@@ -993,6 +1125,7 @@ async fn the_rebuild_keeps_every_historical_row_and_rule() {
         "trigger plan_decisions_retry_limit",
         "trigger plan_operations_sealed",
         "trigger worker_turns_owner_via",
+        "view milestone_task_owners",
         // The later migration of what a revision brings in.
         "table plan_candidate_exposure",
         "table plan_candidate_spend",

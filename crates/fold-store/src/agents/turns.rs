@@ -65,7 +65,7 @@ pub(super) async fn insert_turn(
                advisor_calls, advisor_input, advisor_output, advisor_read, advisor_write,
                subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write,
                thinking_tokens, rework_cause, first_context_tokens, peak_context_tokens,
-               cache_write_5m_tokens, cache_write_1h_tokens, owner_via_task_number
+               cache_write_5m_tokens, cache_write_1h_tokens, owner_via_task_number, owner_adoption_task_number
            )
            SELECT w.id, w.role, w.area_id, w.turn_task_id, b.proposal_id, w.model, ?2, ?3, ?4, ?5, ?6, ?7,
                   ?21 OR (?7 AND w.state NOT IN ('starting', 'working', 'idle')), ?8,
@@ -83,12 +83,14 @@ pub(super) async fn insert_turn(
                        WHEN v.id IS NOT NULL THEN w.turn_rework_cause END,
                   ?23, ?24, ?25, ?26,
                   CASE WHEN receipt.task_number IS NULL AND (b.proposal_id IS NOT NULL OR w.turn_task_id IS NOT NULL)
-                       THEN ?27 END
+                       THEN ?27 END,
+                  adopted.task_number
            FROM worker_processes w
            JOIN worker_turn_subjects b ON b.id = w.id
            LEFT JOIN proposals p ON p.id = b.proposal_id
            LEFT JOIN tasks t ON t.id = COALESCE(w.turn_task_id, p.task_id)
            LEFT JOIN plan_candidate_tasks receipt ON receipt.task_number = t.number
+           LEFT JOIN milestone_adoptions adopted ON adopted.task_number = t.number
            LEFT JOIN proposal_versions v ON v.id = w.turn_version_id
              AND (v.proposal_id = b.proposal_id OR w.turn_task_id IS NOT NULL)
            WHERE w.id = ?1
@@ -465,21 +467,24 @@ async fn read_cost_groups(
            LEFT JOIN proposals p ON p.id = x.proposal_id
            LEFT JOIN tasks pt ON pt.id = p.task_id
            LEFT JOIN worker_session_routes r ON r.id = x.launch_id
+           LEFT JOIN milestone_adoptions adopted ON adopted.task_number = x.owner_adoption_task_number
            LEFT JOIN plan_candidate_tasks receipt
              ON receipt.task_number = COALESCE(x.owner_task_number, x.owner_via_task_number)
-           LEFT JOIN plan_candidates c ON c.name = receipt.name AND c.version = receipt.version
-           LEFT JOIN plan_decisions d ON d.name = receipt.name AND d.version = receipt.version
+             AND adopted.task_number IS NULL
+           LEFT JOIN plan_candidates c ON c.name = COALESCE(adopted.name, receipt.name)
+             AND c.version = COALESCE(adopted.version, receipt.version)
+           LEFT JOIN plan_decisions d ON d.name = c.name AND d.version = c.version
            LEFT JOIN goals goal ON goal.id = c.goal_id
            LEFT JOIN proposal_versions v ON v.id = x.version_id
            LEFT JOIN proposals vp ON vp.id = v.proposal_id
-           LEFT JOIN plan_candidate_tasks sr ON sr.task_number = COALESCE(t.number, pt.number)
+           LEFT JOIN milestone_task_owners sr ON sr.task_number = COALESCE(t.number, pt.number)
            LEFT JOIN plan_candidates sc ON sc.name = sr.name AND sc.version = sr.version
            LEFT JOIN goals sg ON sg.id = sc.goal_id
            WHERE x.created_at >= ?1 AND (?2 IS NULL OR t.number = ?2 OR pt.number = ?2)
-             AND (?3 IS NULL OR goal.number = ?3 OR (receipt.task_number IS NULL AND sg.number = ?3))
+             AND (?3 IS NULL OR goal.number = ?3 OR (goal.id IS NULL AND sg.number = ?3))
            GROUP BY x.worker_process_id, x.model, x.task_id, x.proposal_id,
                     r.runtime, r.model, r.account, r.account_added_at,
-                    receipt.task_number, x.version_id, x.phase, x.rework_cause
+                    receipt.task_number, x.owner_adoption_task_number, x.version_id, x.phase, x.rework_cause
            ORDER BY x.worker_process_id, MIN(x.created_at), MIN(x.id)"#,
         since,
         task,
@@ -581,7 +586,7 @@ async fn read_cost_groups(
                                 .ok_or(StoreError::Corrupt("milestones.number"))?,
                         )),
                         (None, None, None) => None,
-                        _ => return Err(StoreError::Corrupt("worker_turns.owner_task_number")),
+                        _ => return Err(StoreError::Corrupt("worker_turns.owner")),
                     },
                     subject_goal: row
                         .subject_goal

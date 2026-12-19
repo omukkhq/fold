@@ -65,7 +65,7 @@ pub async fn head(conn: &mut SqliteConnection) -> Result<RevisionId, StoreError>
     revision(number)
 }
 
-/// The immutable publication mapping drives this read, even after task deletion.
+/// The immutable publication mapping and adoption records drive this read, even after task deletion.
 /// A reopened task has no current completion; wall times need not be distinct.
 /// UNION visits each prerequisite once per milestone, including standalone
 /// tasks. A task directly owned by that milestone keeps its plan revision.
@@ -78,11 +78,10 @@ pub async fn work(
     let version = i64::from(version);
     sqlx::query!(
         r#"WITH RECURSIVE owned(milestone, task_number, plan_revision) AS (
-               SELECT d.milestone_number, m.task_number, d.expected_plan_revision + 1
+               SELECT m.milestone_number, m.task_number, m.plan_revision
                FROM goals g JOIN plan_candidates c ON c.goal_id = g.id
-               JOIN plan_decisions d ON d.name = c.name AND d.version = c.version
-               JOIN plan_candidate_tasks m ON m.name = d.name AND m.version = d.version
-               WHERE g.number = ? AND c.goal_version = ? AND d.milestone_number IS NOT NULL
+               JOIN milestone_task_owners m ON m.name = c.name AND m.version = c.version
+               WHERE g.number = ? AND c.goal_version = ?
            ), relevant(milestone, task_number) AS (
                SELECT milestone, task_number FROM owned
                UNION
@@ -143,13 +142,13 @@ pub async fn affected(
         .map_err(|_| StoreError::Invalid("goal task numbers"))?;
     sqlx::query!(
         r#"WITH RECURSIVE impacted(number) AS (
-               SELECT value FROM json_each(?) WHERE EXISTS (SELECT 1 FROM plan_candidate_tasks)
+               SELECT value FROM json_each(?) WHERE EXISTS (SELECT 1 FROM milestone_task_owners)
                UNION
                SELECT t.number FROM impacted x JOIN tasks n ON n.number = x.number
                JOIN dependencies d ON d.needs_task_id = n.id JOIN tasks t ON t.id = d.task_id
            )
            SELECT DISTINCT g.number, c.goal_version AS "version!: i64"
-           FROM plan_candidate_tasks m JOIN plan_candidates c ON c.name = m.name AND c.version = m.version
+           FROM milestone_task_owners m JOIN plan_candidates c ON c.name = m.name AND c.version = m.version
            JOIN goals g ON g.id = c.goal_id
            WHERE m.task_number IN (SELECT number FROM impacted)
              AND c.goal_version = (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve')

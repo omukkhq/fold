@@ -1,9 +1,10 @@
 #![cfg(test)]
 
 use std::borrow::Cow;
+use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
-use fold_core::ProjectPaths;
+use fold_core::{Actor, AgentName, HumanName, ProjectPaths, WorkerState};
 use fold_store::testing::{TestProject, eventually};
 use serde_json::{Value, json};
 use sqlx::Connection;
@@ -181,12 +182,15 @@ async fn work(h: &Harness) -> Value {
     json!({"tasks": graph["tasks"], "rows": format!("{rows:?}")})
 }
 
-/// The owner and cost of every turn recorded so far.
-async fn turns(h: &Harness) -> Vec<(Option<i64>, i64)> {
-    sqlx::query_as("SELECT owner_task_number, cost_micro_usd FROM worker_turns ORDER BY id")
-        .fetch_all(h.handle.store.read())
-        .await
-        .unwrap()
+/// The receipt and the adoption each turn on a task named when it was recorded, with its cost.
+async fn turns(h: &Harness) -> Vec<(Option<i64>, Option<i64>, i64)> {
+    sqlx::query_as(
+        "SELECT owner_task_number, owner_adoption_task_number, cost_micro_usd FROM worker_turns
+         WHERE task_id IS NOT NULL ORDER BY id",
+    )
+    .fetch_all(h.handle.store.read())
+    .await
+    .unwrap()
 }
 
 /// Tasks from before goals join a milestone with a person's approval and keep their status, claim, completion and history; a retry returns the same receipt, an owned or changed task is refused, no delegation is granted, and a check on an adopted task proves the milestone's criterion.
@@ -210,7 +214,7 @@ async fn acceptance_106_tasks_from_before_goals_join_a_milestone_and_keep_their_
     h.start_work("frontend", "T-3").await;
     let before = work(&h).await;
     let history = turns(&h).await;
-    assert_eq!(history, [(None, 250_000)]);
+    assert_eq!(history, [(None, None, 250_000)]);
 
     let seen = h
         .call(
@@ -266,6 +270,14 @@ async fn acceptance_106_tasks_from_before_goals_join_a_milestone_and_keep_their_
     let (status, again) = adopt(&h, "MS-1", &chosen, "adopt-export").await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again, adopted);
+    let mut reversed = chosen.clone();
+    reversed["tasks"].as_array_mut().unwrap().reverse();
+    let (status, again) = adopt(&h, "MS-1", &reversed, "adopt-export").await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(
+        again, adopted,
+        "the same tasks in another order are the same adoption"
+    );
     let (status, stale) = adopt(&h, "MS-1", &chosen, "adopt-export-again").await;
     assert_eq!(status, StatusCode::CONFLICT, "{stale}");
     assert_eq!(stale["error"]["code"], "plan_version_stale");
@@ -287,7 +299,7 @@ async fn acceptance_106_tasks_from_before_goals_join_a_milestone_and_keep_their_
 
     // The adoption changed no status, claim, completion or workspace, granted nothing, and left the earlier turn without an owner.
     assert_eq!(work(&h).await, before);
-    assert_eq!(turns(&h).await, [(None, 250_000)]);
+    assert_eq!(turns(&h).await, [(None, None, 250_000)]);
     let goal = h.call(MAIN, "get_goal", json!({"id": "G-1"})).await;
     assert_eq!(goal["delegation"]["standing"], "proposed", "{goal}");
     let progress = h
@@ -511,14 +523,57 @@ async fn acceptance_106_main_stages_an_adoption_and_a_person_decides_it() {
         error["error"]["details"]["hint"],
         "open a new adoption preview"
     );
+
+    // Another adoption moves MS-1 on before the person decides main's adoption, so the person asks main again or adopts in Goals.
+    let report = h.create_task("frontend", "Write the report").await;
+    let print = h.create_task("frontend", "Print the report").await;
+    let staged = h
+        .call(
+            MAIN,
+            "propose_replan",
+            adoption("adopt-report", "MS-1", 1, &report),
+        )
+        .await;
+    assert_eq!(staged["state"], "awaiting_approval", "{staged}");
+    let seen = preview(&h, "MS-1", &print).await;
+    let (status, adopted) = adopt(&h, "MS-1", &seen, "adopt-print").await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
+    let (status, error) = h
+        .http(
+            Method::POST,
+            &format!("{BASE}/main/plans/adopt-report/versions/1/decision"),
+            Some(&json!({"action": "approve_and_publish", "expected_human": HUMAN})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"]["code"], "plan_version_stale");
+    assert_eq!(
+        error["error"]["details"]["hint"],
+        "request changes so main prepares the adoption again for the milestone as it is now, or adopt the tasks in Goals"
+    );
     assert_consistent(&h.project).await;
     h.stop().await;
 }
 
-/// A task on the receipt of a stand-alone plan a person decided cannot join a milestone, for a person or for main, and a task joins no milestone whose order its needs contradict.
+/// The task worker `agent` once idle after `turns` turns, with the cost of all its turns.
+async fn idle_after(h: &Harness, agent: &str, turns: u64) -> u64 {
+    let name = AgentName::parse(agent).unwrap();
+    eventually(WAIT, async || {
+        let row = h.handle.agents().get_worker(&name).await.unwrap();
+        if row.state == WorkerState::Idle && row.turns >= turns {
+            Ok(row.cost_micro_usd)
+        } else {
+            Err((row.state, row.turns))
+        }
+    })
+    .await
+}
+
+/// A task on the receipt of a stand-alone plan a person decided joins a milestone whose prerequisite is not verified, through main's staged adoption, and keeps that receipt; its turns before the adoption stay without an owner and the later ones belong to the milestone. A task joins no milestone whose order its needs contradict.
 #[tokio::test]
-async fn acceptance_106_a_planned_task_or_one_out_of_milestone_order_stays_out() {
-    let fake = FakeClaude::new("result");
+async fn acceptance_106_a_planned_task_joins_a_later_milestone_and_order_still_holds() {
+    let fake = FakeClaude::new("result").resuming_with("resumed");
     let h = supervised_with_areas(&fake).await;
     let staged = h
         .call(
@@ -541,6 +596,18 @@ async fn acceptance_106_a_planned_task_or_one_out_of_milestone_order_stays_out()
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{decided}");
+    let receipt = json!([{"key": "task", "id": "T-1"}]);
+    assert_eq!(decided["summary"]["decision"]["tasks"], receipt);
+    let started = h
+        .call(
+            "frontend",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"]}),
+        )
+        .await;
+    let worker = started["worker"]["name"].as_str().unwrap().to_owned();
+    let before = idle_after(&h, &worker, 1).await;
+    assert!(before > 0);
     let store = h
         .create_task_for("frontend", "frontend", "Keep the store")
         .await;
@@ -571,42 +638,142 @@ async fn acceptance_106_a_planned_task_or_one_out_of_milestone_order_stays_out()
         .await;
     assert_eq!(status, StatusCode::OK, "{goal}");
 
-    let planned = preview(&h, "MS-1", "T-1").await;
-    assert_eq!(planned["tasks"][0]["owned"], true, "{planned}");
+    // The planned task is free to join, and its turn so far stays outside the goal.
+    let planned = preview(&h, "MS-2", "T-1").await;
+    assert_eq!(planned["tasks"][0]["owned"], false, "{planned}");
     assert_eq!(planned["tasks"][0]["milestone"], Value::Null);
+    assert_eq!(planned["tasks"][0]["live_claim"], true);
+    assert_eq!(planned["tasks"][0]["unowned_cost_micro_usd"], before);
     assert!(
         planned["groups"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|group| !group["tasks"].as_array().unwrap().contains(&json!("T-1"))),
+            .any(|group| group["tasks"] == json!(["T-1"])),
         "{planned}"
     );
-    let (status, refused) = adopt(&h, "MS-1", &planned, "adopt-search").await;
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"]["code"], "adoption_conflict");
-    assert_eq!(refused["error"]["details"]["reason"], "standalone_plan");
+
+    // Main stages its adoption into MS-2, whose prerequisite MS-1 has no verified criterion, and a person approves it in Plan reviews.
+    let proposed = h
+        .call(
+            MAIN,
+            "propose_replan",
+            json!({
+                "goal": "G-1", "expected_goal_version": 1, "milestone": "MS-2", "expected_plan_revision": 0,
+                "name": "adopt-search", "expected_version": 0, "request_key": "adopt-search",
+                "summary": "Adopt the search", "reason": "Search serves the shared edits.",
+                "operations": [{"op": "adopt", "task": "T-1"}]
+            }),
+        )
+        .await;
+    assert_eq!(proposed["state"], "awaiting_approval", "{proposed}");
+    let unchanged = work(&h).await;
+    let (status, adopted) = h
+        .http(
+            Method::POST,
+            &format!("{BASE}/main/plans/adopt-search/versions/1/decision"),
+            Some(&json!({"action": "approve_and_publish", "expected_human": HUMAN})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{adopted}");
     assert_eq!(
-        refused["error"]["details"]["hint"],
-        "open a new adoption preview"
+        adopted["summary"]["decision"]["tasks"],
+        json!([{"key": "T-1", "id": "T-1"}])
     );
-    let refused = h
+    assert_eq!(work(&h).await, unchanged);
+    let (status, kept) = h
+        .http(
+            Method::GET,
+            &format!("{BASE}/main/plans/search/versions/1"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["summary"]["decision"]["tasks"], receipt, "{kept}");
+    let owned = preview(&h, "MS-1", "T-1").await;
+    assert_eq!(owned["tasks"][0]["owned"], true, "{owned}");
+    assert_eq!(owned["tasks"][0]["milestone"], "MS-2");
+    let again = h
         .refused(
             MAIN,
             "propose_replan",
             json!({
                 "goal": "G-1", "expected_goal_version": 1, "milestone": "MS-1", "expected_plan_revision": 0,
-                "name": "adopt-search", "expected_version": 0, "request_key": "adopt-search",
+                "name": "adopt-search-again", "expected_version": 0, "request_key": "adopt-search-again",
                 "summary": "Adopt the search", "reason": "Search serves the editor.",
                 "operations": [{"op": "adopt", "task": "T-1"}]
             }),
         )
         .await;
-    assert_eq!(refused["code"], "adoption_conflict", "{refused}");
-    assert_eq!(refused["details"]["reason"], "standalone_plan");
-    assert_eq!(refused["hint"], "call get_adoption_preview again");
+    assert_eq!(again["code"], "adoption_conflict", "{again}");
+    let progress = h
+        .call(MAIN, "get_goal_progress", json!({"goal": "G-1"}))
+        .await;
+    assert_eq!(
+        progress["milestones"][1]["tasks"],
+        json!(["T-1"]),
+        "{progress}"
+    );
+    let (status, board) = h
+        .http(Method::GET, &format!("{BASE}/board"), None, HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{board}");
+    let card = board["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|column| column["cards"].as_array().unwrap().iter())
+        .find(|card| card["task"] == "T-1")
+        .unwrap();
+    assert_eq!(
+        (&card["goal"], &card["milestone"]),
+        (&json!("G-1"), &json!("MS-2")),
+        "{card}"
+    );
 
-    // The user of the store joins MS-1; the store cannot then join MS-2, which comes after MS-1.
+    // The worker's next turn on T-1 belongs to MS-2; the turn before the adoption keeps naming only the stand-alone receipt.
+    let clock = h.project.clock().clone();
+    h.handle
+        .workers
+        .sweep_idle(clock.advance(Duration::from_secs(15 * 60)).unwrap())
+        .await
+        .unwrap();
+    h.handle
+        .agents()
+        .resume_worker(
+            &Actor::human(HumanName::parse(HUMAN).unwrap()),
+            &AgentName::parse(&worker).unwrap(),
+            "Go on.".to_owned(),
+        )
+        .await
+        .unwrap();
+    let after = idle_after(&h, &worker, 2).await;
+    assert!(after > before);
+    assert_eq!(
+        turns(&h).await,
+        [
+            (Some(1), None, before as i64),
+            (Some(1), Some(1), (after - before) as i64)
+        ]
+    );
+    let (status, cost) = h
+        .http(Method::GET, &format!("{GOAL}/cost"), None, HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cost}");
+    assert_eq!(
+        cost["owned_total"]["cost_micro_usd"],
+        after - before,
+        "{cost}"
+    );
+    assert_eq!(cost["owned"][0]["milestone"], "MS-2", "{cost}");
+    assert_eq!(
+        cost["unattributed_total"]["cost_micro_usd"], before,
+        "{cost}"
+    );
+
+    // The user of the store joins MS-1; the store cannot then join MS-2, which comes after MS-1, though existing work may join MS-2 before MS-1 is verified.
     let first = preview(&h, "MS-1", &user).await;
     let (status, joined) = adopt(&h, "MS-1", &first, "adopt-user").await;
     assert_eq!(status, StatusCode::OK, "{joined}");
@@ -618,5 +785,24 @@ async fn acceptance_106_a_planned_task_or_one_out_of_milestone_order_stays_out()
         refused["error"]["details"]["hint"],
         "adopt the task into a milestone whose order fits the milestones of the tasks it needs and that need it, or remove the dependency on the board"
     );
+    let reversed = h
+        .refused(
+            MAIN,
+            "propose_replan",
+            json!({
+                "goal": "G-1", "expected_goal_version": 1, "milestone": "MS-2", "expected_plan_revision": 1,
+                "name": "adopt-store", "expected_version": 0, "request_key": "adopt-store",
+                "summary": "Adopt the store", "reason": "The store serves the shared edits.",
+                "operations": [{"op": "adopt", "task": store}]
+            }),
+        )
+        .await;
+    assert_eq!(reversed["code"], "dependency_cycle", "{reversed}");
+    let free = h
+        .create_task_for("frontend", "frontend", "Show the sync state")
+        .await;
+    let seen = preview(&h, "MS-2", &free).await;
+    let (status, joined) = adopt(&h, "MS-2", &seen, "adopt-free").await;
+    assert_eq!(status, StatusCode::OK, "{joined}");
     assert_consistent(&h.project).await;
 }

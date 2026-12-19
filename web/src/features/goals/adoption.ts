@@ -11,7 +11,7 @@ import { unconfirmed } from "./draft";
 
 export const MAX_REASON = 2000;
 
-/** A task joins only while no receipt names it and no archive closed it; any status may join. */
+/** A task joins only while no milestone owns it and no archive closed it; any status may join, also a task of a stand-alone plan. */
 export function adoptable(task: AdoptionTask): boolean {
   return !task.owned && !task.archived;
 }
@@ -65,12 +65,7 @@ export function toggledGroup(
 /** What a person should know about a task before it joins, in the order the dialog shows it. */
 export function taskNotes(task: AdoptionTask): string[] {
   const notes: string[] = [];
-  if (task.owned)
-    notes.push(
-      task.milestone
-        ? `Belongs to ${task.milestone}`
-        : "Belongs to a stand-alone plan",
-    );
+  if (task.milestone) notes.push(`Belongs to ${task.milestone}`);
   if (task.archived) notes.push("Archived");
   if (task.live_claim) notes.push("Claimed; the claim stays");
   if (task.open_proposal) notes.push("Open proposal");
@@ -128,7 +123,7 @@ export function needsNewPreview(error: unknown): boolean {
   return code === "adoption_conflict" || code === "plan_version_stale";
 }
 
-/** The text of a failed adoption: retry an unconfirmed one with the same request, read a new preview when the tasks or the revision changed, sign in again for a changed session. */
+/** The text of a failed adoption: retry an unconfirmed one with the same request, read a new preview when the tasks or the revision changed, choose a milestone that fits the tasks' needs, sign in again for a changed session. */
 export function adoptionFailure(error: unknown): string {
   if (unconfirmed(error))
     return "No confirmation arrived. Retry the identical request to find out whether the tasks were adopted.";
@@ -137,6 +132,10 @@ export function adoptionFailure(error: unknown): string {
       return "A task belongs to a milestone or changed after the preview. Review the new preview and choose again.";
     case "plan_version_stale":
       return "The milestone's plan changed. Review the new preview and choose again.";
+    case "dependency_cycle":
+      return "A task needs work of a later milestone, or work of an earlier milestone needs it. Choose a milestone that fits its needs, or change the dependency on the board.";
+    case "milestone_blocked":
+      return "This milestone takes no more work: the goal has a newer version or is achieved. Open the goal again.";
     case "auth_required":
       return "Sign in again as the person who opened the preview, then try again.";
     case "plan_request_conflict":

@@ -483,12 +483,6 @@ impl TaskService {
             if !problems.is_empty() && !options.dry_run {
                 return Err(drafts::draft_refused(&options.name, &problems).into());
             }
-            let receipted = adoption::receipted(tx.conn(), &options.operations, &starter).await?;
-            match receipted.into_iter().next() {
-                Some(conflict) if !options.dry_run => return Err(conflict.into()),
-                Some(conflict) => problems.push(conflict),
-                None => {}
-            }
             let mut route = None;
             let mut escalations = Vec::new();
             let mut digest_of_terms = None;
@@ -828,7 +822,7 @@ impl Context {
                     _ => None,
                 })
                 .collect();
-            scope::check(tx.conn(), scope, plan, &adopted, &facts).await?;
+            scope::check(tx.conn(), kind, scope, plan, &adopted, &facts).await?;
         } else if problems.is_empty() && plan.iter().any(|task| task.parent.is_some()) {
             let needs = store::prerequisites(tx.conn()).await?;
             if !needs.is_empty() {

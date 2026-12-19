@@ -957,6 +957,103 @@ async fn the_inherited_owner_migration_applies_after_later_migrations() {
     );
 }
 
+/// A task on the receipt of a stand-alone plan names it on every turn. Once a milestone adopts the task, its next turns name the adoption too and belong to the milestone; the earlier ones keep no owner and count in the goal as unattributed.
+#[tokio::test]
+async fn turns_after_an_adoption_belong_to_its_milestone_and_earlier_ones_keep_no_owner() {
+    let (_dir, store) = seeded().await;
+    let author = process(&store, 4, Role::TaskWorker, Some(21)).await;
+    let task = TaskId::from_number(2).unwrap();
+    store
+        .write(async |tx| {
+            sqlx::raw_sql(
+                r#"INSERT INTO goals(id,number,owner,created_at) VALUES(5,7,'human:ana',0);
+                   INSERT INTO milestones(number,goal_id,key,created_at) VALUES(8,5,'first',0);
+                   INSERT INTO goal_criteria(goal_id,version,key,position,required,proof,expect,target)
+                     VALUES(5,1,'C1',1,1,'human','works','');
+                   INSERT INTO milestone_versions VALUES(5,1,'first',1,'works');
+                   INSERT INTO goal_versions(goal_id,version,outcome,rationale,created_by,created_at,request_key)
+                     VALUES(5,1,'works','','human:ana',0,'v1');
+                   INSERT INTO goal_submissions VALUES(5,1,'main',0);
+                   INSERT INTO goal_decisions VALUES(5,1,'approve','human:ana',0,NULL);
+                   INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key)
+                     VALUES('loose',1,'s','main',0,'[{"key":"two"}]',0,'loose');
+                   INSERT INTO plan_candidate_tasks VALUES('loose',1,1,'two',2);
+                   INSERT INTO plan_decisions(name,version,action,actor,created_at)
+                     VALUES('loose',1,'approve_and_publish','human:ana',0);"#,
+            )
+            .execute(tx.conn())
+            .await?;
+            agents::bind_task(tx, author, task).await
+        })
+        .await
+        .unwrap();
+    turn(&store, author, 40, 20).await;
+    store
+        .write(async |tx| {
+            sqlx::raw_sql(
+                r#"INSERT INTO plan_operations(name,version,position,op,task_number) VALUES('take',1,1,'adopt',2);
+                   INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key,
+                                               goal_id,goal_version,milestone_key,expected_plan_revision,kind,reason)
+                     VALUES('take',1,'s','human:ana',25,'[]',0,'take',5,1,'first',0,'adoption','fits');
+                   INSERT INTO milestone_adoptions VALUES('take',1,1,2);
+                   INSERT INTO plan_decisions(name,version,action,actor,created_at,milestone_number,expected_plan_revision)
+                     VALUES('take',1,'approve_and_publish','human:ana',25,8,0);"#,
+            )
+            .execute(tx.conn())
+            .await?;
+            Ok::<_, fold_store::StoreError>(())
+        })
+        .await
+        .unwrap();
+    turn(&store, author, 100, 30).await;
+
+    let owners = sqlx::query_as::<_, (Option<i64>, Option<i64>, i64)>(
+        "SELECT owner_task_number, owner_adoption_task_number, cost_micro_usd FROM worker_turns ORDER BY id",
+    )
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    assert_eq!(owners, [(Some(2), None, 40), (Some(2), Some(2), 60)]);
+    let goal = GoalId::from_number(7).unwrap();
+    let groups = agents::cost_groups(store.read(), None, None, Some(goal))
+        .await
+        .unwrap();
+    let mut seen: Vec<_> = groups
+        .iter()
+        .map(|g| (g.coverage.owner, g.coverage.subject_goal, g.cost_micro_usd))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            (None, Some(goal), 40),
+            (
+                Some((goal, 1, MilestoneId::from_number(8).unwrap())),
+                Some(goal),
+                60
+            ),
+        ]
+    );
+    let report = fold_core::cost::goal_report(goal, &groups);
+    assert_eq!(report.owned_total.cost_micro_usd, 60);
+    assert_eq!(report.unattributed_total.cost_micro_usd, 40);
+
+    let refused = exec(
+        &store,
+        &format!(
+            "INSERT INTO worker_turns(worker_process_id,role,area_id,task_id,cost_micro_usd,input_tokens,output_tokens,
+                 cache_read_tokens,cache_write_tokens,failed,interrupted,created_at,phase,owner_adoption_task_number)
+             VALUES({author},'task_worker',21,1,0,0,0,0,0,0,0,40,'build',2)"
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("worker_turns owner"),
+        "a turn names only its own task's adoption: {refused:?}"
+    );
+}
+
 #[tokio::test]
 async fn helper_dollars_come_from_reconciled_model_rows_and_a_known_subagent_count() {
     let (_dir, store) = seeded().await;

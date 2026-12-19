@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO milestone_adoptions (name, version, position, task_number) VALUES (?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "1e7f7a2c3b578209591183681645facb0a370ecae9030e9c98240c6634c4bcc9"
+}

@@ -543,10 +543,9 @@ const INVALID_REQUEST_REASONS: [&str; 55] = [
     "adoption_shape",
 ];
 
-const NON_TOOL_NAMES: [&str; 163] = [
+const NON_TOOL_NAMES: [&str; 162] = [
     "awaiting_approval",
     "preview_changed",
-    "standalone_plan",
     "expected_scope",
     "expected_paths",
     "later_asks",

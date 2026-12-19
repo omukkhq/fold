@@ -643,7 +643,7 @@ pub struct AdoptionTaskView {
     pub parent: Option<TaskId>,
     pub feature: bool,
     pub archived: bool,
-    /// A receipt already names it, a milestone's or a decided stand-alone plan's, so no milestone can adopt it.
+    /// A milestone owns it, by its receipt or an adoption, so no milestone can adopt it. A task of a stand-alone plan is not owned.
     pub owned: bool,
     /// The milestone that owns it.
     #[schema(value_type = Option<String>, required = true, example = "MS-1")]
@@ -665,7 +665,7 @@ impl From<AdoptionRow> for AdoptionTaskView {
             parent: row.parent,
             feature: row.feature,
             archived: row.archived,
-            owned: row.receipted,
+            owned: row.milestone.is_some(),
             milestone: row.milestone,
             open_proposal: row.open_proposal,
             live_claim: row.live_claim,
@@ -711,11 +711,11 @@ pub struct AdoptionPreviewView {
     pub milestone: MilestoneId,
     /// The milestone's published revision; an adoption gives it as `expected_plan_revision` and publishes the next one.
     pub revision: u32,
-    /// Every task that no receipt names and no archive closed, in groups.
+    /// Every task that no milestone owns and no archive closed, in groups.
     pub groups: Vec<AdoptionGroupView>,
     /// The selected tasks, or every task of `groups` without a selection, in task order.
     pub tasks: Vec<AdoptionTaskView>,
-    /// Names the facts of `tasks` at this revision. An adoption of exactly these tasks gives it as `preview_digest`, and is refused with `adoption_conflict` when they changed.
+    /// Names the facts of `tasks` at this goal version and revision. An adoption of exactly these tasks gives it as `preview_digest`, and is refused with `adoption_conflict` when they or the active goal version changed.
     pub digest: String,
 }
 
@@ -803,7 +803,7 @@ struct AdoptTasksBody {
     request_key: String,
 }
 
-/// Make existing tasks the milestone's own as the signed-in person. One write records the adoption, its approval and the receipt; statuses, completions, claims and workspaces stay as they are, no delegation is granted, and earlier turns keep no owner. A retry with the same key returns the same receipt.
+/// Make existing tasks the milestone's own as the signed-in person. One write records the adoption, its approval and an adoption record for each task; statuses, completions, claims, workspaces and the receipt of a stand-alone plan stay as they are, no delegation is granted, and earlier turns keep no owner. Any milestone of the active version takes existing work, also before its prerequisite milestones are verified, if the tasks' needs keep the milestone order. A retry with the same key returns the same adoption.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/milestones/{id}/adoptions",
@@ -814,11 +814,11 @@ struct AdoptTasksBody {
     ),
     request_body = AdoptTasksBody,
     responses(
-        (status = 200, description = "The adoption and its receipt, including on an identical retry", body = PlanCandidateView),
+        (status = 200, description = "The adoption and the tasks it adopted, including on an identical retry", body = PlanCandidateView),
         (status = 400, description = "`invalid_id`, `invalid_request` or `invalid_name`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
         (status = 404, description = "`not_found`, `task_not_found` or `project_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`adoption_conflict`: a task belongs to a milestone or a stand-alone plan, or changed after the preview (`details.reason` `preview_changed`); `plan_version_stale`: the milestone's revision changed; `plan_request_conflict`, `goal_not_approved`, `milestone_blocked`, `dependency_cycle` or `task_closed`", body = ErrorEnvelope),
+        (status = 409, description = "`adoption_conflict`: a task belongs to a milestone, or changed after the preview (`details.reason` `preview_changed`); `plan_version_stale`: the milestone's revision changed; `dependency_cycle`: a task's needs would reverse the milestone order; `milestone_blocked`: the milestone is outside the active version, or the goal version is achieved; `plan_request_conflict`, `goal_not_approved` or `task_closed`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )

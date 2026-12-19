@@ -1,3 +1,4 @@
+use fold_core::tasks::amendments::CandidateKind;
 use fold_core::tasks::{DraftFacts, PlannedTask, milestones};
 use fold_core::{FoldError, MilestoneId, TaskId, codes};
 use fold_store::tasks::candidates::{self, MilestoneScope};
@@ -7,9 +8,10 @@ use serde_json::json;
 
 use super::TaskError;
 
-/// `adopted` are the existing tasks the revision makes the milestone's own: they join the milestone order as its work, like its new tasks.
+/// `adopted` are the existing tasks the revision makes the milestone's own: they join the milestone order as its work, like its new tasks. Existing work can join any milestone of the active version, so an adoption needs no verified prerequisite milestone; it still keeps the milestone order of the task graph. New work waits for the prerequisites.
 pub(super) async fn check(
     conn: &mut SqliteConnection,
+    kind: CandidateKind,
     scope: MilestoneScope,
     plan: &[PlannedTask],
     adopted: &[TaskId],
@@ -70,10 +72,14 @@ pub(super) async fn check(
             codes::MILESTONE_BLOCKED,
             "the approved goal version has already been achieved",
         )
+        .with_detail("reason", json!("goal_achieved"))
         .with_hint(
             "report a regression or draft a successor goal version before planning more work",
         )
         .into());
+    }
+    if kind == CandidateKind::Adoption {
+        return Ok(());
     }
     let target = version
         .draft

@@ -355,6 +355,20 @@ fn operations_fit_the_kind_of_revision() {
     );
     owned.kind = CandidateKind::Adoption;
     assert_eq!(one(&owned).0, codes::ADOPTION_CONFLICT);
+    let mut free = subject(2);
+    free.owner = None;
+    let mut twice = change(
+        vec![
+            Operation::Adopt { task: t(2) },
+            Operation::Adopt { task: t(2) },
+        ],
+        vec![],
+        vec![free],
+    );
+    twice.kind = CandidateKind::Adoption;
+    assert_eq!(one(&twice), invalid("adoption_shape"));
+    twice.operations.pop();
+    assert!(check_amendment(&twice).is_empty());
 }
 
 fn criterion_retry(work: Option<SubjectFacts>) -> ChangeFacts {

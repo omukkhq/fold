@@ -404,7 +404,7 @@ pub(super) enum OperationInput {
         /// An existing task such as T-3, or the key of a new task in tasks.
         needs: String,
     },
-    /// Make an existing task that no milestone or decided plan owns the milestone's own, whatever its status. An adoption has only adopt operations and no tasks, and a person always decides it; get_adoption_preview lists the tasks that can join.
+    /// Make an existing task that no milestone owns the milestone's own, whatever its status, also a task of a stand-alone plan. An adoption has only adopt operations and no tasks, and a person always decides it; get_adoption_preview lists the tasks that can join.
     Adopt {
         /// The task to adopt, such as T-9.
         task: String,

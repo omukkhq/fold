@@ -16,7 +16,7 @@ use serde_json::json;
 use super::{Context, TaskError, TaskService, area_labels, invalid, record_decision, route};
 use crate::services::events::EventBuffer;
 
-/// What a person or main sees before existing tasks join a milestone: the groups of tasks no receipt names, and the facts of the listed tasks with the digest that names them.
+/// What a person or main sees before existing tasks join a milestone: the groups of tasks no milestone owns, and the facts of the listed tasks with the digest that names them.
 #[derive(Debug)]
 pub struct AdoptionPreview {
     pub goal: GoalId,
@@ -26,7 +26,7 @@ pub struct AdoptionPreview {
     /// The milestone's published revision; an adoption is the next one.
     pub revision: u32,
     pub groups: Vec<AdoptionGroup>,
-    /// The selected tasks, or every task no receipt names and no archive closed when there is no selection, in task order.
+    /// The selected tasks, or every task no milestone owns and no archive closed when there is no selection, in task order.
     pub tasks: Vec<AdoptionRow>,
     /// Names the listed tasks' facts at this revision; an adoption of those tasks gives it back.
     pub digest: String,
@@ -50,7 +50,7 @@ fn fact(row: &AdoptionRow) -> AdoptionFact {
         area: row.area.clone(),
         parent: row.parent,
         feature: row.feature,
-        owned: row.receipted,
+        owned: row.milestone.is_some(),
         archived: row.archived,
         open_proposal: row.open_proposal,
         live_claim: row.live_claim,
@@ -97,11 +97,12 @@ async fn active_scope(
     Ok((owner, active))
 }
 
-/// The listed rows and their digest: the selection in task order, or every task no receipt names and no archive closed.
+/// The listed rows and their digest: the selection in task order, or every task no milestone owns and no archive closed.
 fn listed(
     all: &[AdoptionRow],
     selection: Option<&[TaskId]>,
     milestone: MilestoneId,
+    goal_version: u32,
     revision: u32,
 ) -> Result<(Vec<AdoptionRow>, String), FoldError> {
     let rows: Vec<AdoptionRow> = match selection {
@@ -121,43 +122,16 @@ fn listed(
         }
         None => all
             .iter()
-            .filter(|row| !row.receipted && !row.archived)
+            .filter(|row| row.milestone.is_none() && !row.archived)
             .cloned()
             .collect(),
     };
     let facts: Vec<AdoptionFact> = rows.iter().map(fact).collect();
-    let digest = preview_digest(milestone, revision, &facts);
+    let digest = preview_digest(milestone, goal_version, revision, &facts);
     Ok((rows, digest))
 }
 
-/// An adopted task that a person's stand-alone plan already published has a receipt, so it can join no milestone.
-pub(super) async fn receipted(
-    conn: &mut SqliteConnection,
-    operations: &[Operation],
-    starter: &Starter,
-) -> Result<Vec<FoldError>, StoreError> {
-    let mut conflicts = Vec::new();
-    for (index, operation) in operations.iter().enumerate() {
-        let Operation::Adopt { task } = operation else {
-            continue;
-        };
-        if rows::standalone_receipt(conn, *task).await? {
-            let conflict = FoldError::new(
-                codes::ADOPTION_CONFLICT,
-                format!("{task} belongs to a published stand-alone plan"),
-            )
-            .with_details([
-                ("task", json!(task.to_string())),
-                ("reason", json!("standalone_plan")),
-                ("operation", json!(index + 1)),
-            ]);
-            conflicts.push(with_actor_hint(conflict, starter));
-        }
-    }
-    Ok(conflicts)
-}
-
-/// The receipt of an adoption names each adopted task at the position of its operation.
+/// The adoption records name each adopted task at the position of its operation.
 fn mapping(operations: &[Operation]) -> Vec<(String, TaskId)> {
     operations
         .iter()
@@ -168,7 +142,7 @@ fn mapping(operations: &[Operation]) -> Vec<(String, TaskId)> {
         .collect()
 }
 
-/// Checks an adoption in the write that seals it: the milestone and its order, a receipt that names a task, and the amendment rules, with a person's steps.
+/// Checks an adoption in the write that seals it: the milestone and its order and the amendment rules, among them a task another milestone owns, with a person's steps.
 async fn check(
     tx: &mut WriteTx,
     context: &Context,
@@ -192,13 +166,6 @@ async fn check(
     if let Some(problem) = problems.into_iter().next() {
         return Err(problem.into());
     }
-    if let Some(conflict) = receipted(tx.conn(), &candidate.operations, &Starter::Human)
-        .await?
-        .into_iter()
-        .next()
-    {
-        return Err(conflict.into());
-    }
     let models = BTreeMap::new();
     let change = route::Change {
         kind: candidate.kind,
@@ -215,7 +182,7 @@ async fn check(
     Ok(())
 }
 
-/// Records the person's approval with the receipt that makes the milestone own the adopted tasks. Creates no task, edge, claim or completion, and changes no status.
+/// Records the person's approval with the adoption records that make the milestone own the adopted tasks. Creates no task, edge, claim or completion, changes no status, and leaves the receipt of a stand-alone plan that created a task as it is.
 async fn seal(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
@@ -235,7 +202,7 @@ pub(super) async fn approve(
     candidate: &PlanCandidate,
     decision: PlanDecision,
 ) -> Result<PlanDecision, TaskError> {
-    check(tx, context, candidate).await?;
+    check(tx, context, candidate).await.map_err(for_staged)?;
     seal(tx, buffer, candidate, decision).await
 }
 
@@ -291,7 +258,7 @@ impl TaskService {
         tx.commit().await.map_err(StoreError::from)?;
         let facts: Vec<AdoptionFact> = all.iter().map(fact).collect();
         let groups = suggest(&facts, &edges);
-        let (tasks, digest) = listed(&all, selection, milestone, revision)?;
+        let (tasks, digest) = listed(&all, selection, milestone, goal_version, revision)?;
         Ok(AdoptionPreview {
             goal,
             goal_version,
@@ -303,14 +270,16 @@ impl TaskService {
         })
     }
 
-    /// A person adopts the tasks of a preview into a milestone of the active goal version: one write records the adoption, its operations, the person's approval and the receipt that makes the milestone own them. Statuses, completions, claims and workspaces stay as they are, no delegation is granted, and turns before the adoption keep no owner. A retry with the same key gives the same receipt.
+    /// A person adopts the tasks of a preview into a milestone of the active goal version: one write records the adoption, its operations, the person's approval and the adoption records that make the milestone own them. A task that a person's stand-alone plan created joins too, and keeps that plan's receipt. Statuses, completions, claims and workspaces stay as they are, no delegation is granted, and turns before the adoption keep no owner. A retry with the same key gives the same adoption.
     pub async fn adopt(
         &self,
         actor: &Actor,
-        adoption: Adoption,
+        mut adoption: Adoption,
     ) -> Result<PlanCandidate, TaskError> {
         policy::can_decide_adoption(&Starter::of(actor, None)).map_err(FoldError::from)?;
         check_input(&adoption)?;
+        // A retry that names the same tasks in another order is the same adoption, as its preview digest and the CLI's request key are.
+        adoption.tasks.sort_unstable();
         let operations: Vec<Operation> = adoption
             .tasks
             .iter()
@@ -366,8 +335,13 @@ impl TaskService {
                 check(tx, &context, &candidate).await.map_err(for_person)?;
                 let all = rows::rows(tx.conn()).await?;
                 let revision = store::revision(tx.conn(), adoption.milestone).await?;
-                let (_, digest) =
-                    listed(&all, Some(&adoption.tasks), adoption.milestone, revision)?;
+                let (_, digest) = listed(
+                    &all,
+                    Some(&adoption.tasks),
+                    adoption.milestone,
+                    goal_version,
+                    revision,
+                )?;
                 if digest != adoption.preview_digest {
                     let conflict = FoldError::new(
                         codes::ADOPTION_CONFLICT,
@@ -425,9 +399,9 @@ fn for_person(error: TaskError) -> TaskError {
         codes::MILESTONE_BLOCKED
             if error
                 .details()
-                .is_some_and(|d| d.get("milestone").is_some()) =>
+                .is_some_and(|d| d.get("reason") == Some(&json!("goal_achieved"))) =>
         {
-            "adopt the tasks once the milestone's prerequisites are verified, or into a milestone whose prerequisites are"
+            "the goal version is achieved: draft a successor goal version in Goals, and adopt the tasks into its milestone once a person approves it"
         }
         codes::DEPENDENCY_CYCLE => {
             "adopt the task into a milestone whose order fits the milestones of the tasks it needs and that need it, or remove the dependency on the board"
@@ -435,6 +409,23 @@ fn for_person(error: TaskError) -> TaskError {
         _ => return TaskError::Fold(error),
     };
     TaskError::Fold(error.with_hint(hint))
+}
+
+/// A person who decides main's staged adoption after the milestone or the goal moved on asks main for a new one, or adopts the tasks in Goals; the other refusals read as for a direct adoption.
+fn for_staged(error: TaskError) -> TaskError {
+    match error {
+        TaskError::Fold(fold)
+            if matches!(
+                fold.code(),
+                codes::PLAN_VERSION_STALE | codes::GOAL_NOT_APPROVED
+            ) =>
+        {
+            TaskError::Fold(fold.with_hint(
+                "request changes so main prepares the adoption again for the milestone as it is now, or adopt the tasks in Goals",
+            ))
+        }
+        other => for_person(other),
+    }
 }
 
 fn replay(

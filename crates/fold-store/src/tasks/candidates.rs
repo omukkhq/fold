@@ -123,16 +123,20 @@ macro_rules! select_candidates {
                       d.created_at AS "decided_at?: i64", d.reason AS "reason?: String",
                       d.delegation_digest AS "delegation_digest?: String",
                       CASE WHEN d.action IN ('approve_and_publish', 'terminal_consent', 'delegated') THEN (
-                          SELECT json_group_array(json_array(t.key, ? || t.task_number))
-                          FROM (SELECT key, task_number FROM plan_candidate_tasks
-                                WHERE name = c.name AND version = c.version ORDER BY position) t
+                          SELECT json_group_array(json_array(COALESCE(t.key, ? || t.task_number), ? || t.task_number))
+                          FROM (SELECT key, task_number, position FROM plan_candidate_tasks
+                                WHERE name = c.name AND version = c.version
+                                UNION ALL
+                                SELECT NULL, task_number, position FROM milestone_adoptions
+                                WHERE name = c.name AND version = c.version
+                                ORDER BY position) t
                       ) END AS "tasks?: String",
                       (SELECT MAX(version) FROM plan_candidates WHERE name = c.name) AS "latest_version!: i64"
                FROM plan_candidates c
                LEFT JOIN goals g ON g.id = c.goal_id
                LEFT JOIN milestones m ON m.goal_id = c.goal_id AND m.key = c.milestone_key
                LEFT JOIN plan_decisions d ON d.name = c.name AND d.version = c.version "# + $tail,
-            TaskId::PREFIX $(, $arg)*
+            TaskId::PREFIX, TaskId::PREFIX $(, $arg)*
         )
     };
 }
@@ -501,9 +505,8 @@ pub async fn revision(
 /// Ownership survives a new goal version or a later plan for the same milestone.
 pub async fn owners(conn: &mut SqliteConnection) -> Result<Vec<(TaskId, MilestoneId)>, StoreError> {
     sqlx::query!(
-        r#"SELECT t.task_number, d.milestone_number AS "milestone!: i64"
-           FROM plan_decisions d JOIN plan_candidate_tasks t ON t.name = d.name AND t.version = d.version
-           WHERE d.milestone_number IS NOT NULL"#
+        r#"SELECT task_number AS "task_number!: i64", milestone_number AS "milestone!: i64"
+           FROM milestone_task_owners"#
     )
     .fetch_all(conn)
     .await?
@@ -516,7 +519,7 @@ pub async fn owners(conn: &mut SqliteConnection) -> Result<Vec<(TaskId, Mileston
     .collect()
 }
 
-/// Whether a milestone receipt of a goal names the task while that goal has an approved version that is not yet achieved.
+/// Whether a milestone of a goal owns the task, by its receipt or its adoption, while that goal has an approved version that is not yet achieved.
 pub async fn owned_by_active_goal(
     conn: &mut SqliteConnection,
     task: TaskId,
@@ -524,9 +527,8 @@ pub async fn owned_by_active_goal(
     let number = task.to_db();
     Ok(sqlx::query_scalar!(
         r#"SELECT EXISTS(
-               SELECT 1 FROM plan_candidate_tasks p
-               JOIN plan_decisions d ON d.name = p.name AND d.version = p.version AND d.milestone_number IS NOT NULL
-               JOIN plan_candidates c ON c.name = d.name AND c.version = d.version
+               SELECT 1 FROM milestone_task_owners p
+               JOIN plan_candidates c ON c.name = p.name AND c.version = p.version
                JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a
                  ON a.goal_id = c.goal_id
                WHERE p.task_number = ?
@@ -546,9 +548,8 @@ pub async fn active_goal_of(
     let number = task.to_db();
     let row = sqlx::query!(
         r#"SELECT g.number AS "goal!: i64", a.version AS "version!: i64"
-           FROM plan_candidate_tasks p
-           JOIN plan_decisions d ON d.name = p.name AND d.version = p.version AND d.milestone_number IS NOT NULL
-           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version
+           FROM milestone_task_owners p
+           JOIN plan_candidates c ON c.name = p.name AND c.version = p.version
            JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a
              ON a.goal_id = c.goal_id
            JOIN goals g ON g.id = a.goal_id
@@ -568,19 +569,18 @@ pub async fn active_goal_of(
     .transpose()
 }
 
-/// Only the tasks on a sealed milestone receipt belong to it, not their prerequisites.
+/// Only the tasks on a sealed milestone receipt or adoption belong to it, not their prerequisites.
 pub(super) async fn board_owners(
     conn: &mut SqliteConnection,
 ) -> Result<BTreeMap<TaskId, TaskOwner>, StoreError> {
     let rows = sqlx::query!(
-        r#"SELECT p.task_number, g.number AS "goal!: i64", c.goal_version AS "goal_version!: i64",
-                  d.milestone_number AS "milestone!: i64"
-           FROM plan_decisions d
-           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version
+        r#"SELECT p.task_number AS "task_number!: i64", g.number AS "goal!: i64",
+                  c.goal_version AS "goal_version!: i64", p.milestone_number AS "milestone!: i64"
+           FROM milestone_task_owners p
+           JOIN plan_candidates c ON c.name = p.name AND c.version = p.version
            JOIN goals g ON g.id = c.goal_id
-           JOIN plan_candidate_tasks p ON p.name = d.name AND p.version = d.version
            JOIN tasks t ON t.number = p.task_number
-           WHERE d.milestone_number IS NOT NULL AND t.archived_at IS NULL"#
+           WHERE t.archived_at IS NULL"#
     )
     .fetch_all(conn)
     .await?;
@@ -701,6 +701,8 @@ pub async fn insert(tx: &mut WriteTx, candidate: &PlanCandidate) -> Result<(), S
 
 /// The caller creates tasks in this same write. Inserting the decision last seals
 /// the complete mapping and, for milestone publications, advances its revision.
+/// An adoption maps the existing tasks it adopts as adoption records, which leave
+/// the receipt of the plan that created each task as it is.
 pub async fn decide(
     tx: &mut WriteTx,
     candidate: &PlanCandidate,
@@ -709,12 +711,21 @@ pub async fn decide(
     let version = i64::from(candidate.version);
     for (position, (key, task)) in (1_i64..).zip(&decision.tasks) {
         let number = task.to_db();
-        sqlx::query!(
-            "INSERT INTO plan_candidate_tasks (name, version, position, key, task_number) VALUES (?, ?, ?, ?, ?)",
-            candidate.name, version, position, key, number
-        )
-        .execute(tx.conn())
-        .await?;
+        if candidate.kind == CandidateKind::Adoption {
+            sqlx::query!(
+                "INSERT INTO milestone_adoptions (name, version, position, task_number) VALUES (?, ?, ?, ?)",
+                candidate.name, version, position, number
+            )
+            .execute(tx.conn())
+            .await?;
+        } else {
+            sqlx::query!(
+                "INSERT INTO plan_candidate_tasks (name, version, position, key, task_number) VALUES (?, ?, ?, ?, ?)",
+                candidate.name, version, position, key, number
+            )
+            .execute(tx.conn())
+            .await?;
+        }
     }
     let scope = candidate
         .scope
@@ -805,7 +816,7 @@ pub async fn delegated_spend(
 /// What the store says about a task an amendment names, beside its task row, labels and edges.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubjectRow {
-    /// The milestone whose receipt names the task.
+    /// The milestone that owns the task, by its receipt or its adoption.
     pub owner: Option<MilestoneId>,
     /// An unreleased implementation claim, stale or not: its holder may still be working.
     pub live_claim: bool,
@@ -824,9 +835,8 @@ pub async fn subject(
     let number = task.to_db();
     let Some(row) = sqlx::query!(
         r#"SELECT
-               (SELECT d.milestone_number FROM plan_candidate_tasks p
-                JOIN plan_decisions d ON d.name = p.name AND d.version = p.version
-                WHERE p.task_number = t.number AND d.milestone_number IS NOT NULL) AS "owner?: i64",
+               (SELECT o.milestone_number FROM milestone_task_owners o
+                WHERE o.task_number = t.number) AS "owner?: i64",
                EXISTS (SELECT 1 FROM claims c
                        WHERE c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL) AS "live_claim!: bool",
                EXISTS (SELECT 1 FROM workspaces w WHERE w.task_id = t.id AND w.kind = 'task') AS "workspace!: bool",
