@@ -252,6 +252,8 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "criterion_evidence",
         "dependencies",
         "events",
+        "experiment_arms",
+        "experiments",
         "failed_cleanups",
         "folder_runs_due",
         "folder_stash_conflicts",
