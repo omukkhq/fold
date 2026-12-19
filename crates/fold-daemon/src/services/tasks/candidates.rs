@@ -149,6 +149,28 @@ async fn supervised(conn: &mut SqliteConnection, actor: &Actor) -> Result<bool, 
     Ok(supervised_agent(conn, actor).await?.is_some())
 }
 
+/// How `actor` acts as the main agent: supervised when it is the agent of fold's main worker, unless `interactive_main` is the live session of the interactive main adapter bound to that same agent, which carries the user's words. Every other actor is `Personal`, which no main-only rule refuses.
+pub(crate) async fn main_mode(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+    interactive_main: Option<i64>,
+) -> Result<MainMode, StoreError> {
+    let Some(agent_id) = supervised_agent(conn, actor).await? else {
+        return Ok(MainMode::Personal);
+    };
+    let Some(session_id) = interactive_main else {
+        return Ok(MainMode::Supervised);
+    };
+    let personal = agents::find_session(conn, session_id)
+        .await?
+        .is_some_and(|session| session.agent_id == Some(agent_id) && session.ended_at.is_none());
+    Ok(if personal {
+        MainMode::Personal
+    } else {
+        MainMode::Supervised
+    })
+}
+
 impl TaskService {
     /// A stopped main keeps its role. Only the live interactive connection bound to
     /// that same agent may use terminal consent; a worker never inherits it.
@@ -157,17 +179,7 @@ impl TaskService {
         conn: &mut SqliteConnection,
         actor: &Actor,
     ) -> Result<bool, StoreError> {
-        let Some(agent_id) = supervised_agent(conn, actor).await? else {
-            return Ok(false);
-        };
-        let Some(session_id) = self.interactive_main else {
-            return Ok(true);
-        };
-        Ok(!agents::find_session(conn, session_id)
-            .await?
-            .is_some_and(|session| {
-                session.agent_id == Some(agent_id) && session.ended_at.is_none()
-            }))
+        Ok(main_mode(conn, actor, self.interactive_main).await? == MainMode::Supervised)
     }
 
     /// The ordinary task, direct plan and named draft entry points all cross this gate.
@@ -220,8 +232,25 @@ pub(crate) async fn require_goal_model(
     let Some((goal, version)) = store::active_goal_of(conn, task).await? else {
         return Ok(());
     };
+    let permitted = goal_permits_provider(conn, goal, version, provider, now).await?;
+    policy::can_set_goal_model(starter, mode, permitted).map_err(|denied| {
+        TaskError::from(FoldError::from(denied).with_details([
+            ("task", json!(task.to_string())),
+            ("provider", json!(provider)),
+        ]))
+    })
+}
+
+/// Whether the active version `version` of `goal` has a delegation granted at `now` whose terms list `provider`.
+pub(crate) async fn goal_permits_provider(
+    conn: &mut SqliteConnection,
+    goal: fold_core::GoalId,
+    version: u32,
+    provider: &str,
+    now: Timestamp,
+) -> Result<bool, StoreError> {
     let record = fold_store::tasks::goals::delegation(conn, goal, version).await?;
-    let permitted = record.is_some_and(|record| {
+    Ok(record.is_some_and(|record| {
         let standing = fold_core::tasks::delegation::standing(
             true,
             record.grant.is_some(),
@@ -233,13 +262,7 @@ pub(crate) async fn require_goal_model(
         );
         standing == fold_core::tasks::delegation::DelegationStanding::Granted
             && record.terms.providers.contains(provider)
-    });
-    policy::can_set_goal_model(starter, mode, permitted).map_err(|denied| {
-        TaskError::from(FoldError::from(denied).with_details([
-            ("task", json!(task.to_string())),
-            ("provider", json!(provider)),
-        ]))
-    })
+    }))
 }
 
 pub(super) async fn require_unfrozen(tx: &mut WriteTx, name: &str) -> Result<(), TaskError> {

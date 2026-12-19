@@ -22,6 +22,8 @@ Run these commands inside your project:
 | `fld plan show offline --version 1` | Inspect the frozen tasks, scope and decision for this exact version. |
 | `fld plan approve offline --version 1` | Approve the reviewed version and publish its tasks together. |
 | `fld plan return offline --version 1 --reason "Split storage from sync"` | Ask the main agent for changes without publishing any tasks. |
+| `fld area show [NAME]` | See each area, or one: its lead, model, advisor, MCP servers and the start of its instructions. `--json` prints the daemon's answer. |
+| `fld area set NAME --model M --mcp a,b --advisor A` | Change an area's model, MCP servers or advisor; `--clear-model`, `--clear-mcp` and `--clear-advisor` let the role's setting apply again. A running worker gets the change at its next start, restart or resume. While an active goal has open tasks in the area, only a person sets an omp model of a provider the goal's delegation does not list, or gives the area a new server. |
 | `fld worker restart <name>` | Start a worker again in a new Claude Code session, for example when its session is broken. It keeps its name, claims and workers. |
 | `fld account login NAME` | Register a [separate native Claude login](accounts.md#separate-native-logins-on-linux) from a Linux host terminal. This starts no model turn. |
 | `fld account link NAME --provider PROVIDER --profile PROFILE` | Register the login that an existing [omp profile](accounts.md#omp-reviewers-on-any-provider) holds for one provider as the omp login of `NAME`. An Anthropic account can hold a Claude Code login and an omp login. `fld account login NAME --provider PROVIDER --runtime omp` signs in to a new profile instead. |

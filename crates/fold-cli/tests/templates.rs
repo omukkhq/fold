@@ -550,11 +550,14 @@ const INVALID_REQUEST_REASONS: [&str; 55] = [
     "adoption_shape",
 ];
 
-const NON_TOOL_NAMES: [&str; 164] = [
+const NON_TOOL_NAMES: [&str; 167] = [
     "awaiting_approval",
     "preview_changed",
     "check_run",
     "team_mode",
+    "area_provider",
+    "area_tool",
+    "lead_provider",
     "expected_scope",
     "expected_paths",
     "later_asks",
@@ -2293,7 +2296,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 75] = [
+const REFERENCE_NAMES: [&str; 78] = [
     "in_progress",
     "turns_without_cost",
     "owned_micro_usd",
@@ -2322,6 +2325,9 @@ const REFERENCE_NAMES: [&str; 75] = [
     "unknown_area",
     "in_the_past",
     "provider_not_listed",
+    "area_provider",
+    "area_tool",
+    "lead_provider",
     "draft_digest",
     "dry_run",
     "expected_plan_revision",

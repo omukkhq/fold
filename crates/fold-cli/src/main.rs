@@ -121,6 +121,8 @@ enum Command {
     Cost(commands::cost::CostArgs),
     /// Run an experiment on one launch setting of a role, show each arm's numbers, and record the decision; adopting prints the config change for you to apply
     Experiment(commands::experiments::ExperimentArgs),
+    /// Show the project's areas, or change an area's model, MCP servers or advisor: fld area show [NAME], fld area set NAME --model M --mcp a,b --advisor A
+    Area(commands::area::AreaArgs),
     /// Show or choose who starts the project's task workers: standard (the area leads) or compact (also the main agent, for a task whose area has no lead)
     TeamMode(commands::team::TeamModeArgs),
     /// Show, or turn on or off, the project's knowledge: the lessons and proposed rules the agents search and record
@@ -182,6 +184,7 @@ fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
         Command::Milestone(args) => ("milestone", args.project()),
         Command::Plan(args) => ("plan", args.project()),
         Command::Experiment(args) => ("experiment", args.project()),
+        Command::Area(args) => ("area", args.project()),
         Command::TeamMode(args) => ("team-mode", args.project()),
         Command::Knowledge(args) => ("knowledge", args.project()),
         _ => return None,
@@ -317,6 +320,7 @@ fn run_as(
         }
         Some(Command::Cost(args)) => commands::cost::run_cost(&args, out).map_err(Failure::Remote),
         Some(Command::Experiment(args)) => args.run(out).map_err(Failure::Remote),
+        Some(Command::Area(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::TeamMode(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Knowledge(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Transcript(args)) => {
@@ -662,6 +666,10 @@ mod tests {
                 "/srv/app"
             ])),
             Some(("account", Some(Path::new("/srv/app"))))
+        );
+        assert_eq!(
+            host_command(&parsed(&["fld", "area", "set", "web", "--model", "opus"])),
+            Some(("area", None))
         );
         assert_eq!(
             host_command(&parsed(&["fld", "init", "/srv/app/new"])),

@@ -283,6 +283,66 @@ pub fn can_set_goal_model(
     })
 }
 
+/// What a change of an area, or a lead's start, would bring into the work of an active goal that the goal's granted delegation does not cover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AreaReach {
+    /// The area's omp model names a provider the delegation does not list.
+    Provider,
+    /// The area's workers gain an MCP server.
+    Tool,
+    /// The lead's start names an omp model of a provider the delegation does not list.
+    LeadProvider,
+}
+
+impl AreaReach {
+    /// The `details.reason` of the refusal.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Provider => "area_provider",
+            Self::Tool => "area_tool",
+            Self::LeadProvider => "lead_provider",
+        }
+    }
+}
+
+/// An area's model and MCP servers run every task of the area, so a change of them reaches the open tasks of an active goal there as a task's model does (see [`can_set_goal_model`]): an omp provider the goal's granted delegation leaves out, or a new server, which no delegation grants, is a person's decision, made with `fld area set`, and the user's personal main carries the user's words. Without this, supervised main would widen a granted delegation through the area.
+pub fn can_widen_goal_area(
+    starter: &Starter,
+    mode: MainMode,
+    reach: AreaReach,
+) -> Result<(), PolicyDenied> {
+    let hint = match (starter, mode, reach) {
+        (Starter::Human | Starter::System, _, _) | (Starter::MainAgent, MainMode::Personal, _) => {
+            return Ok(());
+        }
+        (Starter::MainAgent, MainMode::Supervised, AreaReach::Provider) => {
+            "ask a person to run `fld area set` with this model, or name a model whose provider the goal's delegation lists"
+        }
+        (Starter::MainAgent, MainMode::Supervised, AreaReach::Tool) => {
+            "ask a person to run `fld area set` with this server, or leave out the servers the area does not have"
+        }
+        (Starter::MainAgent, MainMode::Supervised, AreaReach::LeadProvider) => {
+            "leave out model so the area's model runs, or ask a person to run `fld area set` with this model"
+        }
+        (Starter::AreaLead(_) | Starter::ReviewLead | Starter::Unsupervised, _, _) => {
+            "call send_message to ask the main agent to have a person make this change"
+        }
+        (Starter::ShortLived, _, _) => super::workers::THROUGH_YOUR_LEAD,
+    };
+    Err(PolicyDenied {
+        code: codes::DELEGATION_EXCEEDED,
+        message: match reach {
+            AreaReach::Provider | AreaReach::LeadProvider => {
+                "the delegation of an active goal with work in this area does not list the provider of this model"
+            }
+            AreaReach::Tool => {
+                "a new MCP server reaches the work of an active goal in this area only through a person"
+            }
+        },
+        hint,
+    })
+}
+
 /// The step for a change the delegation does not cover: for supervised main a person decides the staged change, for personal main the user's words approve it, and for a person the decision is theirs. An adoption is a person's decision on every route, so main's step for it is to wait for that decision whatever the reason.
 pub fn escalation_hint(
     starter: &Starter,

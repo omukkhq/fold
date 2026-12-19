@@ -177,6 +177,8 @@ pub struct AgentService {
     preflight: Option<Arc<tokio::sync::Mutex<()>>>,
     /// The waiting starts whose last try failed for a cause that passes (`ProjectHandle::queue_retries`), which the queue view shows as such.
     retries: QueueRetries,
+    /// Only the adapter admitted as interactive main carries its session, so the main agent there acts as the user's personal main.
+    interactive_main: Option<i64>,
 }
 
 impl std::fmt::Debug for AgentService {
@@ -203,7 +205,23 @@ impl AgentService {
             reviews: None,
             preflight: None,
             retries: QueueRetries::default(),
+            interactive_main: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_main_link(mut self, link: Option<&MainLink>) -> Self {
+        self.interactive_main = link.map(|link| link.session_id);
+        self
+    }
+
+    /// How `actor` acts as the main agent on this service's connection (see [`crate::services::tasks::main_mode`]).
+    pub(crate) async fn main_mode(
+        &self,
+        conn: &mut SqliteConnection,
+        actor: &Actor,
+    ) -> Result<policy::MainMode, StoreError> {
+        crate::services::tasks::main_mode(conn, actor, self.interactive_main).await
     }
 
     /// Lets a task worker start of a service without the review service refuse while the lock of the project's setup preflight is held.

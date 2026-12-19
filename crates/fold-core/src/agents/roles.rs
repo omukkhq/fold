@@ -37,7 +37,7 @@ pub use owed::{
 };
 pub use profile::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, FieldChange, MAX_AREA_INSTRUCTIONS_CHARS,
-    MAX_DENY_RULE_CHARS, area_prompt, check_deny_rules, merged_deny_rules,
+    MAX_DENY_RULE_CHARS, ServerGain, area_prompt, check_deny_rules, merged_deny_rules, server_gain,
 };
 pub use since_note::{
     MAX_SINCE_NOTE_MESSAGE_CHARS, MAX_SINCE_NOTE_MESSAGES_CHARS, SinceNote, SinceNoteChange,

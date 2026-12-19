@@ -650,3 +650,48 @@ fn a_goal_model_of_an_unlisted_provider_names_a_step_for_each_actor() {
         }
     }
 }
+
+#[test]
+fn an_area_change_beyond_a_goal_delegation_names_a_step_for_each_actor() {
+    for reach in [
+        AreaReach::Provider,
+        AreaReach::Tool,
+        AreaReach::LeadProvider,
+    ] {
+        for starter in all_starters() {
+            for mode in [MainMode::Supervised, MainMode::Personal] {
+                let result = can_widen_goal_area(&starter, mode, reach);
+                let hint = match (&starter, mode, reach) {
+                    (Starter::Human | Starter::System, _, _)
+                    | (Starter::MainAgent, MainMode::Personal, _) => {
+                        assert_eq!(result, Ok(()), "{starter:?} {mode:?} {reach:?}");
+                        continue;
+                    }
+                    (Starter::MainAgent, MainMode::Supervised, AreaReach::Provider) => {
+                        "ask a person to run `fld area set` with this model"
+                    }
+                    (Starter::MainAgent, MainMode::Supervised, AreaReach::Tool) => {
+                        "ask a person to run `fld area set` with this server"
+                    }
+                    (Starter::MainAgent, MainMode::Supervised, AreaReach::LeadProvider) => {
+                        "leave out model so the area's model runs"
+                    }
+                    (Starter::AreaLead(_) | Starter::ReviewLead | Starter::Unsupervised, _, _) => {
+                        "call send_message"
+                    }
+                    (Starter::ShortLived, _, _) => super::super::workers::THROUGH_YOUR_LEAD,
+                };
+                let denied = result.unwrap_err();
+                assert_eq!(denied.code, codes::DELEGATION_EXCEEDED);
+                assert!(
+                    denied.hint.starts_with(hint),
+                    "{starter:?} {mode:?} {reach:?}: {}",
+                    denied.hint
+                );
+            }
+        }
+    }
+    assert_eq!(AreaReach::Provider.reason(), "area_provider");
+    assert_eq!(AreaReach::Tool.reason(), "area_tool");
+    assert_eq!(AreaReach::LeadProvider.reason(), "lead_provider");
+}

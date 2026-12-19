@@ -569,6 +569,38 @@ pub async fn active_goal_of(
     .transpose()
 }
 
+/// The goals and active versions a milestone of which owns, by its receipt or its adoption, an open task of the area named `area`, in goal order: [`active_goal_of`] for each task that carries the area's label and is neither Done nor archived.
+pub async fn active_goals_of_area(
+    conn: &mut SqliteConnection,
+    area: &str,
+) -> Result<Vec<(GoalId, u32)>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT DISTINCT g.number AS "goal!: i64", a.version AS "version!: i64"
+           FROM areas ar
+           JOIN task_labels tl ON tl.label_id = ar.label_id
+           JOIN tasks t ON t.id = tl.task_id AND t.status <> 'done' AND t.archived_at IS NULL
+           JOIN milestone_task_owners p ON p.task_number = t.number
+           JOIN plan_candidates c ON c.name = p.name AND c.version = p.version
+           JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a
+             ON a.goal_id = c.goal_id
+           JOIN goals g ON g.id = a.goal_id
+           WHERE ar.name = ?
+             AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = a.goal_id AND o.version = a.version)
+           ORDER BY g.number"#,
+        area
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok((
+                GoalId::try_from_db(row.goal).ok_or(StoreError::Corrupt("goals.number"))?,
+                count(row.version, "goal_decisions.version")?,
+            ))
+        })
+        .collect()
+}
+
 /// Only the tasks on a sealed milestone receipt or adoption belong to it, not their prerequisites.
 pub(super) async fn board_owners(
     conn: &mut SqliteConnection,

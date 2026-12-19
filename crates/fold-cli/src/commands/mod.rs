@@ -1,4 +1,5 @@
 pub mod account;
+pub mod area;
 pub mod checks;
 pub mod confirm;
 pub mod conflicts;

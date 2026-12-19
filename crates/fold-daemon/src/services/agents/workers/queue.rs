@@ -1164,11 +1164,13 @@ impl AgentService {
             return Ok(Assessed::Drops(reason));
         }
         if run == QueuedRun::Start {
+            let mode = self.main_mode(&mut conn, &actor).await?;
             match check_start(
                 &mut conn,
                 &actor,
                 &queued_request(row, name.clone()),
                 self.clock.now(),
+                mode,
             )
             .await
             {

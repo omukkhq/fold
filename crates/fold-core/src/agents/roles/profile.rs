@@ -91,6 +91,40 @@ impl RoleSettings {
     }
 }
 
+/// The MCP servers that an area's workers gain from a change of the area's list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerGain {
+    /// They gain no server.
+    None,
+    /// They gain these servers, in name order.
+    Named(Vec<String>),
+    /// The change lifts the limit, so they get every server the user approved.
+    Every,
+}
+
+/// The servers a worker of a role whose own list is `role` gains when its area's list goes from `before` to `after`. An area without a list falls back to the role's list, and a role without one gets every server the user approved, so clearing the area's list can lift a limit. The fold server is always there and never counts.
+pub fn server_gain(
+    before: Option<&[String]>,
+    after: Option<&[String]>,
+    role: Option<&[String]>,
+) -> ServerGain {
+    match (before.or(role), after.or(role)) {
+        (Some(_), None) => ServerGain::Every,
+        (None, _) => ServerGain::None,
+        (Some(before), Some(after)) => {
+            let gained: BTreeSet<&String> = after
+                .iter()
+                .filter(|server| server.as_str() != "fold" && !before.contains(server))
+                .collect();
+            if gained.is_empty() {
+                ServerGain::None
+            } else {
+                ServerGain::Named(gained.into_iter().cloned().collect())
+            }
+        }
+    }
+}
+
 /// The most characters of one denied-command rule.
 pub const MAX_DENY_RULE_CHARS: usize = 200;
 
@@ -391,6 +425,45 @@ mod tests {
 
     fn rules(list: &[&str]) -> Vec<String> {
         names(list)
+    }
+
+    #[test]
+    fn an_area_gains_a_server_it_or_its_role_did_not_have() {
+        let (a, ab, fold_b) = (names(&["a"]), names(&["b", "a"]), names(&["fold", "b"]));
+        let gain = |before: Option<&Vec<String>>, after: Option<&Vec<String>>, role| {
+            server_gain(before.map(Vec::as_slice), after.map(Vec::as_slice), role)
+        };
+        assert_eq!(
+            gain(Some(&a), Some(&ab), None),
+            ServerGain::Named(names(&["b"]))
+        );
+        assert_eq!(
+            gain(Some(&ab), Some(&a), None),
+            ServerGain::None,
+            "a narrower list"
+        );
+        assert_eq!(gain(Some(&a), Some(&a), None), ServerGain::None);
+        assert_eq!(
+            gain(Some(&a), Some(&fold_b), None),
+            ServerGain::Named(names(&["b"])),
+            "the fold server never counts"
+        );
+        // Without a list of its own the area falls back to the role's.
+        assert_eq!(
+            gain(None, Some(&ab), None),
+            ServerGain::None,
+            "every server before"
+        );
+        assert_eq!(
+            gain(None, Some(&ab), Some(a.as_slice())),
+            ServerGain::Named(names(&["b"]))
+        );
+        assert_eq!(gain(Some(&a), None, None), ServerGain::Every);
+        assert_eq!(
+            gain(Some(&a), None, Some(ab.as_slice())),
+            ServerGain::Named(names(&["b"]))
+        );
+        assert_eq!(gain(None, None, None), ServerGain::None);
     }
 
     #[test]

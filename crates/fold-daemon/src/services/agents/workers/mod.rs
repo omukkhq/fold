@@ -5,8 +5,9 @@ use fold_core::events::types;
 use fold_core::policy::{self, Starter};
 use fold_core::reviews::ScopeChoice;
 use fold_core::roles::{
-    AreaProfile, AreaProfileChange, CacheTtl, StartFacts, check_model, default_worker_name,
-    first_turn, model_of_tasks, outside_area, resolve_model, session_uuid, task_models_differ,
+    AreaProfile, AreaProfileChange, CacheTtl, ServerGain, StartFacts, check_model,
+    default_worker_name, first_turn, model_of_tasks, outside_area, resolve_model, server_gain,
+    session_uuid, task_models_differ,
 };
 use fold_core::tasks::areas::{check_led_area, check_new_area};
 use fold_core::{
@@ -438,7 +439,7 @@ impl AgentService {
         Ok(area)
     }
 
-    /// Changes the profile of area `name`. Running workers keep what they started with; the next start, restart or resume of a lead or a task worker of the area gets the new profile.
+    /// Changes the profile of area `name`. While an active goal has open work in the area, a model of a provider its granted delegation does not list and a server the area's lead or task workers gain are a person's decision (`policy::can_widen_goal_area`). Running workers keep what they started with; the next start, restart or resume of a lead or a task worker of the area gets the new profile.
     pub async fn update_area(
         &self,
         actor: &Actor,
@@ -448,6 +449,9 @@ impl AgentService {
         let starter = self.starter(actor).await?;
         policy::can_update_area(&starter).map_err(FoldError::from)?;
         check_led_area(name)?;
+        let roles = self.worker_config().await.map_or([None, None], |config| {
+            [Role::AreaLead, Role::TaskWorker].map(|role| config.role(role).mcp)
+        });
         let now = self.clock.now();
         let by = actor.event_actor();
         let mut buffer = EventBuffer::new();
@@ -457,7 +461,18 @@ impl AgentService {
                 let area = agents::find_area(tx.conn(), name)
                     .await?
                     .ok_or_else(|| area_not_found(name))?;
-                agents::set_area_profile(tx, area.id, &change.apply(&area.profile)).await?;
+                let profile = change.apply(&area.profile);
+                let mode = self.main_mode(tx.conn(), actor).await?;
+                let reach = GoalAreaReach {
+                    starter: &starter,
+                    mode,
+                    area: name,
+                    now,
+                };
+                reach
+                    .require_area(tx.conn(), &area.profile, &profile, &roles)
+                    .await?;
+                agents::set_area_profile(tx, area.id, &profile).await?;
                 let event = NewEvent::new(types::AREA_UPDATED, by.clone())?
                     .data(json!({"area": name.as_str(), "fields": change.fields()}))?;
                 buffer.append(tx, &event, now).await?;
@@ -654,7 +669,8 @@ impl AgentService {
                 .acquire()
                 .await
                 .map_err(StoreError::from)?;
-            let checked = check_start(&mut conn, actor, &request, self.clock.now()).await?;
+            let mode = self.main_mode(&mut conn, actor).await?;
+            let checked = check_start(&mut conn, actor, &request, self.clock.now(), mode).await?;
             (checked.role, checked.area)
         };
         let config = load_config(supervisor.paths()).await?;
@@ -730,7 +746,10 @@ impl AgentService {
                     area_row,
                     task_models,
                     ..
-                } = check_start(tx.conn(), actor, &request, now).await?;
+                } = {
+                    let mode = self.main_mode(tx.conn(), actor).await?;
+                    check_start(tx.conn(), actor, &request, now, mode).await?
+                };
                 refuse_while_paused(tx).await?;
                 let requested = request.model.as_deref();
                 match role {
@@ -1197,12 +1216,108 @@ pub(super) struct StartChecks {
     pub(super) task_models: Vec<(TaskId, Option<String>)>,
 }
 
-/// The refusals of a start that come from the start itself, read on `conn` and never from its place (a pause, the setup preflight of main, the limits): a role left out; a starter whose rights, read again from its worker process, do not let it start the role; a binding the role does not take; an area that is Main or does not exist; a model that is not valid; and for a task worker a task that is missing, on hold or needs a human, tasks that name different models and a task without the area's label. [`AgentService::start_worker_with`] calls it before it reads the configuration and again in its transaction, and the queue calls it for each waiting start before the start's place, so a waiting start that can never run drops at the next pass even while no place is free.
+/// Who reaches the open work of the active goals of an area, and how: an area change or a lead's start whose model or servers the goals' granted delegations do not cover is refused with `policy::can_widen_goal_area`.
+struct GoalAreaReach<'a> {
+    starter: &'a Starter,
+    mode: policy::MainMode,
+    area: &'a AreaName,
+    now: Timestamp,
+}
+
+impl GoalAreaReach<'_> {
+    /// Refuses a change of the area's profile from `before` to `after` that sets a model of a provider an active goal's granted delegation leaves out, or that gives the area's lead or task workers a server, with `roles` the server lists of those two roles in `.fold/config.toml`.
+    async fn require_area(
+        &self,
+        conn: &mut SqliteConnection,
+        before: &AreaProfile,
+        after: &AreaProfile,
+        roles: &[Option<Vec<String>>; 2],
+    ) -> Result<(), AgentError> {
+        let model = after
+            .model
+            .as_deref()
+            .filter(|_| after.model != before.model);
+        let gain = roles
+            .iter()
+            .map(|role| server_gain(before.mcp.as_deref(), after.mcp.as_deref(), role.as_deref()))
+            .fold(ServerGain::None, |all, gain| match (all, gain) {
+                (ServerGain::Every, _) | (_, ServerGain::Every) => ServerGain::Every,
+                (ServerGain::None, gain) | (gain, ServerGain::None) => gain,
+                (ServerGain::Named(mut all), ServerGain::Named(more)) => {
+                    all.extend(more);
+                    all.sort();
+                    all.dedup();
+                    ServerGain::Named(all)
+                }
+            });
+        if model.is_none() && gain == ServerGain::None {
+            return Ok(());
+        }
+        let goals =
+            fold_store::tasks::candidates::active_goals_of_area(conn, self.area.as_str()).await?;
+        if let Some(model) = model {
+            self.require_model(conn, &goals, model, policy::AreaReach::Provider)
+                .await?;
+        }
+        let Some((goal, _)) = goals.first() else {
+            return Ok(());
+        };
+        let servers = match gain {
+            ServerGain::None => return Ok(()),
+            ServerGain::Named(servers) => json!(servers),
+            ServerGain::Every => json!("every"),
+        };
+        policy::can_widen_goal_area(self.starter, self.mode, policy::AreaReach::Tool).map_err(
+            |denied| {
+                AgentError::from(FoldError::from(denied).with_details([
+                    ("reason", json!(policy::AreaReach::Tool.reason())),
+                    ("area", json!(self.area.as_str())),
+                    ("goal", json!(goal.to_string())),
+                    ("servers", servers),
+                ]))
+            },
+        )
+    }
+
+    /// Refuses `model` when it is an omp model whose provider the granted delegation of any of `goals` does not list. A Claude Code model or a gateway alias names no provider the delegation bounds.
+    async fn require_model(
+        &self,
+        conn: &mut SqliteConnection,
+        goals: &[(fold_core::GoalId, u32)],
+        model: &str,
+        reach: policy::AreaReach,
+    ) -> Result<(), AgentError> {
+        let Some(provider) = fold_core::config::omp_provider(model) else {
+            return Ok(());
+        };
+        for (goal, version) in goals {
+            if crate::services::tasks::goal_permits_provider(
+                &mut *conn, *goal, *version, provider, self.now,
+            )
+            .await?
+            {
+                continue;
+            }
+            policy::can_widen_goal_area(self.starter, self.mode, reach).map_err(|denied| {
+                AgentError::from(FoldError::from(denied).with_details([
+                    ("reason", json!(reach.reason())),
+                    ("area", json!(self.area.as_str())),
+                    ("goal", json!(goal.to_string())),
+                    ("provider", json!(provider)),
+                ]))
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// The refusals of a start that come from the start itself, read on `conn` and never from its place (a pause, the setup preflight of main, the limits): a role left out; a starter whose rights, read again from its worker process, do not let it start the role; a binding the role does not take; an area that is Main or does not exist; a model that is not valid; for an area lead an omp `model` of a provider that the granted delegation of an active goal with open work in the area does not list, unless `main_mode` and the starter let a person's decision stand; and for a task worker a task that is missing, on hold or needs a human, tasks that name different models and a task without the area's label. [`AgentService::start_worker_with`] calls it before it reads the configuration and again in its transaction, and the queue calls it for each waiting start before the start's place, so a waiting start that can never run drops at the next pass even while no place is free.
 pub(super) async fn check_start(
     conn: &mut SqliteConnection,
     actor: &Actor,
     request: &StartWorker,
     now: Timestamp,
+    main_mode: policy::MainMode,
 ) -> Result<StartChecks, AgentError> {
     let role = request.role.ok_or_else(|| {
         invalid(
@@ -1246,6 +1361,19 @@ pub(super) async fn check_start(
         .with_details([("area", json!(area.name.as_str())), ("lead", json!(lead.as_str()))])
         .with_hint("call send_message to the area's lead to start the task worker; start a task worker yourself only for a task whose area has no lead")
         .into());
+    }
+    if let (Role::AreaLead, Some(model), Some(area)) = (role, &request.model, &area) {
+        let goals =
+            fold_store::tasks::candidates::active_goals_of_area(&mut *conn, area.as_str()).await?;
+        let reach = GoalAreaReach {
+            starter: &starter,
+            mode: main_mode,
+            area,
+            now,
+        };
+        reach
+            .require_model(&mut *conn, &goals, model, policy::AreaReach::LeadProvider)
+            .await?;
     }
     let mut task_models = Vec::new();
     if role == Role::TaskWorker {

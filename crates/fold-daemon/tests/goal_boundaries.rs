@@ -389,3 +389,104 @@ async fn a_model_of_an_unlisted_provider_reaches_goal_work_only_through_a_person
     assert_eq!(task["model"], "together/llama-4", "{task}");
     assert_consistent(&h.project).await;
 }
+
+/// An area's model and servers run every task of the area: supervised main that sets an omp area model of a provider the granted terms leave out, gives the area a server, or starts the area's lead with such a model, while an active goal has open work there, is refused with a step of its own. A listed provider, a Claude Code model, a narrower list, an area without goal work and a person pass.
+#[tokio::test]
+async fn an_area_reaches_goal_work_beyond_the_terms_only_through_a_person() {
+    let fake = FakeClaude::new("result");
+    let h = supervised_with_areas(&fake).await;
+    submit(&h, MAIN, 1, outline(bounded_terms())).await;
+    approve_and_grant(&h, 1).await;
+
+    // Before any goal work the area is main's to change.
+    h.call(
+        MAIN,
+        "update_area",
+        json!({"name": "frontend-work", "model": "together/llama-4", "mcp": ["fold", "pencil"]}),
+    )
+    .await;
+    first_plan(&h).await;
+
+    let refused = h
+        .refused(
+            MAIN,
+            "update_area",
+            json!({"name": "frontend-work", "model": "together/kimi-k2"}),
+        )
+        .await;
+    assert_eq!(refused["code"], "delegation_exceeded", "{refused}");
+    assert_eq!(refused["details"]["reason"], "area_provider", "{refused}");
+    assert_eq!(refused["details"]["goal"], "G-1", "{refused}");
+    assert_eq!(refused["details"]["provider"], "together", "{refused}");
+    assert!(
+        refused["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("ask a person to run `fld area set` with this model"),
+        "{refused}"
+    );
+    for change in [
+        json!({"name": "frontend-work", "mcp": ["fold", "pencil", "github"]}),
+        json!({"name": "frontend-work", "clear_mcp": true}),
+    ] {
+        let refused = h.refused(MAIN, "update_area", change).await;
+        assert_eq!(refused["code"], "delegation_exceeded", "{refused}");
+        assert_eq!(refused["details"]["reason"], "area_tool", "{refused}");
+        assert!(
+            refused["hint"]
+                .as_str()
+                .unwrap()
+                .starts_with("ask a person to run `fld area set` with this server"),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        h.refused(
+            MAIN,
+            "update_area",
+            json!({"name": "frontend-work", "mcp": ["fold", "github"]})
+        )
+        .await["details"]["servers"],
+        json!(["github"])
+    );
+    let lead = h
+        .refused(
+            MAIN,
+            "start_worker",
+            json!({"role": "area_lead", "area": "frontend-work", "model": "together/kimi-k2"}),
+        )
+        .await;
+    assert_eq!(lead["code"], "delegation_exceeded", "{lead}");
+    assert_eq!(lead["details"]["reason"], "lead_provider", "{lead}");
+    assert!(
+        lead["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("leave out model so the area's model runs"),
+        "{lead}"
+    );
+
+    // A listed provider, a Claude Code model, a narrower list, a gateway alias and the other fields stay main's to change.
+    for change in [
+        json!({"name": "frontend-work", "model": "openai-codex/gpt-5"}),
+        json!({"name": "frontend-work", "model": "sonnet"}),
+        json!({"name": "frontend-work", "mcp": ["fold"]}),
+        json!({"name": "frontend-work", "model": "gateway-fast"}),
+        json!({"name": "frontend-work", "clear_model": true}),
+        json!({"name": "frontend-work", "instructions": "Own web/."}),
+    ] {
+        h.call(MAIN, "update_area", change).await;
+    }
+    // A person decides any provider and server.
+    let (status, body) = h
+        .http(
+            Method::PATCH,
+            &format!("{BASE}/areas/frontend-work"),
+            Some(&json!({"model": "together/kimi-k2", "mcp": ["fold", "github"]})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["model"], "together/kimi-k2", "{body}");
+    assert_consistent(&h.project).await;
+}
