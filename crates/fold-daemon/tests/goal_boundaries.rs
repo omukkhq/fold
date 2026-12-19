@@ -558,6 +558,19 @@ async fn personal_main_changes_an_area_beyond_the_terms() {
     let refused = h.refused(MAIN, "update_area", widen.clone()).await;
     assert_eq!(refused["code"], "delegation_exceeded", "{refused}");
 
+    to_interactive_main(&mut h).await;
+    for change in [
+        widen,
+        json!({"name": "frontend-work", "mcp": ["fold", "github"]}),
+        json!({"name": "frontend-work", "clear_mcp": true}),
+    ] {
+        h.call(MAIN, "update_area", change).await;
+    }
+    assert_consistent(&h.project).await;
+}
+
+/// A person stops fold's supervised main and turns supervision off, and the user's interactive main connects on the same agent.
+async fn to_interactive_main(h: &mut Harness) {
     h.disconnect(MAIN).await;
     std::fs::write(
         std::path::Path::new(h.root()).join(".fold/config.toml"),
@@ -573,14 +586,57 @@ async fn personal_main_changes_an_area_beyond_the_terms() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    until_state(&h, MAIN, WorkerState::Stopped).await;
+    until_state(h, MAIN, WorkerState::Stopped).await;
     h.connect_tagged(MAIN, &["main"]).await;
-    for change in [
-        widen,
-        json!({"name": "frontend-work", "mcp": ["fold", "github"]}),
-        json!({"name": "frontend-work", "clear_mcp": true}),
-    ] {
-        h.call(MAIN, "update_area", change).await;
-    }
+}
+
+/// In the compact team main starts the task worker of a goal task whose area has no lead: supervised main's start with a model of a provider the terms leave out is refused as its task update is, and the user's interactive main, which carries the user's words, passes the terms.
+#[tokio::test]
+async fn compact_main_starts_a_goal_task_with_an_unlisted_provider_only_with_the_users_words() {
+    let fake = FakeClaude::new("result");
+    let mut h = supervised_with_areas(&fake).await;
+    h.call(MAIN, "create_label", json!({"name": "ui", "color": "sage"}))
+        .await;
+    h.call(MAIN, "define_area", json!({"name": "web", "label": "ui"}))
+        .await;
+    let (status, body) = h
+        .socket(
+            Method::PUT,
+            &format!("{BASE}/team-mode"),
+            Some(&json!({"mode": "compact"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    submit(&h, MAIN, 1, outline(bounded_terms())).await;
+    approve_and_grant(&h, 1).await;
+    let page = json!({"key": "page", "title": "Draw the page", "description": "Draw it.", "labels": ["ui"]});
+    let mut first = plan("offline", 0, json!([page]));
+    first["candidate"]["criteria"] = json!(["saved"]);
+    h.call(MAIN, "create_task_plan", first).await;
+    decide(&h, "offline").await;
+
+    let start = json!({"role": "task_worker", "tasks": ["T-1"], "model": "together/llama-4", "queue": false});
+    let refused = h.refused(MAIN, "start_worker", start.clone()).await;
+    assert_eq!(refused["code"], "delegation_exceeded", "{refused}");
+    assert_eq!(refused["details"]["provider"], "together", "{refused}");
+    assert!(
+        refused["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("ask a person to set this model on the task"),
+        "{refused}"
+    );
+
+    to_interactive_main(&mut h).await;
+    // The goal's terms no longer stop it; only a reviewer runs with omp, so the task worker's runtime refuses the model next.
+    let runtime = h.refused(MAIN, "start_worker", start).await;
+    assert_eq!(runtime["code"], "invalid_request", "{runtime}");
+    assert!(
+        runtime["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("a model override for task_worker"),
+        "{runtime}"
+    );
     assert_consistent(&h.project).await;
 }

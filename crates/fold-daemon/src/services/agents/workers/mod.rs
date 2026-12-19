@@ -1311,7 +1311,7 @@ impl GoalAreaReach<'_> {
     }
 }
 
-/// The refusals of a start that come from the start itself, read on `conn` and never from its place (a pause, the setup preflight of main, the limits): a role left out; a starter whose rights, read again from its worker process, do not let it start the role; a binding the role does not take; an area that is Main or does not exist; a model that is not valid; for an area lead an omp `model` of a provider that the granted delegation of an active goal with open work in the area does not list, unless `main_mode` and the starter let a person's decision stand; and for a task worker a task that is missing, on hold or needs a human, tasks that name different models and a task without the area's label. [`AgentService::start_worker_with`] calls it before it reads the configuration and again in its transaction, and the queue calls it for each waiting start before the start's place, so a waiting start that can never run drops at the next pass even while no place is free.
+/// The refusals of a start that come from the start itself, read on `conn` and never from its place (a pause, the setup preflight of main, the limits): a role left out; a starter whose rights, read again from its worker process, do not let it start the role; a binding the role does not take; an area that is Main or does not exist; a model that is not valid; for an area lead an omp `model` of a provider that the granted delegation of an active goal with open work in the area does not list, unless `main_mode` and the starter let a person's decision stand; and for a task worker a task that is missing, on hold or needs a human, tasks that name different models, a task without the area's label and an omp `model` that `require_goal_model` refuses under `main_mode`. [`AgentService::start_worker_with`] calls it before it reads the configuration and again in its transaction, and the queue calls it for each waiting start before the start's place, so a waiting start that can never run drops at the next pass even while no place is free.
 pub(super) async fn check_start(
     conn: &mut SqliteConnection,
     actor: &Actor,
@@ -1402,16 +1402,11 @@ pub(super) async fn check_start(
         if task_models_differ(task_models.iter().map(|(_, model)| model.as_deref())) {
             return Err(models_differ(&task_models).into());
         }
-        // Only an area lead starts a task worker, and the start's model runs before the task's own.
+        // The start's model runs before the task's own.
         if let Some(model) = &request.model {
             for task in &request.tasks {
                 crate::services::tasks::require_goal_model(
-                    &mut *conn,
-                    &starter,
-                    policy::MainMode::Supervised,
-                    *task,
-                    model,
-                    now,
+                    &mut *conn, &starter, main_mode, *task, model, now,
                 )
                 .await?;
             }
