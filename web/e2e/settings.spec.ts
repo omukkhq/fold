@@ -1,6 +1,6 @@
 import { expect, test } from "./support/fixtures";
 
-test("Settings shows the project's accounts and the agent settings of each role", async ({
+test("Settings shows the project's accounts and the runtime, model and effort of each role", async ({
   signIn,
   fold,
 }) => {
@@ -26,10 +26,25 @@ test("Settings shows the project's accounts and the agent settings of each role"
     await expect(
       agents.getByRole("combobox", { name: `${role} runtime` }),
     ).toBeVisible();
-    await expect(
-      agents.getByRole("combobox", { name: `${role} model` }),
-    ).toHaveValue("fold-dev-stub");
+    const model = agents.getByRole("combobox", { name: `${role} model` });
+    await expect(model).toHaveValue("fold-dev-stub");
+    // The seeded daemon has no Anthropic login, so the model and the effort of a role stay locked until a person picks one in Accounts.
+    const effort = agents.getByRole("combobox", { name: `${role} effort` });
+    await expect(effort).toHaveValue("");
+    await expect(effort.getByRole("option")).toHaveText([
+      "Runtime default",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    await expect(model).toBeDisabled();
+    await expect(effort).toBeDisabled();
   }
+  await expect(
+    agents.getByText("Choose an available Anthropic login in Accounts."),
+  ).toHaveCount(4);
   await agents
     .getByRole("link", { name: "View assignments in Agents" })
     .click();
@@ -40,7 +55,7 @@ test("Settings shows the project's accounts and the agent settings of each role"
   );
 });
 
-test("the Cost tab shows what the workers cost, keeps its range over a reload and links each task", async ({
+test("the Cost tab shows what the workers cost and an empty Experiments section, keeps its range over a reload and links each task", async ({
   signIn,
   fold,
 }) => {
@@ -59,6 +74,15 @@ test("the Cost tab shows what the workers cost, keeps its range over a reload an
   await expect(panel.getByRole("region", { name: "By role" })).toContainText(
     "Task workers",
   );
+  // The seed starts no experiment, so the section shows its empty state and the command that starts one.
+  const experiments = panel.getByRole("region", {
+    name: "Experiments",
+    exact: true,
+  });
+  await expect(
+    experiments.getByRole("heading", { name: "No experiments" }),
+  ).toBeVisible();
+  await expect(experiments).toContainText("fld experiment start");
 
   const range = page.getByRole("group", { name: "Range" });
   await range.getByRole("button", { name: "Last 7 days" }).click();

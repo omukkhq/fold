@@ -32,7 +32,10 @@ const STOP_WAIT_MS = 20_000;
 const SEED_WAIT_MS = 300_000;
 const POLL_MS = 100;
 
-/** The supervised main of the plans project runs as the development stub. The stub follows this script one turn per direct message: the first prepares plan version 1, the next replaces it with version 2. */
+/** The name of the milestone plan the supervised main of the plans project prepares for the first milestone of its first goal. */
+export const MILESTONE_PLAN = "goal-list";
+
+/** The supervised main of the plans project runs as the development stub. The stub follows this script one turn per direct message: the first prepares plan version 1, the next replaces it with version 2, and the third prepares a plan for milestone MS-1 of goal G-1 v1, which a case approves before it sends that message. */
 const MAIN_SCRIPT = {
   turns: [
     {
@@ -85,6 +88,42 @@ const MAIN_SCRIPT = {
         replyStep("Plan search v2 matches labels too."),
       ],
       reply: "Prepared plan search v2.",
+    },
+    {
+      when: "Direct message",
+      steps: [
+        inboxStep(),
+        {
+          call: {
+            tool: "create_task_plan",
+            arguments: {
+              tasks: [
+                {
+                  key: "list",
+                  title: "List every goal",
+                  description: "Show every goal on the Goals screen.",
+                },
+              ],
+              candidate: {
+                name: MILESTONE_PLAN,
+                expected_version: 0,
+                request_key: `${MILESTONE_PLAN}-0`,
+                summary: "List every goal.",
+                scope: {
+                  goal: "G-1",
+                  goal_version: 1,
+                  milestone: "MS-1",
+                  expected_plan_revision: 0,
+                },
+                reason: "The list is what the first milestone needs.",
+                criteria: ["listed"],
+              },
+            },
+          },
+        },
+        replyStep(`Plan ${MILESTONE_PLAN} v1 waits for your approval.`),
+      ],
+      reply: `Prepared plan ${MILESTONE_PLAN} v1.`,
     },
   ],
 };
@@ -413,12 +452,16 @@ export class Fold {
     );
   }
 
-  async waitForPlan(api: APIRequestContext, version: number): Promise<void> {
+  async waitForPlan(
+    api: APIRequestContext,
+    version: number,
+    name = PLAN,
+  ): Promise<void> {
     await until(
-      `plan ${PLAN} v${String(version)}`,
+      `plan ${name} v${String(version)}`,
       async () => {
         const response = await api.get(
-          `/api/v1/projects/${this.plans}/main/plans/${PLAN}/versions/${String(version)}`,
+          `/api/v1/projects/${this.plans}/main/plans/${name}/versions/${String(version)}`,
         );
         return response.ok() ? true : undefined;
       },

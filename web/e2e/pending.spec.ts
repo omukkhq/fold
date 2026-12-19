@@ -43,3 +43,15 @@ waiting(
   "the main decision and an account switch finish with the keyboard alone at a narrow viewport in both themes",
   "the account switch of the limit actions does not exist yet",
 );
+waiting(
+  "a milestone revision that main publishes under a granted delegation shows its delegated route, its named changes and each escalation beyond the terms",
+  "the stub main of the plans project prepares no milestone plan or revision under a granted delegation, so no amendment, adoption, delegated route or escalation exists to show",
+);
+waiting(
+  "the Experiments section of Cost shows each arm of a running experiment with its cost, tokens and retries",
+  "the seed starts no experiment, and an arm has numbers only after tasks run on it",
+);
+waiting(
+  "a role's effort is changed in Settings, saved, and kept after a reload",
+  "the seeded daemon has no Anthropic login, so the model and effort of every role stay locked",
+);

@@ -1,5 +1,10 @@
 import type { Page } from "@playwright/test";
-import { CLIENT_HEADER, PLAN, SECOND_HUMAN } from "./support/fold";
+import {
+  CLIENT_HEADER,
+  MILESTONE_PLAN,
+  PLAN,
+  SECOND_HUMAN,
+} from "./support/fold";
 import { expect, test } from "./support/fixtures";
 
 test("a plan is reviewed in two browsers: the replaced version turns read-only and both people approve the exact latest version and it publishes once", async ({
@@ -71,4 +76,89 @@ test("a plan is reviewed in two browsers: the replaced version turns read-only a
   await expect(
     first.getByRole("link", { name: "Search the board" }),
   ).toHaveCount(0);
+});
+
+async function post(page: Page, path: string, data: object) {
+  const response = await page.request.post(path, {
+    headers: CLIENT_HEADER,
+    data,
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+  return response;
+}
+
+test("a milestone plan shows its revision, route, reason and served criteria, and its approval publishes it as decided by a person", async ({
+  signIn,
+  fold,
+}) => {
+  const author = await signIn();
+  const reviewer = await signIn(SECOND_HUMAN);
+  const goals = `/api/v1/projects/${fold.plans}/goals`;
+
+  // The plans project gets an approved goal G-1 with milestone MS-1, planned plan by plan.
+  await post(author, goals, {
+    draft: {
+      outcome: "People can see every goal.",
+      rationale: "",
+      constraints: [],
+      exclusions: [],
+      criteria: [
+        {
+          key: "listed",
+          proof: "human",
+          expect: "Every goal is listed on the Goals screen.",
+          target: "",
+          required: true,
+        },
+      ],
+      milestones: [
+        {
+          key: "list",
+          outcome: "The list shows goals.",
+          criteria: ["listed"],
+          needs: [],
+        },
+      ],
+    },
+    expected_goal_version: 0,
+    request_key: crypto.randomUUID(),
+  });
+  await post(author, `${goals}/G-1/versions/1/submit`, {
+    request_key: crypto.randomUUID(),
+  });
+  await post(reviewer, `${goals}/G-1/versions/1/decision`, {
+    action: "approve",
+    expected_human: SECOND_HUMAN,
+    request_key: crypto.randomUUID(),
+  });
+
+  // A person asks main for the milestone's plan; main prepares it for a person's approval.
+  await post(author, `/api/v1/projects/${fold.plans}/main/messages`, {
+    body: "Please plan the goal list.",
+    submission_id: crypto.randomUUID(),
+  });
+  await fold.waitForPlan(author.request, 1, MILESTONE_PLAN);
+
+  const v1 = `/p/${fold.plans}/plan-reviews/${MILESTONE_PLAN}/1`;
+  await author.goto(v1);
+  const revision = author.getByRole("region", { name: "Revision" });
+  await expect(revision).toContainText("Plan");
+  await expect(revision).toContainText("Waits for a person");
+  await expect(revision).toContainText(
+    "The list is what the first milestone needs.",
+  );
+  await expect(revision).toContainText("Serves listed");
+  await expect(author.getByText("List every goal").first()).toBeVisible();
+
+  await author.getByRole("button", { name: "Approve and publish v1" }).click();
+  await expect(
+    author.getByRole("button", { name: "Approve and publish v1" }),
+  ).toHaveCount(0);
+  await expect(revision).toContainText("Decided by a person");
+  await expect(revision).not.toContainText("Waits for a person");
+
+  await author.goto(`/p/${fold.plans}/board`);
+  await expect(
+    author.getByRole("link", { name: "List every goal" }),
+  ).toHaveCount(1);
 });
