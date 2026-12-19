@@ -931,6 +931,12 @@ pub struct WorkerEntry {
     /// What the idle worker's last turn waits for: `network`, `usage_limit` or `login`; null when it waits for nothing.
     #[schema(required = true)]
     pub waits_for: Option<TurnWaitReason>,
+    /// The reset of a `usage_limit` wait in the runtime's own words, such as `Mon 12:00am`; null for every other worker and when no message gave one.
+    #[schema(required = true, example = "Mon 12:00am")]
+    pub wait_reset: Option<String>,
+    /// UTC milliseconds of the reset of a `usage_limit` wait; null for every other worker and when no message gave one. With `wait_reset` also null, the reset time is unknown.
+    #[schema(required = true, value_type = Option<i64>)]
+    pub wait_resets_at: Option<fold_core::Timestamp>,
     /// What the human checks for a worker that cannot reach the model; null otherwise.
     #[schema(
         required = true,
@@ -1052,6 +1058,12 @@ impl WorkerEntry {
         let model_unreachable =
             fold_core::turn_errors::model_unreachable(row.failed_turns, row.state);
         let waits_for = crate::services::agents::waits_for(&row).map(Into::into);
+        let shown_wait = row
+            .wait
+            .as_ref()
+            .filter(|_| fold_core::turn_waits::shows_wait(row.state));
+        let wait_reset = shown_wait.and_then(|wait| wait.reset.clone());
+        let wait_resets_at = shown_wait.and_then(|wait| wait.resets_at);
         let route = facts
             .take_route(&row)
             .map(|(route, running)| WorkerRouteEntry {
@@ -1097,6 +1109,8 @@ impl WorkerEntry {
             failed_turns: row.failed_turns,
             model_unreachable,
             waits_for,
+            wait_reset,
+            wait_resets_at,
             hint: model_unreachable.then(|| {
                 if omp {
                     "check the omp login selected in Settings, the omp installation and access to the role's model".to_owned()

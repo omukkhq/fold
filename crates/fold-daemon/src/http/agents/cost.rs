@@ -1,5 +1,5 @@
 use axum::Json;
-use axum::extract::Path;
+use axum::extract::{Path, State};
 use fold_core::context_size::{RoleContext, Spread};
 use fold_core::cost::{
     Amount, Attribution, CostPart, FixClass, GoalCostReport, HelperBreakdown, HelperModel,
@@ -18,12 +18,14 @@ use super::super::tasks::id;
 use super::workers::{WorkerProcessState, WorkerRole, WorkerRuntime};
 use crate::daemon::AppState;
 use crate::services::agents::ProjectCost;
+use crate::services::projects::usage::{self, HostUsage};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(project_cost))
         .routes(routes!(task_cost))
         .routes(routes!(goal_cost))
+        .routes(routes!(connection_usage))
 }
 
 /// A time of a query string, in UTC milliseconds.
@@ -987,6 +989,107 @@ pub async fn goal_cost(
     let goal: GoalId = id(&goal)?;
     let (report, groups) = project.0.agents().goal_cost(goal).await?;
     Ok(Json(goal_cost_view(goal, report, groups)))
+}
+
+/// One project's turns on a connection.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProjectConnectionUsage {
+    #[schema(example = "web")]
+    pub slug: String,
+    pub name: String,
+    /// Known equivalent in millionths of a US dollar, not an invoice.
+    pub cost_micro_usd: u64,
+    pub tokens: TokenCounts,
+    pub turns: u64,
+    pub workers: u64,
+}
+
+/// What one login part of a host account ran: the account, its runtime and the model's provider, with the total across the projects and each project's share.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConnectionUsageEntry {
+    /// The host account, `default` for the runtime's own login.
+    #[schema(example = "work-a")]
+    pub account: String,
+    /// UTC milliseconds when the host added the account; an account removed and added again under the same name is another connection. Null for `default`.
+    #[schema(required = true, value_type = Option<i64>)]
+    pub account_added_at: Option<Timestamp>,
+    pub runtime: WorkerRuntime,
+    /// `anthropic` for Claude Code, the model's provider for omp; null for an omp model without one.
+    #[schema(required = true, example = "anthropic")]
+    pub provider: Option<String>,
+    /// The total of `projects`.
+    pub cost_micro_usd: u64,
+    pub tokens: TokenCounts,
+    pub turns: u64,
+    pub workers: u64,
+    /// The most expensive first.
+    pub projects: Vec<ProjectConnectionUsage>,
+}
+
+/// The usage of each connection across the projects of this daemon.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConnectionUsageList {
+    /// The `since` of the request; null for all time.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub since: Option<Timestamp>,
+    /// The most expensive first.
+    pub connections: Vec<ConnectionUsageEntry>,
+    /// Projects in fold whose turns are not counted, because the daemon has them not open or could not read them, by slug.
+    pub not_counted: Vec<String>,
+}
+
+fn connection_list(since: Option<Timestamp>, host: HostUsage) -> ConnectionUsageList {
+    ConnectionUsageList {
+        since,
+        connections: host
+            .connections
+            .into_iter()
+            .map(|entry| ConnectionUsageEntry {
+                account: entry.part.login.account.to_string(),
+                account_added_at: entry.part.login.added_at,
+                runtime: entry.part.runtime.into(),
+                provider: entry.part.provider,
+                cost_micro_usd: entry.total.cost_micro_usd,
+                tokens: entry.total.tokens.into(),
+                turns: entry.total.turns,
+                workers: entry.total.workers,
+                projects: entry
+                    .projects
+                    .into_iter()
+                    .map(|share| ProjectConnectionUsage {
+                        slug: share.slug,
+                        name: share.name,
+                        cost_micro_usd: share.amount.cost_micro_usd,
+                        tokens: share.amount.tokens.into(),
+                        turns: share.amount.turns,
+                        workers: share.amount.workers,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        not_counted: host.not_counted,
+    }
+}
+
+/// The turns of each connection, a host account's login of one runtime and provider, across the projects of this daemon, with each project's share. A turn counts for the login its launch ran on, never for a project's current selection. A shared project's socket does not serve it, so a person sees only the projects the daemon serves them.
+#[utoipa::path(
+    get,
+    path = "/api/v1/connections/usage",
+    operation_id = "connection_usage",
+    params(CostQuery),
+    responses(
+        (status = 200, description = "The usage of each connection", body = ConnectionUsageList),
+        (status = 400, description = "`invalid_request`: `since` is not a time", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn connection_usage(
+    State(state): State<AppState>,
+    ApiQuery(query): ApiQuery<CostQuery>,
+) -> Result<Json<ConnectionUsageList>, ApiError> {
+    let since = query.since.map(time_param).transpose()?;
+    let host = usage::connection_usage(&state, since).await?;
+    Ok(Json(connection_list(since, host)))
 }
 
 #[cfg(test)]

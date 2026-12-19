@@ -125,6 +125,7 @@ mod acceptance_99_goal_evidence;
 mod acceptance_9_offline;
 mod account_recovery;
 mod account_switches;
+mod account_usage;
 mod accounts;
 #[cfg(feature = "failpoints")]
 mod accounts_failpoints;

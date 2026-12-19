@@ -103,7 +103,9 @@ pub fn omp_provider(model: &str) -> Option<&str> {
 }
 
 crate::tasks::define_names!(
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[derive(
+        Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+    )]
     #[serde(rename_all = "lowercase")]
     pub enum Runtime {
         #[default]

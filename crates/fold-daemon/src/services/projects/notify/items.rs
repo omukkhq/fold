@@ -135,9 +135,9 @@ fn title(item: &NeedsYouItem) -> String {
             ),
             item.limit.map_or("usage limit", |limit| limit.words()),
             if item.reset.is_none() && item.resets_at.is_none() {
-                " · reset time unknown"
+                format!(" · {}", fold_core::recovery::RESET_UNKNOWN)
             } else {
-                ""
+                String::new()
             }
         ),
         NeedsYouKind::CostCap => format!(

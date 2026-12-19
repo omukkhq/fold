@@ -61,6 +61,9 @@ pub struct CostArgs {
     /// Print what each project of this host that you may read cost: all time, today and the last 7 days
     #[arg(long, conflicts_with_all = ["since", "by", "task", "goal", "advisors", "context", "project"])]
     projects: bool,
+    /// Print what each connection, a host account's login of one runtime and provider, ran across the projects of this daemon, with each project's share; --since narrows it
+    #[arg(long, conflicts_with_all = ["by", "task", "goal", "project", "advisors", "context", "projects"])]
+    connections: bool,
     /// Print the daemon's answer as JSON
     #[arg(long)]
     json: bool,
@@ -180,6 +183,21 @@ pub fn run_cost(args: &CostArgs, out: &mut impl Write) -> Result<(), RemoteError
         } else {
             projects_lines(&response)?
         }
+    } else if args.connections {
+        let query = match &args.since {
+            Some(text) => format!("?since={}", since(text, now(), &chrono::Local)?.as_millis()),
+            None => String::new(),
+        };
+        let response = request_host(
+            args.socket.as_deref(),
+            Method::GET,
+            &format!("/api/v1/connections/usage{query}"),
+        )?;
+        if args.json {
+            json_lines(&response)?
+        } else {
+            connection_lines(&response)?
+        }
     } else if args.context {
         let range = match &args.since {
             Some(text) => Some(since(text, now(), &chrono::Local)?),
@@ -256,6 +274,48 @@ pub fn run_cost(args: &CostArgs, out: &mut impl Write) -> Result<(), RemoteError
         output::line(out, &line)?;
     }
     Ok(())
+}
+
+/// What `fld cost --connections` prints: each connection with its total, then each project's share, the most expensive first; then the projects whose turns are not counted.
+fn connection_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
+    refusal(response)?;
+    let body = &response.body;
+    let mut lines = vec!["BY CONNECTION".to_owned()];
+    let connections = list(body, "connections")?;
+    if connections.is_empty() {
+        lines.push("  no turns".to_owned());
+    }
+    let mut rows = Vec::new();
+    for entry in connections {
+        rows.push(vec![
+            login_label(entry),
+            turns_text(number(entry, "turns")?),
+            dollars(number(entry, "cost_micro_usd")?),
+        ]);
+        for project in list(entry, "projects")? {
+            rows.push(vec![
+                format!(
+                    "  {}",
+                    output::escape_control(text(project, "slug").ok_or(RemoteError::Answer)?)
+                ),
+                turns_text(number(project, "turns")?),
+                dollars(number(project, "cost_micro_usd")?),
+            ]);
+        }
+    }
+    lines.extend(table(&rows, &[2]));
+    let skipped: Vec<String> = list(body, "not_counted")?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(output::escape_control)
+        .collect();
+    if !skipped.is_empty() {
+        lines.push(format!(
+            "Not counted, because the daemon has them not open: {}.",
+            skipped.join(", ")
+        ));
+    }
+    Ok(lines)
 }
 
 fn json_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
@@ -971,26 +1031,29 @@ fn by_runtime(report: &Value) -> Result<Vec<String>, RemoteError> {
 
 /// The split by the login that ran the turns, as their launch recorded it: the account and its harness, never the project's current selection. An account removed and added again under the same name is another login, so its time of adding tells the two apart.
 fn by_account(report: &Value) -> Result<Vec<String>, RemoteError> {
-    by_measurement(report, "BY ACCOUNT", |row| {
-        let Some(account) = text(row, "account") else {
-            return "No recorded login".to_owned();
-        };
-        let harness = match text(row, "runtime") {
-            Some("omp") => format!(
-                "omp on {}",
-                text(row, "provider")
-                    .map_or_else(|| "an unknown provider".to_owned(), output::escape_control)
-            ),
-            _ => "Claude Code".to_owned(),
-        };
-        let added = row["account_added_at"]
-            .as_i64()
-            .and_then(chrono::DateTime::from_timestamp_millis)
-            .map_or_else(String::new, |at| {
-                format!(" (added {} UTC)", at.format("%Y-%m-%d %H:%M"))
-            });
-        format!("{}{added} · {harness}", output::escape_control(account))
-    })
+    by_measurement(report, "BY ACCOUNT", login_label)
+}
+
+/// `work-a (added 2026-09-21 14:13 UTC) · omp on openai-codex`: the account of a measurement or a connection, the time it was added and its harness.
+fn login_label(row: &Value) -> String {
+    let Some(account) = text(row, "account") else {
+        return "No recorded login".to_owned();
+    };
+    let harness = match text(row, "runtime") {
+        Some("omp") => format!(
+            "omp on {}",
+            text(row, "provider")
+                .map_or_else(|| "an unknown provider".to_owned(), output::escape_control)
+        ),
+        _ => "Claude Code".to_owned(),
+    };
+    let added = row["account_added_at"]
+        .as_i64()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map_or_else(String::new, |at| {
+            format!(" (added {} UTC)", at.format("%Y-%m-%d %H:%M"))
+        });
+    format!("{}{added} · {harness}", output::escape_control(account))
 }
 
 /// The measurements summed under the label `label_of` gives each, the most expensive first, with their turns, cost, share and cost report coverage.
@@ -2406,6 +2469,42 @@ mod tests {
                 "  Unknown phase                     $0.00    0%",
                 "Reviewer fixes made 1 version.",
             ]
+        );
+    }
+
+    #[test]
+    fn the_connections_name_each_projects_share_and_the_projects_not_counted() {
+        let body = json!({
+            "since": null,
+            "connections": [
+                {"account": "work-a", "account_added_at": 1_790_000_000_000_i64, "runtime": "claude", "provider": "anthropic",
+                 "cost_micro_usd": 1_200_000, "tokens": tokens(3), "turns": 3, "workers": 2,
+                 "projects": [
+                    {"slug": "beta", "name": "Beta", "cost_micro_usd": 700_000, "tokens": tokens(1), "turns": 1, "workers": 1},
+                    {"slug": "demo", "name": "Demo", "cost_micro_usd": 500_000, "tokens": tokens(2), "turns": 2, "workers": 1},
+                 ]},
+                {"account": "default", "account_added_at": null, "runtime": "omp", "provider": "openai-codex",
+                 "cost_micro_usd": 0, "tokens": tokens(1), "turns": 1, "workers": 1,
+                 "projects": [{"slug": "demo", "name": "Demo", "cost_micro_usd": 0, "tokens": tokens(1), "turns": 1, "workers": 1}]},
+            ],
+            "not_counted": ["gamma"],
+        });
+        assert_eq!(
+            connection_lines(&ok(body)).unwrap(),
+            [
+                "BY CONNECTION",
+                "  work-a (added 2026-09-21 14:13 UTC) · Claude Code   3 turns   $1.20",
+                "    beta                                              1 turn    $0.70",
+                "    demo                                              2 turns   $0.50",
+                "  default · omp on openai-codex                       1 turn    $0.00",
+                "    demo                                              1 turn    $0.00",
+                "Not counted, because the daemon has them not open: gamma.",
+            ]
+        );
+        let empty = json!({"since": null, "connections": [], "not_counted": []});
+        assert_eq!(
+            connection_lines(&ok(empty)).unwrap(),
+            ["BY CONNECTION", "  no turns"]
         );
     }
 

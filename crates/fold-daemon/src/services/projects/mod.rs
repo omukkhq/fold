@@ -74,6 +74,7 @@ pub mod sharing;
 mod stash;
 mod tool_writes;
 mod untrack;
+pub mod usage;
 mod web_auth;
 
 pub use agent_changes::{

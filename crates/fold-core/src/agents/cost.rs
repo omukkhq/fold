@@ -492,6 +492,34 @@ fn amounts<K: Ord>(sums: BTreeMap<K, Sum>) -> Vec<(K, Amount)> {
     list
 }
 
+/// The login part that ran turns: a host account, the runtime whose login of it ran them, and the provider of their model, which an account holds a login for each of.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LoginPart {
+    pub login: TurnLogin,
+    pub runtime: Runtime,
+    /// `None` for an omp model without a provider.
+    pub provider: Option<String>,
+}
+
+/// Sums `groups` by the login part that ran them, the most expensive first. A group without a recorded launch is left out: no connection is known to have run it.
+pub fn by_login(groups: &[TurnGroup]) -> Vec<(LoginPart, Amount)> {
+    let mut sums = BTreeMap::new();
+    for group in groups {
+        let (Some(login), Some(runtime)) = (&group.login, group.coverage.runtime) else {
+            continue;
+        };
+        let part = LoginPart {
+            login: login.clone(),
+            runtime,
+            provider: runtime
+                .provider_of(group.model.as_deref())
+                .map(str::to_owned),
+        };
+        add(&mut sums, part, group);
+    }
+    amounts(sums)
+}
+
 /// Sums `groups`, the turns of one range, into the totals and splits of the cost view.
 pub fn report(groups: &[TurnGroup]) -> CostReport {
     let mut total = BTreeMap::new();
@@ -1094,6 +1122,105 @@ mod tests {
             helpers: GroupHelpers::default(),
             login: None,
         }
+    }
+
+    #[test]
+    fn usage_by_login_follows_the_launch_and_leaves_out_turns_without_one() {
+        let login = |name: &str, added: Option<i64>| TurnLogin {
+            account: AccountName::parse(name).unwrap(),
+            added_at: added.map(at),
+        };
+        let ran = |mut group: TurnGroup, runtime, model: &str, on: Option<TurnLogin>| {
+            group.coverage.runtime = Some(runtime);
+            group.model = Some(model.to_owned());
+            group.login = on;
+            group
+        };
+        let groups = [
+            ran(
+                group("a", Role::TaskWorker, Some("web"), 5),
+                Runtime::Claude,
+                "sonnet",
+                Some(login("work-a", Some(1))),
+            ),
+            ran(
+                group("b", Role::TaskWorker, Some("web"), 2),
+                Runtime::Claude,
+                "opus",
+                Some(login("work-a", Some(1))),
+            ),
+            ran(
+                group("a", Role::TaskWorker, Some("web"), 1),
+                Runtime::Claude,
+                "sonnet",
+                Some(login("work-a", Some(9))),
+            ),
+            ran(
+                group("r", Role::Reviewer, None, 4),
+                Runtime::Omp,
+                "openai-codex/gpt-6.4",
+                Some(login("work-a", Some(1))),
+            ),
+            ran(
+                group("c", Role::TaskWorker, Some("web"), 3),
+                Runtime::Claude,
+                "sonnet",
+                Some(login("default", None)),
+            ),
+            group("d", Role::TaskWorker, Some("web"), 100),
+        ];
+        type Row = (String, Option<i64>, &'static str, Option<String>, u64, u64);
+        let split: Vec<Row> = by_login(&groups)
+            .into_iter()
+            .map(|(part, amount)| {
+                (
+                    part.login.account.to_string(),
+                    part.login.added_at.map(Timestamp::as_millis),
+                    part.runtime.as_str(),
+                    part.provider,
+                    amount.cost_micro_usd,
+                    amount.workers,
+                )
+            })
+            .collect();
+        assert_eq!(
+            split,
+            [
+                (
+                    "work-a".to_owned(),
+                    Some(1),
+                    "claude",
+                    Some("anthropic".to_owned()),
+                    7,
+                    2
+                ),
+                (
+                    "work-a".to_owned(),
+                    Some(1),
+                    "omp",
+                    Some("openai-codex".to_owned()),
+                    4,
+                    1
+                ),
+                (
+                    "default".to_owned(),
+                    None,
+                    "claude",
+                    Some("anthropic".to_owned()),
+                    3,
+                    1
+                ),
+                (
+                    "work-a".to_owned(),
+                    Some(9),
+                    "claude",
+                    Some("anthropic".to_owned()),
+                    1,
+                    1
+                ),
+            ],
+            "an account added again is another login, and a turn without a launch has none"
+        );
     }
 
     fn built(mut group: TurnGroup, task: u32, title: &str) -> TurnGroup {

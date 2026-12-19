@@ -1388,6 +1388,21 @@ async fn a_new_runtime_and_an_unreported_turn_do_not_relabel_the_previous_launch
     assert_eq!(groups[0].cost_micro_usd, 10);
     assert_eq!(groups[1].coverage.runtime, Some(Runtime::Omp));
     assert_eq!(groups[1].cost_micro_usd, 15);
+    // Each group names the login its launch ran on, never a later one.
+    assert_eq!(
+        groups[0].login,
+        Some(fold_core::cost::TurnLogin {
+            account: AccountName::default_account(),
+            added_at: None,
+        })
+    );
+    assert_eq!(
+        groups[1].login,
+        Some(fold_core::cost::TurnLogin {
+            account: AccountName::parse("review").unwrap(),
+            added_at: Some(at(1)),
+        })
+    );
     let totals = agents::cost_totals(store.read(), at(14), at(0))
         .await
         .unwrap();

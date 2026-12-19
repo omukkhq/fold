@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use fold_core::Timestamp;
+use fold_core::recovery::RESET_UNKNOWN;
 use serde_json::Value;
 
 use super::Check;
@@ -73,6 +74,7 @@ pub(crate) fn workers_verdict(list: Option<&Value>, started_at: Option<Timestamp
         return Check::ok(NAME, "the daemon gave no worker list");
     };
     let mut waiting = Vec::new();
+    let mut limited = Vec::new();
     let mut signed_out = Failures::default();
     let mut unreachable = Failures::default();
     for worker in list["workers"].as_array().into_iter().flatten() {
@@ -89,6 +91,18 @@ pub(crate) fn workers_verdict(list: Option<&Value>, started_at: Option<Timestamp
         });
         if worker["waits_for"].as_str() == Some("login") {
             waiting.push(name);
+        } else if worker["waits_for"].as_str() == Some("usage_limit") {
+            let reset = match (
+                worker["wait_reset"].as_str(),
+                worker["wait_resets_at"]
+                    .as_i64()
+                    .and_then(|at| Timestamp::from_millis(at).ok()),
+            ) {
+                (Some(reset), _) => format!("resets {}", output::escape_control(reset)),
+                (None, Some(at)) => format!("resets at {}", output::local_time(at)),
+                (None, None) => RESET_UNKNOWN.to_owned(),
+            };
+            limited.push(format!("{name} ({reset})"));
         } else if worker["last_error"].as_str().is_some_and(is_sign_in_error) {
             signed_out.push(name, before_start);
         } else if worker["model_unreachable"].as_bool() == Some(true) {
@@ -97,6 +111,12 @@ pub(crate) fn workers_verdict(list: Option<&Value>, started_at: Option<Timestamp
     }
     let mut parts = Vec::new();
     let mut fixes = Vec::new();
+    if !limited.is_empty() {
+        parts.push(format!(
+            "the turns of {} wait at a usage limit, and fold runs them again after the reset",
+            limited.join(", ")
+        ));
+    }
     if !waiting.is_empty() {
         parts.push(format!(
             "the turns of {} wait for a working login, because the API refused it",
@@ -254,6 +274,32 @@ mod tests {
             )
         );
         assert_eq!(check.fix.as_deref(), Some(LOGIN_FIX));
+    }
+
+    #[test]
+    fn a_worker_at_a_usage_limit_names_its_reset_or_says_it_is_unknown() {
+        let list = json!({"workers": [
+            {"name": "web-lead", "state": "idle", "waits_for": "usage_limit", "wait_reset": "Mon 12:00am", "wait_resets_at": null, "model_unreachable": false},
+            {"name": "reviewer-1", "state": "idle", "waits_for": "usage_limit", "wait_reset": null, "wait_resets_at": null, "model_unreachable": false},
+        ]});
+        let check = workers_verdict(Some(&list), None);
+        assert_eq!(check.status, Status::Ok, "a wait is no fault");
+        assert_eq!(
+            check.message,
+            "the turns of web-lead (resets Mon 12:00am), reviewer-1 (Reset time unknown) wait at a usage limit, and fold runs them again after the reset"
+        );
+        let known = json!({"workers": [
+            {"name": "reviewer-1", "state": "idle", "waits_for": "usage_limit", "wait_reset": null, "wait_resets_at": 1_790_000_000_000_i64, "model_unreachable": false},
+        ]});
+        let check = workers_verdict(Some(&known), None);
+        assert!(
+            check.message.contains(&format!(
+                "reviewer-1 (resets at {})",
+                output::local_time(at(1_790_000_000_000))
+            )),
+            "{}",
+            check.message
+        );
     }
 
     #[test]

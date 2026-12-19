@@ -26,6 +26,15 @@ pub struct ProjectCost {
 }
 
 impl AgentService {
+    /// The project's turns since `since`, or of all time, by the login part that ran them, as their launches recorded it; turns without a recorded launch are left out.
+    pub async fn login_usage(
+        &self,
+        since: Option<Timestamp>,
+    ) -> Result<Vec<(cost::LoginPart, cost::Amount)>, AgentError> {
+        let groups = agents::cost_groups(self.store.read(), since, None, None).await?;
+        Ok(cost::by_login(&groups))
+    }
+
     /// Read groups and slots from one snapshot so a concurrent turn cannot unbalance the report.
     pub async fn project_cost(&self, since: Option<Timestamp>) -> Result<ProjectCost, AgentError> {
         let slot_millis = cost::slot_millis(since, self.clock.now());
