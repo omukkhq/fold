@@ -2014,4 +2014,50 @@ mod tests {
             "unknown phase is no build"
         );
     }
+
+    /// A session's total rises from $2.00 to $2.40, and the advisor's own model reports $0.10 of it: the turn is $0.40 with $0.10 of advisor, not $0.50.
+    #[test]
+    fn a_total_from_2_00_to_2_40_is_a_40_cent_turn_with_10_cents_of_advisor() {
+        let (turn, total) = session_turn(2_400_000, 2_000_000);
+        assert_eq!((turn, total), (400_000, 2_400_000));
+        let priced = |model: &str, cost| TurnModel {
+            model: model.to_owned(),
+            cost_micro_usd: cost,
+            tokens: Tokens::default(),
+            thinking_tokens: None,
+        };
+        let models = [
+            priced("claude-sonnet-5-5", 300_000),
+            priced("claude-opus-5-5", 100_000),
+        ];
+        assert!(models_reconcile(&models, turn));
+        assert!(
+            !models_reconcile(&models, turn + 100_000),
+            "adding the advisor again no longer matches the models"
+        );
+        let advisor = [HelperModel {
+            model: Some("claude-opus-5-5".to_owned()),
+            calls: 1,
+            tokens: Some(Tokens::default()),
+        }];
+        assert_eq!(
+            advisor_cost(
+                &models,
+                Some("claude-sonnet-5-5"),
+                &advisor,
+                &HelperRecord::ByModel(Vec::new())
+            ),
+            Some(100_000)
+        );
+        assert_eq!(
+            advisor_cost(
+                &[priced("claude-sonnet-5-5", 400_000)],
+                Some("claude-sonnet-5-5"),
+                &advisor,
+                &HelperRecord::ByModel(Vec::new())
+            ),
+            None,
+            "with only a total the split is not invented"
+        );
+    }
 }

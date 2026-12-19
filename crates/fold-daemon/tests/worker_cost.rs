@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use fold_core::cost::Tokens;
 use fold_core::{Actor, AgentName, Clock, HumanName, Role, WorkerState};
-use fold_store::agents::{self, HelperUsage, TurnTotals, WorkerProcessRow};
+use fold_store::agents::{self, HelperModel, HelperUsage, TurnModel, TurnTotals, WorkerProcessRow};
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
@@ -525,4 +525,154 @@ async fn a_goals_cost_holds_its_tasks_turns_and_the_project_attributes_them() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(invalid["error"]["code"], "invalid_id");
+}
+
+/// A session's reported total rises from $2.00 to $2.40 in a turn that consulted an advisor on its own model for $0.10: the turn cost $0.40, of which $0.10 is the advisor's, and the session's total is $2.40, never $2.50.
+#[tokio::test]
+async fn a_total_that_rises_from_2_00_to_2_40_is_a_40_cent_turn_with_10_cents_of_advisor() {
+    let harness = Harness::start_without_roles().await;
+    let store = &harness.handle.store;
+    give_role(store, "review-lead", Role::ReviewLead, None).await;
+    let id = worker(&harness, "review-lead").await.id;
+    let caller = "claude-sonnet-5-5";
+    let advisor = "claude-opus-5-5";
+    store
+        .write(async |tx| agents::set_worker_context(tx, id, Some(caller), None).await)
+        .await
+        .unwrap();
+    let priced = |model: &str, cost| TurnModel {
+        model: model.to_owned(),
+        cost_micro_usd: cost,
+        tokens: Tokens::default(),
+        thinking_tokens: None,
+    };
+    let first = TurnTotals {
+        reported_micro_usd: 2_000_000,
+        cost_reported: true,
+        tokens_reported: true,
+        output_tokens: 10,
+        advisor: Some(HelperUsage::default()),
+        subagent: Some(HelperUsage::default()),
+        models: vec![priced(caller, 2_000_000)],
+        ..TurnTotals::default()
+    };
+    let clock = harness.project.clock().clone();
+    store
+        .write(async |tx| agents::record_turn(tx, id, first, clock.now()).await)
+        .await
+        .unwrap();
+    let second_at = clock.advance(Duration::from_secs(60)).unwrap();
+    let consulted = Tokens {
+        input: 900,
+        output: 40,
+        ..Tokens::default()
+    };
+    let second = TurnTotals {
+        reported_micro_usd: 2_400_000,
+        cost_reported: true,
+        tokens_reported: true,
+        output_tokens: 12,
+        advisor: Some(HelperUsage {
+            calls: 1,
+            tokens: consulted,
+        }),
+        advisor_models: vec![HelperModel {
+            model: Some(advisor.to_owned()),
+            calls: 1,
+            tokens: Some(consulted),
+        }],
+        subagent: Some(HelperUsage::default()),
+        models: vec![priced(caller, 300_000), priced(advisor, 100_000)],
+        ..TurnTotals::default()
+    };
+    store
+        .write(async |tx| agents::record_turn(tx, id, second, second_at).await)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        worker(&harness, "review-lead").await.cost_micro_usd,
+        2_400_000
+    );
+    let all = get(&harness, &format!("/api/v1/projects/{SLUG}/cost")).await;
+    assert_eq!(
+        all["total"]["cost_micro_usd"], 2_400_000,
+        "the advisor's $0.10 is part of the $2.40, not added to it"
+    );
+    let turn = get(
+        &harness,
+        &format!(
+            "/api/v1/projects/{SLUG}/cost?since={}",
+            second_at.as_millis()
+        ),
+    )
+    .await;
+    assert_eq!(turn["total"]["cost_micro_usd"], 400_000);
+    assert_eq!(turn["total"]["turns"], 1);
+    let row = &turn["measurements"][0];
+    assert_eq!(row["cost_micro_usd"], 400_000);
+    assert_eq!(row["advisor"]["status"], "measured");
+    assert_eq!(row["advisor"]["calls"], 1);
+    assert_eq!(row["advisor"]["cost_micro_usd"], 100_000);
+    assert_eq!(row["advisor"]["models"][0]["model"], advisor);
+    assert_eq!(row["advisor"]["tokens"]["total"], 940);
+}
+
+/// A pause lets go of each worker's process. What such a process writes after fold let it go, a permission request and a result whose session total is $5, comes from a process fold no longer follows: it adds no cost and no turn and opens no question.
+#[tokio::test]
+async fn a_late_result_and_permission_request_of_a_process_let_go_change_nothing() {
+    let fake = FakeClaude::new("result").late_with("late_frames");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    web_area(&mut harness).await;
+    let before = until_idle_after(&harness, "web-lead", 1).await;
+    assert!(before.cost_micro_usd > 0);
+    let path = format!("/api/v1/projects/{SLUG}/cost");
+    let total = get(&harness, &path).await["total"].clone();
+
+    let ana = Actor::human(HumanName::parse("ana").unwrap());
+    harness.handle.agents().pause_project(&ana).await.unwrap();
+    eventually(WAIT, async || {
+        let runs = fake.runs_of("web-lead");
+        match runs.first() {
+            Some(run)
+                if fake.saw_eof(run) && !harness.handle.workers.is_running(&name("web-lead")) =>
+            {
+                Ok(())
+            }
+            _ => Err(runs.len()),
+        }
+    })
+    .await;
+
+    let after = worker(&harness, "web-lead").await;
+    assert_eq!(after.cost_micro_usd, before.cost_micro_usd);
+    assert_eq!(after.turns, before.turns);
+    assert_eq!(
+        after.state,
+        WorkerState::Idle,
+        "a pause keeps the row's state"
+    );
+    assert_eq!(
+        get(&harness, &path).await["total"],
+        total,
+        "the late result is no turn and no cost"
+    );
+    let questions = agents::questions_of_worker(harness.handle.store.read(), after.id)
+        .await
+        .unwrap();
+    assert!(questions.is_empty(), "{questions:?}");
+    let asked = harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "worker.permission_asked")
+        .count();
+    assert_eq!(asked, 0, "the late permission request reaches no human");
+    let replies = &fake.runs_of("web-lead")[0].stdin;
+    assert!(
+        replies
+            .iter()
+            .all(|line| !line.contains("00000000-0000-4000-8000-000000000901")),
+        "fold answers no request of a process it let go of: {replies:?}"
+    );
 }

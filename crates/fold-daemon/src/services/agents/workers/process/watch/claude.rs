@@ -280,4 +280,44 @@ mod tests {
         assert!(off.advisor_models.is_empty());
         assert_eq!(off.models.len(), 1);
     }
+
+    #[test]
+    fn a_nested_frame_sent_twice_with_one_message_id_is_one_subagent_request() {
+        let mut usage = TurnUsage::default();
+        let nested = r#"{"type":"assistant","parent_tool_use_id":"toolu_agent","message":{"id":"msg_nested","model":"claude-haiku-5-5","usage":{"input_tokens":9,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":10}}}"#;
+        for _ in 0..2 {
+            decode(nested, false, &mut usage).unwrap();
+        }
+        let result = r#"{"type":"result","subtype":"success","session_id":"s","num_turns":1,"is_error":false,"total_cost_usd":0.01,
+            "usage":{"input_tokens":4,"output_tokens":20,"cache_read_input_tokens":50,"cache_creation_input_tokens":5,"iterations":[
+                {"type":"message","input_tokens":4,"output_tokens":20,"cache_read_input_tokens":50,"cache_creation_input_tokens":5}]},
+            "subagent_stats":{"spawned":1,"completed":1,"failed":0,"killed":{}}}"#;
+        let (_, output) = decode(result, false, &mut usage).unwrap();
+        let RowChange::TurnEnded { totals, .. } = output.change else {
+            panic!("the result ends the turn");
+        };
+        assert_eq!(
+            totals.subagent_models,
+            [HelperModel {
+                model: Some("claude-haiku-5-5".to_owned()),
+                calls: 1,
+                tokens: None,
+            }]
+        );
+        assert_eq!(
+            totals.subagent, None,
+            "a subagent's tokens are not the turn's"
+        );
+        assert_eq!(totals.reported_micro_usd, 10_000);
+        assert_eq!(
+            (
+                totals.input_tokens,
+                totals.output_tokens,
+                totals.cache_read_tokens,
+                totals.cache_write_tokens
+            ),
+            (4, 20, 50, 5),
+            "the turn's tokens are the result's, whatever the frames repeat"
+        );
+    }
 }
