@@ -238,6 +238,9 @@ endif
 	scripts/release-smoke.sh $(RELEASE_DIST)
 	cd dist && $(if $(findstring -apple-darwin,$(RELEASE_TRIPLE)),shasum -a 256,sha256sum) $(RELEASE_ASSET) > SHA256SUMS
 
+# The full checks, coverage and the release build from scratch, as a clean clone and the release machine do; the build gate makes every other build incremental.
+check check-rust coverage coverage-rust release: export CARGO_INCREMENTAL := 0
+
 # The web build comes first because the binary embeds web/dist; the second make runs the rest: the checks of the web sources, without a second install or build.
 check: web-build ## Run every check, after the web build that the binary embeds
 	$(MAKE) WEB_INSTALLED=1 check-api check-rust check-web-sources

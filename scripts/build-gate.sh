@@ -4,6 +4,7 @@
 #
 # - Build output goes to this tree's own target/, which overrides a shared target-dir in ~/.cargo/config.toml. Cargo gives a workspace crate the same build hash in every copy of the tree, so a shared folder would let one workspace link the fold crates another workspace built, and parallel builds would wait on its one lock.
 # - Where unshare works, the command runs in a private mount namespace that bind-mounts the tree at /tmp/fold-build-<uid>/tree, the same path for every tree, under the real user id. sccache's key holds absolute paths, so only then does it hit across workspaces. FOLD_GATE_FIXED_PATH=0, a missing flock or unshare, or a failing unshare builds at the tree's own path.
+# - Builds are incremental by default, so a test run after a small change recompiles only what the change touched; `make check`, `make check-rust`, `make coverage` and `make release` turn it off themselves, and FOLD_GATE_INCREMENTAL=0 turns it off for any command. sccache caches no incremental compilation, so it serves only the dependencies, which cargo never builds incrementally.
 # - sccache, when installed, caches compilations. On the fixed path each run starts its own server inside its namespace, where the mount is visible, on a socket in a private tmpfs, and the server uses the slot's own cache folder: two sccache servers never share one folder, since each deletes the other's temporary files at start and keeps its own size count. Each cache, the fallback's shared one and each slot's, holds up to SCCACHE_CACHE_SIZE, 40G by default.
 # - A debug binary built through the gate has the fixed path compiled in, such as rust-embed's folder and env!("CARGO_MANIFEST_DIR") fixtures, so run it through the gate as well.
 # - FOLD_GATE_SLOTS, FOLD_GATE_JOBS, FOLD_GATE_TEST_THREADS and FOLD_GATE_MIN_FREE_GB override the defaults, which come from the processors and the memory of the machine and, for the test threads, from the slots in use when the command starts.
@@ -106,7 +107,7 @@ jobs=${FOLD_GATE_JOBS:-$jobs_default}
 min_free_gb=${FOLD_GATE_MIN_FREE_GB:-20}
 
 export CARGO_TARGET_DIR="$tree/target"
-export CARGO_INCREMENTAL=0
+export CARGO_INCREMENTAL="${FOLD_GATE_INCREMENTAL:-1}"
 export CARGO_BUILD_JOBS="$jobs"
 export FOLD_GATE_HELD=1
 
