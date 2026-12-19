@@ -285,7 +285,28 @@ async fn an_upgraded_v0_12_project_reads_the_same_board_history_and_costs() {
         .unwrap();
     assert_eq!(conflict.files[0].path, "server/login.rs");
     assert_eq!(conflict.main_revision, RevisionId::from_number(4).unwrap());
+
+    // Requests, the failed flow test, the resolved report and the event history read as they were.
+    let requests = tasks::requests::list(&mut conn, &tasks::requests::RequestFilter::default())
+        .await
+        .unwrap();
+    assert_eq!(requests.len(), 2);
+    let tests = tasks::flow_tests::list(&mut conn, task(16), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        tests.iter().map(|row| row.passed).collect::<Vec<_>>(),
+        [false]
+    );
+    let reports = tasks::reports::for_task(&mut *conn, task(17), 10)
+        .await
+        .unwrap();
+    assert_eq!(reports.len(), 1);
     drop(conn);
+    let events = fold_store::events::after(store.read(), 0, 100)
+        .await
+        .unwrap();
+    assert_eq!(events.len(), 9);
 
     // Every turn's cost still counts, once; the interrupted turn keeps its cost but is no turn of its own.
     let groups = agents::cost_groups(store.read(), None, None, None)

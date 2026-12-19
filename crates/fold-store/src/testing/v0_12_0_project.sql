@@ -263,10 +263,10 @@ INSERT INTO task_plan_draft_checklist_items (id, draft_task_id, position, text, 
 
 INSERT INTO events (seq, type, actor, task_id, proposal_id, workspace_id, revision_id, data, created_at, message_id, reason) VALUES
     (1, 'task.created', 'web-lead', 1, NULL, NULL, NULL, '{"title":"Add the login form"}', 1765800600000, NULL, NULL),
-    (2, 'workspace.created', 'builder', 1, NULL, 1, NULL, '{}', 1765801500000, NULL, NULL),
-    (3, 'proposal.created', 'builder', 1, 1, NULL, NULL, '{"version":1}', 1765803060000, NULL, NULL),
+    (2, 'workspace.created', 'builder', 1, NULL, 1, 1, '{"path":".fold/ws/t-1","worker":"builder"}', 1765801500000, NULL, NULL),
+    (3, 'proposal.opened', 'builder', 1, 1, 1, 1, '{"version":1}', 1765803060000, NULL, NULL),
     (4, 'review.submitted', 'reviewer', 1, 1, NULL, NULL, '{"verdict":"approve","version":2}', 1765806000000, NULL, NULL),
-    (5, 'integration.succeeded', 'fold', 1, 1, NULL, 2, '{"integration":"i-1"}', 1765806600000, NULL, NULL),
+    (5, 'integration.succeeded', 'fold', 1, 1, NULL, 2, '{"integration":"i-1","kind":"proposal"}', 1765806600000, NULL, NULL),
     (6, 'task.status_changed', 'fold', 1, NULL, NULL, NULL, '{"from":"review","to":"done"}', 1765807200000, NULL, NULL),
     (7, 'message.sent', 'builder-2', 2, NULL, NULL, NULL, '{}', 1765807860000, 3, NULL),
     (8, 'task.reopened', 'human:dev', 14, NULL, NULL, NULL, '{"completion":4}', 1765811400000, NULL, 'Passwords of 8 characters are refused.'),

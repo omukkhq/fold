@@ -346,6 +346,7 @@ mod task_waits;
 mod tasks_service;
 mod tracked_ignored;
 mod turn_waits;
+mod upgrade_open;
 #[cfg(feature = "failpoints")]
 mod version_run_race;
 mod web_tokens;

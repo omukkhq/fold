@@ -64,9 +64,9 @@ Never open a backup with an older fld than the one that wrote it: fold refuses a
 
 ## Rehearse a restore
 
-Rehearse where the restored copy cannot reach your live projects: another machine, a container, another user account, or a daemon with its own host folders as below. A daemon that opens a restored copy can push to the project's Git remotes and send notices. Before you start it, remove the remotes from the copy's `.fold/config.toml`, and the `notices/` folder from a restored host data folder.
+Rehearse where the restored copy cannot reach your live projects: another machine, a container, another user account, or a daemon with its own host folders as below. A daemon that opens a restored copy can push to the project's Git remotes and send notices. Before you start it, remove the remotes from the copy's `.fold/config.toml`, and the `notices/` folder from a restored host data folder. The daemon also resumes every worker that was working or idle when the backup was taken, which starts Claude Code sessions, so rehearse with a backup of paused projects: run `fld pause` in each project before the backup and `fld resume` after it.
 
-To rehearse one project on the same machine, restore its project folder to a new folder and run a separate daemon with its own host folders, so it never opens the live registry. In one terminal, start that daemon in the foreground with `fld serve`; it does not use the service that `fld setup` installed. Stop it with Ctrl-C when the rehearsal ends.
+To rehearse one project on the same machine, restore its project folder to a new folder and run a separate daemon with its own host folders. Never put the backed-up `registry.db` in the rehearsal's host data folder: its rows name the folders of the live projects, which that daemon would then open. In one terminal, start that daemon in the foreground with `fld serve`; it does not use the service that `fld setup` installed. Stop it with Ctrl-C when the rehearsal ends.
 
 ```bash
 export XDG_DATA_HOME=/tmp/rehearsal/data XDG_CONFIG_HOME=/tmp/rehearsal/config XDG_RUNTIME_DIR=/tmp/rehearsal/run FOLD_HUMAN=dev
@@ -82,4 +82,4 @@ fld doctor
 fld gc --dry-run
 ```
 
-`fld init` in a folder that already holds a complete `.fold/` registers that project, after it checks that main's revision and every object below it are in the object store. It reports that it finished an init that had stopped before it registered the project. The copy stays paused if you paused it before the backup, so no worker starts.
+`fld init` in a folder that already holds a complete `.fold/` registers that project, after it checks that main's revision and every object below it are in the object store. It reports that it finished an init that had stopped before it registered the project. A copy of a paused project stays paused, so no worker starts.
