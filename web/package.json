@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
+    "typecheck": "tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.e2e.json",
+    "browser-acceptance": "playwright test",
     "lint": "eslint .",
     "format": "biome format --write .",
     "format:check": "biome format .",
@@ -44,6 +45,7 @@
   "devDependencies": {
     "@biomejs/biome": "2.5.15",
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.65.2",
     "@tanstack/router-plugin": "^1.168.46",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
