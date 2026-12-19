@@ -742,33 +742,41 @@ export function taskCostSection(
   };
 }
 
-/** A project card's cost: the total of all time, and today and the last seven days and the tokens of all time under it. */
+/** A project card's cost: the total of all time, and today and the last seven days and the tokens of all time under it. An amount whose turns reported no cost is unavailable, never $0.00. */
 export function projectCostLines(
   overview: ProjectOverview | null,
 ): { total: string; recent: string; tokens: string } | null {
   if (overview === null) return null;
   const { cost } = overview;
+  const amount = (micro: number, reported: boolean) =>
+    reported ? costText(micro) : "Unavailable";
   return {
-    total: costText(cost.all_time_micro_usd),
-    recent: `today ${costText(cost.today_micro_usd)} · 7 days ${costText(cost.week_micro_usd)}`,
+    total: amount(cost.all_time_micro_usd, cost.all_time_reported),
+    recent: `today ${amount(cost.today_micro_usd, cost.today_reported)} · 7 days ${amount(cost.week_micro_usd, cost.week_reported)}`,
     tokens: `${tokensText(cost.all_time_tokens)} tokens`,
   };
 }
 
-/** The cost and the tokens of every project whose overview the list read. */
+/** The cost and the tokens of every project whose overview the list read. A project whose turns reported no cost adds nothing; when no project's cost is known, the sum is unavailable. */
 export function allProjectsCost(projects: readonly ProjectSummary[]): {
   cost: string;
   tokens: string;
 } {
-  const sum = (read: (cost: ProjectOverview["cost"]) => number) =>
-    projects.reduce(
-      (total, project) =>
-        total + (project.overview ? read(project.overview.cost) : 0),
-      0,
-    );
+  const read = projects.flatMap((project) =>
+    project.overview ? [project.overview.cost] : [],
+  );
+  const known = read.filter((cost) => cost.all_time_reported);
+  const total = known.reduce((sum, cost) => sum + cost.all_time_micro_usd, 0);
+  const tokens = read.reduce((sum, cost) => sum + cost.all_time_tokens, 0);
+  const partial = known.length < read.length;
   return {
-    cost: costText(sum((cost) => cost.all_time_micro_usd)),
-    tokens: `${tokensText(sum((cost) => cost.all_time_tokens))} tokens`,
+    cost:
+      read.length > 0 && known.length === 0
+        ? "Unavailable"
+        : partial
+          ? `${costText(total)} (partial)`
+          : costText(total),
+    tokens: `${tokensText(tokens)} tokens`,
   };
 }
 

@@ -114,13 +114,12 @@ fn measure(
     let settings = config.role(role);
     let model = resolve_model(role, None, None, None, &settings).map(str::to_owned);
     let (advisor, cache) = match settings.runtime {
-        Runtime::Omp => ("none (omp)".to_owned(), "-".to_owned()),
+        Runtime::Omp => ("none".to_owned(), "-".to_owned()),
         Runtime::Claude => (
             match launch_advisor(role, model.as_deref(), None, &settings) {
                 LaunchAdvisor::Model(advisor) => advisor.to_owned(),
                 LaunchAdvisor::Unset => "Claude Code's own".to_owned(),
-                LaunchAdvisor::Off if !settings.advisor_enabled => "off (role)".to_owned(),
-                LaunchAdvisor::Off => "off (own model)".to_owned(),
+                LaunchAdvisor::Off => "none".to_owned(),
             },
             settings.cache_ttl.as_str().to_owned(),
         ),
@@ -267,7 +266,7 @@ fn lines(
     }
     out.extend(table(&rows));
     out.push(format!(
-        "The settings of .fold/config.toml and fold's defaults, before a start, task or area names another model or advisor. Claude Code gets the advisor from {MIN_ADVISOR_VERSION}; an advisor that is the worker's own model is turned off. Effort default leaves Claude Code's own."
+        "The settings of .fold/config.toml and fold's defaults, before a start, task or area names another model or advisor. Claude Code gets the advisor from {MIN_ADVISOR_VERSION}; a role whose advisor would be its own model runs with none. Effort default leaves Claude Code's own."
     ));
     out.push(String::new());
     match areas {
@@ -379,8 +378,8 @@ mod tests {
         );
         assert_eq!(reviewer.model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(
-            reviewer.advisor, "off (own model)",
-            "an advisor of the reviewer's own model is off"
+            reviewer.advisor, "none",
+            "a reviewer whose advisor would be its own model runs with none"
         );
         assert_eq!(
             (reviewer.effort.as_str(), reviewer.cache.as_str()),
@@ -389,7 +388,7 @@ mod tests {
 
         let worker = measure(&paths, &config, Role::TaskWorker).unwrap();
         assert_eq!(worker.skill, None);
-        assert_eq!(worker.advisor, "off (role)");
+        assert_eq!(worker.advisor, "none");
         assert_eq!(
             (worker.effort.as_str(), worker.cache.as_str()),
             ("default", "5m")

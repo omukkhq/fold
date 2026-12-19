@@ -598,6 +598,59 @@ mod tests {
         }
     }
 
+    /// The prompt file of a launch is the shipped role text or the project's own with the shared rules, then the area's instructions; its bytes are the session fingerprint, so any change to them would make every resumed session re-read its prompt.
+    #[tokio::test]
+    async fn the_prompt_file_is_the_role_text_then_the_areas_instructions() {
+        use fold_core::roles::area_prompt;
+
+        let (_temp, root, _) = project_with_worker();
+        let paths = ProjectPaths::new(&root);
+        let agent = AgentName::parse("web-worker").unwrap();
+        let launcher = Launcher::default();
+        let role = Role::TaskWorker;
+        let area = AreaName::parse("web").unwrap();
+        let instructions = "Use the design tokens.";
+        let own = "Build the task you hold.";
+        let written = async |area_instructions: Option<(AreaName, String)>| {
+            let launch = Launch {
+                agent: &agent,
+                role,
+                session_id: "worker-session",
+                resume: false,
+                model: None,
+                advisor: None,
+                effort: None,
+                account: None,
+            };
+            let settings = fold_core::config::ProjectConfig::default().role(role);
+            let (_, fingerprint) = launch
+                .command(&paths, &launcher, settings, area_instructions)
+                .await
+                .unwrap();
+            let prompt =
+                std::fs::read_to_string(paths.worker_dir(&agent).join("prompt.md")).unwrap();
+            assert_eq!(
+                fingerprint,
+                blake3::hash(prompt.as_bytes()).to_hex().to_string()
+            );
+            prompt
+        };
+        let with_area = || Some((area.clone(), instructions.to_owned()));
+        assert_eq!(written(None).await, role.prompt());
+        assert_eq!(
+            written(with_area()).await,
+            area_prompt(role.prompt(), &area, instructions)
+        );
+        let own_prompt = paths.role_prompt(role);
+        std::fs::create_dir_all(own_prompt.parent().unwrap()).unwrap();
+        std::fs::write(&own_prompt, own).unwrap();
+        assert_eq!(written(None).await, role.with_own_text(own));
+        assert_eq!(
+            written(with_area()).await,
+            area_prompt(&role.with_own_text(own), &area, instructions)
+        );
+    }
+
     #[test]
     fn embedded_lines_cannot_turn_a_prompt_or_a_denial_into_another_request() {
         use crate::services::agents::claude::PermissionDecision;

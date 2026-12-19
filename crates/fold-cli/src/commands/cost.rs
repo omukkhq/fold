@@ -301,8 +301,24 @@ fn token_total(value: &Value) -> Result<u64, RemoteError> {
     number(&value["tokens"], "total")
 }
 
-/// The line of the range's tokens: all of them, then the cache reads and writes, the output and the input the cache did not hold.
+/// Whether the measurements that `belongs` picks reported their tokens: known when one of their turns did, or when they hold no turn.
+fn tokens_reported(report: &Value, belongs: impl Fn(&Value) -> bool) -> Result<bool, RemoteError> {
+    let (mut reports, mut turns) = (0_u64, 0_u64);
+    for row in list(report, "measurements")?
+        .iter()
+        .filter(|row| belongs(row))
+    {
+        reports = reports.saturating_add(number(row, "token_reports")?);
+        turns = turns.saturating_add(number(row, "turns")?);
+    }
+    Ok(reports > 0 || turns == 0)
+}
+
+/// The line of the range's tokens: all of them, then the cache reads and writes, the output and the input the cache did not hold; unavailable when no turn reported its usage.
 fn tokens_line(report: &Value) -> Result<String, RemoteError> {
+    if !tokens_reported(report, |_| true)? {
+        return Ok("TOKENS  unavailable: no turn reported its usage".to_owned());
+    }
     let tokens = &report["total"]["tokens"];
     Ok(format!(
         "TOKENS  {} · {} cache read · {} cache write · {} output · {} input",
@@ -439,10 +455,12 @@ fn by_role(report: &Value) -> Result<Vec<String>, RemoteError> {
     let mut rows = Vec::new();
     for entry in list(report, "by_role")? {
         let cost = number(entry, "cost_micro_usd")?;
+        let role = text(entry, "role").ok_or(RemoteError::Answer)?;
+        let [money, part] = money_cells(cost, reported(report, |row| row["role"] == role)?, total);
         rows.push(vec![
-            role_name(text(entry, "role").ok_or(RemoteError::Answer)?).to_owned(),
-            dollars(cost),
-            share(cost, total),
+            role_name(role).to_owned(),
+            money,
+            part,
             format!("{} tokens", tokens_text(token_total(entry)?)),
             workers_text(number(entry, "workers")?),
         ]);
@@ -457,11 +475,16 @@ fn by_area(report: &Value) -> Result<Vec<String>, RemoteError> {
     let mut rows = Vec::new();
     for entry in list(report, "by_area")? {
         let cost = number(entry, "cost_micro_usd")?;
+        let [money, part] = money_cells(
+            cost,
+            reported(report, |row| row["area"] == entry["area"])?,
+            total,
+        );
         rows.push(vec![
             text(entry, "area")
                 .map_or_else(|| "Reviews (all areas)".to_owned(), output::escape_control),
-            dollars(cost),
-            share(cost, total),
+            money,
+            part,
         ]);
     }
     let mut lines = vec!["BY AREA".to_owned()];
@@ -477,11 +500,16 @@ fn by_model(report: &Value) -> Result<Vec<String>, RemoteError> {
     let mut rows = Vec::new();
     for entry in list(report, "by_model")? {
         let cost = number(entry, "cost_micro_usd")?;
+        let [money, part] = money_cells(
+            cost,
+            reported(report, |row| row["model"] == entry["model"])?,
+            total,
+        );
         rows.push(vec![
             text(entry, "model").map_or_else(|| "unknown".to_owned(), output::escape_control),
             turns_text(number(entry, "turns")?),
-            dollars(cost),
-            share(cost, total),
+            money,
+            part,
         ]);
     }
     let mut lines = vec!["BY MODEL".to_owned()];
@@ -560,13 +588,17 @@ fn by_worker(report: &Value) -> Result<Vec<String>, RemoteError> {
             .to_vec(),
     ];
     for entry in list(report, "workers")? {
+        let name = text(entry, "name").ok_or(RemoteError::Answer)?;
         rows.push(vec![
-            output::escape_control(text(entry, "name").ok_or(RemoteError::Answer)?),
+            output::escape_control(name),
             one_role(text(entry, "role").ok_or(RemoteError::Answer)?).to_owned(),
             text(entry, "area").map_or_else(|| "-".to_owned(), output::escape_control),
             text(entry, "model").map_or_else(|| "-".to_owned(), output::escape_control),
             number(entry, "turns")?.to_string(),
-            dollars(number(entry, "cost_micro_usd")?),
+            known_dollars(
+                number(entry, "cost_micro_usd")?,
+                reported(report, |row| row["worker"] == name)?,
+            ),
         ]);
     }
     let mut lines = headed_table(&rows, &[4, 5]);
@@ -575,6 +607,33 @@ fn by_worker(report: &Value) -> Result<Vec<String>, RemoteError> {
     }
     lines.push("Stopped, restarted and failed workers keep their turns.".to_owned());
     Ok(lines)
+}
+
+/// The build, review and total cells of a task's cost in `amounts`, from the measurements of `report` that `belongs` picks: a part whose turns reported no cost is `unavailable`, and a task with no review reads `-` for it.
+fn task_parts(
+    report: &Value,
+    amounts: &Value,
+    belongs: impl Fn(&Value) -> bool,
+) -> Result<[String; 3], RemoteError> {
+    let belongs = &belongs;
+    let part = |name: &'static str| move |row: &Value| belongs(row) && row["part"] == name;
+    let review = number(amounts, "review_micro_usd")?;
+    let review_known = reported(report, part("review"))?;
+    Ok([
+        known_dollars(
+            number(amounts, "build_micro_usd")?,
+            reported(report, part("build"))?,
+        ),
+        if review == 0 && review_known {
+            "-".to_owned()
+        } else {
+            known_dollars(review, review_known)
+        },
+        known_dollars(
+            number(amounts, "total_micro_usd")?,
+            reported(report, belongs)?,
+        ),
+    ])
 }
 
 /// The tasks table, the most expensive first; `limit` leaves out the rest with a line that says how to list them.
@@ -591,20 +650,16 @@ fn by_task(report: &Value, limit: Option<usize>) -> Result<Vec<String>, RemoteEr
             .to_vec(),
     ];
     for entry in tasks.iter().take(limit.unwrap_or(usize::MAX)) {
-        let review = number(entry, "review_micro_usd")?;
+        let task = text(entry, "task").ok_or(RemoteError::Answer)?;
+        let [build, review, total] = task_parts(report, entry, |row| row["task"] == task)?;
         rows.push(vec![
             format!(
-                "{} {}",
-                text(entry, "task").ok_or(RemoteError::Answer)?,
+                "{task} {}",
                 output::escape_control(text(entry, "title").unwrap_or_default())
             ),
-            dollars(number(entry, "build_micro_usd")?),
-            if review == 0 {
-                "-".to_owned()
-            } else {
-                dollars(review)
-            },
-            dollars(number(entry, "total_micro_usd")?),
+            build,
+            review,
+            total,
             tokens_text(token_total(entry)?),
         ]);
     }
@@ -1366,12 +1421,22 @@ fn range_lines(
 fn task_lines(response: &Response, main_supervised: bool) -> Result<Vec<String>, RemoteError> {
     refusal(response)?;
     let report = &response.body;
+    let part = |name: &'static str| move |row: &Value| row["part"] == name;
     let mut lines = vec![format!(
         "{}  {}  build {} · review {} · {}",
         text(report, "task").ok_or(RemoteError::Answer)?,
-        dollars(number(report, "total_micro_usd")?),
-        dollars(number(report, "build_micro_usd")?),
-        dollars(number(report, "review_micro_usd")?),
+        known_dollars(
+            number(report, "total_micro_usd")?,
+            reported(report, |_| true)?
+        ),
+        known_dollars(
+            number(report, "build_micro_usd")?,
+            reported(report, part("build"))?
+        ),
+        known_dollars(
+            number(report, "review_micro_usd")?,
+            reported(report, part("review"))?
+        ),
         turns_text(number(report, "turns")?)
     )];
     let mut rows = Vec::new();
@@ -1391,8 +1456,12 @@ fn task_lines(response: &Response, main_supervised: bool) -> Result<Vec<String>,
             Some("build") => "build".to_owned(),
             _ => return Err(RemoteError::Answer),
         };
+        let name = text(entry, "name").ok_or(RemoteError::Answer)?;
+        let known = reported(report, |row| {
+            row["worker"] == name && row["part"] == entry["part"]
+        })?;
         rows.push(vec![
-            output::escape_control(text(entry, "name").ok_or(RemoteError::Answer)?),
+            output::escape_control(name),
             format!(
                 "{} · {} · {} · {did}",
                 one_role(text(entry, "role").ok_or(RemoteError::Answer)?),
@@ -1400,7 +1469,7 @@ fn task_lines(response: &Response, main_supervised: bool) -> Result<Vec<String>,
                     .map_or_else(|| "unknown model".to_owned(), output::escape_control),
                 turns_text(number(entry, "turns")?)
             ),
-            dollars(number(entry, "cost_micro_usd")?),
+            known_dollars(number(entry, "cost_micro_usd")?, known),
         ]);
     }
     if rows.is_empty() {
@@ -1411,7 +1480,7 @@ fn task_lines(response: &Response, main_supervised: bool) -> Result<Vec<String>,
     Ok(lines)
 }
 
-/// What `fld cost --projects` prints: each project of the host that the daemon lets the caller read, with its cost of all time, today and the last 7 days, and their sum.
+/// What `fld cost --projects` prints: each project of the host that the daemon lets the caller read, with its cost of all time, today and the last 7 days, and their sum. An amount whose turns reported no cost is `unavailable` and is left out of the sum.
 fn projects_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
     refusal(response)?;
     let mut rows = vec![
@@ -1419,8 +1488,10 @@ fn projects_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
             .map(str::to_owned)
             .to_vec(),
     ];
-    let mut sums = [0_u64; 4];
-    let mut missing = 0_usize;
+    // Each column's sum of known amounts, and whether any amount of it was known.
+    let mut sums = [(0_u64, false); 3];
+    let mut tokens = 0_u64;
+    let (mut missing, mut unreported) = (0_usize, 0_usize);
     let projects = list(&response.body, "projects")?;
     for project in projects {
         let name = output::escape_control(text(project, "name").ok_or(RemoteError::Answer)?);
@@ -1432,40 +1503,51 @@ fn projects_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
             rows.push(row);
             continue;
         }
-        let values = [
-            number(cost, "all_time_micro_usd")?,
-            number(cost, "today_micro_usd")?,
-            number(cost, "week_micro_usd")?,
-            number(cost, "all_time_tokens")?,
-        ];
-        for (sum, value) in sums.iter_mut().zip(values) {
-            *sum = sum.saturating_add(value);
+        let mut row = vec![name];
+        let mut known_all = true;
+        for ((sum, any), range) in sums.iter_mut().zip(["all_time", "today", "week"]) {
+            let amount = number(cost, &format!("{range}_micro_usd"))?;
+            let known = cost[format!("{range}_reported")]
+                .as_bool()
+                .ok_or(RemoteError::Answer)?;
+            if known {
+                *sum = sum.saturating_add(amount);
+                *any = true;
+            }
+            known_all &= known;
+            row.push(known_dollars(amount, known));
         }
-        rows.push(vec![
-            name,
-            dollars(values[0]),
-            dollars(values[1]),
-            dollars(values[2]),
-            tokens_text(values[3]),
-        ]);
+        if !known_all {
+            unreported += 1;
+        }
+        let project_tokens = number(cost, "all_time_tokens")?;
+        tokens = tokens.saturating_add(project_tokens);
+        row.push(tokens_text(project_tokens));
+        rows.push(row);
     }
     let mut lines = headed_table(&rows, &[1, 2, 3, 4]);
     if projects.is_empty() {
         lines.push("  no project".to_owned());
     }
     lines.push(String::new());
+    let [all, day, week] =
+        sums.map(|(sum, any)| known_dollars(sum, any || projects.len() == missing));
     lines.push(format!(
-        "TOTAL  {} all time · {} today · {} last 7 days · {} tokens",
-        dollars(sums[0]),
-        dollars(sums[1]),
-        dollars(sums[2]),
-        tokens_text(sums[3])
+        "TOTAL  {all} all time · {day} today · {week} last 7 days · {} tokens",
+        tokens_text(tokens)
     ));
     if missing > 0 {
         lines.push(format!(
             "{} not in the total: the daemon could not read {}.",
             output::count(missing, "project is", "projects are"),
             if missing == 1 { "it" } else { "them" }
+        ));
+    }
+    if unreported > 0 {
+        lines.push(format!(
+            "{} turns that reported no cost; {} unavailable amounts are not in the total.",
+            output::count(unreported, "project has", "projects have"),
+            if unreported == 1 { "its" } else { "their" }
         ));
     }
     lines.push("The projects of this host that the daemon lets you read, without the projects a person removed. The amounts are the reported equivalents of supervised workers, not a bill.".to_owned());
@@ -1994,7 +2076,7 @@ mod tests {
     fn a_task_prints_its_parts_and_what_each_worker_did() {
         let body = json!({
             "task": "T-12", "build_micro_usd": 1_200_000, "review_micro_usd": 300_000,
-            "total_micro_usd": 1_500_000, "turns": 12,
+            "total_micro_usd": 1_500_000, "turns": 12, "measurements": [],
             "workers": [
                 {"name": "web-worker", "role": "task_worker", "part": "build", "model": "claude-sonnet-5", "proposals": [], "turns": 8, "cost_micro_usd": 1_200_000},
                 {"name": "reviewer-1", "role": "reviewer", "part": "review", "model": null, "proposals": ["P-3", "P-4"], "turns": 3, "cost_micro_usd": 250_000},
@@ -2095,7 +2177,7 @@ mod tests {
         );
         let task = json!({
             "task": "T-12", "build_micro_usd": 1, "review_micro_usd": 0,
-            "total_micro_usd": 1, "turns": 1, "workers": [],
+            "total_micro_usd": 1, "turns": 1, "workers": [], "measurements": [],
         });
         assert_eq!(
             task_lines(&ok(task.clone()), false).unwrap().last(),
@@ -2525,6 +2607,7 @@ mod tests {
         let start = at("2026-10-20T00:00:00Z");
         let range = range_lines(&ok(empty.clone()), start, Some(Split::Role), true, &utc).unwrap();
         assert_eq!(range[0], "COST  unavailable since 20 Oct 2026, 00:00");
+        assert_eq!(range[2], "TOKENS  unavailable: no turn reported its usage");
         let summary = summary_lines(
             &ok(empty.clone()),
             &ok(empty.clone()),
@@ -2589,6 +2672,93 @@ mod tests {
         );
     }
 
+    /// A measurement of two turns of `worker`, which reported a cost when `reports` is nonzero.
+    fn measured(
+        worker: &str,
+        role: &str,
+        area: Value,
+        task: Value,
+        part: &str,
+        reports: u64,
+    ) -> Value {
+        json!({
+            "worker": worker, "role": role, "area": area, "model": "claude-sonnet-5",
+            "task": task, "part": part, "phase": "build", "turns": 2, "interrupted": 0,
+            "cost_micro_usd": if reports > 0 { json!(1_000_000) } else { Value::Null },
+            "cost_reports": reports, "token_reports": 2,
+            "goal": null, "goal_version": null, "milestone": null,
+            "rework_cause": null, "review_kind": null,
+        })
+    }
+
+    /// The line of `lines` that starts with `name` after the margin.
+    fn line_of<'a>(lines: &'a [String], name: &str) -> &'a str {
+        lines
+            .iter()
+            .find(|line| line.trim_start().starts_with(name))
+            .unwrap_or_else(|| panic!("no line for {name} in {lines:#?}"))
+    }
+
+    #[test]
+    fn the_role_area_model_worker_and_task_splits_keep_unreported_cost_unknown() {
+        let mut body = report(10_000_000);
+        body["measurements"] = json!([
+            measured(
+                "web-lead",
+                "area_lead",
+                json!("web"),
+                Value::Null,
+                "build",
+                2
+            ),
+            measured(
+                "reviewer-1",
+                "reviewer",
+                Value::Null,
+                json!("T-12"),
+                "review",
+                0
+            ),
+        ]);
+        let roles = by_role(&body).unwrap();
+        assert!(line_of(&roles, "Area leads").contains("$4.00"));
+        assert!(
+            line_of(&roles, "Review lead").contains("$0.00"),
+            "a role without turns is a known zero"
+        );
+        let reviewers = line_of(&roles, "Reviewers");
+        assert!(reviewers.contains("unavailable") && !reviewers.contains('$'));
+        let areas = by_area(&body).unwrap();
+        assert!(line_of(&areas, "web").contains("$9.00"));
+        assert!(line_of(&areas, "Reviews (all areas)").contains("unavailable"));
+        assert!(line_of(&by_model(&body).unwrap(), "claude-sonnet-5").contains("$10.00"));
+        let workers = by_worker(&body).unwrap();
+        assert!(line_of(&workers, "web-lead").ends_with("$4.00"));
+        assert!(line_of(&workers, "reviewer-1").ends_with("unavailable"));
+        let tasks = by_task(&body, None).unwrap();
+        let task = line_of(&tasks, "T-12");
+        assert!(
+            task.contains("$3.00") && task.contains("unavailable"),
+            "the build has no turn here; the review's turns reported nothing: {task}"
+        );
+        assert!(!line_of(&tasks, "T-3").contains("unavailable"));
+
+        let view = json!({
+            "task": "T-12", "build_micro_usd": 0, "review_micro_usd": 0,
+            "total_micro_usd": 0, "turns": 2,
+            "workers": [
+                {"name": "reviewer-1", "role": "reviewer", "part": "review", "model": null, "proposals": ["P-3"], "turns": 2, "cost_micro_usd": 0},
+            ],
+            "measurements": [measured("reviewer-1", "reviewer", Value::Null, json!("T-12"), "review", 0)],
+        });
+        let lines = task_lines(&ok(view), true).unwrap();
+        assert_eq!(
+            lines[0],
+            "T-12  unavailable  build $0.00 · review unavailable · 2 turns"
+        );
+        assert!(lines[1].ends_with("unavailable"), "{lines:#?}");
+    }
+
     #[test]
     fn the_phase_split_names_coordination_apart_from_workers_with_several_subjects() {
         let mut body = attributed();
@@ -2611,14 +2781,14 @@ mod tests {
 
     #[test]
     fn the_projects_list_sums_what_each_readable_project_cost() {
-        let cost = |all: u64, today: u64, week: u64, tokens: u64| json!({"cost": {"all_time_micro_usd": all, "today_micro_usd": today, "week_micro_usd": week, "all_time_tokens": tokens}});
+        let cost = |all: u64, today: u64, week: u64, tokens: u64| json!({"cost": {"all_time_micro_usd": all, "today_micro_usd": today, "week_micro_usd": week, "all_time_tokens": tokens, "all_time_reported": true, "today_reported": true, "week_reported": true}});
         let body = json!({"projects": [
             {"slug": "ledger", "name": "ledger", "overview": cost(12_340_000, 1_000_000, 5_000_000, 2_500_000)},
             {"slug": "web", "name": "web\u{1b}[2J", "overview": cost(660_000, 0, 660_000, 64_546)},
             {"slug": "old", "name": "old", "overview": null},
         ]});
         assert_eq!(
-            projects_lines(&ok(body)).unwrap(),
+            projects_lines(&ok(body.clone())).unwrap(),
             [
                 "PROJECT             ALL TIME         TODAY   LAST 7 DAYS        TOKENS",
                 "  ledger              $12.34         $1.00         $5.00          2.5M",
@@ -2633,6 +2803,30 @@ mod tests {
         );
         let none = projects_lines(&ok(json!({"projects": []}))).unwrap();
         assert_eq!(none[1], "  no project");
+
+        let mut unreported = body;
+        unreported["projects"][1]["overview"]["cost"]["today_reported"] = json!(false);
+        unreported["projects"][1]["overview"]["cost"]["all_time_reported"] = json!(false);
+        unreported["projects"][1]["overview"]["cost"]["all_time_micro_usd"] = json!(0);
+        let lines = projects_lines(&ok(unreported.clone())).unwrap();
+        assert_eq!(
+            lines[2], "  web\\u{1b}[2J   unavailable   unavailable         $0.66         64.5k",
+            "a range whose turns reported no cost is unknown, not $0.00"
+        );
+        assert_eq!(
+            lines[5..8],
+            [
+                "TOTAL  $12.34 all time · $1.00 today · $5.66 last 7 days · 2.6M tokens",
+                "1 project is not in the total: the daemon could not read it.",
+                "1 project has turns that reported no cost; its unavailable amounts are not in the total.",
+            ]
+        );
+        unreported["projects"][0]["overview"]["cost"]["today_reported"] = json!(false);
+        let lines = projects_lines(&ok(unreported)).unwrap();
+        assert_eq!(
+            lines[5],
+            "TOTAL  $12.34 all time · unavailable today · $5.66 last 7 days · 2.6M tokens"
+        );
         let refused = Response {
             status: 404,
             body: json!({"error": {"code": "not_found", "message": "no such route"}}),

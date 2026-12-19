@@ -786,6 +786,9 @@ describe("project cost", () => {
     today_micro_usd: 1_200_000,
     week_micro_usd: 5_670_000,
     all_time_tokens: 1_234_000,
+    all_time_reported: true,
+    today_reported: true,
+    week_reported: true,
   };
   const project = (all: number | null): ProjectSummary => ({
     slug: "web",
@@ -819,10 +822,35 @@ describe("project cost", () => {
     expect(projectCostLines(null)).toBeNull();
   });
 
+  it("shows a range whose turns reported no cost as unavailable, not $0.00", () => {
+    const unreported = project(0);
+    if (unreported.overview === null) throw new Error("expected an overview");
+    unreported.overview.cost = {
+      ...unreported.overview.cost,
+      all_time_reported: false,
+      today_micro_usd: 0,
+      today_reported: false,
+    };
+    expect(projectCostLines(unreported.overview)).toEqual({
+      total: "Unavailable",
+      recent: "today Unavailable · 7 days $5.67",
+      tokens: "1.2M tokens",
+    });
+    expect(allProjectsCost([unreported])).toEqual({
+      cost: "Unavailable",
+      tokens: "1.2M tokens",
+    });
+    expect(allProjectsCost([unreported, project(2_500_000)])).toEqual({
+      cost: "$2.50 (partial)",
+      tokens: "2.5M tokens",
+    });
+  });
+
   it("adds up the projects the list could read", () => {
     expect(
       allProjectsCost([project(1_000_000), project(null), project(2_500_000)]),
     ).toEqual({ cost: "$3.50", tokens: "2.5M tokens" });
+    expect(allProjectsCost([])).toEqual({ cost: "$0.00", tokens: "0 tokens" });
   });
 });
 

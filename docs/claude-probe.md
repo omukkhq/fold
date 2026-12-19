@@ -4,7 +4,7 @@ fold measures the cost of a supervised Claude Code worker from the stream-json l
 
 ## Observed fields
 
-**`system/init`** names `claude_code_version` and the `model` of the session. It carries no advisor model and no effort level.
+**`system/init`** names `claude_code_version` and the `model` of the session. The fixtures keep only these and the session id. The probe prints every other init key whose name contains "advisor" or "effort", so a re-run shows whether a newer Claude Code adds one.
 
 **Result `total_cost_usd`** is the running total of the session in US dollars, at list price. A `--resume` goes on from the total that the session had, so fold charges a turn with what the total grew by, and a total of 0, such as the answer to an interrupt, changes nothing.
 
@@ -22,7 +22,7 @@ fold measures the cost of a supervised Claude Code worker from the stream-json l
 
 **Nested assistant frames.** A subagent's requests arrive as assistant frames with `parent_tool_use_id`. Claude Code writes one frame for each content block, so one request can appear in several frames with the same `message.id`. fold counts one request for each message id and model, and leaves a turn's subagent requests unknown when one id names two models or a frame has no id. Their tokens are never added to the turn: the turn's tokens are the result's `usage`.
 
-**Effort.** No recorded fixture holds an effort level, because Claude Code writes none on the wire. Claude Code takes the level from `--effort`, from `effortLevel` in a settings file, and from a per-model `effortLevel` under `modelSettings`. The `--effort` flag wins over every settings source, so fold passes `--effort` when a role sets an effort and passes nothing otherwise, which leaves Claude Code's own default. The probe tells the effective levels apart only by their prompt cache: two starts with the same level read each other's cache, and a different level writes a new one. A value that Claude Code does not know never fails a start: `--effort` with such a value writes a warning to stderr and runs at the default, and such an `effortLevel` is ignored without a warning.
+**Effort.** No fixture holds an effort level, because Claude Code writes none on the wire, so fold cannot measure the level a turn ran at. fold passes `--effort` when a role sets an effort and passes nothing otherwise, which leaves Claude Code's own default. The `effort` run of the probe starts the same prompt at the same and at different levels and compares their prompt caches, since only a start at the same level reads the cache of another, and it prints the lines of Claude Code's stderr that name an effort. No fixture of this run is checked in, so which carrier wins (`--effort`, `effortLevel` in a settings file, or a per-model `effortLevel` under `modelSettings`) is known only from a re-run. The run tries no value that Claude Code does not know, so what such a value does is not measured.
 
 ## Re-run the probe
 

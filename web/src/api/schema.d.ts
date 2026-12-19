@@ -6822,6 +6822,8 @@ export interface components {
         ProjectCostTotals: {
             /** Format: int64 */
             all_time_micro_usd: number;
+            /** @description False when the project has turns and none of them reported a cost: `all_time_micro_usd` is then unknown, not zero. */
+            all_time_reported: boolean;
             /**
              * Format: int64
              * @description Every token of every turn, each turn's own from the usage Claude Code reported.
@@ -6832,11 +6834,15 @@ export interface components {
              * @description The turns that ended since the start of the day the list was asked for with `today`, else since midnight UTC.
              */
             today_micro_usd: number;
+            /** @description False when turns ended today and none of them reported a cost. */
+            today_reported: boolean;
             /**
              * Format: int64
              * @description The turns that ended since the start of the week the list was asked for with `week`, else since midnight UTC six days ago.
              */
             week_micro_usd: number;
+            /** @description False when turns ended in the last seven days and none of them reported a cost. */
+            week_reported: boolean;
         };
         /**
          * @description Reported equivalents for supervised workers since `since`. No price table

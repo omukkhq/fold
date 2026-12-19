@@ -16,6 +16,9 @@ function overview(over: Partial<ProjectOverview>): ProjectOverview {
       today_micro_usd: 0,
       week_micro_usd: 0,
       all_time_tokens: 0,
+      all_time_reported: true,
+      today_reported: true,
+      week_reported: true,
     },
     ...over,
   };

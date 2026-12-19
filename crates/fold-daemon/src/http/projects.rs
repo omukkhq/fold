@@ -126,6 +126,12 @@ pub struct ProjectCostTotals {
     pub week_micro_usd: u64,
     /// Every token of every turn, each turn's own from the usage Claude Code reported.
     pub all_time_tokens: u64,
+    /// False when the project has turns and none of them reported a cost: `all_time_micro_usd` is then unknown, not zero.
+    pub all_time_reported: bool,
+    /// False when turns ended today and none of them reported a cost.
+    pub today_reported: bool,
+    /// False when turns ended in the last seven days and none of them reported a cost.
+    pub week_reported: bool,
 }
 
 /// Why the project, rather than one of its tasks, needs a person. The daemon decides every kind. `uncommitted_changes`: the project folder has changes that no revision records, which the human records with `fld record` or puts aside with `fld stash`; such a change on a path main changed, or the conflict markers of `fld unstash`, keep the whole folder where it is until then. `head_moved`: the Git branch or HEAD shows a change fold did not make, such as another branch checked out, a reset or a stash, so the project folder stops following main until the human brings the branch back.
@@ -194,6 +200,9 @@ impl From<projects::ProjectOverview> for ProjectOverview {
                 today_micro_usd: overview.cost.today,
                 week_micro_usd: overview.cost.week,
                 all_time_tokens: overview.cost.all_time_tokens,
+                all_time_reported: overview.cost.all_time_reported,
+                today_reported: overview.cost.today_reported,
+                week_reported: overview.cost.week_reported,
             },
         }
     }

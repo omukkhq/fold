@@ -615,13 +615,30 @@ pub async fn cost_slots(
         .collect()
 }
 
-/// The cost of every turn, and of the turns that ended at or after `today` and `week`, with every token of all of them, as [`Tokens::total`] counts them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The cost of every turn, and of the turns that ended at or after `today` and `week`, with every token of all of them, as [`Tokens::total`] counts them. Each `*_reported` is false when the range holds turns and none of them reported a cost, so its amount is unknown rather than zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CostTotals {
     pub all_time: u64,
     pub today: u64,
     pub week: u64,
     pub all_time_tokens: u64,
+    pub all_time_reported: bool,
+    pub today_reported: bool,
+    pub week_reported: bool,
+}
+
+impl Default for CostTotals {
+    fn default() -> Self {
+        Self {
+            all_time: 0,
+            today: 0,
+            week: 0,
+            all_time_tokens: 0,
+            all_time_reported: true,
+            today_reported: true,
+            week_reported: true,
+        }
+    }
 }
 
 pub async fn cost_totals(
@@ -636,7 +653,15 @@ pub async fn cost_totals(
                   COALESCE(SUM(CASE WHEN created_at >= ?1 THEN cost_micro_usd END), 0) AS "today!: i64",
                   COALESCE(SUM(CASE WHEN created_at >= ?2 THEN cost_micro_usd END), 0) AS "week!: i64",
                   COALESCE(SUM((input_tokens + output_tokens + cache_read_tokens + cache_write_tokens) * (1 - interrupted)), 0)
-                      AS "tokens!: i64"
+                      AS "tokens!: i64",
+                  COUNT(*) = 0 OR SUM(COALESCE(cost_reported, cost_micro_usd > 0)) > 0
+                      AS "all_time_reported!: bool",
+                  COALESCE(SUM(created_at >= ?1), 0) = 0
+                      OR SUM(CASE WHEN created_at >= ?1 THEN COALESCE(cost_reported, cost_micro_usd > 0) END) > 0
+                      AS "today_reported!: bool",
+                  COALESCE(SUM(created_at >= ?2), 0) = 0
+                      OR SUM(CASE WHEN created_at >= ?2 THEN COALESCE(cost_reported, cost_micro_usd > 0) END) > 0
+                      AS "week_reported!: bool"
            FROM worker_turns"#,
         today,
         week
@@ -648,5 +673,8 @@ pub async fn cost_totals(
         today: count(row.today, "worker_turns.cost_micro_usd")?,
         week: count(row.week, "worker_turns.cost_micro_usd")?,
         all_time_tokens: count(row.tokens, "worker_turns.input_tokens")?,
+        all_time_reported: row.all_time_reported,
+        today_reported: row.today_reported,
+        week_reported: row.week_reported,
     })
 }

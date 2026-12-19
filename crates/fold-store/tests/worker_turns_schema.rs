@@ -1152,9 +1152,54 @@ async fn the_cost_groups_slots_and_totals_count_every_worker_in_its_range() {
             all_time: 400,
             today: 300,
             week: 40,
-            all_time_tokens: 72
+            all_time_tokens: 72,
+            all_time_reported: true,
+            today_reported: true,
+            week_reported: true,
         }
     );
+}
+
+/// A range whose turns reported no cost has an unknown amount, not $0; a range without turns is a known zero.
+#[tokio::test]
+async fn project_totals_say_which_ranges_no_turn_reported_a_cost_for() {
+    let (_dir, store) = seeded().await;
+    let lead = process(&store, 1, Role::AreaLead, Some(21)).await;
+    assert_eq!(
+        agents::cost_totals(store.read(), at(0), at(0))
+            .await
+            .unwrap(),
+        CostTotals::default(),
+        "no turn at all is a known zero"
+    );
+    let unreported = TurnTotals {
+        input_tokens: 3,
+        tokens_reported: true,
+        ..TurnTotals::default()
+    };
+    store
+        .write(async |tx| {
+            agents::mark_worker_working(tx, lead).await?;
+            agents::record_turn(tx, lead, unreported, at(100)).await
+        })
+        .await
+        .unwrap();
+    let totals = agents::cost_totals(store.read(), at(200), at(50))
+        .await
+        .unwrap();
+    assert_eq!(
+        (totals.all_time, totals.all_time_reported),
+        (0, false),
+        "a turn without a report is unknown"
+    );
+    assert!(totals.today_reported, "today holds no turn");
+    assert!(!totals.week_reported);
+    turn(&store, lead, 70, 300).await;
+    let totals = agents::cost_totals(store.read(), at(200), at(50))
+        .await
+        .unwrap();
+    assert_eq!((totals.all_time, totals.today, totals.week), (70, 70, 70));
+    assert!(totals.all_time_reported && totals.today_reported && totals.week_reported);
 }
 
 #[tokio::test]

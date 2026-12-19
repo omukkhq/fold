@@ -632,7 +632,7 @@ async fn a_total_that_rises_from_2_00_to_2_40_is_a_40_cent_turn_with_10_cents_of
     assert_eq!(row["advisor"]["tokens"]["total"], 940);
 }
 
-/// A pause lets go of each worker's process. What such a process writes after fold let it go, a permission request and a result whose session total is $5, comes from a process fold no longer follows: it adds no cost and no turn and opens no question.
+/// A pause lets go of each worker's process. What such a process writes after fold let it go, a new session start on another model, a request of 900k tokens, a permission request and a result whose session total is $5, comes from a process fold no longer follows: it adds no cost and no turn, opens no question, and leaves the row's state, model and context as they were.
 #[tokio::test]
 async fn a_late_result_and_permission_request_of_a_process_let_go_change_nothing() {
     let fake = FakeClaude::new("result").late_with("late_frames");
@@ -657,14 +657,28 @@ async fn a_late_result_and_permission_request_of_a_process_let_go_change_nothing
         }
     })
     .await;
+    // The reader clears the pid of a process it let go of only once it has read every line the process wrote.
+    let after = eventually(WAIT, async || {
+        let row = worker(&harness, "web-lead").await;
+        if row.pid.is_none() {
+            Ok(row)
+        } else {
+            Err(row.pid)
+        }
+    })
+    .await;
 
-    let after = worker(&harness, "web-lead").await;
     assert_eq!(after.cost_micro_usd, before.cost_micro_usd);
     assert_eq!(after.turns, before.turns);
     assert_eq!(
         after.state,
         WorkerState::Idle,
         "a pause keeps the row's state"
+    );
+    assert_eq!(
+        (after.model.as_deref(), after.context_tokens),
+        (before.model.as_deref(), before.context_tokens),
+        "the late session start and request change neither the model nor the context"
     );
     assert_eq!(
         get(&harness, &path).await["total"],
