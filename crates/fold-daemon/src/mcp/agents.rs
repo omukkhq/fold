@@ -29,7 +29,8 @@ use crate::services::agents::{
     WorkerOverview, WorkspaceSummary,
 };
 use crate::services::agents::{
-    AgentService, HandoffStored, NeedsYouGroup, NeedsYouItem, SessionContext, by_person,
+    AgentService, HandoffStored, NeedsYouGroup, NeedsYouItem, NeedsYouKind, SessionContext,
+    by_person,
 };
 
 pub const GET_ACTIVITY: &str = "get_activity";
@@ -918,7 +919,30 @@ mod tests {
     use fold_core::Timestamp;
 
     use super::*;
-    use crate::services::agents::NeedsYouKind;
+
+    #[test]
+    fn a_usage_limit_line_says_once_that_its_reset_is_unknown() {
+        let since = Timestamp::from_millis(5).unwrap();
+        let mut item = NeedsYouItem::new(NeedsYouKind::UsageLimit, since);
+        item.title =
+            Some("The omp login of the model's provider reached a usage limit.".to_owned());
+        item.reason = Some(fold_core::turn_waits::limit_wait_hint(false).to_owned());
+        assert_eq!(
+            needs_you_line(&item).unwrap(),
+            format!(
+                "The omp login of the model's provider reached a usage limit.: Reset time unknown: {}",
+                fold_core::turn_waits::LIMIT_UNKNOWN_RESET_HINT
+            )
+        );
+        item.resets_at = Some(Timestamp::from_millis(9_000).unwrap());
+        item.reason = Some(fold_core::turn_waits::limit_wait_hint(true).to_owned());
+        assert!(
+            !needs_you_line(&item)
+                .unwrap()
+                .contains("Reset time unknown"),
+            "a known reset"
+        );
+    }
 
     #[test]
     fn a_human_review_item_names_a_changed_checks_file_only_when_it_changes() {
@@ -955,7 +979,6 @@ mod tests {
 
     #[test]
     fn a_blocked_integration_shows_its_version_run_and_reason_and_other_kinds_do_not() {
-        use crate::services::agents::NeedsYouKind;
         use crate::services::reviews::{BlockedIntegration, BlockedReason, BlockedRun};
         let item = NeedsYouItem::integration_blocked(BlockedIntegration {
             proposal: fold_core::ProposalId::from_number(61).unwrap(),
@@ -1149,7 +1172,20 @@ fn needs_you_line(item: &NeedsYouItem) -> Option<String> {
             None => format!("asks to use {tool}"),
         });
     }
-    match (&item.title, &item.reason) {
+    // The hint of a usage limit without a reset leaves the words out, so a line that also shows the limit says them once.
+    let unknown_reset;
+    let reason = match &item.reason {
+        Some(reason)
+            if item.kind == NeedsYouKind::UsageLimit
+                && item.reset.is_none()
+                && item.resets_at.is_none() =>
+        {
+            unknown_reset = format!("{}: {reason}", fold_core::recovery::RESET_UNKNOWN);
+            Some(&unknown_reset)
+        }
+        reason => reason.as_ref(),
+    };
+    match (&item.title, reason) {
         (Some(title), Some(reason)) => Some(format!("{title}: {reason}")),
         (Some(line), None) | (None, Some(line)) => Some(line.clone()),
         (None, None) => (!item.paths.is_empty()).then(|| item.paths.join(", ")),

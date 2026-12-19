@@ -387,8 +387,8 @@ pub const NETWORK_WAIT_HINT: &str = "fold runs each waiting turn again once the 
 /// What a human knows and can do of turns that wait for a usage limit.
 pub const LIMIT_WAIT_HINT: &str = "fold runs each waiting turn again after the reset; pause the agents to start no new turns until then";
 
-/// The same when no message gave the reset, such as omp's errors, which carry no reset field.
-pub const LIMIT_UNKNOWN_RESET_HINT: &str = "Reset time unknown: fold tries one waiting turn again with a growing wait, and its success runs the others; pause the agents to start no new turns until then";
+/// The same when no message gave the reset, such as omp's errors, which carry no reset field. It leaves [`crate::recovery::RESET_UNKNOWN`] out: each surface says it from the item's empty reset fields, so a line that shows both the limit and this hint says it once.
+pub const LIMIT_UNKNOWN_RESET_HINT: &str = "fold tries one waiting turn again with a growing wait, and its success runs the others; pause the agents to start no new turns until then";
 
 /// The hint of a usage limit wait, by whether its reset is known.
 pub fn limit_wait_hint(reset_known: bool) -> &'static str {
@@ -594,9 +594,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_reset_says_so() {
+    fn an_unknown_reset_has_its_own_hint() {
         assert_eq!(limit_wait_hint(true), LIMIT_WAIT_HINT);
-        assert!(limit_wait_hint(false).starts_with(crate::recovery::RESET_UNKNOWN));
+        assert_eq!(limit_wait_hint(false), LIMIT_UNKNOWN_RESET_HINT);
+        assert!(
+            !LIMIT_UNKNOWN_RESET_HINT.contains(crate::recovery::RESET_UNKNOWN),
+            "the surfaces say it from the fields"
+        );
     }
 
     #[test]

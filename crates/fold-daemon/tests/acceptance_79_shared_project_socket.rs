@@ -486,6 +486,7 @@ async fn acceptance_79_the_shared_socket_serves_only_its_own_projects_listed_com
     for (method, path) in [
         ("GET", "/api/v1/projects/other/folder"),
         ("GET", "/api/v1/projects"),
+        ("GET", "/api/v1/connections/usage"),
         ("GET", "/api/v1/daemon"),
         ("POST", "/api/v1/tokens"),
         ("GET", "/api/v1/projects/app/board"),

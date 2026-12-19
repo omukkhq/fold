@@ -165,7 +165,7 @@ pub enum NeedsYouItemKind {
     SharedChanged,
     /// The worker `agent` on `task` stalled, fold told its lead, or else the main agent, and one more stall window passed without a fix, or no agent can act on it: `activity` says what fold saw and `reason` what the human does. The web's Restart worker calls `restart_worker`. The item ends when the worker works again. fold keeps it in memory, so after a daemon start it counts from that start.
     WorkerStalled,
-    /// The workers in `agents` reached `limit` on one provider and account. The newest message supplies the reset wording and instant, when known; when neither is known, `reason` starts with `Reset time unknown` and fold tries one turn again with a growing wait. fold retries their turns after the reset.
+    /// The workers in `agents` reached `limit` on one provider and account. The newest message supplies the reset wording and instant, when known, and `reset_seen_at` the time fold read it; when neither is known, the reset time is unknown and fold tries one turn again with a growing wait. fold retries their turns after the reset.
     UsageLimit,
     /// The claim of the worker `agent` on `task`, or its review claim on `proposal`, went stale: it made no fold call for the lease, fold told its lead, or else the main agent, and one more stall window passed without a renewal, or no agent can act on it. `action` and `reason` say what the human does. The item ends when the worker renews the claim with any fold call, or when the claim is released or taken over.
     StaleClaim,
@@ -350,9 +350,12 @@ pub struct NeedsYouEntry {
     /// Claude Code's wording of the reset of a `usage_limit`, such as `1:50am (Asia/Tokyo)` or `Mon 12:00am`, a local time without a date; null when its message gives none, and for every other kind.
     #[schema(required = true, example = "1:50am (Asia/Tokyo)")]
     pub reset: Option<String>,
-    /// UTC milliseconds of the reset of a `usage_limit`, when Claude Code's message gives the instant; null otherwise.
+    /// UTC milliseconds of the reset of a `usage_limit`, when the runtime's message gives the instant or a delay; null otherwise.
     #[schema(value_type = Option<i64>, required = true)]
     pub resets_at: Option<fold_core::Timestamp>,
+    /// UTC milliseconds when fold read the message that `reset` and `resets_at` come from, the newest of the item's turns; null for every other kind.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub reset_seen_at: Option<fold_core::Timestamp>,
     /// What the human can do from the item, such as `pause` for a `usage_limit` or a `login_refused`; empty for most kinds.
     pub actions: Vec<NeedsYouActionEntry>,
     /// What the human does about the worker of a `worker_stalled` or a `stale_claim`; null for every other kind.
@@ -475,6 +478,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             limit: item.limit.map(UsageLimitKind::from),
             reset: item.reset,
             resets_at: item.resets_at,
+            reset_seen_at: item.reset_seen_at,
             actions: item.actions.into_iter().map(Into::into).collect(),
             action: item.action.map(crate::http::tasks::PersonAction::from),
             provider: item.provider,

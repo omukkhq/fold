@@ -999,6 +999,8 @@ pub struct ProjectConnectionUsage {
     pub name: String,
     /// Known equivalent in millionths of a US dollar, not an invoice.
     pub cost_micro_usd: u64,
+    /// False when the project's turns on the connection reported no cost: `cost_micro_usd` is then unknown, not zero.
+    pub cost_reported: bool,
     pub tokens: TokenCounts,
     pub turns: u64,
     pub workers: u64,
@@ -1017,8 +1019,10 @@ pub struct ConnectionUsageEntry {
     /// `anthropic` for Claude Code, the model's provider for omp; null for an omp model without one.
     #[schema(required = true, example = "anthropic")]
     pub provider: Option<String>,
-    /// The total of `projects`.
+    /// The total of `projects`; it counts only the shares whose `cost_reported` is true.
     pub cost_micro_usd: u64,
+    /// False when no project's share of the connection reported a cost: `cost_micro_usd` is then unknown, not zero.
+    pub cost_reported: bool,
     pub tokens: TokenCounts,
     pub turns: u64,
     pub workers: u64,
@@ -1050,6 +1054,7 @@ fn connection_list(since: Option<Timestamp>, host: HostUsage) -> ConnectionUsage
                 runtime: entry.part.runtime.into(),
                 provider: entry.part.provider,
                 cost_micro_usd: entry.total.cost_micro_usd,
+                cost_reported: entry.cost_reported,
                 tokens: entry.total.tokens.into(),
                 turns: entry.total.turns,
                 workers: entry.total.workers,
@@ -1060,6 +1065,7 @@ fn connection_list(since: Option<Timestamp>, host: HostUsage) -> ConnectionUsage
                         slug: share.slug,
                         name: share.name,
                         cost_micro_usd: share.amount.cost_micro_usd,
+                        cost_reported: share.cost_reported,
                         tokens: share.amount.tokens.into(),
                         turns: share.amount.turns,
                         workers: share.amount.workers,

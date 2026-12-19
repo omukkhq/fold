@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   formatAge,
   formatAsOf,
@@ -7,6 +7,7 @@ import {
   formatDateTime,
   formatQuiet,
   formatSince,
+  formatTimeZone,
 } from "./time";
 
 const NOW = 1_800_000_000_000;
@@ -86,6 +87,29 @@ describe("formatAsOfMinute", () => {
     const now = new Date(2026, 9, 15, 0, 1, 0).getTime();
     const at = new Date(2026, 9, 14, 23, 59, 59).getTime();
     expect(formatAsOfMinute(now, at)).toBe("Oct 14, 23:59");
+  });
+});
+
+describe("formatTimeZone", () => {
+  it("names the browser's short time zone at the instant", () => {
+    const expected = new Intl.DateTimeFormat(undefined, {
+      timeZoneName: "short",
+    })
+      .formatToParts(NOW)
+      .find((part) => part.type === "timeZoneName")?.value;
+    expect(expected).toBeTruthy();
+    expect(formatTimeZone(NOW)).toBe(expected);
+  });
+
+  it("says local time when the browser names no zone", () => {
+    const parts = vi
+      .spyOn(Intl.DateTimeFormat.prototype, "formatToParts")
+      .mockReturnValue([{ type: "literal", value: "" }]);
+    try {
+      expect(formatTimeZone(NOW)).toBe("local time");
+    } finally {
+      parts.mockRestore();
+    }
   });
 });
 

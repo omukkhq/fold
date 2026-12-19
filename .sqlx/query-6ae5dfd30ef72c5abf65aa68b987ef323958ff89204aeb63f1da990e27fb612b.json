@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, experiment_arm_id,\n                    prompt_fingerprint, session_id, started_at, pid\n             FROM worker_session_routes WHERE id IN (\n             SELECT CASE WHEN w.wait_reason IS NULL OR w.wait_reason = 'network' THEN (\n                 SELECT max(r.id) FROM worker_session_routes r\n                 WHERE r.worker_process_id = w.id AND r.session_id = w.session_id\n             ) ELSE w.wait_route_id END\n             FROM worker_processes w WHERE w.id IN (SELECT value FROM json_each(?))\n         )",
+  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, experiment_arm_id,\n                    prompt_fingerprint, session_id, started_at, pid\n             FROM worker_session_routes WHERE id IN (\n             SELECT CASE\n                 WHEN w.wait_reason IS NULL THEN coalesce(\n                     (SELECT max(r.id) FROM worker_session_routes r\n                      WHERE r.worker_process_id = w.id AND r.started_at <= w.last_error_at),\n                     (SELECT max(r.id) FROM worker_session_routes r\n                      WHERE r.worker_process_id = w.id AND r.session_id = w.session_id))\n                 WHEN w.wait_reason = 'network' THEN (\n                     SELECT max(r.id) FROM worker_session_routes r\n                     WHERE r.worker_process_id = w.id AND r.session_id = w.session_id)\n                 ELSE w.wait_route_id END\n             FROM worker_processes w WHERE w.id IN (SELECT value FROM json_each(?))\n         )",
   "describe": {
     "columns": [
       {
@@ -178,5 +178,5 @@
       true
     ]
   },
-  "hash": "dabacaab6f2e1d7a6c9119d37aca537800bc46f54e96792df150970647d086eb"
+  "hash": "6ae5dfd30ef72c5abf65aa68b987ef323958ff89204aeb63f1da990e27fb612b"
 }

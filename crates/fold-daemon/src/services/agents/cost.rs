@@ -30,7 +30,7 @@ impl AgentService {
     pub async fn login_usage(
         &self,
         since: Option<Timestamp>,
-    ) -> Result<Vec<(cost::LoginPart, cost::Amount)>, AgentError> {
+    ) -> Result<Vec<cost::LoginUsage>, AgentError> {
         let groups = agents::cost_groups(self.store.read(), since, None, None).await?;
         Ok(cost::by_login(&groups))
     }

@@ -1103,6 +1103,22 @@ async fn a_stop_lives_with_its_error_and_never_counts_as_unreachable() {
         .await
         .unwrap();
     assert_eq!(row().await.stop, None);
+    // A new session has an empty context, which ends a full one; a spend limit is the account's and stays.
+    for (stop, kept) in [
+        (TurnStop::ContextExhausted, None),
+        (TurnStop::CostCap, Some(TurnStop::CostCap)),
+    ] {
+        failed(Some(stop)).await;
+        store
+            .write(async |tx| agents::refresh_session(tx, lead, &format!("{stop:?}"), at(30)).await)
+            .await
+            .unwrap();
+        assert_eq!(row().await.stop, kept, "{stop:?}");
+    }
+    store
+        .write(async |tx| agents::clear_turn_error(tx, lead).await)
+        .await
+        .unwrap();
     let orphan = exec(
         &store,
         "UPDATE worker_processes SET stop_reason = 'cost_cap' WHERE last_error IS NULL",

@@ -174,6 +174,7 @@ export function needsItem(fields: Partial<NeedsYouItem> = {}): NeedsYouItem {
     account: null,
     reset: null,
     resets_at: null,
+    reset_seen_at: null,
     actions: [],
     action: null,
     ...fields,

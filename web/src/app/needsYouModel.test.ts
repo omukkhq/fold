@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { needsItem } from "@/test/workers";
 import { codeData } from "@/format/codeText";
+import { formatTimeZone } from "@/format/time";
 import { providerName } from "@/features/settings/accountModel";
 import {
   GROUP_OF,
@@ -1031,18 +1032,22 @@ describe("needsYouGroups", () => {
       provider: "openai-codex",
       reset: null,
       resets_at: null,
-      reason: "Reset time unknown: fold tries one waiting turn again",
+      reason: "fold tries one waiting turn again with a growing wait",
     });
     const [line] = allLines(needsYouGroups("demo", [unknown], now));
     expect(line?.text).toBe(
       `${providerName("openai-codex")} reached its usage limit. ${RESET_UNKNOWN}`,
     );
+    expect(
+      `${line?.title ?? ""} ${line?.text ?? ""}`.split(RESET_UNKNOWN),
+      "the line says it once",
+    ).toHaveLength(2);
     const at = new Date(2026, 10, 14, 10, 30).getTime();
     const [known] = allLines(
       needsYouGroups("demo", [needsItem({ ...unknown, resets_at: at })], now),
     );
     expect(known?.text).toBe(
-      `${providerName("openai-codex")} reached its usage limit, which resets at 10:30`,
+      `${providerName("openai-codex")} reached its usage limit, which resets at 10:30 ${formatTimeZone(at)}`,
     );
   });
 
@@ -1147,8 +1152,36 @@ describe("needsYouGroups", () => {
     const now = new Date(2026, 10, 14, 9, 0).getTime();
     const at = new Date(2026, 10, 14, 13, 50).getTime();
     expect(limitText({ limit: "usage", reset: null, resets_at: at }, now)).toBe(
-      "Claude Code reached its usage limit, which resets at 13:50",
+      `Claude Code reached its usage limit, which resets at 13:50 ${formatTimeZone(at)}`,
     );
+    const seen = new Date(2026, 10, 14, 8, 41).getTime();
+    expect(
+      limitText(
+        { limit: "usage", reset: null, resets_at: at, reset_seen_at: seen },
+        now,
+      ),
+    ).toBe(
+      `Claude Code reached its usage limit, which resets at 13:50 ${formatTimeZone(at)} (seen 08:41)`,
+    );
+    expect(
+      limitText(
+        {
+          limit: "weekly",
+          reset: "Mon 12:00am",
+          resets_at: null,
+          reset_seen_at: seen,
+        },
+        now,
+      ),
+    ).toBe(
+      "Claude Code reached its weekly limit, which resets Mon 12:00am (seen 08:41)",
+    );
+    expect(
+      limitText(
+        { limit: "weekly", reset: null, resets_at: null, reset_seen_at: seen },
+        now,
+      ),
+    ).toBe("Claude Code reached its weekly limit. Reset time unknown");
     expect(
       limitText({ limit: "sonnet", reset: null, resets_at: null }, now),
     ).toBe("Claude Code reached its Sonnet limit. Reset time unknown");

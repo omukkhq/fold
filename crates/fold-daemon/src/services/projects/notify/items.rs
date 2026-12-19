@@ -290,6 +290,65 @@ mod tests {
     }
 
     #[test]
+    fn limits_and_stops_name_their_cause_and_never_the_runtimes_text() {
+        use fold_core::accounts::AccountName;
+        use fold_core::config::Runtime;
+
+        let error = "You've hit your monthly spend limit · secret detail";
+        let mut limit = of(NeedsYouKind::UsageLimit);
+        limit.runtime = Some(Runtime::Omp);
+        limit.provider = Some("openai-codex".to_owned());
+        limit.about = Some("omp:openai-codex:".to_owned());
+        limit.title = Some(error.to_owned());
+        let shown = notice_item(&limit);
+        assert_eq!(
+            shown.title,
+            "omp on openai-codex reached its usage limit · Reset time unknown"
+        );
+        assert_eq!(shown.item, None);
+        limit.resets_at = Some(Timestamp::from_millis(90).unwrap());
+        assert_eq!(
+            notice_item(&limit).title,
+            "omp on openai-codex reached its usage limit"
+        );
+
+        let capped = |runtime, provider: &str, account: &str| {
+            let mut item = of(NeedsYouKind::CostCap);
+            item.runtime = Some(runtime);
+            item.provider = Some(provider.to_owned());
+            item.account = Some(AccountName::parse(account).unwrap());
+            item.about = Some(format!("{}:{provider}:{account}", runtime.as_str()));
+            item.title = Some(error.to_owned());
+            item
+        };
+        let claude = capped(Runtime::Claude, "anthropic", "work-a");
+        assert_eq!(item_key(&claude), "cost_cap:claude:anthropic:work-a");
+        let shown = notice_item(&claude);
+        assert_eq!(shown.title, "Claude Code stopped at a spend limit");
+        assert_eq!((shown.item, shown.path.as_str()), (None, "agents"));
+        assert_ne!(
+            item_key(&claude),
+            item_key(&capped(Runtime::Claude, "anthropic", "work-b")),
+            "each account has its own item"
+        );
+        assert_eq!(
+            notice_item(&capped(Runtime::Omp, "openai-codex", "work-a")).title,
+            "omp on openai-codex stopped at a spend limit"
+        );
+
+        let mut full = of(NeedsYouKind::ContextExhausted);
+        full.agent = Some(AgentName::parse("review").unwrap());
+        full.title = Some("Prompt is too long".to_owned());
+        assert_eq!(item_key(&full), "context_exhausted:review");
+        let shown = notice_item(&full);
+        assert_eq!(
+            shown.title,
+            "The context of @review no longer fits its model"
+        );
+        assert_eq!(shown.item.as_deref(), Some("review"));
+    }
+
+    #[test]
     fn every_kind_has_a_key_a_title_and_a_path() {
         let mut review = of(NeedsYouKind::HumanReview);
         review.proposal = ProposalId::from_number(3);

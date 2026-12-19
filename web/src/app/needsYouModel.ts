@@ -20,7 +20,7 @@ import { codeData, codeParts } from "@/format/codeText";
 import { idHref, projectPath, withQuery } from "@/routes/paths";
 import { activityText } from "@/live/workerActivity";
 import { limitWords } from "@/live/turnWaits";
-import { formatAge, formatAsOfMinute } from "@/format/time";
+import { formatAge, formatAsOfMinute, formatTimeZone } from "@/format/time";
 
 /** A line of the list: a person who asks, or an item chip, then the words and the screen it opens, if any. */
 export interface NeedsYouLine {
@@ -359,18 +359,23 @@ function limitHolder(item: LimitHolder): string {
   );
 }
 
-/** `work-a reached its weekly limit, which resets Mon 12:00am`: the account that reached the limit, such as `default`, or `Claude Code` when the item names none, then the limit and its reset in Claude Code's words, or the reset instant in local time when the message gave one, else `Reset time unknown`. */
+/** `work-a reached its weekly limit, which resets Mon 12:00am (seen 09:12)`: the account that reached the limit, such as `default`, or `Claude Code` when the item names none, then the limit and its reset in Claude Code's words, or the reset instant in local time with the time zone when the message gave one, each with the time fold read the message, else `Reset time unknown`. */
 export function limitText(
-  item: Pick<NeedsYouItem, "limit" | "reset" | "resets_at"> & LimitHolder,
+  item: Pick<NeedsYouItem, "limit" | "reset" | "resets_at"> &
+    Partial<Pick<NeedsYouItem, "reset_seen_at">> &
+    LimitHolder,
   now: number,
 ): string {
   const reached = `${limitHolder(item)} reached its ${limitWords(item.limit)}`;
+  const seenAt = item.reset_seen_at ?? null;
+  const seen =
+    seenAt === null ? "" : ` (seen ${formatAsOfMinute(now, seenAt)})`;
   const reset = markedText(item.reset);
   if (reset !== null) {
-    return `${reached}, which resets ${codeData(reset)}`;
+    return `${reached}, which resets ${codeData(reset)}${seen}`;
   }
   if (item.resets_at !== null) {
-    return `${reached}, which resets at ${formatAsOfMinute(now, item.resets_at)}`;
+    return `${reached}, which resets at ${formatAsOfMinute(now, item.resets_at)} ${formatTimeZone(item.resets_at)}${seen}`;
   }
   return `${reached}. ${RESET_UNKNOWN}`;
 }

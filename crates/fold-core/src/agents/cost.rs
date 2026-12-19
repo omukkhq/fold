@@ -501,9 +501,19 @@ pub struct LoginPart {
     pub provider: Option<String>,
 }
 
+/// What one login part ran: its amount, and whether that amount is known. `cost_reported` is false when the part has turns and none of them reported a cost, so its cost is unknown rather than zero.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginUsage {
+    pub part: LoginPart,
+    pub amount: Amount,
+    pub cost_reported: bool,
+}
+
 /// Sums `groups` by the login part that ran them, the most expensive first. A group without a recorded launch is left out: no connection is known to have run it.
-pub fn by_login(groups: &[TurnGroup]) -> Vec<(LoginPart, Amount)> {
+pub fn by_login(groups: &[TurnGroup]) -> Vec<LoginUsage> {
     let mut sums = BTreeMap::new();
+    // The cost reports of each part's turns, and how many turns could have reported one.
+    let mut reports: BTreeMap<LoginPart, (u64, u64)> = BTreeMap::new();
     for group in groups {
         let (Some(login), Some(runtime)) = (&group.login, group.coverage.runtime) else {
             continue;
@@ -515,9 +525,24 @@ pub fn by_login(groups: &[TurnGroup]) -> Vec<(LoginPart, Amount)> {
                 .provider_of(group.model.as_deref())
                 .map(str::to_owned),
         };
+        let (reported, expected) = reports.entry(part.clone()).or_default();
+        *reported = reported.saturating_add(group.coverage.cost_reports);
+        *expected = expected
+            .saturating_add(group.turns)
+            .saturating_add(group.coverage.interrupted);
         add(&mut sums, part, group);
     }
     amounts(sums)
+        .into_iter()
+        .map(|(part, amount)| {
+            let (reported, expected) = reports.get(&part).copied().unwrap_or_default();
+            LoginUsage {
+                part,
+                amount,
+                cost_reported: reported > 0 || expected == 0,
+            }
+        })
+        .collect()
 }
 
 /// Sums `groups`, the turns of one range, into the totals and splits of the cost view.
@@ -1172,14 +1197,14 @@ mod tests {
         type Row = (String, Option<i64>, &'static str, Option<String>, u64, u64);
         let split: Vec<Row> = by_login(&groups)
             .into_iter()
-            .map(|(part, amount)| {
+            .map(|usage| {
                 (
-                    part.login.account.to_string(),
-                    part.login.added_at.map(Timestamp::as_millis),
-                    part.runtime.as_str(),
-                    part.provider,
-                    amount.cost_micro_usd,
-                    amount.workers,
+                    usage.part.login.account.to_string(),
+                    usage.part.login.added_at.map(Timestamp::as_millis),
+                    usage.part.runtime.as_str(),
+                    usage.part.provider,
+                    usage.amount.cost_micro_usd,
+                    usage.amount.workers,
                 )
             })
             .collect();
@@ -1220,6 +1245,30 @@ mod tests {
                 ),
             ],
             "an account added again is another login, and a turn without a launch has none"
+        );
+    }
+
+    #[test]
+    fn a_logins_cost_is_known_only_when_one_of_its_turns_reported_it() {
+        let on = |name: &str, reports: u64| {
+            let mut ran = group("a", Role::TaskWorker, None, 0);
+            ran.coverage.runtime = Some(Runtime::Claude);
+            ran.coverage.cost_reports = reports;
+            ran.login = Some(TurnLogin {
+                account: AccountName::parse(name).unwrap(),
+                added_at: Some(at(1)),
+            });
+            ran
+        };
+        let known: Vec<(String, bool)> =
+            by_login(&[on("work-a", 0), on("work-a", 1), on("work-b", 0)])
+                .into_iter()
+                .map(|usage| (usage.part.login.account.to_string(), usage.cost_reported))
+                .collect();
+        assert_eq!(
+            known,
+            [("work-a".to_owned(), true), ("work-b".to_owned(), false)],
+            "a turn that reported no cost leaves the amount unknown, not zero"
         );
     }
 

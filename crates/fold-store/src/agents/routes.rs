@@ -314,7 +314,7 @@ pub async fn waiting(
 }
 
 /// Login and quota waits follow the failed launch, never its replacement. A
-/// network wait has no provider refusal, and a stop such as a spend limit is the newest turn's; use the last launch of the current session.
+/// network wait has no provider refusal; use the last launch of the current session. A stop such as a spend limit follows the newest launch that started by its turn's end, so a later switch of account leaves it on the login that met it.
 pub async fn waiting_for_workers(
     executor: impl SqliteExecutor<'_>,
     workers: &[WorkerProcessRow],
@@ -330,10 +330,16 @@ pub async fn waiting_for_workers(
     let ids = serde_json::Value::Array(ids).to_string();
     let rows = select_routes!(
         "WHERE id IN (
-             SELECT CASE WHEN w.wait_reason IS NULL OR w.wait_reason = 'network' THEN (
-                 SELECT max(r.id) FROM worker_session_routes r
-                 WHERE r.worker_process_id = w.id AND r.session_id = w.session_id
-             ) ELSE w.wait_route_id END
+             SELECT CASE
+                 WHEN w.wait_reason IS NULL THEN coalesce(
+                     (SELECT max(r.id) FROM worker_session_routes r
+                      WHERE r.worker_process_id = w.id AND r.started_at <= w.last_error_at),
+                     (SELECT max(r.id) FROM worker_session_routes r
+                      WHERE r.worker_process_id = w.id AND r.session_id = w.session_id))
+                 WHEN w.wait_reason = 'network' THEN (
+                     SELECT max(r.id) FROM worker_session_routes r
+                     WHERE r.worker_process_id = w.id AND r.session_id = w.session_id)
+                 ELSE w.wait_route_id END
              FROM worker_processes w WHERE w.id IN (SELECT value FROM json_each(?))
          )",
         ids

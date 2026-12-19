@@ -436,8 +436,10 @@ pub struct NeedsYouItem {
     pub limit: Option<LimitKind>,
     /// Claude Code's wording of the reset of a `UsageLimit`, such as `1:50am (Asia/Tokyo)`.
     pub reset: Option<String>,
-    /// The reset instant of a `UsageLimit`, when Claude Code's message gives one.
+    /// The reset instant of a `UsageLimit`, when the runtime's message gives one or a delay.
     pub resets_at: Option<Timestamp>,
+    /// When fold read the message of a `UsageLimit` that `reset` and `resets_at` come from: the newest of its turns.
+    pub reset_seen_at: Option<Timestamp>,
     /// What the human can do from the item.
     pub actions: Vec<NeedsYouAction>,
     /// What the human does about the worker of a `WorkerStalled` or a `StaleClaim`.
@@ -516,6 +518,7 @@ impl NeedsYouItem {
             limit: None,
             reset: None,
             resets_at: None,
+            reset_seen_at: None,
             actions: Vec::new(),
             action: None,
             runtime: None,
@@ -1079,6 +1082,7 @@ fn wait_items(
             item.title.clone_from(&row.last_error);
             item.reset.clone_from(&wait.reset);
             item.resets_at = wait.resets_at;
+            item.reset_seen_at = (group.reason == WaitReason::UsageLimit).then_some(wait.tried_at);
         }
     }
     groups

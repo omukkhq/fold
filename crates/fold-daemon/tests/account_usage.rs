@@ -387,6 +387,15 @@ async fn two_projects_on_one_connection_show_each_share_and_the_total_after_a_sw
     );
     assert!(demo_on_a > 0, "the turn before the switch ran on work-a");
     assert_eq!(shared["cost_micro_usd"], json!(700 + demo_on_a));
+    assert_eq!(shared["cost_reported"], true);
+    assert!(
+        shared["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|share| share["cost_reported"] == true),
+        "{shared}"
+    );
     assert_eq!(shared["workers"], 2, "a worker of each project");
     let switched = connection(&usage, "work-b");
     assert_eq!(switched["projects"].as_array().unwrap().len(), 1);
@@ -480,5 +489,10 @@ async fn an_omp_wait_shows_its_reset_or_says_it_is_unknown_across_a_pause_and_a_
     let known = limit_item(&harness).await;
     assert_eq!(known["resets_at"], json!(reset.as_millis()));
     assert_eq!(known["reason"], LIMIT_WAIT_HINT);
+    assert_eq!(
+        known["reset_seen_at"],
+        json!(now.as_millis()),
+        "the time fold read the message that named the reset"
+    );
     assert_eq!(paused(&harness).await, true);
 }

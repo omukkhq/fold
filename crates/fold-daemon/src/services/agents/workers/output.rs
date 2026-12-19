@@ -677,6 +677,41 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_comes_only_from_claude_codes_error_and_never_from_the_models_words() {
+        let result =
+            |line: String| turn_error_of(&[effect_of(ClaudeMessage::parse(&line).unwrap())]);
+        let line = |is_error: bool, text: &str, output: u64| {
+            json!({"type":"result","subtype":"success","is_error":is_error,"session_id":"s","result":text,"usage":{"output_tokens":output}}).to_string()
+        };
+        for text in [
+            "Prompt is too long: the agent wrote this as its answer",
+            "You've hit your monthly spend limit, as the docs say",
+        ] {
+            assert_eq!(
+                result(line(false, text, 40)),
+                Some(None),
+                "an answer of the model is no error: {text}"
+            );
+            assert_eq!(
+                result(line(false, text, 0)),
+                Some(None),
+                "a result without the error flag never stops a turn: {text}"
+            );
+        }
+        for text in [
+            "The tool failed\nPrompt is too long",
+            "The reviewer said: Prompt is too long",
+            "Note: You've hit your monthly spend limit",
+        ] {
+            let error = result(line(true, text, 0)).flatten().unwrap();
+            assert_eq!(
+                error.stop, None,
+                "only the start of the error's first line counts: {text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_model_claude_code_made_up_is_never_reported() {
         let all = effects("synthetic_error");
         let changes: Vec<&RowChange> = all.iter().map(|effect| &effect.change).collect();

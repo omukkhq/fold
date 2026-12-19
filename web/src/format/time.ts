@@ -73,6 +73,14 @@ export function formatAsOfMinute(now: number, at: number): string {
   return stamp(now, at, false);
 }
 
+/** The short name of the local time zone at `at`, such as `CET` or `GMT+1`, as the browser names it; `local time` when it names none. */
+export function formatTimeZone(at: number): string {
+  const part = new Intl.DateTimeFormat(undefined, { timeZoneName: "short" })
+    .formatToParts(at)
+    .find((entry) => entry.type === "timeZoneName");
+  return part?.value ?? "local time";
+}
+
 /** The local time of `at` to the minute, `14:12`, for a list whose day dividers already name the day. */
 export function formatClock(at: number): string {
   const when = new Date(at);

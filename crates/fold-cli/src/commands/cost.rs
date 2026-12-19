@@ -285,25 +285,37 @@ fn connection_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
     if connections.is_empty() {
         lines.push("  no turns".to_owned());
     }
+    let known = |entry: &Value| entry["cost_reported"].as_bool().ok_or(RemoteError::Answer);
     let mut rows = Vec::new();
+    let mut unreported = 0_usize;
     for entry in connections {
         rows.push(vec![
             login_label(entry),
             turns_text(number(entry, "turns")?),
-            dollars(number(entry, "cost_micro_usd")?),
+            known_dollars(number(entry, "cost_micro_usd")?, known(entry)?),
         ]);
         for project in list(entry, "projects")? {
+            let reported = known(project)?;
+            if !reported {
+                unreported += 1;
+            }
             rows.push(vec![
                 format!(
                     "  {}",
                     output::escape_control(text(project, "slug").ok_or(RemoteError::Answer)?)
                 ),
                 turns_text(number(project, "turns")?),
-                dollars(number(project, "cost_micro_usd")?),
+                known_dollars(number(project, "cost_micro_usd")?, reported),
             ]);
         }
     }
     lines.extend(table(&rows, &[2]));
+    if unreported > 0 {
+        lines.push(format!(
+            "{} turns that reported no cost; a connection's amount leaves them out.",
+            output::count(unreported, "project share has", "project shares have")
+        ));
+    }
     let skipped: Vec<String> = list(body, "not_counted")?
         .iter()
         .filter_map(Value::as_str)
@@ -311,7 +323,7 @@ fn connection_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
         .collect();
     if !skipped.is_empty() {
         lines.push(format!(
-            "Not counted, because the daemon has them not open: {}.",
+            "Not counted, because the daemon has them not open or could not read them: {}.",
             skipped.join(", ")
         ));
     }
@@ -2478,14 +2490,14 @@ mod tests {
             "since": null,
             "connections": [
                 {"account": "work-a", "account_added_at": 1_790_000_000_000_i64, "runtime": "claude", "provider": "anthropic",
-                 "cost_micro_usd": 1_200_000, "tokens": tokens(3), "turns": 3, "workers": 2,
+                 "cost_micro_usd": 700_000, "cost_reported": true, "tokens": tokens(3), "turns": 3, "workers": 2,
                  "projects": [
-                    {"slug": "beta", "name": "Beta", "cost_micro_usd": 700_000, "tokens": tokens(1), "turns": 1, "workers": 1},
-                    {"slug": "demo", "name": "Demo", "cost_micro_usd": 500_000, "tokens": tokens(2), "turns": 2, "workers": 1},
+                    {"slug": "beta", "name": "Beta", "cost_micro_usd": 700_000, "cost_reported": true, "tokens": tokens(1), "turns": 1, "workers": 1},
+                    {"slug": "demo", "name": "Demo", "cost_micro_usd": 0, "cost_reported": false, "tokens": tokens(2), "turns": 2, "workers": 1},
                  ]},
                 {"account": "default", "account_added_at": null, "runtime": "omp", "provider": "openai-codex",
-                 "cost_micro_usd": 0, "tokens": tokens(1), "turns": 1, "workers": 1,
-                 "projects": [{"slug": "demo", "name": "Demo", "cost_micro_usd": 0, "tokens": tokens(1), "turns": 1, "workers": 1}]},
+                 "cost_micro_usd": 0, "cost_reported": false, "tokens": tokens(1), "turns": 1, "workers": 1,
+                 "projects": [{"slug": "demo", "name": "Demo", "cost_micro_usd": 0, "cost_reported": false, "tokens": tokens(1), "turns": 1, "workers": 1}]},
             ],
             "not_counted": ["gamma"],
         });
@@ -2493,12 +2505,13 @@ mod tests {
             connection_lines(&ok(body)).unwrap(),
             [
                 "BY CONNECTION",
-                "  work-a (added 2026-09-21 14:13 UTC) · Claude Code   3 turns   $1.20",
-                "    beta                                              1 turn    $0.70",
-                "    demo                                              2 turns   $0.50",
-                "  default · omp on openai-codex                       1 turn    $0.00",
-                "    demo                                              1 turn    $0.00",
-                "Not counted, because the daemon has them not open: gamma.",
+                "  work-a (added 2026-09-21 14:13 UTC) · Claude Code   3 turns         $0.70",
+                "    beta                                              1 turn          $0.70",
+                "    demo                                              2 turns   unavailable",
+                "  default · omp on openai-codex                       1 turn    unavailable",
+                "    demo                                              1 turn    unavailable",
+                "2 project shares have turns that reported no cost; a connection's amount leaves them out.",
+                "Not counted, because the daemon has them not open or could not read them: gamma.",
             ]
         );
         let empty = json!({"since": null, "connections": [], "not_counted": []});

@@ -4050,9 +4050,11 @@ export interface components {
             account_added_at: number | null;
             /**
              * Format: int64
-             * @description The total of `projects`.
+             * @description The total of `projects`; it counts only the shares whose `cost_reported` is true.
              */
             cost_micro_usd: number;
+            /** @description False when no project's share of the connection reported a cost: `cost_micro_usd` is then unknown, not zero. */
+            cost_reported: boolean;
             /** @description The most expensive first. */
             projects: components["schemas"]["ProjectConnectionUsage"][];
             /**
@@ -6377,7 +6379,12 @@ export interface components {
             reset: string | null;
             /**
              * Format: int64
-             * @description UTC milliseconds of the reset of a `usage_limit`, when Claude Code's message gives the instant; null otherwise.
+             * @description UTC milliseconds when fold read the message that `reset` and `resets_at` come from, the newest of the item's turns; null for every other kind.
+             */
+            reset_seen_at: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the reset of a `usage_limit`, when the runtime's message gives the instant or a delay; null otherwise.
              */
             resets_at: number | null;
             /**
@@ -6941,6 +6948,8 @@ export interface components {
              * @description Known equivalent in millionths of a US dollar, not an invoice.
              */
             cost_micro_usd: number;
+            /** @description False when the project's turns on the connection reported no cost: `cost_micro_usd` is then unknown, not zero. */
+            cost_reported: boolean;
             name: string;
             /** @example web */
             slug: string;

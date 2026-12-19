@@ -651,6 +651,61 @@ async fn grouped_waits_use_the_refused_route_but_only_the_current_launch_for_net
 }
 
 #[tokio::test]
+async fn a_stop_stays_on_the_launch_that_met_it_after_a_later_switch() {
+    use fold_core::recovery::TurnStop;
+    let (_dir, store) = seeded().await;
+    let first = launch("s1");
+    let switched = Route {
+        started_at: at(30),
+        ..named("s1", None)
+    };
+    let stopped = |now: i64| {
+        let store = store.clone();
+        async move {
+            store
+                .write(async |tx| {
+                    agents::record_turn_error(
+                        tx,
+                        1,
+                        "You've hit your monthly spend limit",
+                        true,
+                        Some(TurnStop::CostCap),
+                        at(now),
+                    )
+                    .await
+                })
+                .await
+                .unwrap();
+        }
+    };
+    let route = || async {
+        let mut conn = store.read().acquire().await.unwrap();
+        let rows = agents::list_worker_processes(&mut conn).await.unwrap();
+        routes::waiting_for_workers(&mut *conn, &rows)
+            .await
+            .unwrap()
+            .remove(&1)
+    };
+    record(&store, 1, &first).await.unwrap();
+    stopped(20).await;
+    // The switch starts the process again on the other account.
+    store
+        .write(async |tx| {
+            agents::restart_worker_process(tx, 1, at(30)).await?;
+            routes::record(tx, 1, &switched).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        route().await,
+        Some(first),
+        "the switch's launch came after the stop"
+    );
+    stopped(40).await;
+    assert_eq!(route().await, Some(switched));
+}
+
+#[tokio::test]
 async fn an_assignment_keeps_its_first_omp_destination_until_it_moves() {
     let (_dir, store) = seeded().await;
     let destination = || async { routes::destination(store.read(), 3).await.unwrap() };
