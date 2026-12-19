@@ -6,7 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use clap::Args;
+use clap::{Args, Subcommand};
 use fold_core::events::types;
 use fold_core::{Clock, FoldError, HumanName, ProjectConfig, ProjectPaths, Role, Timestamp, codes};
 use fold_daemon::SystemClock;
@@ -49,6 +49,8 @@ const CLAUDE_INSTALL: &str =
 
 #[derive(Args, Debug)]
 pub struct DoctorArgs {
+    #[command(subcommand)]
+    command: Option<DoctorCommand>,
     /// Check only the project in this directory; default is every project in the registry
     #[arg(long)]
     project: Option<PathBuf>,
@@ -57,10 +59,18 @@ pub struct DoctorArgs {
     socket: Option<PathBuf>,
 }
 
+#[derive(Subcommand, Debug)]
+enum DoctorCommand {
+    /// Show what each supervised role reads at the start of a session: prompt, skill and fold tool sizes, and its model, advisor, effort and cache settings
+    Context(context::ContextArgs),
+}
+
 #[derive(Debug, Error)]
 pub enum DoctorError {
     #[error(transparent)]
     HostPaths(FoldError),
+    #[error(transparent)]
+    Project(FoldError),
     #[error("cannot start the async runtime: {0}")]
     Runtime(io::Error),
     /// `names` lists the failed checks, as the summary names them.
@@ -74,7 +84,7 @@ impl DoctorError {
     /// The stable code of the errors that have one.
     pub fn code(&self) -> Option<&'static str> {
         match self {
-            Self::HostPaths(error) => Some(error.code()),
+            Self::HostPaths(error) | Self::Project(error) => Some(error.code()),
             Self::ChecksFailed { .. } => Some(codes::DOCTOR_CHECKS_FAILED),
             Self::Runtime(_) | Self::Write(_) => None,
         }
@@ -83,7 +93,7 @@ impl DoctorError {
     /// The hint that names the next step, when a refusal carries one.
     pub fn hint(&self) -> Option<&str> {
         match self {
-            Self::HostPaths(error) => error.hint(),
+            Self::HostPaths(error) | Self::Project(error) => error.hint(),
             _ => None,
         }
     }
@@ -260,6 +270,9 @@ fn write_summary(sections: &[Section], out: &mut impl Write) -> io::Result<()> {
 
 /// Exit code 1 comes from the `ChecksFailed` error; warnings alone end with success.
 pub fn run(args: &DoctorArgs, out: &mut impl Write) -> Result<(), DoctorError> {
+    if let Some(DoctorCommand::Context(context)) = &args.command {
+        return context::run(context, out);
+    }
     let host = Host::from_env();
     let now = SystemClock.now();
     let runtime = serve::current_thread_runtime().map_err(DoctorError::Runtime)?;
@@ -1672,6 +1685,7 @@ fn shadowing_checks(root: &Path, home: Option<&Path>) -> Vec<Check> {
 }
 
 mod accounts;
+mod context;
 mod daemon;
 mod environment;
 mod git_branch;

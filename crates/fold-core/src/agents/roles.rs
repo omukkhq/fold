@@ -145,6 +145,22 @@ impl Role {
     }
 }
 
+/// The prompt file a launch of `role` writes: the project's own role text with what fold adds to it when the project has `.fold/roles/<role>.md`, else the shipped prompt, then the instructions of the worker's area when it has some. `fld doctor context` measures the same text.
+pub fn launch_prompt(
+    role: Role,
+    own_text: Option<&str>,
+    area: Option<(&AreaName, &str)>,
+) -> String {
+    let role_prompt = match own_text {
+        Some(text) => role.with_own_text(text),
+        None => role.prompt().to_owned(),
+    };
+    match area {
+        None => role_prompt,
+        Some((area, instructions)) => area_prompt(&role_prompt, area, instructions),
+    }
+}
+
 /// The authority and recovery rules followed by the default engineering practices, which every agent prompt ends with, the main agent's and the workers' alike, whether the role text ships with fold or comes from a project file.
 pub fn shared_prompt() -> &'static str {
     concat!(

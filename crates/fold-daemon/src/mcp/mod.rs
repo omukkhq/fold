@@ -644,6 +644,30 @@ fn all_tools(reviews: bool) -> Vec<Tool> {
     tools
 }
 
+/// One fold tool as a Claude Code session of a seat lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedTool {
+    pub name: String,
+    /// The bytes of the tool's listing: its name, description, schemas and marks.
+    pub bytes: usize,
+    /// Claude Code loads the tool's schema with the session; any other tool costs its listing only once the agent looks it up.
+    pub always_loaded: bool,
+}
+
+/// Every tool that `tools/list` gives a Claude Code session of `seat`, with the size of its listing.
+pub fn listed_tools(seat: loading::Seat) -> Vec<ListedTool> {
+    let mut tools = all_tools(true);
+    loading::mark(&mut tools, seat);
+    tools
+        .iter()
+        .map(|tool| ListedTool {
+            name: tool.name.to_string(),
+            bytes: serde_json::to_string(tool).map_or(0, |text| text.len()),
+            always_loaded: loading::is_always_loaded(tool),
+        })
+        .collect()
+}
+
 /// A hash of each tool's name, description and schemas, by tool name, as this binary serves them. A session lists the tools once, at its start, so a tool whose hash differs from the one a session's fold recorded is one that session knows in an older shape.
 pub fn tool_schema_hashes() -> BTreeMap<String, String> {
     all_tools(true)

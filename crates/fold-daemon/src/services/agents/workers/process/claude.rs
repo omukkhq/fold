@@ -9,7 +9,6 @@ use fold_core::layout::{
     MCP_SERVERS_KEY, SKILLS_DIR, START_DIR_ENV, WS_DIR, fold_skills, session_settings,
     worker_settings,
 };
-use fold_core::roles::area_prompt;
 use fold_core::{AgentName, AreaName, ProjectPaths, Role};
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
@@ -301,7 +300,6 @@ async fn write_files(
     let project_mcp = paths.mcp_json();
     let fold = launcher.fold.clone();
     let agent = launch.agent.clone();
-    let prompt_text = launch.role.prompt();
     let native = launch
         .account
         .is_some_and(|(_, source)| source.native_dir().is_some());
@@ -388,15 +386,18 @@ async fn write_files(
             worker_settings.to_string().as_bytes(),
             PRIVATE_FILE_MODE,
         )?;
-        let role_prompt = if override_prompt.is_file() {
-            role.with_own_text(&std::fs::read_to_string(&override_prompt)?)
+        let own_text = if override_prompt.is_file() {
+            Some(std::fs::read_to_string(&override_prompt)?)
         } else {
-            prompt_text.to_owned()
+            None
         };
-        let text = match area_instructions {
-            None => role_prompt,
-            Some((area, instructions)) => area_prompt(&role_prompt, &area, &instructions),
-        };
+        let text = fold_core::roles::launch_prompt(
+            role,
+            own_text.as_deref(),
+            area_instructions
+                .as_ref()
+                .map(|(area, instructions)| (area, instructions.as_str())),
+        );
         let prompt = dir.join("prompt.md");
         write_new_file(&prompt, text.as_bytes(), PRIVATE_FILE_MODE)?;
         Ok(WorkerFiles {

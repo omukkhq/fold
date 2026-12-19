@@ -1949,6 +1949,7 @@ fn a_relative_project_directory_is_made_absolute() {
     let fixture = Fixture::new();
     let root = fixture.project("demo");
     let args = DoctorArgs {
+        command: None,
         project: Some(root.join("../demo")),
         socket: None,
     };
@@ -2046,6 +2047,7 @@ fn the_summary_repeats_every_failed_and_warned_check_with_its_fix() {
 fn collect_states_a_missing_daemon_in_the_header_and_adds_no_daemon_check() {
     let fixture = Fixture::new();
     let args = DoctorArgs {
+        command: None,
         project: None,
         socket: Some(fixture.path("absent.sock")),
     };
@@ -2075,6 +2077,7 @@ fn collect_checks_one_project_without_a_daemon() {
     let root = fixture.project("demo");
     std::fs::write(root.join(".fold/fold.db"), b"damaged").unwrap();
     let args = DoctorArgs {
+        command: None,
         project: Some(root.clone()),
         socket: None,
     };
@@ -2093,6 +2096,7 @@ fn collect_reads_the_projects_from_the_registry() {
     let host = fixture.bare_host();
     let runtime = rt();
     let args = DoctorArgs {
+        command: None,
         project: None,
         socket: None,
     };
@@ -2137,6 +2141,7 @@ fn a_host_without_a_home_cannot_find_the_registry() {
     host.dirs.home = None;
     host.dirs.data_home = None;
     let args = DoctorArgs {
+        command: None,
         project: None,
         socket: None,
     };
