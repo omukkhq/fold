@@ -69,7 +69,8 @@ pub use drafts::{
 pub(crate) use evidence::open_milestones;
 pub use evidence::{
     CriterionProgress, DelegationProgress, DelegationUsageView, EvidenceSource, GoalEvidenceView,
-    GoalProgress, LinkEvidence, MilestoneProgress, RetryUsageView,
+    GoalMilestone, GoalMilestones, GoalProgress, LinkEvidence, MilestoneProgress, RetryUsageView,
+    WorkCountsView,
 };
 pub use flow_tests::{
     FlowTestRecorded, FlowTestReport, FlowTestStart, MAX_EVIDENCE_CHARS, RESULT_FAILED,

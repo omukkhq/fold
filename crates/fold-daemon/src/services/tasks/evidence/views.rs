@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use fold_core::Timestamp;
 use fold_core::tasks::amendments::RetrySubject;
 use fold_core::tasks::delegation::Delegation;
-use fold_core::tasks::evidence::{Progress, Stage, Verdict};
+use fold_core::tasks::evidence::{Progress, Stage, Verdict, WorkCounts};
 use fold_core::tasks::goals::ProofKind;
 use fold_store::SqliteConnection;
 use fold_store::tasks::{candidates, evidence as store, goals::GoalVersion};
@@ -81,6 +81,58 @@ pub struct MilestoneProgress {
     pub key: String,
     pub state: String,
     pub tasks: Vec<String>,
+    pub work: WorkCountsView,
+    pub missing: Vec<String>,
+}
+
+/// The milestone's own tasks by board column, from their cached status: a count of work beside the criteria, never a share of the outcome. Archived tasks are left out, and `blocked` counts the Backlog column, the tasks that wait for an unfinished prerequisite.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct WorkCountsView {
+    pub todo: u32,
+    pub in_progress: u32,
+    pub review: u32,
+    pub done: u32,
+    pub blocked: u32,
+}
+
+impl From<WorkCounts> for WorkCountsView {
+    fn from(work: WorkCounts) -> Self {
+        Self {
+            todo: work.todo,
+            in_progress: work.in_progress,
+            review: work.review,
+            done: work.done,
+            blocked: work.blocked,
+        }
+    }
+}
+
+/// The milestones of one goal version in the order of the draft.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct GoalMilestones {
+    pub goal: String,
+    pub version: u32,
+    /// Whether this version is the active approved one; only its milestones take plans and proof.
+    pub active: bool,
+    pub milestones: Vec<GoalMilestone>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct GoalMilestone {
+    pub id: String,
+    pub key: String,
+    pub outcome: String,
+    /// The keys of the criteria this milestone serves.
+    pub criteria: Vec<String>,
+    /// The public ids of the milestones it needs.
+    pub needs: Vec<String>,
+    /// The stage, as `state` in the goal's progress.
+    pub state: String,
+    /// The milestone's published plan revision: 0 before its first plan, one higher with each published plan or change.
+    pub plan_revision: u32,
+    pub tasks: Vec<String>,
+    pub work: WorkCountsView,
+    /// The required criteria of this milestone without a current pass.
     pub missing: Vec<String>,
 }
 
@@ -251,6 +303,7 @@ pub(super) async fn present(
                 key: m.key,
                 state: state.stage.as_str().to_owned(),
                 tasks: state.tasks.iter().map(ToString::to_string).collect(),
+                work: state.work.into(),
                 missing: state.missing.clone(),
             }
         })
@@ -315,4 +368,36 @@ async fn delegation(
         terms,
         usage: DelegationUsageView { revisions, retries },
     }))
+}
+
+pub(super) async fn milestones(
+    conn: &mut SqliteConnection,
+    subject: GoalVersion,
+    progress: &Progress,
+) -> Result<GoalMilestones, TaskError> {
+    let (goal, version) = (subject.summary.goal, subject.summary.version);
+    let ids = subject.milestone_ids;
+    let mut milestones = Vec::with_capacity(subject.draft.milestones.len());
+    for m in subject.draft.milestones {
+        let id = ids[&m.key];
+        let state = &progress.milestones[&id];
+        milestones.push(GoalMilestone {
+            id: id.to_string(),
+            outcome: m.outcome,
+            criteria: m.criteria,
+            needs: m.needs.iter().map(|key| ids[key].to_string()).collect(),
+            state: state.stage.as_str().to_owned(),
+            plan_revision: candidates::revision(conn, id).await?,
+            tasks: state.tasks.iter().map(ToString::to_string).collect(),
+            work: state.work.into(),
+            missing: state.missing.clone(),
+            key: m.key,
+        });
+    }
+    Ok(GoalMilestones {
+        goal: goal.to_string(),
+        version,
+        active: subject.summary.review.active_version == Some(version),
+        milestones,
+    })
 }

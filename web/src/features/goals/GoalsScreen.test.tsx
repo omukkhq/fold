@@ -175,9 +175,17 @@ const progress: GoalProgress = {
       key: "store",
       state: "verifying",
       tasks: ["T-24"],
+      work: { todo: 0, in_progress: 0, review: 0, done: 1, blocked: 0 },
       missing: ["restart"],
     },
-    { id: "MS-3", key: "sync", state: "blocked", tasks: [], missing: [] },
+    {
+      id: "MS-3",
+      key: "sync",
+      state: "blocked",
+      tasks: [],
+      work: { todo: 0, in_progress: 0, review: 0, done: 0, blocked: 0 },
+      missing: [],
+    },
   ],
 };
 
@@ -1105,6 +1113,36 @@ describe("goal delegation", () => {
     });
   });
 
+  it("shows the standing of the terms and what main used of them beside the progress", async () => {
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: granted },
+      [`GET ${subject}/progress`]: {
+        body: {
+          ...progress,
+          delegation: {
+            state: granted.delegation,
+            terms,
+            usage: {
+              revisions: 1,
+              retries: [{ criterion: "restart", feature: null, count: 1 }],
+            },
+          },
+        },
+      },
+    });
+    open("goals/G-7?version=1");
+    const usage = within(
+      await screen.findByRole("list", { name: "Delegation usage" }),
+    );
+    expect(
+      usage.getByText("Revisions published under the delegation: 1 of 2"),
+    ).toBeTruthy();
+    expect(usage.getByText("Retries of restart: 1 of 1")).toBeTruthy();
+    expect(screen.getByText(/Delegation granted/)).toBeTruthy();
+    expect(screen.queryByText(/Plan by plan$/)).toBeNull();
+  });
+
   it("grants the terms of a version approved plan by plan, showing the digest and waiting for the reply", async () => {
     let finish: (() => void) | undefined;
     const pending = new Promise<void>((resolve) => {
@@ -1891,6 +1929,7 @@ describe("goal verification", () => {
     expect(tasks.getByRole("link", { name: "T-24" }).getAttribute("href")).toBe(
       "/p/demo/t/T-24",
     );
+    expect(screen.getByText("Tasks: 1 done")).toBeTruthy();
     const verdict = within(
       screen.getByRole("group", { name: "Proof status for restart" }),
     );

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::goals::GoalDraft;
-use crate::{FoldError, MilestoneId, RevisionId, TaskId, codes};
+use crate::{FoldError, MilestoneId, RevisionId, TaskId, TaskStatus, codes};
 
 /// The completion ordinal identifies the current, unreversed completion even with a fixed clock.
 /// Only its contribution to the scope hash leaves the calculation.
@@ -15,6 +15,31 @@ pub struct WorkRow {
     pub completion: Option<i64>,
     pub revision: Option<RevisionId>,
     pub plan_revision: u32,
+    /// The task's cached board status; `None` once the task is archived or deleted. It never enters the scope hash, so a task moving between columns leaves the evidence current.
+    pub status: Option<TaskStatus>,
+}
+
+/// How many of a milestone's own tasks stand in each board column. A count of work, never a share of an outcome: only the criteria tell how far the milestone is. Each owned task that is not archived counts once; `blocked` holds the Backlog column, the tasks that wait for an unfinished prerequisite. A prerequisite owned elsewhere counts only in its own milestone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkCounts {
+    pub todo: u32,
+    pub in_progress: u32,
+    pub review: u32,
+    pub done: u32,
+    pub blocked: u32,
+}
+
+impl WorkCounts {
+    fn add(&mut self, status: TaskStatus) {
+        let count = match status {
+            TaskStatus::Backlog => &mut self.blocked,
+            TaskStatus::Todo => &mut self.todo,
+            TaskStatus::InProgress => &mut self.in_progress,
+            TaskStatus::Review => &mut self.review,
+            TaskStatus::Done => &mut self.done,
+        };
+        *count += 1;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +107,7 @@ impl Stage {
 pub struct Milestone {
     pub stage: Stage,
     pub tasks: Vec<TaskId>,
+    pub work: WorkCounts,
     pub missing: Vec<String>,
     pub scope: String,
 }
@@ -109,6 +135,7 @@ pub fn check_note(note: &str) -> Result<(), FoldError> {
 #[derive(Default)]
 struct Scope {
     tasks: Vec<TaskId>,
+    work: WorkCounts,
     revision: Option<RevisionId>,
     complete: bool,
     hash: blake3::Hasher,
@@ -147,6 +174,9 @@ pub fn evaluate(
             .ok_or_else(missing_milestone)?;
         if row.owned {
             scope.tasks.push(row.task);
+            if let Some(status) = row.status {
+                scope.work.add(status);
+            }
         }
         scope.complete &= row.complete && row.completion.is_some();
         scope.revision = scope.revision.max(row.revision);
@@ -264,6 +294,7 @@ pub fn evaluate(
             Milestone {
                 stage,
                 tasks: scope.tasks,
+                work: scope.work,
                 missing,
                 scope: fingerprint.finalize().to_hex().to_string(),
             },
@@ -329,6 +360,7 @@ mod tests {
             completion: Some(i64::from(number)),
             revision: RevisionId::from_number(number),
             plan_revision: 1,
+            status: Some(TaskStatus::Done),
         }
     }
 
@@ -386,5 +418,61 @@ mod tests {
         let after = evaluate(&draft, &ids, &rows, &facts, true).unwrap();
         assert_eq!(after.criteria["C1"].state, Verdict::Stale);
         assert!(!after.achieved);
+    }
+
+    #[test]
+    fn work_counts_hold_each_own_task_once_and_leave_the_scope_alone() {
+        let draft = draft();
+        let first = MilestoneId::from_number(1).unwrap();
+        let second = MilestoneId::from_number(2).unwrap();
+        let ids = BTreeMap::from([("first".into(), first), ("second".into(), second)]);
+        let row =
+            |milestone: MilestoneId, task: u32, owned: bool, status: Option<TaskStatus>| WorkRow {
+                milestone,
+                task: TaskId::from_number(task).unwrap(),
+                owned,
+                complete: status == Some(TaskStatus::Done),
+                completion: (status == Some(TaskStatus::Done)).then_some(i64::from(task)),
+                revision: None,
+                plan_revision: if owned { 1 } else { 0 },
+                status,
+            };
+        let mut rows = vec![
+            row(first, 1, true, Some(TaskStatus::Done)),
+            row(first, 2, true, Some(TaskStatus::Backlog)),
+            row(first, 3, true, Some(TaskStatus::InProgress)),
+            row(first, 4, true, Some(TaskStatus::Review)),
+            row(first, 5, true, Some(TaskStatus::Todo)),
+            row(first, 6, true, None),
+            // A prerequisite of the second milestone that the first one owns.
+            row(second, 1, false, Some(TaskStatus::Done)),
+            row(second, 7, true, Some(TaskStatus::Todo)),
+        ];
+        let before = evaluate(&draft, &ids, &rows, &BTreeMap::new(), true).unwrap();
+        assert_eq!(
+            before.milestones[&first].work,
+            WorkCounts {
+                todo: 1,
+                in_progress: 1,
+                review: 1,
+                done: 1,
+                blocked: 1
+            }
+        );
+        assert_eq!(
+            before.milestones[&second].work,
+            WorkCounts {
+                todo: 1,
+                ..WorkCounts::default()
+            }
+        );
+        rows[2].status = Some(TaskStatus::Review);
+        let after = evaluate(&draft, &ids, &rows, &BTreeMap::new(), true).unwrap();
+        assert_eq!(after.milestones[&first].work.review, 2);
+        assert_eq!(after.criteria["C1"].scope, before.criteria["C1"].scope);
+        assert_eq!(
+            after.milestones[&first].scope,
+            before.milestones[&first].scope
+        );
     }
 }

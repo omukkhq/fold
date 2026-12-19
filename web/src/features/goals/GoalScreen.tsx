@@ -33,6 +33,7 @@ import {
   ProgressSummary,
 } from "./Verification";
 import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
+import { planningLabel, usageLines } from "./progress";
 import { Link } from "@tanstack/react-router";
 
 const LINK = cn(
@@ -388,7 +389,8 @@ function Goal({
       </div>
       <header className="flex flex-col gap-6">
         <p className={NOTE}>
-          <Id>{goal}</Id> · {versionLabel(summary, last)} · Plan by plan
+          <Id>{goal}</Id> · {versionLabel(summary, last)} ·{" "}
+          {planningLabel(value)}
         </p>
         <h1 className={cn(TITLE, "whitespace-pre-wrap")}>{draft.outcome}</h1>
         <p className={NOTE}>
@@ -416,6 +418,16 @@ function Goal({
         {draft.rationale && <MentionText slug={slug} text={draft.rationale} />}
       </header>
       <ProgressSummary slug={slug} read={progress.read} />
+      {progress.exact?.data.delegation && (
+        <ul
+          aria-label="Delegation usage"
+          className="flex flex-col gap-2 text-14 text-text-2 tabular-nums"
+        >
+          {usageLines(progress.exact.data.delegation).map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
       <History slug={slug} value={value} pinned={pinned} latest={last} />
       {pinned && <GoalLoadState read={latest} />}
       {last !== undefined &&

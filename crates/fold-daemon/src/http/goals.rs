@@ -15,13 +15,14 @@ use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
 use super::tasks::id;
 use crate::daemon::AppState;
 use crate::goal_wire::{GoalDecisionRequest, GoalDraftBody, GoalPageView, GoalVersionView};
-use crate::services::tasks::{EvidenceSource, GoalProgress, LinkEvidence};
+use crate::services::tasks::{EvidenceSource, GoalMilestones, GoalProgress, LinkEvidence};
 
 pub(super) fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_goals, create_goal))
         .routes(routes!(get_goal))
         .routes(routes!(get_goal_progress))
+        .routes(routes!(list_goal_milestones))
         .routes(routes!(link_goal_evidence))
         .routes(routes!(revise_goal))
         .routes(routes!(submit_goal))
@@ -127,6 +128,37 @@ async fn get_goal_progress(
         project
             .tasks
             .goal_progress(id(&goal)?, params.version)
+            .await?,
+    ))
+}
+
+/// The milestones of one goal version with their stage, published plan revision and work counts.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/goals/{goal}/milestones",
+    operation_id = "list_goal_milestones",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-1"),
+        GetGoalParams,
+    ),
+    responses(
+        (status = 200, description = "The version's milestones in draft order", body = GoalMilestones),
+        (status = 400, description = "`invalid_id` or `invalid_request`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found`: no such goal or version; `project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn list_goal_milestones(
+    Project(project): Project,
+    Path((_slug, goal)): Path<(String, String)>,
+    ApiQuery(params): ApiQuery<GetGoalParams>,
+) -> Result<Json<GoalMilestones>, ApiError> {
+    Ok(Json(
+        project
+            .tasks
+            .goal_milestones(id(&goal)?, params.version)
             .await?,
     ))
 }

@@ -429,3 +429,79 @@ async fn completing_more_work_does_not_restore_old_scope_or_carry_proof_to_a_rep
     assert_eq!(progress(&h).await, replacement);
     h.stop().await;
 }
+
+/// Each owned task counts once in the column of its cached status, beside the criteria and never as a share: a task that waits for a prerequisite is blocked, and an archived task leaves the counts.
+#[tokio::test]
+async fn milestone_work_counts_the_own_tasks_by_column_beside_the_criteria() {
+    let mut h = Harness::start().await;
+    h.connect_tagged(MAIN, &["main"]).await;
+    activate(&h, 1, outline("human")).await;
+    let task = |key: &str| json!({"key":key, "kind":"human", "title":format!("Set the {key}"), "description":"Configure the offline indicator."});
+    let mut tooltip = task("tooltip");
+    tooltip["needs"] = json!(["label"]);
+    let published = h
+        .call(
+            MAIN,
+            "create_task_plan",
+            plan(
+                "indicator",
+                "MS-1",
+                0,
+                json!([task("label"), tooltip, task("icon")]),
+            ),
+        )
+        .await;
+    assert_eq!(published["state"], "published", "{published}");
+    let counts = |todo: u32, done: u32, blocked: u32| json!({"todo":todo, "in_progress":0, "review":0, "done":done, "blocked":blocked});
+    let before = progress(&h).await;
+    assert_eq!(before["milestones"][0]["work"], counts(2, 0, 1));
+    assert_eq!(before["criteria"][0]["state"], "missing");
+
+    h.call(MAIN, "complete_task", json!({"id":"T-1"})).await;
+    h.call(MAIN, "archive_task", json!({"id":"T-3"})).await;
+    let after = progress(&h).await;
+    assert_eq!(after["milestones"][0]["work"], counts(1, 1, 0));
+    assert_eq!(
+        after["milestones"][0]["tasks"],
+        json!(["T-1", "T-2", "T-3"])
+    );
+    assert_eq!(after["required"], 1);
+    assert_eq!(after["verified"], 0);
+
+    let (status, listed) = h
+        .http(Method::GET, &format!("{GOAL}/milestones"), None, HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed,
+        json!({
+            "goal":"G-1", "version":1, "active":true,
+            "milestones":[{
+                "id":"MS-1", "key":"editor", "outcome":"Show the indicator", "criteria":["status"],
+                "needs":[], "state":"working", "plan_revision":1, "tasks":["T-1", "T-2", "T-3"],
+                "work":counts(1, 1, 0), "missing":["status"]
+            }]
+        })
+    );
+    let (status, zero) = h
+        .http(
+            Method::GET,
+            &format!("{GOAL}/milestones?version=0"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{zero}");
+    assert_eq!(zero["error"]["code"], "invalid_request");
+    let (status, missing) = h
+        .http(
+            Method::GET,
+            "/api/v1/projects/demo/goals/G-9/milestones",
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    assert_eq!(missing["error"]["code"], "not_found");
+    h.stop().await;
+}

@@ -1,5 +1,7 @@
 pub use fold_core::tasks::evidence::WorkRow;
-use fold_core::{CheckRunId, GoalId, MilestoneId, RequestId, RevisionId, TaskId, Timestamp};
+use fold_core::{
+    CheckRunId, GoalId, MilestoneId, RequestId, RevisionId, TaskId, TaskStatus, Timestamp,
+};
 use sqlx::SqliteConnection;
 
 use super::flow_tests;
@@ -91,7 +93,8 @@ pub async fn work(
                   COALESCE(m.plan_revision, 0) AS "plan_revision!: i64",
                   (t.archived_at IS NULL AND t.status = 'done' AND a.id IS NOT NULL
                    AND (a.integration_id IS NULL OR r.id IS NOT NULL)) AS "complete!: bool",
-                  a.id AS "completion?: i64", r.number AS "revision?: i64"
+                  a.id AS "completion?: i64", r.number AS "revision?: i64",
+                  CASE WHEN t.archived_at IS NULL THEN t.status END AS "status?: String"
            FROM relevant x LEFT JOIN owned m ON m.milestone = x.milestone AND m.task_number = x.task_number
            LEFT JOIN tasks t ON t.number = x.task_number
            LEFT JOIN completions a ON a.id = (SELECT MAX(id) FROM completions WHERE task_id = t.id)
@@ -115,6 +118,14 @@ pub async fn work(
             completion: row.completion,
             revision: row.revision.map(revision).transpose()?,
             plan_revision: count(row.plan_revision, "plan_decisions.expected_plan_revision")?,
+            status: row
+                .status
+                .map(|status| {
+                    status
+                        .parse::<TaskStatus>()
+                        .map_err(|_| StoreError::Corrupt("tasks.status"))
+                })
+                .transpose()?,
         })
     })
     .collect()

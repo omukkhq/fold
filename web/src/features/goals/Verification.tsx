@@ -18,6 +18,7 @@ import {
   type EvidenceChoice,
 } from "./EvidenceDialog";
 import { GoalLoadState } from "./presentation";
+import { workLine } from "./progress";
 
 type Criterion = GoalProgress["criteria"][number];
 type Evidence = Criterion["history"][number];
@@ -132,6 +133,7 @@ export function MilestoneStatus({
   required: number;
   verified: number;
 }) {
+  const work = workLine(milestone.work);
   return (
     <>
       <div className="flex flex-wrap gap-x-8">
@@ -161,6 +163,7 @@ export function MilestoneStatus({
           </Id>
         ))}
       </div>
+      {work && <p className="tabular-nums">{work}</p>}
     </>
   );
 }

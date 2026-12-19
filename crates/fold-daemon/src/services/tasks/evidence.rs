@@ -20,8 +20,8 @@ use crate::services::messages::send_from_fold_in_tx;
 
 mod views;
 pub use views::{
-    CriterionProgress, DelegationProgress, DelegationUsageView, GoalEvidenceView, GoalProgress,
-    MilestoneProgress, RetryUsageView,
+    CriterionProgress, DelegationProgress, DelegationUsageView, GoalEvidenceView, GoalMilestone,
+    GoalMilestones, GoalProgress, MilestoneProgress, RetryUsageView, WorkCountsView,
 };
 
 #[derive(Debug)]
@@ -81,6 +81,27 @@ impl TaskService {
         let subject = goals::load(&mut tx, goal, version).await?;
         let status = assessment(&mut tx, &subject).await?;
         let result = views::present(&mut tx, subject, status, self.clock.now()).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        Ok(result)
+    }
+
+    /// The milestones of the latest or the given version of `goal`, each with its stage, published plan revision and work counts.
+    pub async fn goal_milestones(
+        &self,
+        goal: GoalId,
+        version: Option<u32>,
+    ) -> Result<GoalMilestones, TaskError> {
+        if version == Some(0) {
+            return Err(
+                FoldError::new(codes::INVALID_REQUEST, "goal versions start at 1")
+                    .with_hint("omit the version to read the latest draft")
+                    .into(),
+            );
+        }
+        let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
+        let subject = goals::load(&mut tx, goal, version).await?;
+        let status = assessment(&mut tx, &subject).await?;
+        let result = views::milestones(&mut tx, subject, &status.progress).await?;
         tx.commit().await.map_err(StoreError::from)?;
         Ok(result)
     }
