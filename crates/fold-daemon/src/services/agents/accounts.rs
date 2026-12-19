@@ -832,6 +832,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+    #[cfg(target_os = "linux")]
     use fold_core::accounts::IdentityCheck;
 
     const TOKEN_A: &str = "sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaaaaaa";
