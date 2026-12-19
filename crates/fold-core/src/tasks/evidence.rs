@@ -19,7 +19,7 @@ pub struct WorkRow {
     pub status: Option<TaskStatus>,
 }
 
-/// How many of a milestone's own tasks stand in each board column. A count of work, never a share of an outcome: only the criteria tell how far the milestone is. Each owned task that is not archived counts once; `blocked` holds the Backlog column, the tasks that wait for an unfinished prerequisite. A prerequisite owned elsewhere counts only in its own milestone.
+/// How many of a milestone's own tasks stand in each board column. A count of work, never a share of an outcome: only the criteria tell how far the milestone is. Each owned task that is not archived counts once; `blocked` holds the Backlog column, the unstarted tasks that wait for an unfinished prerequisite; a started task that waits for a new prerequisite stays in its own column, as on the board. A prerequisite owned elsewhere counts only in its own milestone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkCounts {
     pub todo: u32,

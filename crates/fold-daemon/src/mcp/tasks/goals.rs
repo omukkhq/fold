@@ -218,7 +218,7 @@ pub(super) fn tools() -> [Tool; 8] {
         ),
         Tool::new(
             GET_GOAL_COST,
-            "Read the reported cost equivalents of a goal's work in all time, in millionths of a US dollar: owned, the turns whose recorded owner is a milestone of the goal, by goal version, milestone and phase; unattributed, the turns of the goal's tasks that have no recorded owner, by task; and total, both added up. Shared work of leads, main and review batches is in no goal, and a turn counts in one goal at most. turns_without_cost counts turns that reported no cost: their cost is unknown, not zero. Not a bill.",
+            "Read the reported cost equivalents of a goal's work in all time, in millionths of a US dollar: owned, the turns whose recorded owner is a milestone of the goal, by goal version, milestone and phase; unattributed, the turns of the goal's tasks that have no recorded owner, by task; and total, both added up. Shared work of leads, main and review batches is in no goal, and a turn counts in one goal at most. turns_without_cost counts the turns and stops that reported no cost: their cost is unknown, not zero. Not a bill.",
             schema_for_type::<GetGoalCostInput>(),
         ),
     ]

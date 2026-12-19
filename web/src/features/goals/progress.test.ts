@@ -82,7 +82,7 @@ describe("milestone work", () => {
   it("lists each column with tasks in board order and leaves empty ones out", () => {
     expect(
       workLine({ todo: 2, in_progress: 1, review: 0, done: 3, blocked: 1 }),
-    ).toBe("Tasks: 2 to do · 1 in progress · 3 done · 1 blocked");
+    ).toBe("Tasks: 1 in backlog · 2 to do · 1 in progress · 3 done");
     expect(workLine({ ...none, review: 4 })).toBe("Tasks: 4 in review");
   });
 

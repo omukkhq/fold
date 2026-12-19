@@ -85,7 +85,7 @@ pub struct MilestoneProgress {
     pub missing: Vec<String>,
 }
 
-/// The milestone's own tasks by board column, from their cached status: a count of work beside the criteria, never a share of the outcome. Archived tasks are left out, and `blocked` counts the Backlog column, the tasks that wait for an unfinished prerequisite.
+/// The milestone's own tasks by board column, from their cached status: a count of work beside the criteria, never a share of the outcome. Archived tasks are left out, and `blocked` counts the Backlog column, the unstarted tasks that wait for an unfinished prerequisite; a started task that waits for a new prerequisite stays in its own column, as on the board.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WorkCountsView {
     pub todo: u32,

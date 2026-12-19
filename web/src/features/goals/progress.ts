@@ -5,14 +5,14 @@ type Work = GoalProgress["milestones"][number]["work"];
 type DelegationProgress = NonNullable<GoalProgress["delegation"]>;
 
 const COLUMNS: { key: keyof Work; label: string }[] = [
+  { key: "blocked", label: "in backlog" },
   { key: "todo", label: "to do" },
   { key: "in_progress", label: "in progress" },
   { key: "review", label: "in review" },
   { key: "done", label: "done" },
-  { key: "blocked", label: "blocked" },
 ];
 
-/** The milestone's own tasks by board column, as counts: only the criteria say how far the outcome is, so the counts never become a share or a bar. Empty columns are left out; null when no task counts. */
+/** The milestone's own tasks by board column, as counts, with `blocked` named for its Backlog column, since the board calls blocked a started task that waits for a prerequisite: only the criteria say how far the outcome is, so the counts never become a share or a bar. Empty columns are left out; null when no task counts. */
 export function workLine(work: Work): string | null {
   const parts = COLUMNS.filter(({ key }) => work[key] > 0).map(
     ({ key, label }) => `${String(work[key])} ${label}`,

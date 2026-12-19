@@ -513,12 +513,12 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             CREATE_TASK,
-            "Create a task with its dependencies and parent link atomically. Supervised main must pass candidate: this stages the task for human approval instead of creating it. Use create_task_plan for personal milestone work. Pass kind no_proposal for work that changes no project file, and kind human for work only a person can do. Pass model only when the task's complexity needs a different model.",
+            "Create a task with its dependencies and parent link atomically. Supervised main must pass candidate: this stages the task for human approval instead of creating it, unless a granted goal delegation covers it. Use create_task_plan for personal milestone work. Pass kind no_proposal for work that changes no project file, and kind human for work only a person can do. Pass model only when the task's complexity needs a different model.",
             schema_for_type::<CreateTaskInput>(),
         ),
         Tool::new(
             CREATE_TASK_PLAN,
-            "Prepare up to 100 tasks with dependencies, parent links, human review marks, holds and checklist items. Supervised main must pass candidate and gets awaiting_approval, not task ids. Personal main publishes after terminal consent; for milestone plans pass candidate with scope and approval. Area leads publish in their own area without candidate. Recover an uncertain result with get_plan_candidate or, without candidate, get_task_graph. With draft, add a part without publishing; use publish_task_plan for the whole draft.",
+            "Prepare up to 100 tasks with dependencies, parent links, human review marks, holds and checklist items. Supervised main must pass candidate and gets awaiting_approval, not task ids, unless a granted goal delegation covers the plan (route delegated). Personal main publishes after terminal consent or under such a delegation; for milestone plans pass candidate with scope and approval. Area leads publish in their own area without candidate. Recover an uncertain result with get_plan_candidate or, without candidate, get_task_graph. With draft, add a part without publishing; use publish_task_plan for the whole draft.",
             schema_for_type::<CreateTaskPlanInput>(),
         ),
         Tool::new(

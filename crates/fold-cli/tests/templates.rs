@@ -1546,6 +1546,31 @@ fn the_main_skill_states_the_rules_of_the_main_prompt() {
 }
 
 #[test]
+fn the_main_skill_plans_under_a_granted_delegation_and_names_each_route() {
+    let skill = role_skill(Role::Main);
+    for rule in [
+        "Show the plan summary and wait for an explicit OK before creating work, unless a granted delegation covers the plan.",
+        "only `standing` `granted` lets you act on its terms without a person's decision",
+        "with `propose_replan`, a `reason` and the `criteria` the change serves",
+        "For supervised main, the state `awaiting_approval` with its `escalations` means a person decides in Plan reviews.",
+        "Personal main gets `delegation_exceeded`, `retry_limit_reached` or `delegation_inactive` for a change the grant does not cover: show that plan to the user and pass their words as `approval`.",
+        "Never split, order or add a prerequisite to a task that has a live claim, ever had a workspace or is Done: fold refuses it with `amendment_target_started`.",
+        "one `retry` operation within the limit",
+        "corrective work needs a successor goal version",
+        "A reopen still needs the user's words.",
+    ] {
+        assert!(skill.contains(rule), "{rule}");
+    }
+    for value in [
+        "`total_micro_usd`",
+        "`rework_micro_usd`",
+        "`turns_without_cost`, the turns and stops",
+    ] {
+        assert!(REFERENCE.contains(value), "{value}");
+    }
+}
+
+#[test]
 fn the_templates_name_the_human_approval_and_gate_values_of_proposals() {
     for (name, text) in skill_files()
         .into_iter()
@@ -2256,9 +2281,14 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 57] = [
+const REFERENCE_NAMES: [&str; 62] = [
     "in_progress",
     "turns_without_cost",
+    "owned_micro_usd",
+    "unattributed_micro_usd",
+    "total_micro_usd",
+    "turns",
+    "rework_micro_usd",
     "repeated_failure",
     "plan_by_plan",
     "add_prerequisite",

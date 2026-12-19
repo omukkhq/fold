@@ -1132,6 +1132,25 @@ mod tests {
     }
 
     #[test]
+    fn a_granted_delegation_stands_for_the_plan_ok_and_each_role_knows_when_to_stop() {
+        assert!(main_prompt().contains(
+            "Then wait for an explicit OK to that version, or a granted delegation covering it."
+        ));
+        assert!(include_str!("roles/main_supervised.md").contains(
+            "Unless a person's grant of the goal version's delegation covers the plan and fold publishes it at once, wait for a human to approve and publish that exact version in Plan reviews."
+        ));
+        assert!(Role::TaskWorker.prompt().contains(
+            "When your approach fails, try another approach that the task allows. Stop for a human's authority or a real dependency, not for routine local verification."
+        ));
+        assert!(Role::Reviewer.prompt().contains(
+            "Each finding names a reproducible defect or a concrete code path; the author's agreement with your reading does not prove the code correct."
+        ));
+        assert!(Role::AreaLead.prompt().contains(
+            "While such a decision is pending, start no work that depends on it, and end your turn once no other work of your area can go on."
+        ));
+    }
+
+    #[test]
     fn the_main_prompt_plans_features_tests_their_flow_reopens_and_hands_off() {
         let main = main_prompt();
         for wanted in [

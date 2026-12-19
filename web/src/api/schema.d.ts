@@ -9748,7 +9748,7 @@ export interface components {
         };
         /** @enum {string} */
         WatchModeView: "watching" | "degraded";
-        /** @description The milestone's own tasks by board column, from their cached status: a count of work beside the criteria, never a share of the outcome. Archived tasks are left out, and `blocked` counts the Backlog column, the tasks that wait for an unfinished prerequisite. */
+        /** @description The milestone's own tasks by board column, from their cached status: a count of work beside the criteria, never a share of the outcome. Archived tasks are left out, and `blocked` counts the Backlog column, the unstarted tasks that wait for an unfinished prerequisite; a started task that waits for a new prerequisite stays in its own column, as on the board. */
         WorkCountsView: {
             /** Format: int32 */
             blocked: number;
