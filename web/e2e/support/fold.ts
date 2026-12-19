@@ -175,6 +175,20 @@ function isolatedEnv(work: string): NodeJS.ProcessEnv {
   };
 }
 
+/** Whether `child` has not ended yet; a process that a signal ended keeps a null exit code. */
+function running(child: ChildProcess): boolean {
+  return child.exitCode === null && child.signalCode === null;
+}
+
+/** Sends `signal` to the process group that `leader` leads; a group that already ended is not an error. */
+function signalGroup(leader: number, signal: NodeJS.Signals) {
+  try {
+    process.kill(-leader, signal);
+  } catch {
+    // The group already ended with its leader.
+  }
+}
+
 async function expectOk(response: APIResponse, what: string) {
   if (!response.ok()) {
     throw new Error(
@@ -206,14 +220,19 @@ export class Fold {
 
   static async create(bin: string, webDir: string): Promise<Fold> {
     const work = await mkdtemp(join(tmpdir(), "fold-browser-"));
-    for (const dir of ["home", "data", "config", "runtime"]) {
-      await mkdir(join(work, dir), { recursive: true });
+    try {
+      for (const dir of ["home", "data", "config", "runtime"]) {
+        await mkdir(join(work, dir), { recursive: true });
+      }
+      await chmod(join(work, "runtime"), 0o700);
+      return new Fold(bin, webDir, work, await freePort());
+    } catch (error) {
+      await rm(work, { recursive: true, force: true });
+      throw error;
     }
-    await chmod(join(work, "runtime"), 0o700);
-    return new Fold(bin, webDir, work, await freePort());
   }
 
-  /** Starts `fld serve` in its own process group, so a stop also reaches the stub workers it started. */
+  /** Starts `fld serve` as the leader of its own process group. Each stub worker leads a group of its own, so the daemon's shutdown on SIGTERM is what stops them. */
   async start(): Promise<void> {
     const log = openSync(join(this.work, "serve.log"), "a");
     const child = spawn(
@@ -236,15 +255,21 @@ export class Fold {
     );
     closeSync(log);
     this.child = child;
+    // A Playwright worker that exits without its teardown still ends the daemon, which is detached and would outlive it.
+    const orphaned = () => {
+      if (child.pid) signalGroup(child.pid, "SIGTERM");
+    };
+    process.once("exit", orphaned);
     this.exited = new Promise((resolve) => {
       child.once("exit", () => {
+        process.removeListener("exit", orphaned);
         resolve();
       });
     });
     await until(
       "the daemon's start",
       async () => {
-        if (child.exitCode !== null) {
+        if (!running(child)) {
           throw new Error(
             `the daemon exited at start; see ${join(this.work, "serve.log")}`,
           );
@@ -264,23 +289,22 @@ export class Fold {
     if (!child?.pid || !exited) return;
     this.child = undefined;
     this.exited = undefined;
-    if (child.exitCode === null) {
-      process.kill(-child.pid, "SIGTERM");
-      const timer = new Promise<"late">((resolve) =>
-        setTimeout(() => {
+    if (running(child)) {
+      signalGroup(child.pid, "SIGTERM");
+      let timeout: NodeJS.Timeout | undefined;
+      const timer = new Promise<"late">((resolve) => {
+        timeout = setTimeout(() => {
           resolve("late");
-        }, STOP_WAIT_MS),
-      );
-      if ((await Promise.race([exited, timer])) === "late") {
-        process.kill(-child.pid, "SIGKILL");
+        }, STOP_WAIT_MS);
+      });
+      const outcome = await Promise.race([exited, timer]);
+      clearTimeout(timeout);
+      if (outcome === "late") {
+        signalGroup(child.pid, "SIGKILL");
         await exited;
       }
     }
-    try {
-      process.kill(-child.pid, "SIGKILL");
-    } catch {
-      // The group already ended with its leader.
-    }
+    signalGroup(child.pid, "SIGKILL");
   }
 
   /** A daemon restart on the same port and folders: every browser's event stream drops and has to reconnect. */
@@ -295,9 +319,13 @@ export class Fold {
   }
 
   async remove(): Promise<void> {
-    await this.stop();
-    if (process.env.FOLD_BROWSER_KEEP === "1") return;
-    await rm(this.work, { recursive: true, force: true });
+    try {
+      await this.stop();
+    } finally {
+      if (process.env.FOLD_BROWSER_KEEP !== "1") {
+        await rm(this.work, { recursive: true, force: true });
+      }
+    }
   }
 
   private async fld(args: string[], human?: string): Promise<string> {
