@@ -129,7 +129,11 @@ async fn a_returned_replacement_keeps_the_approved_version_until_a_new_human_app
     let pending = tasks.submit_goal(&main, goal, 2, "submit-2").await.unwrap();
     assert_eq!(pending.summary.review.active_version, Some(1));
     assert_eq!(
-        tasks.goals(None, None).await.unwrap().goals,
+        tasks
+            .goals(None, None, Default::default())
+            .await
+            .unwrap()
+            .goals,
         [pending.summary]
     );
     let reason = Some("Specify which server.\nDescribe retries.");

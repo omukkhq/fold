@@ -17,7 +17,7 @@ import {
 } from "./cleanupFailedModel";
 import { setupView, type SetupView } from "./setupPreflightModel";
 import { codeData, codeParts } from "@/format/codeText";
-import { idHref, projectPath, withQuery } from "@/routes/paths";
+import { goalPath, idHref, projectPath, withQuery } from "@/routes/paths";
 import { activityText } from "@/live/workerActivity";
 import { limitWords } from "@/live/turnWaits";
 import { formatAge, formatAsOfMinute, formatTimeZone } from "@/format/time";
@@ -97,10 +97,13 @@ const KIND_ORDER: readonly NeedsYouKind[] = [
   "question",
   "permission",
   "human_review",
+  "goal_approval",
   "request_draft",
   "human_task",
   "knowledge_rule",
   "blocker",
+  "goal_paused",
+  "goal_cancelled",
   "integration_blocked",
   "human_change",
   "head_moved",
@@ -131,6 +134,9 @@ export const GROUP_OF: Readonly<Record<NeedsYouKind, NeedsYouGroupId>> = {
   request_draft: "wait",
   human_task: "wait",
   knowledge_rule: "wait",
+  goal_approval: "wait",
+  goal_paused: "wait",
+  goal_cancelled: "wait",
   blocker: "wait",
   integration_blocked: "wait",
   human_change: "project",
@@ -727,6 +733,39 @@ function lineOf(
         text: "is a proposed project rule, which agents follow only once you verify it",
         href: projectPath(slug, "knowledge"),
       };
+    case "goal_approval":
+      return {
+        ...base,
+        key: `${item.kind}:${item.goal ?? String(index)}:${String(item.version ?? "")}`,
+        person: null,
+        chip: item.goal ?? null,
+        task: null,
+        title: titleText(item.title),
+        text: goalApprovalText(item.version, item.reason),
+        href: goalPath(slug, item.goal ?? "", item.version ?? undefined),
+      };
+    case "goal_paused":
+      return {
+        ...base,
+        key: `${item.kind}:${item.goal ?? String(index)}:${String(item.since)}`,
+        person: null,
+        chip: item.goal ?? null,
+        task: null,
+        title: titleText(item.reason),
+        text: "is paused: its new work starts once a person resumes it",
+        href: goalPath(slug, item.goal ?? ""),
+      };
+    case "goal_cancelled":
+      return {
+        ...base,
+        key: `${item.kind}:${item.goal ?? String(index)}`,
+        person: null,
+        chip: item.goal ?? null,
+        task: null,
+        title: titleText(item.title),
+        text: "is cancelled and still has open proposals or claims for a person to close",
+        href: goalPath(slug, item.goal ?? ""),
+      };
     case "integration_blocked":
       return {
         ...base,
@@ -753,6 +792,16 @@ function lineOf(
         href: projectPath(slug, "requests", item.request ?? ""),
       };
   }
+}
+
+/** The words of a goal version that waits for approval, with the daemon's reason, which names the active version an approval replaces. */
+export function goalApprovalText(
+  version: number | null | undefined,
+  reason: string | null,
+): string {
+  const which = version == null ? "A version" : `v${String(version)}`;
+  const text = `${which} waits for your approval`;
+  return reason ? `${text}; ${codeData(reason)}` : text;
 }
 
 /** The list in three groups, Agents ask you, Waiting for you and Project, each in kind order and then in the order the daemon lists the items; a group without items is left out. */

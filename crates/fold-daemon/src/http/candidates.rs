@@ -301,6 +301,9 @@ pub struct PlanCandidateSummary {
     pub route: PlanRouteView,
     /// What the revision brings in beyond the project's own work.
     pub exposure: ExposureView,
+    /// The undecided latest version of milestone work goes beyond its goal version's granted delegation, so a person decides it; the full view's `escalations` say how. False for every other version.
+    #[serde(default)]
+    pub beyond_delegation: bool,
 }
 
 /// The providers, payers, spending and external resources a revision brings in. A provider is declared, or named by a task's model in the omp form provider/id. A delegation never covers one its terms do not list.
@@ -347,6 +350,7 @@ impl TryFrom<PlanCandidate> for PlanCandidateSummary {
             operations: candidate.operations.iter().map(Into::into).collect(),
             exposure: (&candidate.exposure).into(),
             decision: candidate.decision.map(TryInto::try_into).transpose()?,
+            beyond_delegation: false,
         })
     }
 }
@@ -358,23 +362,25 @@ fn summaries(plans: Vec<PlanCandidate>) -> Result<Vec<PlanCandidateSummary>, Fol
         .collect()
 }
 
+/// Marks the summaries of `plans` that go beyond their goal version's granted delegation.
+pub(crate) async fn marked_summaries(
+    tasks: &crate::services::tasks::TaskService,
+    plans: Vec<PlanCandidate>,
+) -> Result<Vec<PlanCandidateSummary>, crate::services::tasks::TaskError> {
+    let beyond = tasks.beyond_delegation(&plans).await?;
+    let mut summaries = summaries(plans).map_err(crate::services::tasks::TaskError::Fold)?;
+    for summary in &mut summaries {
+        summary.beyond_delegation = beyond.contains(&(summary.name.clone(), summary.version));
+    }
+    Ok(summaries)
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct PlanCandidatePage {
     pub plans: Vec<PlanCandidateSummary>,
     /// Pass as after with the same project and filter. Null on the last page.
     #[schema(required = true)]
     pub next: Option<String>,
-}
-
-impl TryFrom<(Vec<PlanCandidate>, Option<String>)> for PlanCandidatePage {
-    type Error = FoldError;
-
-    fn try_from((plans, next): (Vec<PlanCandidate>, Option<String>)) -> Result<Self, Self::Error> {
-        Ok(Self {
-            plans: summaries(plans)?,
-            next,
-        })
-    }
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
@@ -408,6 +414,7 @@ impl PlanCandidateView {
     ) -> Result<Self, FoldError> {
         let mut view = Self::try_from(candidate)?;
         view.escalations = escalations.iter().map(Into::into).collect();
+        view.summary.beyond_delegation = !view.escalations.is_empty();
         Ok(view)
     }
 }
@@ -450,7 +457,7 @@ async fn list_plan_candidates(
     Project(project): Project,
     ApiQuery(params): ApiQuery<ListPlanCandidatesParams>,
 ) -> Result<Json<PlanCandidatePage>, ApiError> {
-    let page = project
+    let (plans, next) = project
         .tasks
         .plan_candidates(
             params.pending_only.unwrap_or(false),
@@ -458,7 +465,10 @@ async fn list_plan_candidates(
             params.limit,
         )
         .await?;
-    Ok(Json(page.try_into()?))
+    Ok(Json(PlanCandidatePage {
+        plans: marked_summaries(&project.tasks, plans).await?,
+        next,
+    }))
 }
 
 fn exact_version(text: &str) -> Result<u32, ApiError> {
@@ -607,7 +617,7 @@ async fn list_milestone_plans(
     let (revision, plans) = project.tasks.milestone_plans(id(&milestone)?).await?;
     Ok(Json(MilestonePlansView {
         revision,
-        plans: summaries(plans)?,
+        plans: marked_summaries(&project.tasks, plans).await?,
     }))
 }
 

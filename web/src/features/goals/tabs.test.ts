@@ -28,4 +28,10 @@ describe("goalTabPath", () => {
       "/p/demo/goals/G-7?tab=cost",
     );
   });
+
+  it("names an exact version before the tab, so a milestone's way back keeps its version", () => {
+    expect(goalTabPath("demo", "G-7", "milestones", 2)).toBe(
+      "/p/demo/goals/G-7?version=2&tab=milestones",
+    );
+  });
 });

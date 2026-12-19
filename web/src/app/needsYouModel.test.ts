@@ -280,7 +280,7 @@ describe("needsYouGroups", () => {
     expect(new Set(Object.values(GROUP_OF))).toEqual(
       new Set(["ask", "wait", "project"]),
     );
-    expect(Object.keys(GROUP_OF)).toHaveLength(27);
+    expect(Object.keys(GROUP_OF)).toHaveLength(30);
   });
 
   it("drops an empty group and words a missing tool", () => {
@@ -440,6 +440,65 @@ describe("needsYouGroups", () => {
       needsItem({ kind: "knowledge_rule" }),
     ]);
     expect(bare?.lines[0]).toMatchObject({ chip: null, title: null });
+  });
+
+  it("lists a goal version that waits for approval, opening that exact version", () => {
+    const [group] = needsYouGroups("demo", [
+      needsItem({
+        kind: "goal_paused",
+        screen: "goal",
+        goal: "G-1",
+        version: 1,
+        since: 50,
+        title: "Save drafts offline",
+        reason: "Wait for the storage review.",
+      }),
+      needsItem({
+        kind: "goal_approval",
+        screen: "goal",
+        goal: "G-2",
+        version: 3,
+        title: "Reports load in a second",
+        reason: "it replaces the active v2",
+      }),
+      needsItem({
+        kind: "goal_cancelled",
+        screen: "goal",
+        goal: "G-4",
+        version: 2,
+        title: "Import old notes",
+      }),
+    ]);
+    expect(group?.title).toBe("Waiting for you");
+    expect(group?.lines).toMatchObject([
+      {
+        key: "goal_approval:G-2:3",
+        chip: "G-2",
+        person: null,
+        task: null,
+        text: "v3 waits for your approval; it replaces the active v2",
+        title: "Reports load in a second",
+        href: "/p/demo/goals/G-2?version=3",
+      },
+      {
+        key: "goal_paused:G-1:50",
+        chip: "G-1",
+        text: "is paused: its new work starts once a person resumes it",
+        title: "Wait for the storage review.",
+        href: "/p/demo/goals/G-1",
+      },
+      {
+        key: "goal_cancelled:G-4",
+        chip: "G-4",
+        text: "is cancelled and still has open proposals or claims for a person to close",
+        title: "Import old notes",
+        href: "/p/demo/goals/G-4",
+      },
+    ]);
+    const [first] = needsYouGroups("demo", [
+      needsItem({ kind: "goal_approval", goal: "G-5", version: 1 }),
+    ]);
+    expect(first?.lines[0]?.text).toBe("v1 waits for your approval");
   });
 
   it("links a conflicting human change to the history of main", () => {

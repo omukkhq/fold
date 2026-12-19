@@ -40,7 +40,7 @@ import {
 } from "./Verification";
 import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
 import { planningLabel, usageLines } from "./progress";
-import { GOAL_TAB_LABEL, GOAL_TABS, type GoalTab } from "./tabs";
+import { GOAL_TAB_LABEL, GOAL_TABS, goalTabPath, type GoalTab } from "./tabs";
 import { Link } from "@tanstack/react-router";
 
 const LINK = cn(
@@ -309,7 +309,7 @@ function Milestone({ slug, value, id }: Detail & { id: string }) {
       <div className="flex flex-wrap items-center justify-between gap-8">
         <HrefLink
           className={LINK}
-          href={goalPath(slug, summary.goal, summary.version)}
+          href={goalTabPath(slug, summary.goal, "milestones", summary.version)}
         >
           <ArrowLeft size={14} aria-hidden="true" /> Back to {summary.goal} v
           {summary.version}

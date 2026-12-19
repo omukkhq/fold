@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  NAV_ENTRIES,
-  activeNav,
-  navPath,
-  projectHome,
-  switchProjectPath,
-} from "./nav";
+import { NAV_ENTRIES, activeNav, navPath, switchProjectPath } from "./nav";
 
 describe("NAV_ENTRIES", () => {
   it("lists the entries in top bar order", () => {
@@ -86,23 +80,5 @@ describe("switchProjectPath", () => {
     ["/p/demo", "/p/ledger"],
   ])("%s goes to %s", (path, target) => {
     expect(switchProjectPath(path, "ledger")).toBe(target);
-  });
-});
-
-describe("projectHome", () => {
-  const goal = (active_version: number | null) => ({
-    review: { active_version },
-  });
-
-  it("opens the board of a project without goals", () => {
-    expect(projectHome([])).toBe("board");
-  });
-
-  it("opens the board while no goal has an approved version", () => {
-    expect(projectHome([goal(null), goal(null)])).toBe("board");
-  });
-
-  it("opens Goals once any goal has an approved version", () => {
-    expect(projectHome([goal(null), goal(2)])).toBe("goals");
   });
 });

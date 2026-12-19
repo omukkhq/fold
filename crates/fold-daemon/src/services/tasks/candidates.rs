@@ -382,6 +382,26 @@ impl TaskService {
         Ok(terms.escalations(&facts))
     }
 
+    /// The plans of `plans`, by name and version, whose undecided latest version of milestone work goes beyond its goal version's granted delegation ([`Self::plan_escalations`]). A decided or older version, or a plan without a milestone, never does and costs no read.
+    pub async fn beyond_delegation(
+        &self,
+        plans: &[PlanCandidate],
+    ) -> Result<std::collections::BTreeSet<(String, u32)>, TaskError> {
+        let mut beyond = std::collections::BTreeSet::new();
+        for plan in plans {
+            if plan.scope.is_none()
+                || plan.decision.is_some()
+                || plan.version != plan.latest_version
+            {
+                continue;
+            }
+            if !self.plan_escalations(plan).await?.is_empty() {
+                beyond.insert((plan.name.clone(), plan.version));
+            }
+        }
+        Ok(beyond)
+    }
+
     pub async fn plan_candidates(
         &self,
         pending_only: bool,

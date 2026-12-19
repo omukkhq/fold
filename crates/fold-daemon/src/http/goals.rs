@@ -47,6 +47,32 @@ struct ListGoalsParams {
     /// Page size. Defaults to 25; values over 100 are capped at 100.
     #[param(minimum = 1, default = 25)]
     limit: Option<u32>,
+    /// Which goals the page holds, `all` when omitted: `approved`, a person approved a version, whatever happened since, which makes the project goal-led; `active`, the active version is not achieved and the goal is not cancelled, paused or not; `awaiting`, the latest version was submitted, no person decided it and the goal is not cancelled; `achieved`, the active version has an achievement record. A goal can match two filters: its active version still runs while a newer version waits for a decision.
+    #[param(inline)]
+    filter: Option<GoalListFilter>,
+}
+
+/// Which goals a list holds.
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum GoalListFilter {
+    All,
+    Approved,
+    Active,
+    Awaiting,
+    Achieved,
+}
+
+impl From<GoalListFilter> for fold_store::tasks::goals::GoalFilter {
+    fn from(filter: GoalListFilter) -> Self {
+        match filter {
+            GoalListFilter::All => Self::All,
+            GoalListFilter::Approved => Self::Approved,
+            GoalListFilter::Active => Self::Active,
+            GoalListFilter::Awaiting => Self::Awaiting,
+            GoalListFilter::Achieved => Self::Achieved,
+        }
+    }
 }
 
 /// The latest version of each goal and its review status in ascending goal number order.
@@ -68,7 +94,8 @@ async fn list_goals(
     ApiQuery(params): ApiQuery<ListGoalsParams>,
 ) -> Result<Json<GoalPageView>, ApiError> {
     let after = params.after.as_deref().map(id).transpose()?;
-    let page = project.tasks.goals(after, params.limit).await?;
+    let filter = params.filter.map_or_else(Default::default, Into::into);
+    let page = project.tasks.goals(after, params.limit, filter).await?;
     Ok(Json(page.into()))
 }
 

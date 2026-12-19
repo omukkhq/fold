@@ -175,7 +175,12 @@ afterEach(() => {
 describe("plan reviews", () => {
   it("counts every pending page, opens the exact plan from Inbox and recovers a lost publication receipt without repeating the click", async () => {
     let committed = false;
-    const other = { ...summary, name: "another", thread: null };
+    const other = {
+      ...summary,
+      name: "another",
+      thread: null,
+      beyond_delegation: true,
+    };
     const calls = stubFetch({
       ...shellRoutes(["demo"]),
       ...scopeRoutes(),
@@ -201,6 +206,13 @@ describe("plan reviews", () => {
     expect(
       inbox.getByRole("link", { name: /Discussion/ }).getAttribute("href"),
     ).toBe(`/p/demo/messages?thread=${discussion}`);
+    // Only the version that goes beyond its goal's granted delegation says so.
+    expect(
+      inbox.getByRole("link", { name: /another v2/ }).textContent,
+    ).toContain("Beyond delegation");
+    expect(
+      inbox.getByRole("link", { name: /queue v2/ }).textContent,
+    ).not.toContain("Beyond delegation");
     await userEvent.click(inbox.getByRole("link", { name: /queue v2/ }));
     const button = await enabledApproval();
     expect(screen.getByText("Wait for a sample export")).toBeTruthy();

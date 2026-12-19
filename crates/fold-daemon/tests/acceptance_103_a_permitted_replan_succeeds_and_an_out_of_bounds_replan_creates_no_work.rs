@@ -194,6 +194,28 @@ async fn acceptance_103_each_out_of_bounds_change_waits_for_a_person_and_creates
     assert_eq!(created(&h).await, tasks_before);
     assert_eq!(revision(&h).await, 1);
 
+    // Plan reviews mark each staged change that goes beyond the delegation; a plan outside the goal's work stays unmarked.
+    let (status, pending) = h
+        .http(
+            Method::GET,
+            &format!("{BASE}/main/plans?pending_only=true"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{pending}");
+    let rows = pending["plans"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["name"] == "new-model" && row["beyond_delegation"] == true),
+        "{pending}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row["decision"].is_null() && row["beyond_delegation"].is_boolean()),
+        "{pending}"
+    );
+
     // A person decides the exact change; its operations apply with its tasks.
     let (status, decided) = h
         .http(

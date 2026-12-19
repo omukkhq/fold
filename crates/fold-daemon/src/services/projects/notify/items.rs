@@ -11,6 +11,13 @@ pub fn item_key(item: &NeedsYouItem) -> String {
         NeedsYouKind::HumanReview => item.proposal.map(|id| id.to_string()),
         NeedsYouKind::RequestDraft => item.request.map(|id| id.to_string()),
         NeedsYouKind::KnowledgeRule => item.knowledge.map(|id| id.to_string()),
+        NeedsYouKind::GoalApproval => item
+            .goal
+            .map(|goal| format!("{goal}:v{}", item.version.unwrap_or_default())),
+        NeedsYouKind::GoalPaused => item
+            .goal
+            .map(|goal| format!("{goal}:{}", item.about.as_deref().unwrap_or_default())),
+        NeedsYouKind::GoalCancelled => item.goal.map(|goal| goal.to_string()),
         NeedsYouKind::HumanTask | NeedsYouKind::Hold | NeedsYouKind::WorkerStalled => {
             item.task.map(|id| id.to_string())
         }
@@ -48,6 +55,9 @@ pub fn item_key(item: &NeedsYouItem) -> String {
 fn public_id(item: &NeedsYouItem) -> Option<String> {
     match item.kind {
         NeedsYouKind::IntegrationBlocked => item.proposal.map(|id| id.to_string()),
+        NeedsYouKind::GoalApproval | NeedsYouKind::GoalPaused | NeedsYouKind::GoalCancelled => {
+            item.goal.map(|id| id.to_string())
+        }
         NeedsYouKind::WorkerModelUnreachable if item.agent.is_none() => None,
         NeedsYouKind::HumanChange
         | NeedsYouKind::HeadMoved
@@ -100,6 +110,15 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::HumanTask => own(&item.title, "A task is ready for a person"),
         NeedsYouKind::Hold => own(&item.title, "A task is on hold"),
         NeedsYouKind::KnowledgeRule => own(&item.title, "A proposed project rule waits for you"),
+        NeedsYouKind::GoalApproval => format!(
+            "{} v{} waits for your approval",
+            goal_name(item),
+            item.version.unwrap_or_default()
+        ),
+        NeedsYouKind::GoalPaused => format!("{} is paused", goal_name(item)),
+        NeedsYouKind::GoalCancelled => {
+            format!("{} is cancelled and has open work", goal_name(item))
+        }
         NeedsYouKind::HumanChange => "Your change conflicts with main".to_owned(),
         NeedsYouKind::HeadMoved => "The project folder's Git branch moved".to_owned(),
         NeedsYouKind::FolderHeld => "The project folder waits on your changes".to_owned(),
@@ -171,6 +190,11 @@ fn title(item: &NeedsYouItem) -> String {
     }
 }
 
+fn goal_name(item: &NeedsYouItem) -> String {
+    item.goal
+        .map_or_else(|| "A goal".to_owned(), |goal| goal.to_string())
+}
+
 /// The path below the project in the web app of the screen that answers `item`, as the web app's Needs you list links it.
 fn path(item: &NeedsYouItem) -> String {
     let id = |value: Option<String>| value.unwrap_or_default();
@@ -213,6 +237,14 @@ fn path(item: &NeedsYouItem) -> String {
         | NeedsYouKind::ContextExhausted => "agents".to_owned(),
         NeedsYouKind::NotifyTargetOff => "settings".to_owned(),
         NeedsYouKind::KnowledgeRule => "knowledge".to_owned(),
+        NeedsYouKind::GoalApproval => format!(
+            "goals/{}?version={}",
+            id(item.goal.map(|g| g.to_string())),
+            item.version.unwrap_or_default()
+        ),
+        NeedsYouKind::GoalPaused | NeedsYouKind::GoalCancelled => {
+            format!("goals/{}", id(item.goal.map(|g| g.to_string())))
+        }
     }
 }
 
@@ -379,6 +411,43 @@ mod tests {
                 shown.path.as_str()
             ),
             (Some("K-3"), "Keep the cache at 80k", "knowledge")
+        );
+
+        let mut approval = of(NeedsYouKind::GoalApproval);
+        approval.goal = "G-2".parse().ok();
+        approval.version = Some(3);
+        approval.title = Some("Reports load in a second".to_owned());
+        assert_eq!(item_key(&approval), "goal_approval:G-2:v3");
+        let shown = notice_item(&approval);
+        assert_eq!(
+            (
+                shown.item.as_deref(),
+                shown.title.as_str(),
+                shown.path.as_str()
+            ),
+            (
+                Some("G-2"),
+                "G-2 v3 waits for your approval",
+                "goals/G-2?version=3"
+            )
+        );
+        let mut paused = of(NeedsYouKind::GoalPaused);
+        paused.goal = "G-2".parse().ok();
+        paused.version = Some(2);
+        paused.about = Some("1700".to_owned());
+        paused.reason = Some("a reason a person wrote".to_owned());
+        assert_eq!(item_key(&paused), "goal_paused:G-2:1700");
+        let shown = notice_item(&paused);
+        assert_eq!(
+            (shown.title.as_str(), shown.path.as_str()),
+            ("G-2 is paused", "goals/G-2")
+        );
+        let mut cancelled = of(NeedsYouKind::GoalCancelled);
+        cancelled.goal = "G-2".parse().ok();
+        assert_eq!(item_key(&cancelled), "goal_cancelled:G-2");
+        assert_eq!(
+            notice_item(&cancelled).title,
+            "G-2 is cancelled and has open work"
         );
 
         let mut hold = of(NeedsYouKind::Hold);

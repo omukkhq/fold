@@ -107,26 +107,75 @@ pub async fn milestone_goal(
     .transpose()
 }
 
-/// One latest version per goal, in public number order. The cursor excludes the last goal on the preceding page.
+/// Which goals a page of [`list`] holds. A goal can match two filters: an active version still runs while a newer version waits for a decision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GoalFilter {
+    #[default]
+    All,
+    /// A person approved a version, whatever happened since: the goals that make a project goal-led.
+    Approved,
+    /// The active version is not achieved and the goal is not cancelled.
+    Active,
+    /// The latest version was submitted, no person decided it yet and the goal is not cancelled.
+    Awaiting,
+    /// The active version has an achievement record.
+    Achieved,
+}
+
+impl GoalFilter {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Approved => "approved",
+            Self::Active => "active",
+            Self::Awaiting => "awaiting",
+            Self::Achieved => "achieved",
+        }
+    }
+}
+
+/// One latest version per goal that `filter` keeps, in public number order. The cursor excludes the last goal on the preceding page.
 pub async fn list(
     conn: &mut SqliteConnection,
     after: Option<GoalId>,
     limit: u32,
+    filter: GoalFilter,
 ) -> Result<GoalPage, StoreError> {
     let after = after.map_or(0, GoalId::to_db);
     let fetch = i64::from(limit) + 1;
+    let filter = filter.as_str();
     let rows = sqlx::query!(
-        r#"SELECT g.number, g.owner, v.version, v.outcome, v.created_by, v.created_at,
-                  (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve') AS "active?: i64",
-                  s.submitted_by AS "submitted_by?", s.created_at AS "submitted_at?",
-                  d.action AS "action?", d.decided_by AS "decided_by?", d.created_at AS "decided_at?", d.reason
-           FROM goals g JOIN goal_versions v ON v.goal_id = g.id
-               AND v.version = (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id)
-           LEFT JOIN goal_submissions s ON s.goal_id = g.id AND s.version = v.version
-           LEFT JOIN goal_decisions d ON d.goal_id = g.id AND d.version = v.version
-           WHERE g.number > ? ORDER BY g.number LIMIT ?"#,
+        r#"WITH listed AS (
+               SELECT g.id, g.number, g.owner, v.version, v.outcome, v.created_by, v.created_at,
+                      (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve') AS active,
+                      (SELECT c.action FROM goal_controls c WHERE c.goal_id = g.id ORDER BY c.id DESC LIMIT 1) AS control,
+                      s.submitted_by, s.created_at AS submitted_at,
+                      d.action, d.decided_by, d.created_at AS decided_at, d.reason
+               FROM goals g JOIN goal_versions v ON v.goal_id = g.id
+                   AND v.version = (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id)
+               LEFT JOIN goal_submissions s ON s.goal_id = g.id AND s.version = v.version
+               LEFT JOIN goal_decisions d ON d.goal_id = g.id AND d.version = v.version
+               WHERE g.number > ?1
+           )
+           SELECT l.number AS "number!: i64", l.owner AS "owner!: String", l.version AS "version!: i64",
+                  l.outcome AS "outcome!: String", l.created_by AS "created_by!: String", l.created_at AS "created_at!: i64",
+                  l.active AS "active?: i64",
+                  l.submitted_by AS "submitted_by?: String", l.submitted_at AS "submitted_at?: i64",
+                  l.action AS "action?: String", l.decided_by AS "decided_by?: String", l.decided_at AS "decided_at?: i64",
+                  l.reason AS "reason?: String"
+           FROM listed l
+           WHERE CASE ?3
+               WHEN 'approved' THEN l.active IS NOT NULL
+               WHEN 'active' THEN l.active IS NOT NULL AND l.control IS NOT 'cancel'
+                   AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = l.id AND o.version = l.active)
+               WHEN 'awaiting' THEN l.submitted_at IS NOT NULL AND l.action IS NULL AND l.control IS NOT 'cancel'
+               WHEN 'achieved' THEN EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = l.id AND o.version = l.active)
+               ELSE 1
+           END
+           ORDER BY l.number LIMIT ?2"#,
         after,
-        fetch
+        fetch,
+        filter
     )
     .fetch_all(conn)
     .await?;
@@ -156,6 +205,49 @@ pub async fn list(
         .collect::<Result<Vec<_>, StoreError>>()?;
     let next = goals.last().filter(|_| more).map(|row| row.goal);
     Ok(GoalPage { goals, next })
+}
+
+/// A goal version that waits for a person's approval: the latest version of its goal, submitted, with no decision, of a goal that is not cancelled, since a cancellation refuses every decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AwaitingApproval {
+    pub goal: GoalId,
+    pub version: u32,
+    pub outcome: String,
+    pub submitted_by: String,
+    pub submitted_at: Timestamp,
+    /// The approved version an approval would replace.
+    pub active_version: Option<u32>,
+}
+
+/// Every goal version that waits for a person's approval, oldest submission first, in one read.
+pub async fn awaiting_approval(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<AwaitingApproval>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT g.number AS "number!: i64", v.version AS "version!: i64", v.outcome AS "outcome!: String",
+                  s.submitted_by AS "submitted_by!: String", s.created_at AS "submitted_at!: i64",
+                  (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve') AS "active?: i64"
+           FROM goals g JOIN goal_versions v ON v.goal_id = g.id
+               AND v.version = (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id)
+           JOIN goal_submissions s ON s.goal_id = g.id AND s.version = v.version
+           WHERE NOT EXISTS (SELECT 1 FROM goal_decisions d WHERE d.goal_id = g.id AND d.version = v.version)
+             AND (SELECT c.action FROM goal_controls c WHERE c.goal_id = g.id ORDER BY c.id DESC LIMIT 1) IS NOT 'cancel'
+           ORDER BY s.created_at, g.number"#
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(AwaitingApproval {
+                goal: goal_id(row.number)?,
+                version: version_number(row.version)?,
+                outcome: row.outcome,
+                submitted_by: row.submitted_by,
+                submitted_at: time(row.submitted_at, "goal_submissions.created_at")?,
+                active_version: row.active.map(version_number).transpose()?,
+            })
+        })
+        .collect()
 }
 
 /// The first read fixes the version for every child read. The sealed rows cannot change underneath a reader.

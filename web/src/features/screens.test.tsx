@@ -669,7 +669,8 @@ describe("The project home", () => {
   });
 
   it("opens the board while no goal is approved, and when the goals cannot be read", async () => {
-    stubProject({ body: { goals: [goal("G-1", null)], next: null } });
+    // The daemon's `approved` filter leaves the drafts out.
+    stubProject({ body: { goals: [], next: null } });
     let router = renderAt("/p/demo");
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/p/demo/board");

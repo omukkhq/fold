@@ -179,6 +179,12 @@ pub enum NeedsYouItemKind {
     IntegrationBlocked,
     /// A project rule an agent proposed waits for a person: `knowledge` names the entry and `title` its title. It binds no agent until a person verifies it in Requests → Knowledge; a decision on it, or its correction, ends the item.
     KnowledgeRule,
+    /// A goal version waits for a person's approval: `goal` and `version` name the latest version of a goal that is not cancelled, submitted and not decided, `title` is its outcome and `reason` names the active version an approval replaces. An approval, a return or a newer version ends the item.
+    GoalApproval,
+    /// A person paused `goal`: new starts of its work wait until a person resumes it. `version` is the paused active version, `title` its outcome and `reason` the pause's reason; `since` is the pause. A resume or a cancellation ends the item.
+    GoalPaused,
+    /// `goal` is cancelled and its tasks still have open proposals or unreleased implementation claims for a person to dispose of: `version` is the cancelled version and `title` its outcome; `since` is the cancellation. The item ends when the last such proposal closes and the last claim is released.
+    GoalCancelled,
 }
 
 /// Why fold's own step holds an `integration_blocked` item: the same value as `details.reason` of the refusal of `integrate_proposal`.
@@ -271,7 +277,7 @@ impl From<NeedsYouAction> for NeedsYouActionEntry {
     }
 }
 
-/// The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main, `settings` the project's notice targets and `knowledge` the project's knowledge entries.
+/// The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main, `settings` the project's notice targets, `knowledge` the project's knowledge entries and `goal` the goal, at the exact version of a `goal_approval`.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NeedsYouScreen {
@@ -283,6 +289,7 @@ pub enum NeedsYouScreen {
     Repository,
     Settings,
     Knowledge,
+    Goal,
 }
 
 /// One item that waits for a human. Only the ids its kind has are set.
@@ -391,7 +398,7 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "workspace_cleanup_failed")]
     pub code: Option<String>,
-    /// The proposal version of an `integration_blocked`; absent for every other kind.
+    /// The proposal version of an `integration_blocked`, or the goal version of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = 4)]
     pub version: Option<u32>,
@@ -407,6 +414,10 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "K-3")]
     pub knowledge: Option<String>,
+    /// The goal of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "G-2")]
+    pub goal: Option<String>,
     /// Why fold's own step holds an `integration_blocked`; absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub integration_reason: Option<IntegrationBlockedReason>,
@@ -449,6 +460,9 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             NeedsYouKind::CostCap => NeedsYouItemKind::CostCap,
             NeedsYouKind::ContextExhausted => NeedsYouItemKind::ContextExhausted,
             NeedsYouKind::KnowledgeRule => NeedsYouItemKind::KnowledgeRule,
+            NeedsYouKind::GoalApproval => NeedsYouItemKind::GoalApproval,
+            NeedsYouKind::GoalPaused => NeedsYouItemKind::GoalPaused,
+            NeedsYouKind::GoalCancelled => NeedsYouItemKind::GoalCancelled,
         };
         let screen = match item.kind.screen() {
             Screen::Messages => NeedsYouScreen::Messages,
@@ -459,6 +473,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             Screen::Repository => NeedsYouScreen::Repository,
             Screen::Settings => NeedsYouScreen::Settings,
             Screen::Knowledge => NeedsYouScreen::Knowledge,
+            Screen::Goal => NeedsYouScreen::Goal,
         };
         Self {
             kind,
@@ -508,6 +523,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             batch: item.batch.map(|batch| batch.to_string()),
             run: item.run.map(|run| run.to_string()),
             knowledge: item.knowledge.map(|entry| entry.to_string()),
+            goal: item.goal.map(|goal| goal.to_string()),
             integration_reason: item.blocked.map(IntegrationBlockedReason::from),
             changes_checks_file: item.changes_checks_file,
             later_asks: item.later_asks.iter().map(ToString::to_string).collect(),

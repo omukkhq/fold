@@ -1,6 +1,7 @@
 import type { ProjectCost, TokenCounts } from "@/api/cost";
 import type { WorkerRole } from "@/api/workers";
 import type { CostFilter } from "@/features/workers/search";
+import { projectPath, withQuery } from "@/routes/paths";
 import { roleRowName } from "./cost";
 
 type Measurement = ProjectCost["measurements"][number];
@@ -284,4 +285,9 @@ export function filteredCost(
     ),
     measurements: rows,
   };
+}
+
+/** Agents → Cost filtered to one goal's turns, where its spending sits beside the project's over a range. The goal's own Cost tab stays the place for its whole accounting: what it owns, what its tasks spent without an owner, and its rework. */
+export function goalCostHref(slug: string, goal: string): string {
+  return withQuery(projectPath(slug, "agents"), { tab: "cost", goal });
 }

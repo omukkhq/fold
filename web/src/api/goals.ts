@@ -2,7 +2,7 @@ import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { api } from "./client";
 import { keys } from "./keys";
 import { unwrap } from "./result";
-import type { components } from "./schema";
+import type { components, paths } from "./schema";
 
 type Schemas = components["schemas"];
 export type GoalDraft = Schemas["GoalDraftBody"];
@@ -33,14 +33,28 @@ export type GoalHistoryEntry = Schemas["GoalHistoryEntry"];
 export type MilestoneReplans = Schemas["MilestoneReplansView"];
 export type Replan = Schemas["ReplanView"];
 
-export const goalsQuery = (slug: string) =>
+/** Which goals a list holds; the daemon applies it, so a page never shows a tab empty while a match waits on a later page. */
+export type GoalListFilter = NonNullable<
+  NonNullable<
+    paths["/api/v1/projects/{slug}/goals"]["get"]["parameters"]["query"]
+  >["filter"]
+>;
+
+/** Under the goal list prefix, so every goal event reads each filter again. */
+export const goalsQuery = (slug: string, filter: GoalListFilter = "all") =>
   infiniteQueryOptions({
-    queryKey: keys.goals(slug),
+    queryKey: [...keys.goals(slug), filter],
     queryFn: ({ pageParam, signal }) =>
       unwrap<GoalPage>(
         api.GET("/api/v1/projects/{slug}/goals", {
           signal,
-          params: { path: { slug }, query: { after: pageParam ?? undefined } },
+          params: {
+            path: { slug },
+            query: {
+              after: pageParam ?? undefined,
+              filter: filter === "all" ? undefined : filter,
+            },
+          },
         }),
       ),
     initialPageParam: null as string | null,
@@ -48,34 +62,14 @@ export const goalsQuery = (slug: string) =>
     staleTime: Infinity,
   });
 
-/** Every goal whose latest version waits for a person's approval, across every page, so the Inbox counts all of them. Under the goal list, so every goal event reads it again. */
-export const pendingGoalsQuery = (slug: string) =>
-  queryOptions({
-    queryKey: [...keys.goals(slug), "pending"],
-    queryFn: async ({ signal }) => {
-      const goals: GoalPage["goals"] = [];
-      let after: string | null = null;
-      do {
-        const page: GoalPage = await unwrap<GoalPage>(
-          api.GET("/api/v1/projects/{slug}/goals", {
-            signal,
-            params: {
-              path: { slug },
-              query: { after: after ?? undefined, limit: 100 },
-            },
-          }),
-        );
-        goals.push(...page.goals.filter(awaitsApproval));
-        after = page.next;
-      } while (after !== null);
-      return goals;
-    },
-    staleTime: Infinity,
-  });
-
-/** A goal's latest version was submitted and no person decided it yet. */
-export function awaitsApproval({ review }: GoalPage["goals"][number]): boolean {
-  return review.submitted_at !== null && review.decision === null;
+/** Whether a person approved a version of any goal of the project, read as one goal, outside the cache so the answer is never older than the read. */
+export async function hasApprovedGoal(slug: string): Promise<boolean> {
+  const page = await unwrap<GoalPage>(
+    api.GET("/api/v1/projects/{slug}/goals", {
+      params: { path: { slug }, query: { filter: "approved", limit: 1 } },
+    }),
+  );
+  return page.goals.length > 0;
 }
 
 export const goalQuery = (slug: string, goal: string, version?: number) =>

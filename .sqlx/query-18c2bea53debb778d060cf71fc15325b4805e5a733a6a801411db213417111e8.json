@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT g.number, g.owner, v.version, v.outcome, v.created_by, v.created_at,\n                  (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve') AS \"active?: i64\",\n                  s.submitted_by AS \"submitted_by?\", s.created_at AS \"submitted_at?\",\n                  d.action AS \"action?\", d.decided_by AS \"decided_by?\", d.created_at AS \"decided_at?\", d.reason\n           FROM goals g JOIN goal_versions v ON v.goal_id = g.id\n               AND v.version = (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id)\n           LEFT JOIN goal_submissions s ON s.goal_id = g.id AND s.version = v.version\n           LEFT JOIN goal_decisions d ON d.goal_id = g.id AND d.version = v.version\n           WHERE g.number > ? ORDER BY g.number LIMIT ?",
+  "query": "WITH listed AS (\n               SELECT g.id, g.number, g.owner, v.version, v.outcome, v.created_by, v.created_at,\n                      (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve') AS active,\n                      (SELECT c.action FROM goal_controls c WHERE c.goal_id = g.id ORDER BY c.id DESC LIMIT 1) AS control,\n                      s.submitted_by, s.created_at AS submitted_at,\n                      d.action, d.decided_by, d.created_at AS decided_at, d.reason\n               FROM goals g JOIN goal_versions v ON v.goal_id = g.id\n                   AND v.version = (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id)\n               LEFT JOIN goal_submissions s ON s.goal_id = g.id AND s.version = v.version\n               LEFT JOIN goal_decisions d ON d.goal_id = g.id AND d.version = v.version\n               WHERE g.number > ?1\n           )\n           SELECT l.number AS \"number!: i64\", l.owner AS \"owner!: String\", l.version AS \"version!: i64\",\n                  l.outcome AS \"outcome!: String\", l.created_by AS \"created_by!: String\", l.created_at AS \"created_at!: i64\",\n                  l.active AS \"active?: i64\",\n                  l.submitted_by AS \"submitted_by?: String\", l.submitted_at AS \"submitted_at?: i64\",\n                  l.action AS \"action?: String\", l.decided_by AS \"decided_by?: String\", l.decided_at AS \"decided_at?: i64\",\n                  l.reason AS \"reason?: String\"\n           FROM listed l\n           WHERE CASE ?3\n               WHEN 'approved' THEN l.active IS NOT NULL\n               WHEN 'active' THEN l.active IS NOT NULL AND l.control IS NOT 'cancel'\n                   AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = l.id AND o.version = l.active)\n               WHEN 'awaiting' THEN l.submitted_at IS NOT NULL AND l.action IS NULL AND l.control IS NOT 'cancel'\n               WHEN 'achieved' THEN EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = l.id AND o.version = l.active)\n               ELSE 1\n           END\n           ORDER BY l.number LIMIT ?2",
   "describe": {
     "columns": [
       {
-        "name": "number",
+        "name": "number!: i64",
         "ordinal": 0,
         "type_info": "Integer",
         "origin": {
@@ -15,7 +15,7 @@
         }
       },
       {
-        "name": "owner",
+        "name": "owner!: String",
         "ordinal": 1,
         "type_info": "Text",
         "origin": {
@@ -26,7 +26,7 @@
         }
       },
       {
-        "name": "version",
+        "name": "version!: i64",
         "ordinal": 2,
         "type_info": "Integer",
         "origin": {
@@ -37,7 +37,7 @@
         }
       },
       {
-        "name": "outcome",
+        "name": "outcome!: String",
         "ordinal": 3,
         "type_info": "Text",
         "origin": {
@@ -48,7 +48,7 @@
         }
       },
       {
-        "name": "created_by",
+        "name": "created_by!: String",
         "ordinal": 4,
         "type_info": "Text",
         "origin": {
@@ -59,7 +59,7 @@
         }
       },
       {
-        "name": "created_at",
+        "name": "created_at!: i64",
         "ordinal": 5,
         "type_info": "Integer",
         "origin": {
@@ -76,7 +76,7 @@
         "origin": "Expression"
       },
       {
-        "name": "submitted_by?",
+        "name": "submitted_by?: String",
         "ordinal": 7,
         "type_info": "Text",
         "origin": {
@@ -87,7 +87,7 @@
         }
       },
       {
-        "name": "submitted_at?",
+        "name": "submitted_at?: i64",
         "ordinal": 8,
         "type_info": "Integer",
         "origin": {
@@ -98,7 +98,7 @@
         }
       },
       {
-        "name": "action?",
+        "name": "action?: String",
         "ordinal": 9,
         "type_info": "Text",
         "origin": {
@@ -109,7 +109,7 @@
         }
       },
       {
-        "name": "decided_by?",
+        "name": "decided_by?: String",
         "ordinal": 10,
         "type_info": "Text",
         "origin": {
@@ -120,7 +120,7 @@
         }
       },
       {
-        "name": "decided_at?",
+        "name": "decided_at?: i64",
         "ordinal": 11,
         "type_info": "Integer",
         "origin": {
@@ -131,7 +131,7 @@
         }
       },
       {
-        "name": "reason",
+        "name": "reason?: String",
         "ordinal": 12,
         "type_info": "Text",
         "origin": {
@@ -143,7 +143,7 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 3
     },
     "nullable": [
       false,
@@ -161,5 +161,5 @@
       true
     ]
   },
-  "hash": "ba6cfc1111116f96f93989da55047acc9cbbe6048a7fc7fd83b08162cb71da53"
+  "hash": "18c2bea53debb778d060cf71fc15325b4805e5a733a6a801411db213417111e8"
 }

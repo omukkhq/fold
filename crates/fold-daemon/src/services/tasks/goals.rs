@@ -331,6 +331,7 @@ impl TaskService {
         &self,
         after: Option<GoalId>,
         limit: Option<u32>,
+        filter: goals::GoalFilter,
     ) -> Result<GoalPage, TaskError> {
         let limit = crate::services::page_limit(limit, 100)?.unwrap_or(25);
         let mut conn = self
@@ -339,7 +340,7 @@ impl TaskService {
             .acquire()
             .await
             .map_err(StoreError::from)?;
-        Ok(goals::list(&mut conn, after, limit).await?)
+        Ok(goals::list(&mut conn, after, limit, filter).await?)
     }
 
     /// Return the last version that included the milestone, with its criteria and prerequisites.

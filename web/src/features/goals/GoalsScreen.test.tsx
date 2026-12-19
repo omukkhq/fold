@@ -254,6 +254,44 @@ function fill(label: string, value: string, position = 0) {
   fireEvent.change(control, { target: { value } });
 }
 
+describe("goal list tabs", () => {
+  it("opens on Active, asks the daemon for each tab's goals and keeps the tab in the address", async () => {
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${base}/goals`]: ({ search }) => ({
+        body:
+          search.get("filter") === "awaiting"
+            ? { goals: [], next: null }
+            : {
+                goals: [{ ...first.summary, outcome: "Listed goal" }],
+                next: null,
+              },
+      }),
+    });
+    open("goals");
+    await screen.findByText("Listed goal");
+    expect(
+      screen.getByRole("tab", { name: "Active" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    await tab("Awaiting decision");
+    await screen.findByText("No goals wait for a decision");
+    expect(screen.queryByText("No goals yet")).toBeNull();
+    expect(
+      calls
+        .filter((call) => call.path === `${base}/goals`)
+        .map((call) => call.search.get("filter")),
+    ).toEqual(["active", "awaiting"]);
+    cleanup();
+    open("goals?filter=awaiting");
+    await screen.findByText("No goals wait for a decision");
+    expect(
+      screen
+        .getByRole("tab", { name: "Awaiting decision" })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+  });
+});
+
 describe("goal drafts", () => {
   it("creates a linked draft, retrying a lost response with the same key and no task writes", async () => {
     let saved = false;
@@ -267,7 +305,7 @@ describe("goal drafts", () => {
       },
       [`GET ${base}/goals/G-7`]: { body: first },
     });
-    open("goals");
+    open("goals?filter=all");
     await screen.findByText("No goals yet");
     await click("New goal");
     fill("Outcome", first.draft.outcome);
@@ -517,7 +555,7 @@ describe("goal drafts", () => {
     await screen.findByRole("heading", { name: "Resume on reconnect" });
     expect(
       screen.getByRole("link", { name: "Back to G-7 v1" }).getAttribute("href"),
-    ).toBe("/p/demo/goals/G-7?version=1");
+    ).toBe("/p/demo/goals/G-7?version=1&tab=milestones");
     expect(screen.queryByText("Save online")).toBeNull();
   });
 
@@ -1371,7 +1409,7 @@ describe("goal verification", () => {
     ).toBe("/p/demo/board?goal=G-7&goalVersion=3&milestone=MS-2");
     expect(
       screen.getByRole("link", { name: "Back to G-7 v3" }).getAttribute("href"),
-    ).toBe("/p/demo/goals/G-7?version=3");
+    ).toBe("/p/demo/goals/G-7?version=3&tab=milestones");
     expect(screen.getByText(/no owned tasks or proof/)).toBeTruthy();
     expect(screen.getByText(/Target: Tablet/)).toBeTruthy();
     expect(
@@ -2002,7 +2040,7 @@ describe("goal verification", () => {
     expect(verdict.getByText(/Stale proof/)).toBeTruthy();
     expect(
       screen.getByRole("link", { name: "Back to G-7 v1" }).getAttribute("href"),
-    ).toBe("/p/demo/goals/G-7?version=1");
+    ).toBe("/p/demo/goals/G-7?version=1&tab=milestones");
     expect(
       screen.queryByRole("button", {
         name: /Invalidate evidence|Link flow test|Report regression/,

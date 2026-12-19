@@ -370,7 +370,14 @@ pub(super) async fn run(
         LIST_GOALS => {
             let input: ListGoalsInput = parse(arguments)?;
             let after = input.after.as_deref().map(goal_id).transpose()?;
-            let page = tasks.goals(after, input.limit).await.map_err(from_task)?;
+            let page = tasks
+                .goals(
+                    after,
+                    input.limit,
+                    fold_store::tasks::goals::GoalFilter::All,
+                )
+                .await
+                .map_err(from_task)?;
             return Ok(Some(json!(GoalPageView::from(page))));
         }
         GET_MILESTONE => {

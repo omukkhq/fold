@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { apiErrorCode } from "@/api/errors";
 import type { PlanSummary } from "@/api/planCandidates";
 import { HrefLink } from "@/app/HrefLink";
+import { Chip } from "@/components/badge/Chip";
 import { Button } from "@/components/button/Button";
 import { IdLink } from "@/components/id/IdLink";
 import { FailurePanel } from "@/components/states/FailurePanel";
@@ -89,6 +90,7 @@ export function PlanRows({
                   {plan.name} v{plan.version}
                 </strong>
                 <span className="text-accent">{planStatus(plan)}</span>
+                {plan.beyond_delegation ? <Chip>Beyond delegation</Chip> : null}
               </div>
               <span className="line-clamp-3">{plan.summary}</span>
               <span className="text-13 text-text-2">{scopeText(plan)}</span>

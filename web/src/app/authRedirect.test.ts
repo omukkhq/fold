@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { keys } from "../api/keys";
-import { redirectToSignIn } from "./authRedirect";
+import { keepOwnDrafts, redirectToSignIn } from "./authRedirect";
 
 describe("redirectToSignIn", () => {
   it("drops the cached session and returns to the place afterwards", async () => {
@@ -71,5 +71,29 @@ describe("redirectToSignIn", () => {
     expect(navigate).not.toHaveBeenCalled();
     expect(client.getQueryData(keys.session())).toBeDefined();
     expect(client.getQueryData(keys.board("demo"))).toBeDefined();
+  });
+});
+
+describe("keepOwnDrafts", () => {
+  it("drops another person's drafts after a different sign-in and keeps the person's own", () => {
+    const client = new QueryClient();
+    const ana = keys.mainDraft("demo", "ana", null);
+    const anaReply = keys.mainDraft("other", "ana", "m-4");
+    const bob = keys.mainDraft("demo", "bob", null);
+    client.setQueryData(ana, { text: "Ana's words" });
+    client.setQueryData(anaReply, { text: "Ana's reply" });
+    client.setQueryData(bob, { text: "Bob's words" });
+    keepOwnDrafts(client, "bob");
+    expect(client.getQueryData(ana)).toBeUndefined();
+    expect(client.getQueryData(anaReply)).toBeUndefined();
+    expect(client.getQueryData(bob)).toEqual({ text: "Bob's words" });
+  });
+
+  it("drops every draft when the sign-in names nobody", () => {
+    const client = new QueryClient();
+    const ana = keys.mainDraft("demo", "ana", null);
+    client.setQueryData(ana, { text: "Ana's words" });
+    keepOwnDrafts(client, null);
+    expect(client.getQueryData(ana)).toBeUndefined();
   });
 });

@@ -7084,6 +7084,11 @@ export interface components {
              */
             folder?: string | null;
             /**
+             * @description The goal of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; absent for every other kind.
+             * @example G-2
+             */
+            goal?: string | null;
+            /**
              * @description The short header of a `question`, such as `Chart library`.
              * @example Chart library
              */
@@ -7200,7 +7205,7 @@ export interface components {
             tool: string | null;
             /**
              * Format: int32
-             * @description The proposal version of an `integration_blocked`; absent for every other kind.
+             * @description The proposal version of an `integration_blocked`, or the goal version of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; absent for every other kind.
              * @example 4
              */
             version?: number | null;
@@ -7209,7 +7214,7 @@ export interface components {
          * @description Why an item waits for a human.
          * @enum {string}
          */
-        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "cost_cap" | "context_exhausted" | "integration_blocked" | "knowledge_rule";
+        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "cost_cap" | "context_exhausted" | "integration_blocked" | "knowledge_rule" | "goal_approval" | "goal_paused" | "goal_cancelled";
         /** @description Every item that waits for a human, oldest first. */
         NeedsYouList: {
             items: components["schemas"]["NeedsYouEntry"][];
@@ -7233,10 +7238,10 @@ export interface components {
             oldest: number;
         };
         /**
-         * @description The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main, `settings` the project's notice targets and `knowledge` the project's knowledge entries.
+         * @description The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main, `settings` the project's notice targets, `knowledge` the project's knowledge entries and `goal` the goal, at the exact version of a `goal_approval`.
          * @enum {string}
          */
-        NeedsYouScreen: "messages" | "worker" | "proposal" | "request" | "task" | "repository" | "settings" | "knowledge";
+        NeedsYouScreen: "messages" | "worker" | "proposal" | "request" | "task" | "repository" | "settings" | "knowledge" | "goal";
         /** @description Exactly one of `text` and `linked_task`. */
         NewChecklistItemBody: {
             /** @description The checklist name. Left out, a plain step goes to the task's only checklist, or to `Subtasks` when the task has none; with two or more checklists the request is refused with `checklist_ambiguous`. A new name creates the checklist. */
@@ -7519,6 +7524,8 @@ export interface components {
         };
         PlanCandidateSummary: {
             author: string;
+            /** @description The undecided latest version of milestone work goes beyond its goal version's granted delegation, so a person decides it; the full view's `escalations` say how. False for every other version. */
+            beyond_delegation?: boolean;
             /**
              * Format: int64
              * @description UTC milliseconds.
@@ -16353,6 +16360,8 @@ export interface operations {
                 after?: string;
                 /** @description Page size. Defaults to 25; values over 100 are capped at 100. */
                 limit?: number;
+                /** @description Which goals the page holds, `all` when omitted: `approved`, a person approved a version, whatever happened since, which makes the project goal-led; `active`, the active version is not achieved and the goal is not cancelled, paused or not; `awaiting`, the latest version was submitted, no person decided it and the goal is not cancelled; `achieved`, the active version has an achievement record. A goal can match two filters: its active version still runs while a newer version waits for a decision. */
+                filter?: "all" | "approved" | "active" | "awaiting" | "achieved";
             };
             header?: never;
             path: {

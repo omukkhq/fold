@@ -160,6 +160,28 @@ pub(crate) async fn control(
     .await
 }
 
+/// The goal items of main's Needs you, as (kind, id, version).
+async fn goal_items(h: &Harness) -> Vec<(String, String, Value)> {
+    let listed = h.call(MAIN, "get_needs_you", json!({})).await;
+    listed["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{listed}"))
+        .iter()
+        .filter(|item| {
+            item["kind"]
+                .as_str()
+                .is_some_and(|kind| kind.starts_with("goal_"))
+        })
+        .map(|item| {
+            (
+                item["kind"].as_str().unwrap_or_default().to_owned(),
+                item["id"].as_str().unwrap_or_default().to_owned(),
+                item["version"].clone(),
+            )
+        })
+        .collect()
+}
+
 async fn queue(h: &Harness, task: &str) -> Value {
     let queued = h
         .call(
@@ -269,6 +291,11 @@ async fn acceptance_110_a_paused_goal_gives_its_places_to_other_work_and_the_res
     assert_eq!(paused["control"]["control"], "paused");
     assert_eq!(paused["control"]["by"], format!("human:{HUMAN}"));
     assert_eq!(paused["impact"]["tasks"], json!(["T-1", "T-2"]));
+    assert_eq!(
+        goal_items(&h).await,
+        [("goal_paused".to_owned(), "G-1".to_owned(), json!(1))],
+        "the pause waits for a person's resume"
+    );
     assert_eq!(
         paused["impact"]["claims"],
         json!([{"task": "T-1", "holder": WORKER}])
@@ -510,6 +537,11 @@ async fn acceptance_110_a_cancellation_confirms_its_preview_and_releases_the_goa
     assert_eq!(cancelled["impact"]["tasks"], json!(["T-1", "T-2", "T-3"]));
     assert_eq!(cancelled["impact"]["queued_starts"], json!([]));
     assert_eq!(cancelled["impact"]["digest"], Value::Null);
+    assert_eq!(
+        goal_items(&h).await,
+        [("goal_cancelled".to_owned(), "G-1".to_owned(), json!(1))],
+        "the open proposal and the claims wait for a person"
+    );
 
     // The queued start dropped in the cancellation; nothing is archived, closed or released, and the claims stay with their workers.
     let dropped = h

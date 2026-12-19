@@ -14,7 +14,7 @@ use super::{
 };
 use crate::http::candidates::{
     EscalationView, GoalHistoryView, MilestoneReplansView, PlanCandidatePage, PlanCandidateSummary,
-    PlanCandidateView, PlanDecisionAction, PlanKindView,
+    PlanCandidateView, PlanDecisionAction, PlanKindView, marked_summaries,
 };
 use crate::mcp::error::from_task;
 use crate::mcp::{FoldServer, parse};
@@ -365,13 +365,14 @@ pub(super) async fn get(
         }
         (None, Some(milestone)) if !listing && input.version.is_none() => {
             let (revision, plans) = tasks.milestone_plans(milestone_id(&milestone)?).await.map_err(candidate_error)?;
-            let plans = plans.into_iter().map(PlanCandidateSummary::try_from).collect::<Result<Vec<_>, _>>()?;
+            let plans = marked_summaries(tasks, plans).await.map_err(candidate_error)?;
             Ok(json!({"revision": revision, "plans": plans}))
         }
         (None, None) if input.version.is_none() => {
-            let page = tasks.plan_candidates(input.pending_only.unwrap_or(false), input.after.as_deref(), input.limit)
+            let (plans, next) = tasks.plan_candidates(input.pending_only.unwrap_or(false), input.after.as_deref(), input.limit)
                 .await.map_err(candidate_error)?;
-            Ok(json!(PlanCandidatePage::try_from(page)?))
+            let plans = marked_summaries(tasks, plans).await.map_err(candidate_error)?;
+            Ok(json!(PlanCandidatePage { plans, next }))
         }
         _ => Err(FoldError::new(codes::INVALID_REQUEST, "incompatible plan candidate selectors")
             .with_hint("give name with optional version, milestone alone, or list with optional pending_only, after and limit")),

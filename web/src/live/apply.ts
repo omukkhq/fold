@@ -483,7 +483,11 @@ function invalidationKeys(
 
   switch (domain) {
     case "goal":
-      return goalReads(slug, event.data.goal, type === "goal.drafted");
+      // A submission, a decision, a newer version and a pause, resume or cancellation each start or end a goal item of Needs you.
+      return [
+        ...goalReads(slug, event.data.goal, type === "goal.drafted"),
+        keys.needsYou(slug),
+      ];
     case "plan":
     case "milestone":
       return [

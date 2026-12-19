@@ -11,7 +11,9 @@ import { Skeleton } from "@/components/states/Skeleton";
 import { taskPath } from "@/features/board/card";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
+import { HrefLink } from "@/app/HrefLink";
 import { goalCostSummary } from "./cost";
+import { goalCostHref } from "./costFilter";
 import { usageOf } from "./measurements";
 import { UsageBreakdown } from "./UsageBreakdown";
 
@@ -29,7 +31,18 @@ export function GoalCostSection({
   const summary = view && usage ? goalCostSummary(view, usage) : null;
   return (
     <section aria-label="Goal cost" className="flex flex-col gap-8">
-      <h2 className="font-title text-18 font-semibold">Cost</h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-8">
+        <h2 className="font-title text-18 font-semibold">Cost</h2>
+        <HrefLink
+          href={goalCostHref(slug, goal)}
+          className={cn(
+            "inline-flex items-center rounded-s text-14 text-accent hover:underline max-sm:min-h-44",
+            focusRing,
+          )}
+        >
+          Over time in Agents → Cost
+        </HrefLink>
+      </div>
       {query.isError ? (
         <FailurePanel
           title="Could not load the goal's cost"

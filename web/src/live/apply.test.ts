@@ -188,6 +188,8 @@ describe("patch rules", () => {
     expect(refreshes(keys.goals(slug))).toBe(true);
     expect(refreshes(keys.goal(slug, "G-2"))).toBe(true);
     expect(refreshes(keys.milestone(slug, "MS-1"))).toBe(true);
+    // A newer version ends the approval item of the one submitted before it.
+    expect(refreshes(keys.needsYou(slug))).toBe(true);
     expect(refreshes(keys.goalVersion(slug, "G-2", 2))).toBe(false);
     expect(refreshes(keys.goal(slug, "G-1"))).toBe(false);
     expect(refreshes(keys.board(slug))).toBe(false);
@@ -203,10 +205,11 @@ describe("patch rules", () => {
     "goal.resumed",
     "goal.cancelled",
   ])(
-    "%s refreshes decision history and plan eligibility without publishing work",
+    "%s refreshes decision history, plan eligibility and Needs you without publishing work",
     (type) => {
       applyEvent(client, slug, ev(type, { data: { goal: "G-2", version: 3 } }));
       expect(refreshes(keys.goals(slug))).toBe(true);
+      expect(refreshes(keys.needsYou(slug))).toBe(true);
       expect(refreshes(keys.goal(slug, "G-2"))).toBe(true);
       expect(refreshes(keys.goalVersion(slug, "G-2", 3))).toBe(true);
       expect(refreshes(keys.goalVersion(slug, "G-2", 1))).toBe(true);

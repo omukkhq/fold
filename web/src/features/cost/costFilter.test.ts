@@ -7,6 +7,7 @@ import {
   filteredCost,
   filterNote,
   filterText,
+  goalCostHref,
   isFilteredCost,
   reviewerFixes,
 } from "./costFilter";
@@ -241,5 +242,13 @@ describe("cost filters", () => {
     expect(chartFollowsFilter({ account: "work-a" })).toBe(false);
     expect(contextFollowsFilter({ model: "opus" })).toBe(false);
     expect(isFilteredCost({ model: "opus" })).toBe(true);
+  });
+});
+
+describe("goalCostHref", () => {
+  it("opens Agents → Cost filtered to the goal", () => {
+    expect(goalCostHref("demo", "G-7")).toBe(
+      "/p/demo/agents?tab=cost&goal=G-7",
+    );
   });
 });

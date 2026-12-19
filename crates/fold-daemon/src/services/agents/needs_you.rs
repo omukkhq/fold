@@ -13,9 +13,9 @@ use fold_core::turn_waits::{
     shows_wait,
 };
 use fold_core::{
-    AddressedAs, AgentName, CheckRunId, Choice, FoldError, HumanName, KnowledgeId, MessageId,
-    PermissionQuestionId, ProposalId, RequestId, ReviewBatchId, Sender, Target, TaskId, Timestamp,
-    WorkerState, codes,
+    AddressedAs, AgentName, CheckRunId, Choice, FoldError, GoalId, HumanName, KnowledgeId,
+    MessageId, PermissionQuestionId, ProposalId, RequestId, ReviewBatchId, Sender, Target, TaskId,
+    Timestamp, WorkerState, codes,
 };
 use fold_store::agents::{self, QuestionKind};
 use fold_store::reviews;
@@ -89,6 +89,12 @@ pub enum NeedsYouKind {
     ContextExhausted,
     /// A project rule an agent proposed, which binds no agent until a person verifies it: `knowledge` names the entry and `title` its title. A person's decision on it, or its correction, ends the item.
     KnowledgeRule,
+    /// A goal version that waits for a person's approval: the latest version of a goal that is not cancelled, submitted and not decided. `goal` and `version` name it, `title` is its outcome and `reason` names the active version an approval replaces. A person's approval or return, or a newer version, ends the item.
+    GoalApproval,
+    /// A goal a person paused: new starts of its work wait until a person resumes it. `goal` and `version` name the paused active version, `title` is its outcome and `reason` the pause's reason. A resume or a cancellation ends the item.
+    GoalPaused,
+    /// A cancelled goal whose tasks still have open proposals or unreleased implementation claims, which a person disposes of. `goal` and `version` name the cancelled version and `title` its outcome. The item ends when the last such proposal closes and the last claim is released.
+    GoalCancelled,
 }
 
 /// What a human can do about an item from the item itself.
@@ -115,6 +121,7 @@ pub enum Screen {
     Repository,
     Settings,
     Knowledge,
+    Goal,
 }
 
 impl NeedsYouKind {
@@ -149,6 +156,9 @@ impl NeedsYouKind {
             NeedsYouKind::IntegrationBlocked => "integration_blocked",
             NeedsYouKind::CostCap => "cost_cap",
             NeedsYouKind::ContextExhausted => "context_exhausted",
+            NeedsYouKind::GoalApproval => "goal_approval",
+            NeedsYouKind::GoalPaused => "goal_paused",
+            NeedsYouKind::GoalCancelled => "goal_cancelled",
         }
     }
 
@@ -180,11 +190,14 @@ impl NeedsYouKind {
             | NeedsYouKind::ContextExhausted => Screen::Worker,
             NeedsYouKind::NotifyTargetOff => Screen::Settings,
             NeedsYouKind::KnowledgeRule => Screen::Knowledge,
+            NeedsYouKind::GoalApproval | NeedsYouKind::GoalPaused | NeedsYouKind::GoalCancelled => {
+                Screen::Goal
+            }
         }
     }
 }
 
-/// How the main agent counts and orders an item: an open question first, a hold apart from the rest, because it waits until a human takes it off and not for an answer.
+/// How the main agent counts and orders an item: an open question first, a task's hold and a goal's pause apart from the rest, because each waits until a human takes it off and not for an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NeedsYouGroup {
     Question,
@@ -196,7 +209,7 @@ impl NeedsYouKind {
     pub fn group(self) -> NeedsYouGroup {
         match self {
             NeedsYouKind::Question => NeedsYouGroup::Question,
-            NeedsYouKind::Hold => NeedsYouGroup::Held,
+            NeedsYouKind::Hold | NeedsYouKind::GoalPaused => NeedsYouGroup::Held,
             NeedsYouKind::Permission
             | NeedsYouKind::HumanReview
             | NeedsYouKind::RequestDraft
@@ -221,7 +234,9 @@ impl NeedsYouKind {
             | NeedsYouKind::CostCap
             | NeedsYouKind::ContextExhausted
             | NeedsYouKind::IntegrationBlocked
-            | NeedsYouKind::KnowledgeRule => NeedsYouGroup::Waiting,
+            | NeedsYouKind::KnowledgeRule
+            | NeedsYouKind::GoalApproval
+            | NeedsYouKind::GoalCancelled => NeedsYouGroup::Waiting,
         }
     }
 }
@@ -353,6 +368,8 @@ fn row_key(item: &NeedsYouItem) -> Vec<Option<String>> {
         item.target.map(|target| target.to_string()),
         item.limit.map(|limit| limit.as_str().to_owned()),
         item.knowledge.map(|entry| entry.to_string()),
+        item.goal.map(|goal| goal.to_string()),
+        item.version.map(|version| version.to_string()),
     ]
 }
 
@@ -464,7 +481,7 @@ pub struct NeedsYouItem {
     pub folder: Option<String>,
     /// The stable code of a `CleanupFailed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; of a `LoginRefused` that fold holds because the host disabled or drains the login: `account_disabled` or `account_draining`.
     pub code: Option<&'static str>,
-    /// The proposal version of an `IntegrationBlocked`.
+    /// The proposal version of an `IntegrationBlocked`; the goal version of a `GoalApproval`, a `GoalPaused` or a `GoalCancelled`.
     pub version: Option<u32>,
     /// The review batch of an `IntegrationBlocked` whose own run holds all its members; `proposal` is then the member the run is stored on.
     pub batch: Option<ReviewBatchId>,
@@ -472,6 +489,8 @@ pub struct NeedsYouItem {
     pub run: Option<CheckRunId>,
     /// The proposed rule of a `KnowledgeRule`.
     pub knowledge: Option<KnowledgeId>,
+    /// The goal of a `GoalApproval`, a `GoalPaused` or a `GoalCancelled`.
+    pub goal: Option<GoalId>,
     /// Why fold's own step holds an `IntegrationBlocked`.
     pub blocked: Option<BlockedReason>,
     /// The current version of the proposal of a `HumanReview` changes `fold-checks.toml` against its base.
@@ -541,6 +560,7 @@ impl NeedsYouItem {
             batch: None,
             run: None,
             knowledge: None,
+            goal: None,
             blocked: None,
             changes_checks_file: false,
             later_asks: Vec::new(),
@@ -985,6 +1005,7 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         item.title = Some(rule.title);
         items.push(item);
     }
+    items.extend(goal_items(&mut conn).await?);
     for request in drafts {
         let mut item = NeedsYouItem::new(NeedsYouKind::RequestDraft, request.updated_at);
         match &request.requester {
@@ -1028,6 +1049,49 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         items.push(item);
     }
     items.sort_by_key(|item| item.since);
+    Ok(items)
+}
+
+/// The goal versions that wait for a person's approval, the paused goals and the cancelled goals with open work, in a fixed number of reads whatever the number of goals.
+async fn goal_items(
+    conn: &mut fold_store::SqliteConnection,
+) -> Result<Vec<NeedsYouItem>, StoreError> {
+    use fold_core::tasks::goal_control::ControlAction;
+    use fold_store::tasks::{goal_controls, goals};
+    let mut items = Vec::new();
+    for waiting in goals::awaiting_approval(&mut *conn).await? {
+        let mut item = NeedsYouItem::new(NeedsYouKind::GoalApproval, waiting.submitted_at);
+        item.goal = Some(waiting.goal);
+        item.version = Some(waiting.version);
+        item.title = Some(waiting.outcome);
+        item.reason = waiting
+            .active_version
+            .filter(|active| *active != waiting.version)
+            .map(|active| format!("it replaces the active v{active}"));
+        items.push(item);
+    }
+    let holds = goal_controls::latest_holds(&mut *conn).await?;
+    let open_work = goal_controls::cancelled_with_open_work(&mut *conn, &holds).await?;
+    for held in holds {
+        let control = held.control;
+        let kind = match control.action {
+            ControlAction::Pause => NeedsYouKind::GoalPaused,
+            ControlAction::Cancel if open_work.contains(&control.goal) => {
+                NeedsYouKind::GoalCancelled
+            }
+            ControlAction::Cancel | ControlAction::Resume => continue,
+        };
+        let mut item = NeedsYouItem::new(kind, control.at);
+        item.goal = Some(control.goal);
+        item.version = Some(control.version);
+        item.title = Some(held.outcome);
+        // A pause again after a resume is a new wait with its own notice.
+        item.about = Some(control.at.as_millis().to_string());
+        if kind == NeedsYouKind::GoalPaused {
+            item.reason = Some(control.reason);
+        }
+        items.push(item);
+    }
     Ok(items)
 }
 
@@ -1424,6 +1488,10 @@ mod tests {
         assert_eq!(NeedsYouKind::LoginRefused.group(), NeedsYouGroup::Waiting);
         assert_eq!(NeedsYouKind::KnowledgeRule.group(), NeedsYouGroup::Waiting);
         assert_eq!(NeedsYouKind::KnowledgeRule.screen(), Screen::Knowledge);
+        assert_eq!(NeedsYouKind::GoalApproval.group(), NeedsYouGroup::Waiting);
+        assert_eq!(NeedsYouKind::GoalPaused.group(), NeedsYouGroup::Held);
+        assert_eq!(NeedsYouKind::GoalCancelled.group(), NeedsYouGroup::Waiting);
+        assert_eq!(NeedsYouKind::GoalPaused.screen(), Screen::Goal);
         assert!(NeedsYouGroup::Question < NeedsYouGroup::Waiting);
         assert!(NeedsYouGroup::Waiting < NeedsYouGroup::Held);
     }

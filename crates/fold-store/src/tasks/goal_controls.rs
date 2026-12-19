@@ -163,6 +163,94 @@ pub async fn held_goals(
     Ok(held)
 }
 
+/// A goal whose latest control is a pause or a cancellation, with the outcome of the version that control names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldGoal {
+    pub control: ControlRow,
+    pub outcome: String,
+}
+
+/// Every goal whose latest control is a pause or a cancellation, in goal number order, in one read.
+pub async fn latest_holds(conn: &mut SqliteConnection) -> Result<Vec<HeldGoal>, StoreError> {
+    sqlx::query!(
+        r#"SELECT c.id AS "id!: i64", g.number AS goal, c.action, c.version, c.actor, c.reason, c.request_key, c.preview_digest, c.created_at,
+                  v.outcome AS "outcome!: String"
+           FROM goal_controls c JOIN goals g ON g.id = c.goal_id
+           JOIN goal_versions v ON v.goal_id = c.goal_id AND v.version = c.version
+           WHERE c.id = (SELECT MAX(x.id) FROM goal_controls x WHERE x.goal_id = c.goal_id)
+             AND c.action IN ('pause', 'cancel')
+           ORDER BY g.number"#
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|row| {
+        Ok(HeldGoal {
+            control: RawControl {
+                id: row.id,
+                goal: row.goal,
+                action: row.action,
+                version: row.version,
+                actor: row.actor,
+                reason: row.reason,
+                request_key: row.request_key,
+                preview_digest: row.preview_digest,
+                created_at: row.created_at,
+            }
+            .into_row()?,
+            outcome: row.outcome,
+        })
+    })
+    .collect()
+}
+
+/// The cancelled goals of `holds` that still have open proposals or unreleased implementation claims for a person to dispose of, with a fixed number of reads whatever the number of goals: the tasks of each goal as [`goal_tasks`] reads them, then one read of the open work of them all.
+pub async fn cancelled_with_open_work(
+    conn: &mut SqliteConnection,
+    holds: &[HeldGoal],
+) -> Result<BTreeSet<GoalId>, StoreError> {
+    let cancelled: BTreeMap<GoalId, Control> = holds
+        .iter()
+        .filter(|held| held.control.action == ControlAction::Cancel)
+        .map(|held| (held.control.goal, Control::Cancelled))
+        .collect();
+    if cancelled.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let (owned, children) = ownership(&mut *conn).await?;
+    let mut owner = BTreeMap::<TaskId, Vec<GoalId>>::new();
+    for goal in cancelled.keys() {
+        let mut controls = cancelled.clone();
+        controls.insert(*goal, Control::Paused);
+        for (task, hold) in held_tasks(&owned, &children, &controls) {
+            if hold.goal == *goal {
+                owner.entry(task).or_default().push(*goal);
+            }
+        }
+    }
+    let tasks: Vec<TaskId> = owner.keys().copied().collect();
+    if tasks.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let numbers = json_numbers(&tasks)?;
+    let open = sqlx::query_scalar!(
+        r#"SELECT t.number AS "task!: i64" FROM tasks t
+           WHERE t.number IN (SELECT value FROM json_each(?1))
+             AND (EXISTS (SELECT 1 FROM proposals p WHERE p.task_id = t.id AND p.state = 'open')
+                  OR EXISTS (SELECT 1 FROM claims c WHERE c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL))"#,
+        numbers
+    )
+    .fetch_all(conn)
+    .await?;
+    let mut goals = BTreeSet::new();
+    for task in open {
+        if let Some(owners) = owner.get(&task_id(task)?) {
+            goals.extend(owners.iter().copied());
+        }
+    }
+    Ok(goals)
+}
+
 /// Each task that a milestone receipt names, with the goal of the receipt, and each `(parent, child)` link of the project's parent tasks.
 async fn ownership(
     conn: &mut SqliteConnection,

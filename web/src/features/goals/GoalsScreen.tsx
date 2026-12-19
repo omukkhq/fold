@@ -1,3 +1,4 @@
+import * as RadixTabs from "@radix-ui/react-tabs";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ChevronRight, Target } from "lucide-react";
 import { goalProgressQuery, goalsQuery, type GoalVersion } from "@/api/goals";
@@ -12,9 +13,16 @@ import { focusRing } from "@/lib/focus";
 import { PersonName } from "@/people/PersonName";
 import { goalPath, projectPath } from "@/routes/paths";
 import { GoalEditor } from "./GoalEditor";
+import { TAB_BY_STATE, TAB_LIST } from "@/components/overlay/tabStyles";
 import { goalCardLinks } from "./card";
 import { GoalControls } from "./GoalControls";
 import { ProgressSummary } from "./Verification";
+import {
+  GOAL_LIST_EMPTY,
+  GOAL_LIST_TAB_LABEL,
+  GOAL_LIST_TABS,
+  type GoalListTab,
+} from "./listTabs";
 import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
 
 const ACTION = cn(
@@ -59,8 +67,16 @@ function ActiveGoal({
   );
 }
 
-export function GoalsScreen({ slug }: { slug: string }) {
-  const list = useInfiniteQuery(goalsQuery(slug));
+export function GoalsScreen({
+  slug,
+  tab = "active",
+  onTab,
+}: {
+  slug: string;
+  /** The list's filter tab; Active when the address names none. */
+  tab?: GoalListTab;
+  onTab?: (tab: GoalListTab) => void;
+}) {
   return (
     <div className={PAGE}>
       <header className="flex flex-wrap items-end justify-between gap-12">
@@ -84,12 +100,52 @@ export function GoalsScreen({ slug }: { slug: string }) {
           <GoalEditor slug={slug} />
         </div>
       </header>
+      <RadixTabs.Root
+        value={tab}
+        onValueChange={(next) => {
+          const chosen = GOAL_LIST_TABS.find((item) => item === next);
+          if (chosen) onTab?.(chosen);
+        }}
+        className="flex flex-col gap-16"
+      >
+        <RadixTabs.List
+          aria-label="Goals by state"
+          className={cn(TAB_LIST, "flex-wrap gap-x-22 gap-y-0")}
+        >
+          {GOAL_LIST_TABS.map((item) => (
+            <RadixTabs.Trigger
+              key={item}
+              value={item}
+              className={cn(TAB_BY_STATE, focusRing, "max-sm:min-h-44")}
+            >
+              {GOAL_LIST_TAB_LABEL[item]}
+            </RadixTabs.Trigger>
+          ))}
+        </RadixTabs.List>
+        {GOAL_LIST_TABS.map((item) => (
+          <RadixTabs.Content
+            key={item}
+            value={item}
+            className={cn("flex flex-col gap-8", focusRing)}
+          >
+            <GoalList slug={slug} filter={item} />
+          </RadixTabs.Content>
+        ))}
+      </RadixTabs.Root>
+    </div>
+  );
+}
+
+/** One filter's goals, page by page. */
+function GoalList({ slug, filter }: { slug: string; filter: GoalListTab }) {
+  const list = useInfiniteQuery(goalsQuery(slug, filter));
+  return (
+    <>
       {list.isPending ? <Skeleton /> : null}
       <GoalLoadState read={list} />
       {list.data?.pages[0]?.goals.length === 0 ? (
-        <EmptyPanel title="No goals yet" icon={Target}>
-          Choose New goal to describe a result. You can also keep working
-          directly on the board.
+        <EmptyPanel title={GOAL_LIST_EMPTY[filter].title} icon={Target}>
+          {GOAL_LIST_EMPTY[filter].text}
         </EmptyPanel>
       ) : list.data ? (
         <ul className="flex flex-col gap-8">
@@ -162,6 +218,6 @@ export function GoalsScreen({ slug }: { slug: string }) {
           More goals
         </Button>
       ) : null}
-    </div>
+    </>
   );
 }

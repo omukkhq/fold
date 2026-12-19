@@ -1,0 +1,81 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.number AS \"number!: i64\", v.version AS \"version!: i64\", v.outcome AS \"outcome!: String\",\n                  s.submitted_by AS \"submitted_by!: String\", s.created_at AS \"submitted_at!: i64\",\n                  (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve') AS \"active?: i64\"\n           FROM goals g JOIN goal_versions v ON v.goal_id = g.id\n               AND v.version = (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id)\n           JOIN goal_submissions s ON s.goal_id = g.id AND s.version = v.version\n           WHERE NOT EXISTS (SELECT 1 FROM goal_decisions d WHERE d.goal_id = g.id AND d.version = v.version)\n             AND (SELECT c.action FROM goal_controls c WHERE c.goal_id = g.id ORDER BY c.id DESC LIMIT 1) IS NOT 'cancel'\n           ORDER BY s.created_at, g.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "version!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "outcome!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "name": "submitted_by!: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_submissions",
+            "name": "submitted_by"
+          }
+        }
+      },
+      {
+        "name": "submitted_at!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_submissions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "active?: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "b42c7bd6f58b951b03999e5bfbb99b41d73b53ac9d8f3bf5523569d2336bb634"
+}

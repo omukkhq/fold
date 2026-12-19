@@ -24,7 +24,7 @@ import { applyEvent } from "@/live/apply";
 import { isEventEnvelope, type EventEnvelope } from "@/live/envelope";
 import { keys } from "@/api/keys";
 import type { NeedsYouItem } from "@/api/workers";
-import { errorReply, stubFetch } from "@/test/stubFetch";
+import { stubFetch } from "@/test/stubFetch";
 import { needsItem } from "@/test/workers";
 import { Inbox } from "./Inbox";
 
@@ -77,9 +77,6 @@ async function renderInbox(
     [`GET /api/v1/projects/${slug}/needs-you`]: { body: { items } },
     [`GET /api/v1/projects/${slug}/main/plans`]: {
       body: { plans: [], next: null },
-    },
-    [`GET /api/v1/projects/${slug}/goals`]: {
-      body: { goals: [], next: null },
     },
     ...routes,
   });
@@ -161,55 +158,30 @@ describe("Inbox, Needs you", () => {
     expect(within(inbox).getByText("Nothing waits for you.")).toBeTruthy();
   });
 
-  it("lists each goal version that waits for approval, counts it and opens that exact version", async () => {
-    const goal = (id: string, version: number, decision: "approve" | null) => ({
-      goal: id,
-      version,
-      outcome: `Outcome of ${id}`,
-      owner: "human:ana",
-      created_by: "main",
-      created_at: 1,
-      review: {
-        active_version: id === "G-2" ? 1 : null,
-        submitted_by: "main",
-        submitted_at: Date.now() - 60_000,
-        decision,
-        decided_by: null,
-        decided_at: null,
-        reason: null,
-      },
-    });
-    const { router } = await renderInbox([], "tanim", "demo", {
-      "GET /api/v1/projects/demo/goals": ({ search }) => ({
-        body:
-          search.get("after") === "G-1"
-            ? { goals: [goal("G-2", 2, null)], next: null }
-            : { goals: [goal("G-1", 1, "approve")], next: "G-1" },
-      }),
-    });
-    const inbox = await openInbox(/^Inbox, 1 waits/);
-    const approvals = within(
-      within(inbox).getByRole("region", { name: "Goal approvals" }),
+  it("lists a goal version that waits for approval from the daemon's items, counts it and opens that exact version", async () => {
+    const { router } = await renderInbox(
+      [
+        needsItem({
+          kind: "goal_approval",
+          screen: "goal",
+          goal: "G-2",
+          version: 2,
+          since: Date.now() - 60_000,
+          title: "Outcome of G-2",
+          reason: "it replaces the active v1",
+        }),
+      ],
+      "tanim",
+      "demo",
     );
-    const link = approvals.getByRole("link", { name: /Approve G-2 v2/ });
-    expect(link.textContent).toContain("replaces active v1");
+    const inbox = await openInbox(/^Inbox, 1 waits/);
+    const link = within(inbox).getByRole("link", {
+      name: /v2 waits for your approval; it replaces the active v1/,
+    });
     expect(link.getAttribute("href")).toBe("/p/demo/goals/G-2?version=2");
-    expect(within(inbox).queryByText("Nothing waits for you.")).toBeNull();
+    expect(link.textContent).toContain("Outcome of G-2");
     await userEvent.click(link);
     expect(router.state.location.href).toBe("/p/demo/goals/G-2?version=2");
-  });
-
-  it("says when the goal approvals could not load", async () => {
-    await renderInbox([], "tanim", "demo", {
-      "GET /api/v1/projects/demo/goals": errorReply(500, "internal"),
-    });
-    const inbox = await openInbox();
-    await userEvent.click(
-      within(inbox).getByRole("tab", { name: "Needs you" }),
-    );
-    expect(
-      await within(inbox).findByText("Goal approvals could not load."),
-    ).toBeTruthy();
   });
 
   it("names who answers what waits under the items", async () => {

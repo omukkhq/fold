@@ -1,32 +1,17 @@
-import { InfiniteQueryObserver, type QueryClient } from "@tanstack/react-query";
-import { goalsQuery } from "@/api/goals";
-import { projectHome, type ProjectHome } from "./nav";
+import { hasApprovedGoal } from "@/api/goals";
+import { isApiError } from "@/api/errors";
+
+/** The screens a bare project address can open. */
+export type ProjectHome = "goals" | "board";
 
 /**
- * The home of the project, read through the goal list the Goals screen shows, so its first pages are already cached when Goals opens. Pages are read only until an approved goal shows. A failed read opens the board: the home never waits on goals, and the board is the home of every project.
+ * The home of the project: Goals once a person approved a version of any goal, whatever it went through since, else the board. One read of one goal decides it. A failed read opens the board, since the home never waits on goals and every project has a board; an ended session is left to the sign-in redirect, so the board's address never stands in for the one the person asked for.
  */
-export async function readProjectHome(
-  queryClient: QueryClient,
-  slug: string,
-): Promise<ProjectHome> {
-  const options = goalsQuery(slug);
+export async function readProjectHome(slug: string): Promise<ProjectHome> {
   try {
-    const first = await queryClient.infiniteQuery({
-      ...options,
-      staleTime: 0,
-      retry: false,
-    });
-    let pages = first.pages;
-    const observer = new InfiniteQueryObserver(queryClient, options);
-    for (;;) {
-      const goals = pages.flatMap((page) => page.goals);
-      if (projectHome(goals) === "goals") return "goals";
-      if (pages.at(-1)?.next == null) return "board";
-      const result = await observer.fetchNextPage({ throwOnError: true });
-      if (!result.data) return "board";
-      pages = result.data.pages;
-    }
-  } catch {
+    return (await hasApprovedGoal(slug)) ? "goals" : "board";
+  } catch (error) {
+    if (isApiError(error, "auth_required")) throw error;
     return "board";
   }
 }

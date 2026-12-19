@@ -220,6 +220,7 @@ mod goal_boundaries;
 mod goal_decisions;
 mod goal_drafts;
 mod goal_evidence;
+mod goal_needs_you;
 mod goal_wakes;
 mod handoffs;
 mod http_agents;

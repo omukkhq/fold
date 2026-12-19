@@ -305,7 +305,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_NEEDS_YOU,
-            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems, project rules that agents proposed and no person decided yet (knowledge_rule, with id K-n: show the user the rule; the user decides it in Requests → Knowledge), and approved proposals or review batches whose integration fold's own step blocks (integration_blocked, with version, run, blocked: fold_failed or check_dir_setup, and batch for a review batch's own run, where id is the member the run is stored on). Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
+            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems, project rules that agents proposed and no person decided yet (knowledge_rule, with id K-n: show the user the rule; the user decides it in Requests → Knowledge), goals (id G-n with version: goal_approval, a submitted version that waits for the user's approval in Goals; goal_paused, a goal the user paused, which waits for a person's resume and counts as held; goal_cancelled, a cancelled goal whose open proposals or claims the user still disposes of), and approved proposals or review batches whose integration fold's own step blocks (integration_blocked, with version, run, blocked: fold_failed or check_dir_setup, and batch for a review batch's own run, where id is the member the run is stored on). Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
             schema_for_type::<GetNeedsYouInput>(),
         ),
     ]
@@ -1046,6 +1046,29 @@ mod tests {
             assert!(shown.get(field).is_none(), "{field}: {shown}");
         }
     }
+
+    #[test]
+    fn a_goal_item_names_the_goal_and_its_version() {
+        let mut item = NeedsYouItem::new(
+            NeedsYouKind::GoalApproval,
+            Timestamp::from_millis(1_000).unwrap(),
+        );
+        item.goal = "G-2".parse().ok();
+        item.version = Some(3);
+        item.title = Some("Reports load in a second".to_owned());
+        item.reason = Some("it replaces the active v2".to_owned());
+        let shown = needs_you_json(&item, Timestamp::from_millis(61_000).unwrap());
+        assert_eq!(
+            shown,
+            json!({
+                "kind": "goal_approval",
+                "id": "G-2",
+                "version": 3,
+                "age": "1m",
+                "line": "Reports load in a second: it replaces the active v2",
+            })
+        );
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1153,7 +1176,7 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     Value::Object(object)
 }
 
-/// The id a person answers the item by: the ask's message, the permission question, the proposal of a review, the request of a draft, the proposed rule, else the task.
+/// The id a person answers the item by: the ask's message, the permission question, the proposal of a review, the request of a draft, the proposed rule, the goal, else the task.
 fn needs_you_id(item: &NeedsYouItem) -> Option<String> {
     if let Some((message, _)) = item.message {
         return Some(message.to_string());
@@ -1169,6 +1192,9 @@ fn needs_you_id(item: &NeedsYouItem) -> Option<String> {
     }
     if let Some(entry) = item.knowledge {
         return Some(entry.to_string());
+    }
+    if let Some(goal) = item.goal {
+        return Some(goal.to_string());
     }
     item.task.map(|task| task.to_string())
 }

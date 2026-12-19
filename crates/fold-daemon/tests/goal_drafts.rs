@@ -184,7 +184,14 @@ async fn a_failed_event_write_leaves_no_draft_or_receipt_or_notification() {
         tasks.draft_goal(&ana, None, 0, "save", &draft).await,
         Err(TaskError::Store(_))
     ));
-    assert!(tasks.goals(None, None).await.unwrap().goals.is_empty());
+    assert!(
+        tasks
+            .goals(None, None, Default::default())
+            .await
+            .unwrap()
+            .goals
+            .is_empty()
+    );
     assert!(matches!(inbox.try_recv(), Err(TryRecvError::Empty)));
     execute(project.store(), "DROP TRIGGER reject_draft").await;
     let saved = tasks

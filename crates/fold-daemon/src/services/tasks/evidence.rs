@@ -423,7 +423,7 @@ pub(crate) async fn open_milestones(
     let mut open = Vec::new();
     let mut after = None;
     loop {
-        let page = saved::list(conn, after, GOAL_PAGE).await?;
+        let page = saved::list(conn, after, GOAL_PAGE, saved::GoalFilter::Approved).await?;
         for summary in &page.goals {
             let Some(active) = summary.review.active_version else {
                 continue;
@@ -692,7 +692,7 @@ pub(super) async fn rebuild_wakes(
     let mut woke = 0;
     let mut after = None;
     loop {
-        let page = saved::list(tx.conn(), after, GOAL_PAGE).await?;
+        let page = saved::list(tx.conn(), after, GOAL_PAGE, saved::GoalFilter::Approved).await?;
         for summary in &page.goals {
             let Some(active) = summary.review.active_version else {
                 continue;

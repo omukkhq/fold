@@ -242,15 +242,24 @@ async fn pages_follow_goal_number_not_text_time_or_revision_order() {
     .unwrap();
     expected[1] = revision.summary;
     let mut conn = store.read().acquire().await.unwrap();
-    let first = goals::list(&mut conn, None, 6).await.unwrap();
-    assert_eq!(first.goals, expected[..6]);
-    assert_eq!(first.next, Some(expected[5].goal));
-    let second = goals::list(&mut conn, first.next, 6).await.unwrap();
-    assert_eq!(second.goals, expected[6..]);
-    assert_eq!(second.next, None);
-    let tail = goals::list(&mut conn, Some(expected[11].goal), 1)
+    let first = goals::list(&mut conn, None, 6, goals::GoalFilter::All)
         .await
         .unwrap();
+    assert_eq!(first.goals, expected[..6]);
+    assert_eq!(first.next, Some(expected[5].goal));
+    let second = goals::list(&mut conn, first.next, 6, goals::GoalFilter::All)
+        .await
+        .unwrap();
+    assert_eq!(second.goals, expected[6..]);
+    assert_eq!(second.next, None);
+    let tail = goals::list(
+        &mut conn,
+        Some(expected[11].goal),
+        1,
+        goals::GoalFilter::All,
+    )
+    .await
+    .unwrap();
     assert!(tail.goals.is_empty());
     assert_eq!(tail.next, None);
 }
@@ -604,7 +613,9 @@ async fn upgrading_and_drafting_leave_existing_tasks_edges_and_numbers_unchanged
 
     let store = Store::open_project(&paths).await.unwrap();
     let mut conn = store.read().acquire().await.unwrap();
-    let page = goals::list(&mut conn, None, 1).await.unwrap();
+    let page = goals::list(&mut conn, None, 1, goals::GoalFilter::All)
+        .await
+        .unwrap();
     assert!(page.goals.is_empty());
     assert_eq!(page.next, None);
     let version = write(&store, None, 1, OWNER, "new", &full()).await.unwrap();

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.number AS \"task!: i64\" FROM tasks t\n           WHERE t.number IN (SELECT value FROM json_each(?1))\n             AND (EXISTS (SELECT 1 FROM proposals p WHERE p.task_id = t.id AND p.state = 'open')\n                  OR EXISTS (SELECT 1 FROM claims c WHERE c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL))",
+  "describe": {
+    "columns": [
+      {
+        "name": "task!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "07e184d8e2698171e1a5d4bce86b0c36967e7e56c53a7f892c11f960fe825e50"
+}

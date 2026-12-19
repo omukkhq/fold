@@ -105,7 +105,8 @@ async fn milestone_publication_links_the_exact_frozen_plan_to_the_original_human
             "author":"main", "created_at":summary["created_at"], "source_draft":null,
             "scope":scope, "thread":summary["thread"], "review_all":false, "decision":null,
             "kind":"plan", "reason":null, "criteria":[], "operations":[], "route":"human",
-            "exposure":{"providers":[], "payers":[], "spend_micro_usd":null, "external_resources":[]}
+            "exposure":{"providers":[], "payers":[], "spend_micro_usd":null, "external_resources":[]},
+            "beyond_delegation":false
         })
     );
     assert_eq!(
