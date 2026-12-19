@@ -77,8 +77,8 @@ pub use workers::{
     list_worker_processes_of_role, running_worker_states, worker_agents_of_role,
 };
 pub use workers::{
-    StoredWait, clear_refused_login, clear_turn_wait, record_refused_login, record_turn_wait,
-    refused_logins,
+    StoredWait, clear_refused_login, clear_turn_wait, record_login_hold, record_refused_login,
+    record_turn_wait, refused_logins,
 };
 pub use workers::{
     clear_turn_error, forget_made_up_model, newest_process_start, process_starts,

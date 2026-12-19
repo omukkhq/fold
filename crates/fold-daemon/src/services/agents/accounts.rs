@@ -11,11 +11,17 @@ use fold_vcs::atomic::EditLock;
 use serde::{Deserialize, Serialize};
 
 use crate::push::{private_folder, read_private, remove_temporary, write_private_here};
+use lifecycle::LoginKey;
 
+pub mod check;
+pub mod lifecycle;
 mod native;
 pub mod omp;
 
-pub use native::{Binding, NATIVE_ACCOUNT_ENV, native_key, prepare_native, register_native};
+pub use native::{
+    Binding, NATIVE_ACCOUNT_ENV, native_key, prepare_native, prepare_relogin, register_native,
+    replace_native,
+};
 
 /// The index holds names, dates and the basenames of token files or native login folders, never credentials. Its rename is the commit point of every change.
 const INDEX_FILE: &str = "accounts.json";
@@ -773,9 +779,12 @@ pub async fn remove_on_host(
         // The omp part goes first: its settings folder is the step that can fail, and a failure then leaves both logins for another try.
         if targets.omp {
             omp::remove_locked(&dir, &provider, &name)?;
+            lifecycle::forget_locked(&dir, &LoginKey::new(Runtime::Omp, &provider, &name))?;
         }
         let claude = if targets.claude {
-            Some(remove_locked(&dir, &name)?.is_some())
+            let native = remove_locked(&dir, &name)?.is_some();
+            lifecycle::forget_locked(&dir, &LoginKey::new(Runtime::Claude, ANTHROPIC, &name))?;
+            Some(native)
         } else {
             None
         };
@@ -1090,15 +1099,15 @@ mod tests {
         assert_eq!(mode(&home), 0o700);
         assert!(files(&home).is_empty());
         assert!(list(&dir).unwrap().is_empty());
-        assert!(register_native(&dir, &account, &home, at(1)).is_err());
+        assert!(register_native(&dir, &account, &home, None, at(1)).is_err());
 
         write_private_here(&home, CREDENTIALS_FILE, TOKEN_A.as_bytes()).unwrap();
-        assert!(register_native(&dir, &other, &home, at(1)).is_err());
+        assert!(register_native(&dir, &other, &home, None, at(1)).is_err());
         let rival = prepare_native(&dir, &account).unwrap();
         write_private_here(&rival, CREDENTIALS_FILE, TOKEN_B.as_bytes()).unwrap();
-        register_native(&dir, &account, &home, at(2)).unwrap();
+        register_native(&dir, &account, &home, None, at(2)).unwrap();
         assert_eq!(
-            register_native(&dir, &account, &rival, at(3))
+            register_native(&dir, &account, &rival, None, at(3))
                 .unwrap_err()
                 .code(),
             codes::ACCOUNT_EXISTS
@@ -1116,7 +1125,7 @@ mod tests {
         assert!(token(&dir, &account).unwrap().is_none());
         assert_eq!(remove(&dir, &account).unwrap().as_ref(), Some(&home));
         assert!(binding(&dir, &account).unwrap().is_none());
-        assert!(register_native(&dir, &account, &home, at(4)).is_err());
+        assert!(register_native(&dir, &account, &home, None, at(4)).is_err());
         remove_leftovers(&dir).unwrap();
         assert_eq!(
             std::fs::read(home.join(CREDENTIALS_FILE)).unwrap(),
@@ -1142,7 +1151,7 @@ mod tests {
         add(&dir, &legacy, &check_token(TOKEN_A).unwrap(), at(1)).unwrap();
         let home = prepare_native(&dir, &account).unwrap();
         write_private_here(&home, CREDENTIALS_FILE, b"{}").unwrap();
-        register_native(&dir, &account, &home, at(2)).unwrap();
+        register_native(&dir, &account, &home, None, at(2)).unwrap();
         let credentials = home.join(CREDENTIALS_FILE);
         let config = home.join(".claude.json");
         let refused = || {

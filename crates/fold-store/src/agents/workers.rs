@@ -1426,6 +1426,35 @@ pub async fn record_turn_wait(
     Ok(tries.map(|tries| tries == 0))
 }
 
+/// Puts the row in a login wait for `account` that no launch met: fold kept the row from a login that the host drains or disabled, so no route is the launch that failed, and a later launch's own refusal takes the wait over. Returns whether the wait is new, `None` for a row that is not starting, working or idle.
+pub async fn record_login_hold(
+    tx: &mut WriteTx,
+    id: i64,
+    error: &str,
+    account: &AccountName,
+    now: Timestamp,
+) -> Result<Option<bool>, StoreError> {
+    let now = now.as_millis();
+    let account = account.as_str();
+    let tries = sqlx::query_scalar!(
+        r#"UPDATE worker_processes
+           SET last_error = ?2, last_error_at = ?3, failed_turns = 0,
+               wait_tries = CASE WHEN wait_reason IS 'login' THEN wait_tries + 1 ELSE 0 END,
+               wait_since = CASE WHEN wait_reason IS 'login' THEN wait_since ELSE ?3 END,
+               wait_reason = 'login', wait_limit = NULL, wait_tried_at = ?3, wait_reset = NULL,
+               wait_resets_at = NULL, wait_account = ?4, wait_route_id = NULL
+           WHERE id = ?1 AND state IN ('starting', 'working', 'idle')
+           RETURNING wait_tries AS "wait_tries!: i64""#,
+        id,
+        error,
+        now,
+        account
+    )
+    .fetch_optional(tx.conn())
+    .await?;
+    Ok(tries.map(|tries| tries == 0))
+}
+
 /// Records that a turn on `account` found its login refused at `now`, the newest refusal of that account.
 pub async fn record_refused_login(
     tx: &mut WriteTx,

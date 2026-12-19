@@ -685,7 +685,7 @@ mod native {
             .unwrap()
             .write_all(b"{}")
             .unwrap();
-        accounts::register_native(&dir, &name, &home, ManualClock::new().now()).unwrap();
+        accounts::register_native(&dir, &name, &home, None, ManualClock::new().now()).unwrap();
         home
     }
 

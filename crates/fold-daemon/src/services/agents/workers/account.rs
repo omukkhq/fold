@@ -38,8 +38,29 @@ pub struct AccountChoice {
     pub name: AccountName,
     /// The harnesses this account holds a login of, Claude Code first; empty for `default`, which is each harness's own login.
     pub runtimes: Vec<Runtime>,
-    /// Whether the account holds a login of every harness that a role on the provider runs on now.
+    /// Whether the account holds a login of every harness that a role on the provider runs on now, and none of them is drained or disabled.
     pub usable: bool,
+    /// Where each login of the account stands, in the order of `runtimes`.
+    pub logins: Vec<ChoiceLogin>,
+}
+
+/// How fold holds one login of an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginKind {
+    /// A `claude setup-token` token that fold stores and gives to workers in their environment.
+    SetupToken,
+    /// A Claude Code login in a private folder of its own.
+    Native,
+    /// A login in a private omp profile.
+    Omp,
+}
+
+/// One login of an account choice: its harness, how fold holds it, its state and whether fold verified it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChoiceLogin {
+    pub runtime: Runtime,
+    pub kind: LoginKind,
+    pub status: accounts::lifecycle::LoginStatus,
 }
 
 /// The selection of one provider and the logins the host holds for it.
@@ -742,7 +763,7 @@ impl AgentService {
         self.switches_of(config, &workers, &facts).await
     }
 
-    fn accounts_dir(&self) -> Option<PathBuf> {
+    pub(super) fn accounts_dir(&self) -> Option<PathBuf> {
         self.workers.as_ref()?.accounts_dir()
     }
 
@@ -807,6 +828,50 @@ impl AgentService {
                 .unwrap_or_default(),
             None => Vec::new(),
         };
+        let (claude_logins, statuses) = match self.accounts_dir() {
+            Some(dir) => tokio::task::spawn_blocking(move || {
+                (
+                    accounts::list(&dir).unwrap_or_default(),
+                    accounts::lifecycle::statuses(&dir).ok(),
+                )
+            })
+            .await
+            .unwrap_or_default(),
+            None => (Vec::new(), None),
+        };
+        let login_of = |runtime: Runtime, provider: &str, name: &AccountName| {
+            let key = accounts::lifecycle::LoginKey::new(runtime, provider, name);
+            let (kind, added_at) = match runtime {
+                Runtime::Claude => {
+                    let found = claude_logins.iter().find(|entry| &entry.name == name)?;
+                    let kind = if found.native {
+                        LoginKind::Native
+                    } else {
+                        LoginKind::SetupToken
+                    };
+                    (kind, found.added_at)
+                }
+                Runtime::Omp => {
+                    let found = omp
+                        .iter()
+                        .find(|login| &login.name == name && login.provider == provider)?;
+                    (LoginKind::Omp, found.added_at)
+                }
+            };
+            // A lifecycle file that cannot be read shows each login disabled, as every launch then treats it.
+            let status = statuses.as_ref().map_or_else(
+                || accounts::lifecycle::LoginStatus {
+                    state: fold_core::accounts::LoginState::Disabled,
+                    ..Default::default()
+                },
+                |found| found.of(&key, added_at),
+            );
+            Some(ChoiceLogin {
+                runtime,
+                kind,
+                status,
+            })
+        };
         let mut providers: BTreeSet<String> = BTreeSet::from([ANTHROPIC.to_owned()]);
         providers.extend(config.accounts.keys().cloned());
         providers.extend(extra.map(str::to_owned));
@@ -840,12 +905,24 @@ impl AgentService {
                         name: AccountName::default_account(),
                         runtimes: Vec::new(),
                         usable: true,
+                        logins: Vec::new(),
                     })
                     .into_iter()
-                    .chain(parts.into_iter().map(|(name, held)| AccountChoice {
-                        name,
-                        runtimes: held.runtimes(),
-                        usable: runtimes.iter().all(|runtime| held.has(*runtime)),
+                    .chain(parts.into_iter().map(|(name, held)| {
+                        let logins: Vec<ChoiceLogin> = held
+                            .runtimes()
+                            .into_iter()
+                            .filter_map(|runtime| login_of(runtime, &provider, &name))
+                            .collect();
+                        let open = logins.iter().all(|login| {
+                            login.status.state == fold_core::accounts::LoginState::Active
+                        });
+                        AccountChoice {
+                            runtimes: held.runtimes(),
+                            usable: open && runtimes.iter().all(|runtime| held.has(*runtime)),
+                            logins,
+                            name,
+                        }
                     }))
                     .collect();
                 ProviderAccounts {
@@ -1037,11 +1114,14 @@ impl AgentService {
             SettingsChange::Roles { .. } => types::WORKERS_ROLES_CHANGED,
         };
         // Check each destination without holding the settings lock or the store writer: a check runs omp. Recheck registrations under the host lock at commit.
-        let candidate = {
+        let (candidate, current) = {
             let path = path.clone();
             let change_ref = &change;
             let original = joined(tokio::task::spawn_blocking(move || read_original(&path)).await)?;
-            plan(original.as_deref(), change_ref)?
+            let current = original
+                .as_deref()
+                .and_then(|text| ProjectConfig::from_toml(text).ok());
+            (plan(original.as_deref(), change_ref)?, current)
         };
         let mut verified = Vec::new();
         for (provider, model, effort) in &candidate.check.omp {
@@ -1049,6 +1129,18 @@ impl AgentService {
                 .check_omp(&candidate.config, provider, model, *effort)
                 .await?;
             verified.push((provider.clone(), checked.registered));
+        }
+        if let SettingsChange::Account {
+            provider,
+            account: Some(name),
+            ..
+        } = &change
+            && current
+                .as_ref()
+                .and_then(|config| config.account_for(provider))
+                != Some(name)
+        {
+            self.check_login_open(provider, name).await?;
         }
         if let Some((provider, name)) = &candidate.check.named {
             let dir = self

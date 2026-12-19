@@ -731,6 +731,15 @@ pub(super) async fn watch_done(
         }
         if event.event_type == types::WORKERS_ACCOUNT_CHANGED {
             supervisor.switch_accounts();
+            let waiting = supervisor.clone();
+            tokio::spawn(async move {
+                if let Err(error) = waiting.resume_login_waits().await {
+                    tracing::warn!(
+                        code = super::super::code_of(&error),
+                        "could not run the workers that waited for a login again"
+                    );
+                }
+            });
         }
         // A message to a stopped worker starts it; one sent while it was stopping waits for its stop.
         if event.event_type == types::MESSAGE_SENT

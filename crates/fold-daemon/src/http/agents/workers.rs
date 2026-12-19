@@ -23,7 +23,7 @@ use super::super::error::{ApiError, ApiJson, ErrorEnvelope, fold};
 use super::super::{Project, Transport};
 use crate::daemon::AppState;
 use crate::services::agents::workers::account::{
-    AccountChoice, EffortChange, ProviderAccounts, RoleChange, SettingsChange,
+    AccountChoice, EffortChange, LoginKind, ProviderAccounts, RoleChange, SettingsChange,
 };
 use crate::services::agents::{
     AccountSwitch, PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor, WorkerFacts,
@@ -207,8 +207,32 @@ pub struct AccountChoiceEntry {
     pub name: String,
     /// The harnesses this account holds a login of, Claude Code first: an Anthropic account can hold a Claude Code login and an omp login, an account of another provider only an omp login. Empty for `default`, which is the own login of whichever harness a role runs on.
     pub runtimes: Vec<WorkerRuntime>,
-    /// Whether the account holds a login of every harness that a role whose model goes to this provider runs on. Each role uses the login of its own harness, never the other one.
+    /// Whether the account holds a login of every harness that a role whose model goes to this provider runs on, and none of them is draining or disabled. Each role uses the login of its own harness, never the other one.
     pub usable: bool,
+    /// Each login of the account, in the order of `runtimes`; empty for `default`.
+    pub logins: Vec<ChoiceLoginEntry>,
+}
+
+/// How fold holds a login:
+/// - `setup_token`: a `claude setup-token` token that fold stores privately on the host and gives to workers in their environment.
+/// - `native`: a Claude Code login in a private folder of its own, whose files stay with Claude Code.
+/// - `omp`: a login in a private omp profile.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginKindEntry {
+    SetupToken,
+    Native,
+    Omp,
+}
+
+/// One login of an account choice.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ChoiceLoginEntry {
+    pub runtime: WorkerRuntime,
+    pub kind: LoginKindEntry,
+    pub status: super::logins::LoginStatusEntry,
+    /// Whether its check is one small paid model turn, which a person confirms; an omp check sends no prompt.
+    pub paid_check: bool,
 }
 
 impl From<AccountChoice> for AccountChoiceEntry {
@@ -217,6 +241,20 @@ impl From<AccountChoice> for AccountChoiceEntry {
             name: account_label(&choice.name),
             runtimes: choice.runtimes.into_iter().map(Into::into).collect(),
             usable: choice.usable,
+            logins: choice
+                .logins
+                .into_iter()
+                .map(|login| ChoiceLoginEntry {
+                    runtime: login.runtime.into(),
+                    kind: match login.kind {
+                        LoginKind::SetupToken => LoginKindEntry::SetupToken,
+                        LoginKind::Native => LoginKindEntry::Native,
+                        LoginKind::Omp => LoginKindEntry::Omp,
+                    },
+                    paid_check: login.runtime == Runtime::Claude,
+                    status: login.status.into(),
+                })
+                .collect(),
         }
     }
 }

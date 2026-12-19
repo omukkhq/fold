@@ -237,6 +237,7 @@ mod integration;
 mod integration_queue;
 mod lease_sweeper;
 mod live_state;
+mod login_lifecycle;
 mod login_waits;
 mod main_area;
 mod main_change;

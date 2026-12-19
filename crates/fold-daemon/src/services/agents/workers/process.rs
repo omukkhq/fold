@@ -40,6 +40,8 @@ mod gate;
 mod groups;
 mod launch;
 mod lines;
+mod logins;
+pub use logins::LoginsApplied;
 mod main;
 mod message;
 mod omp;

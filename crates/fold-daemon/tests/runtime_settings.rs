@@ -54,9 +54,24 @@ fn path(harness: &Harness) -> PathBuf {
 }
 
 async fn listed(harness: &Harness) -> Value {
-    let (status, body) = harness.http(Method::GET, WORKERS, None, HUMAN).await;
+    let (status, mut body) = harness.http(Method::GET, WORKERS, None, HUMAN).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    without_logins(&mut body);
     body
+}
+
+/// Drops the login states of each account choice, which the login lifecycle tests cover, so these cases compare the selections alone.
+fn without_logins(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.contains_key("usable") {
+                map.remove("logins");
+            }
+            map.values_mut().for_each(without_logins);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_logins),
+        _ => {}
+    }
 }
 
 fn role<'a>(rows: &'a Value, name: &str) -> &'a Value {
@@ -119,11 +134,12 @@ async fn competing_account_choices_save_once_and_never_switch_the_other_provider
         harness.http(Method::PUT, ACCOUNT, Some(&a), HUMAN),
         harness.http(Method::PUT, ACCOUNT, Some(&b), HUMAN),
     );
-    let (saved, stale) = if first.0 == StatusCode::OK {
+    let (mut saved, stale) = if first.0 == StatusCode::OK {
         (first, second)
     } else {
         (second, first)
     };
+    without_logins(&mut saved.1);
     assert_eq!(saved.0, StatusCode::OK, "{saved:?}");
     assert_eq!(stale.0, StatusCode::CONFLICT, "{stale:?}");
     assert_eq!(stale.1["error"]["code"], codes::STALE_VERSION);
@@ -430,6 +446,7 @@ async fn a_missing_omp_login_does_not_prevent_a_confirmed_return_to_claude() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let mut body = body;
+    without_logins(&mut body);
     let switch = body.as_object_mut().unwrap().remove("switch").unwrap();
     assert_eq!(
         body,

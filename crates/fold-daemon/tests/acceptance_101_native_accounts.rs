@@ -31,7 +31,7 @@ pub(crate) fn register_native(dir: &Path, name: &str) -> PathBuf {
         .unwrap()
         .write_all(b"{}")
         .unwrap();
-    accounts::register_native(dir, &name, &home, ManualClock::new().now()).unwrap();
+    accounts::register_native(dir, &name, &home, None, ManualClock::new().now()).unwrap();
     home
 }
 

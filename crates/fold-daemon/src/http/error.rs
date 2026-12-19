@@ -241,7 +241,11 @@ fn status_of(code: &str) -> Option<StatusCode> {
         codes::EXPERIMENT_RUNNING | codes::EXPERIMENT_DECIDED => Some(StatusCode::CONFLICT),
         codes::ACCOUNTS_IO => Some(StatusCode::INTERNAL_SERVER_ERROR),
         codes::ACCOUNT_EXISTS => Some(StatusCode::CONFLICT),
-        codes::ACCOUNT_RESERVED => Some(StatusCode::BAD_REQUEST),
+        codes::ACCOUNT_RESERVED | codes::PAID_CHECK_UNCONFIRMED => Some(StatusCode::BAD_REQUEST),
+        codes::ACCOUNT_DISABLED
+        | codes::ACCOUNT_DRAINING
+        | codes::ACCOUNT_IDENTITY_CHANGED
+        | codes::ACCOUNT_TOKEN_REJECTED => Some(StatusCode::CONFLICT),
         _ => None,
     }
 }

@@ -124,7 +124,7 @@ impl<'a> Probes<'a> {
     }
 }
 
-fn retry_turn(runtime: Runtime, reason: WaitReason) -> &'static str {
+pub(super) fn retry_turn(runtime: Runtime, reason: WaitReason) -> &'static str {
     match runtime {
         Runtime::Claude => rerun_turn(reason),
         Runtime::Omp => match reason {

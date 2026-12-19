@@ -26,6 +26,7 @@ use super::omp;
 use super::stderr::StderrTail;
 use super::{Control, Input, Launcher, Process, Running, StartWatch, Supervisor, lock, own_binary};
 use crate::push::StdinSink;
+use crate::services::agents::accounts::lifecycle::LoginKey;
 use crate::services::agents::claude::{advisor_off, advisor_supported, effort_supported};
 use crate::services::agents::workers::code_of;
 use crate::services::agents::workers::new_session;
@@ -244,6 +245,27 @@ impl Supervisor {
                 }
             },
         };
+        // A drained or disabled login never binds, and no other login takes its place: the row waits for it without a process.
+        let login = match (&account, &openai) {
+            (Some((stamp, _)), _) => Some(LoginKey::new(
+                Runtime::Claude,
+                fold_core::config::ANTHROPIC,
+                &stamp.name,
+            )),
+            (None, Some(binding)) => binding
+                .stamp
+                .as_ref()
+                .map(|stamp| LoginKey::new(Runtime::Omp, &binding.provider, &stamp.name)),
+            (None, None) => None,
+        };
+        if let Some(login) = login
+            && let Some(state) = self.login_refusal(row, &login).await
+        {
+            if !self.park_for_login(row, &login, state).await? {
+                tracing::warn!(agent = %row.agent, "a worker changed while fold kept it from its login");
+            }
+            return Ok(None);
+        }
         let native_key = account
             .as_ref()
             .and_then(|(_, binding)| binding.native_dir())

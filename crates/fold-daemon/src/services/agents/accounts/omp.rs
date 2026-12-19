@@ -511,6 +511,27 @@ pub fn login_command(
     check_provider(provider)?;
     available(&read_index(dir)?, provider, name)?;
     let profile = login_profile(name);
+    profile_command(profile, provider, name)
+}
+
+/// [`login_command`] for a new sign-in of the existing omp login `name` of `provider`, into a fresh profile of its own, so the running agents keep the old login until fold has compared the identities in [`relink`].
+pub fn relogin_command(
+    dir: &Path,
+    provider: &str,
+    name: &AccountName,
+) -> Result<(String, Command), FoldError> {
+    check_provider(provider)?;
+    binding(dir, provider, name)?;
+    let suffix = random_file("")?;
+    let profile = format!("fold-{name}-{}", &suffix[..8]);
+    profile_command(profile, provider, name)
+}
+
+fn profile_command(
+    profile: String,
+    provider: &str,
+    name: &AccountName,
+) -> Result<(String, Command), FoldError> {
     let agent = check_sources(Some(&profile))?;
     // The sign-in writes the new login into the profile's own folder, where omp's own settings apply as at any terminal.
     let mut command = bare(Some(&profile))?;
@@ -960,6 +981,74 @@ pub async fn link(
             rpc_identity,
         });
         write_index(&dir, &index)
+    })
+    .await
+}
+
+/// Moves the existing omp login `name` of `provider` to the new sign-in in `profile` that [`relogin_command`] made. The identity of the new sign-in must be the recorded one, or `accept` must confirm the other one; without that nothing changes. The login gets a new registration time and key, so its agents start new sessions at their next safe boundary, and it is Not verified until it is checked.
+pub async fn relink(
+    dir: PathBuf,
+    provider: String,
+    name: AccountName,
+    profile: String,
+    accept: bool,
+    now: Timestamp,
+) -> Result<fold_core::accounts::IdentityCheck, FoldError> {
+    use fold_core::accounts::{IdentityCheck, identity_changed, identity_check};
+    check_name(&name)?;
+    check_provider(&provider)?;
+    check_profile(&profile)?;
+    let model = catalog(Some(&profile))
+        .await?
+        .into_iter()
+        .find(|model| model.provider == provider)
+        .ok_or_else(|| {
+            FoldError::new(
+                codes::ACCOUNT_NOT_FOUND,
+                format!("omp lists no model of {provider} for the new sign-in"),
+            )
+            .with_hint(format!(
+                "sign in again with `fld account login {name} --provider {provider} --runtime omp --again`"
+            ))
+        })?;
+    let (identity, rpc_identity) = inspect(Some(&profile), &provider, &model.selector).await?;
+    on_host(move || {
+        let _lock = lock(&dir)?;
+        let mut index = read_index(&dir)?;
+        if index.accounts.iter().any(|entry| {
+            entry.name != name
+                && entry.provider == provider
+                && (entry.profile == profile
+                    || entry.rpc_identity == rpc_identity
+                    || (identity.is_some() && entry.identity == identity))
+        }) {
+            return Err(FoldError::new(
+                codes::ACCOUNT_EXISTS,
+                "the new sign-in is another registered omp login",
+            )
+            .with_hint(format!("sign in again with the login of {name}")));
+        }
+        let entry = index
+            .accounts
+            .iter_mut()
+            .find(|entry| entry.name == name && entry.provider == provider)
+            .ok_or_else(|| missing(&provider, &name))?;
+        let check = identity_check(entry.identity.as_deref(), identity.as_deref());
+        if check != IdentityCheck::Same && !accept {
+            return Err(identity_changed(check, &provider, &name));
+        }
+        entry.added_at = now.max(
+            entry
+                .added_at
+                .checked_add(std::time::Duration::from_millis(1))
+                .ok_or_else(|| accounts_io(io::ErrorKind::InvalidData))?,
+        );
+        entry.key = random_file("")?;
+        entry.profile = profile;
+        entry.identity = identity;
+        entry.rpc_identity = rpc_identity;
+        write_index(&dir, &index)?;
+        Ok(check)
     })
     .await
 }

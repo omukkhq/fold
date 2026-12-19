@@ -385,6 +385,149 @@ pub fn switch_result(outcomes: impl IntoIterator<Item = SwitchOutcome>) -> Switc
     }
 }
 
+/// Where a host login stands for new work. A login is active until the host operator drains or disables it; neither state ends by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginState {
+    #[default]
+    Active,
+    /// No new binding: an agent whose session already runs on the login keeps it until its work ends, and nothing new starts on it.
+    Draining,
+    /// No call at all: the agents on the login wait without a process, and only an explicit enable after a new verification uses it again.
+    Disabled,
+}
+
+impl LoginState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Draining => "draining",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+/// Whether a launch may bind a login in `state`. `bound_before` is whether the agent's session already ran on this login, which a drain lets go on. A refusal names the state, and the launch waits for a login instead of using another one.
+pub fn login_gate(state: LoginState, bound_before: bool) -> Result<(), LoginState> {
+    match state {
+        LoginState::Active => Ok(()),
+        LoginState::Draining if bound_before => Ok(()),
+        LoginState::Draining | LoginState::Disabled => Err(state),
+    }
+}
+
+/// The refusal of a login that a drain or a disable keeps from new work. `step` is the step that fixes it for whoever was refused (see [`crate::policy::account_step`]).
+pub fn login_refused(
+    state: LoginState,
+    provider: &str,
+    name: &AccountName,
+    step: &str,
+) -> FoldError {
+    let (code, message) = match state {
+        LoginState::Disabled => (
+            codes::ACCOUNT_DISABLED,
+            format!("the {provider} login {name} is disabled: fold makes no call with it"),
+        ),
+        LoginState::Draining | LoginState::Active => (
+            codes::ACCOUNT_DRAINING,
+            format!("the {provider} login {name} is draining: nothing new starts on it"),
+        ),
+    };
+    FoldError::new(code, message).with_hint(step).with_details([
+        ("account", serde_json::json!(name.as_str())),
+        ("provider", serde_json::json!(provider)),
+        ("state", serde_json::json!(state.as_str())),
+    ])
+}
+
+/// What a new sign-in showed of the identity behind a login, compared with the identity fold recorded for it. Both sides are digests, never an email or an account id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdentityCheck {
+    Same,
+    /// The new sign-in belongs to another identity or billing scope.
+    Different,
+    /// One side has no identity, as for a login registered before fold recorded identities: fold cannot show that it is the same one.
+    Unknown,
+}
+
+pub fn identity_check(recorded: Option<&str>, signed_in: Option<&str>) -> IdentityCheck {
+    match (recorded, signed_in) {
+        (Some(old), Some(new)) if old == new => IdentityCheck::Same,
+        (Some(_), Some(_)) => IdentityCheck::Different,
+        _ => IdentityCheck::Unknown,
+    }
+}
+
+/// The refusal of a new sign-in of `name` whose identity fold cannot match with the recorded one. Nothing changed: the running agents keep the old login.
+pub fn identity_changed(check: IdentityCheck, provider: &str, name: &AccountName) -> FoldError {
+    let message = match check {
+        IdentityCheck::Different => format!(
+            "the new sign-in of the {provider} login {name} belongs to a different identity or billing scope; fold kept the old login"
+        ),
+        IdentityCheck::Same | IdentityCheck::Unknown => format!(
+            "fold cannot show that the new sign-in of the {provider} login {name} is the same identity; fold kept the old login"
+        ),
+    };
+    FoldError::new(codes::ACCOUNT_IDENTITY_CHANGED, message)
+        .with_hint(format!(
+            "sign in with the same identity again, or confirm the other identity with `fld account login {name} --again --accept-new-identity`; the agents on {name} then start new sessions"
+        ))
+        .with_details([("account", serde_json::json!(name.as_str()))])
+}
+
+/// The agents of one project that depend on a login.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginUse {
+    pub project: String,
+    /// Agents whose live process runs on the login.
+    pub running: Vec<String>,
+    /// Agents without a process that wait for the login.
+    pub waiting: Vec<String>,
+    /// Queued worker starts that will bind the login when they start.
+    pub starts: Vec<String>,
+}
+
+impl LoginUse {
+    pub fn is_empty(&self) -> bool {
+        self.running.is_empty() && self.waiting.is_empty() && self.starts.is_empty()
+    }
+}
+
+/// The refusal of the removal of a login while agents run on it or wait for it, which lists them. `step` is the step that frees the login for whoever was refused (see [`crate::policy::account_step`]).
+pub fn removal_refused(
+    provider: &str,
+    name: &AccountName,
+    uses: &[LoginUse],
+    step: &str,
+) -> FoldError {
+    let mut parts = Vec::new();
+    for found in uses.iter().filter(|found| !found.is_empty()) {
+        let mut agents = Vec::new();
+        if !found.running.is_empty() {
+            agents.push(format!("running {}", found.running.join(", ")));
+        }
+        if !found.waiting.is_empty() {
+            agents.push(format!("waiting {}", found.waiting.join(", ")));
+        }
+        if !found.starts.is_empty() {
+            agents.push(format!("queued starts {}", found.starts.join(", ")));
+        }
+        parts.push(format!("{}: {}", found.project, agents.join("; ")));
+    }
+    FoldError::new(
+        codes::ACCOUNT_IN_USE,
+        format!(
+            "agents use the {provider} login {name}: {}",
+            parts.join(" | ")
+        ),
+    )
+    .with_hint(step)
+    .with_details([
+        ("account", serde_json::json!(name.as_str())),
+        ("uses", serde_json::json!(uses)),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -667,5 +810,81 @@ mod tests {
             SwitchResult::PartiallyApplied
         );
         assert_eq!(switch_result([Failed, Pending]), SwitchResult::Failed);
+    }
+
+    #[test]
+    fn a_drain_keeps_only_bound_sessions_and_a_disable_keeps_none() {
+        assert_eq!(login_gate(LoginState::Active, false), Ok(()));
+        assert_eq!(login_gate(LoginState::Draining, true), Ok(()));
+        assert_eq!(
+            login_gate(LoginState::Draining, false),
+            Err(LoginState::Draining)
+        );
+        for bound in [false, true] {
+            assert_eq!(
+                login_gate(LoginState::Disabled, bound),
+                Err(LoginState::Disabled)
+            );
+        }
+        let name = AccountName::parse("work-a").unwrap();
+        let disabled = login_refused(LoginState::Disabled, "anthropic", &name, "enable it");
+        assert_eq!(disabled.code(), codes::ACCOUNT_DISABLED);
+        assert_eq!(disabled.hint(), Some("enable it"));
+        assert_eq!(disabled.details().unwrap()["state"], "disabled");
+        assert_eq!(
+            login_refused(LoginState::Draining, "anthropic", &name, "x").code(),
+            codes::ACCOUNT_DRAINING
+        );
+        assert_eq!(
+            serde_json::to_value(LoginState::Draining).unwrap(),
+            "draining"
+        );
+    }
+
+    #[test]
+    fn only_two_equal_digests_are_the_same_identity() {
+        assert_eq!(identity_check(Some("a"), Some("a")), IdentityCheck::Same);
+        assert_eq!(
+            identity_check(Some("a"), Some("b")),
+            IdentityCheck::Different
+        );
+        for (old, new) in [(None, Some("a")), (Some("a"), None), (None, None)] {
+            assert_eq!(identity_check(old, new), IdentityCheck::Unknown);
+        }
+        let name = AccountName::parse("work-a").unwrap();
+        let refused = identity_changed(IdentityCheck::Different, "anthropic", &name);
+        assert_eq!(refused.code(), codes::ACCOUNT_IDENTITY_CHANGED);
+        assert!(refused.message().contains("different identity"));
+        assert!(refused.hint().unwrap().contains("--accept-new-identity"));
+        assert!(
+            identity_changed(IdentityCheck::Unknown, "anthropic", &name)
+                .message()
+                .contains("cannot show")
+        );
+    }
+
+    #[test]
+    fn a_removal_refusal_lists_each_project_that_uses_the_login() {
+        let name = AccountName::parse("work-a").unwrap();
+        let uses = [
+            LoginUse {
+                project: "demo".to_owned(),
+                running: vec!["web-lead".to_owned()],
+                waiting: vec!["web-worker".to_owned()],
+                starts: vec!["reviewer".to_owned()],
+            },
+            LoginUse {
+                project: "idle".to_owned(),
+                ..LoginUse::default()
+            },
+        ];
+        let refused = removal_refused("anthropic", &name, &uses, "drain it first");
+        assert_eq!(refused.code(), codes::ACCOUNT_IN_USE);
+        assert_eq!(
+            refused.message(),
+            "agents use the anthropic login work-a: demo: running web-lead; waiting web-worker; queued starts reviewer"
+        );
+        assert_eq!(refused.hint(), Some("drain it first"));
+        assert!(uses[1].is_empty());
     }
 }

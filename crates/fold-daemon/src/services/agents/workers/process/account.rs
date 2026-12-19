@@ -267,18 +267,27 @@ impl Supervisor {
         let provider = provider.to_owned();
         tokio::task::spawn_blocking(move || {
             // Each harness uses its own login of the account; the stamp of that login alone tells a later switch whether it changed. A Claude Code role reads the omp index only to name a refusal.
-            match runtime {
+            let stamp = match runtime {
                 Runtime::Claude => match accounts::stamp(&dir, &name)? {
-                    Some(stamp) => Ok(Some(stamp)),
+                    Some(stamp) => Some(stamp),
                     None if accounts::parts(&dir, &provider, &name)?.omp => {
-                        Err(accounts::runtime_mismatch(runtime, &provider, &name))
+                        return Err(accounts::runtime_mismatch(runtime, &provider, &name));
                     }
-                    None => Err(accounts::not_found(&name)),
+                    None => return Err(accounts::not_found(&name)),
                 },
-                Runtime::Omp => {
-                    accounts::named_omp(&dir, &provider, &name).map(|found| found.stamp)
-                }
+                Runtime::Omp => accounts::named_omp(&dir, &provider, &name)?.stamp,
+            };
+            // A disabled login is no binding at all, never the harness's own login in its place: its workers hold their turns.
+            let key = accounts::lifecycle::LoginKey::new(runtime, &provider, &name);
+            if let Err(state) = accounts::lifecycle::gate(&dir, &key, true)? {
+                return Err(fold_core::accounts::login_refused(
+                    state,
+                    &provider,
+                    &name,
+                    &accounts::lifecycle::enable_step(&name),
+                ));
             }
+            Ok(stamp)
         })
         .await
         .map_err(|_| FoldError::new(codes::INTERNAL_ERROR, "the account lookup stopped"))?

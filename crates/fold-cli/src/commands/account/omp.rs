@@ -53,6 +53,71 @@ pub(super) fn login(
     link(dirs, provider, name, profile, out)
 }
 
+/// Signs the omp login `name` of `provider` in again into a fresh profile at the host terminal, then moves the login to it when its identity is the recorded one, or when the person accepts the other one with `accept` or at the terminal. The running agents keep the old login until then.
+pub(super) fn relogin(
+    dirs: &Dirs,
+    provider: &str,
+    name: &AccountName,
+    accept: bool,
+    terminal: bool,
+    out: &mut impl Write,
+) -> Result<(), AccountError> {
+    if !terminal {
+        return Err(AccountError::Login(
+            "run `fld account login NAME --provider PROVIDER --runtime omp --again` in a terminal on the host, without piping input",
+        ));
+    }
+    let dir = host_paths(dirs)?.accounts_dir();
+    let tty = io::stdin().as_fd().try_clone_to_owned()?;
+    let (profile, command) = omp::relogin_command(&dir, provider, name)?;
+    let result = command
+        .into_std()
+        .stdout(tty.try_clone()?)
+        .stderr(tty)
+        .status();
+    if !result.is_ok_and(|status| status.success()) {
+        release(&profile);
+        return Err(AccountError::Login(
+            "omp did not complete the new sign-in. fold kept the old login.",
+        ));
+    }
+    let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
+    let relink = |accept| {
+        runtime.block_on(omp::relink(
+            dir.clone(),
+            provider.to_owned(),
+            name.clone(),
+            profile.clone(),
+            accept,
+            SystemClock.now(),
+        ))
+    };
+    let check = match relink(accept) {
+        Err(refused)
+            if refused.code() == fold_core::codes::ACCOUNT_IDENTITY_CHANGED
+                && super::lifecycle::confirm(&format!(
+                    "{} Use the new sign-in for {name}? Its agents start new sessions [y/N]",
+                    refused.message()
+                ))? =>
+        {
+            relink(true)?
+        }
+        other => other?,
+    };
+    let effect = if check == fold_core::accounts::IdentityCheck::Same {
+        "the same identity"
+    } else {
+        "another identity, which you accepted"
+    };
+    output::line(
+        out,
+        &format!(
+            "signed the omp login {name} for {provider} in again with {effect}: each agent on it starts a new session for the same assignment at its next safe boundary. It is Not verified until `fld account verify {name} --provider {provider} --runtime omp`"
+        ),
+    )?;
+    Ok(())
+}
+
 /// The login reserved `~/.omp/profiles/<profile>`; left empty, it would refuse a retry under the same name. A profile that holds any file stays, because it can hold a login.
 fn release(profile: &str) {
     if let Some(home) = std::env::var_os("HOME") {

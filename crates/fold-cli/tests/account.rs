@@ -912,7 +912,11 @@ fn login_registers_a_separate_native_profile_without_a_turn_and_remove_only_deta
     let listed = sandbox.fold(&["account", "list"]);
     holds_no_token(&listed);
     assert!(stdout(&listed).contains("work (native Claude login)"));
-    assert!(stdout(&listed).ends_with(" used by app\n"));
+    assert!(
+        stdout(&listed).contains(" used by app; native Claude login · Not verified\n"),
+        "{}",
+        stdout(&listed)
+    );
     let preview = sandbox.preview(None);
     let account = &preview["projects"][0]["account"];
     assert_eq!(account["kind"], "native");
@@ -1074,7 +1078,10 @@ fn add_reads_the_token_from_stdin_into_a_private_file_and_list_never_shows_it() 
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].starts_with("default "), "default comes first");
     assert!(lines[1].starts_with("work-a added "), "{lines:?}");
-    assert!(lines[1].ends_with(" used by no project"));
+    assert!(
+        lines[1].ends_with(" used by no project; stored setup token · Not verified"),
+        "{lines:?}"
+    );
 
     let again = sandbox.fold_with_input(&["account", "add", "work-a"], TOKEN_B);
     assert!(!again.status.success());
@@ -1203,7 +1210,10 @@ fn use_goes_through_the_daemon_and_remove_is_refused_while_a_project_uses_the_ac
         Some("work-a".to_owned())
     );
     let listed = sandbox.fold(&["account", "list"]);
-    assert!(stdout(&listed).ends_with(" used by app\n"), "{listed:?}");
+    assert!(
+        stdout(&listed).contains(" used by app; stored setup token · Not verified\n"),
+        "{listed:?}"
+    );
     let refused = sandbox.fold(&["account", "remove", "work-a"]);
     assert!(!refused.status.success());
     let text = stderr(&refused);
@@ -1243,7 +1253,7 @@ fn use_goes_through_the_daemon_and_remove_is_refused_while_a_project_uses_the_ac
 fn add_and_update_check_the_token_with_one_turn_that_holds_it_only_in_its_environment() {
     let sandbox = Sandbox::new();
     let added = sandbox
-        .command(&["account", "add", "work-a"])
+        .command(&["account", "add", "work-a", "--verify"])
         .env("ANTHROPIC_API_KEY", "sk-ant-api03-cccccccccccccccccccccccc")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1282,13 +1292,13 @@ fn add_and_update_check_the_token_with_one_turn_that_holds_it_only_in_its_enviro
         "no MCP server: {}",
         runs[0]
     );
-    let updated = sandbox.fold_with_input(&["account", "update", "work-a"], TOKEN_B);
+    let updated = sandbox.fold_with_input(&["account", "update", "work-a", "--verify"], TOKEN_B);
     assert!(updated.status.success(), "{}", stderr(&updated));
     assert!(sandbox.check_runs()[1].starts_with("token=B "));
 
-    let missing = sandbox.fold_with_input(&["account", "update", "work-b"], TOKEN_B);
+    let missing = sandbox.fold_with_input(&["account", "update", "work-b", "--verify"], TOKEN_B);
     assert!(stderr(&missing).contains("account_not_found: "));
-    let twice = sandbox.fold_with_input(&["account", "add", "work-a"], TOKEN_B);
+    let twice = sandbox.fold_with_input(&["account", "add", "work-a", "--verify"], TOKEN_B);
     assert!(stderr(&twice).contains("account_exists: "));
     assert_eq!(
         sandbox.check_runs().len(),
@@ -1306,7 +1316,7 @@ fn a_token_the_api_refuses_is_refused_with_its_code_and_nothing_is_stored() {
         "Failed to authenticate: OAuth token revoked",
     ] {
         sandbox.check_ends_in(text);
-        let refused = sandbox.fold_with_input(&["account", "add", "work-a"], TOKEN_A);
+        let refused = sandbox.fold_with_input(&["account", "add", "work-a", "--verify"], TOKEN_A);
         assert!(!refused.status.success(), "{text}");
         holds_no_token(&refused);
         let shown = stderr(&refused);
@@ -1323,12 +1333,12 @@ fn a_token_the_api_refuses_is_refused_with_its_code_and_nothing_is_stored() {
     }
 
     fs::remove_file(sandbox.path("check-result.json")).unwrap();
-    let added = sandbox.fold_with_input(&["account", "add", "work-a"], TOKEN_A);
+    let added = sandbox.fold_with_input(&["account", "add", "work-a", "--verify"], TOKEN_A);
     assert!(added.status.success(), "{}", stderr(&added));
     sandbox.check_ends_in(
         "OAuth token has expired. Please obtain a new token or refresh your existing token.",
     );
-    let refused = sandbox.fold_with_input(&["account", "update", "work-a"], TOKEN_B);
+    let refused = sandbox.fold_with_input(&["account", "update", "work-a", "--verify"], TOKEN_B);
     assert!(!refused.status.success());
     let shown = stderr(&refused);
     assert!(shown.contains("account_token_rejected: "), "{shown}");
@@ -1370,7 +1380,7 @@ fn a_token_fold_cannot_check_now_is_stored_with_a_warning() {
         ),
     ] {
         sandbox.check_ends_in(text);
-        let added = sandbox.fold_with_input(&["account", "add", name], TOKEN_A);
+        let added = sandbox.fold_with_input(&["account", "add", name, "--verify"], TOKEN_A);
         assert!(added.status.success(), "{}", stderr(&added));
         holds_no_token(&added);
         let lines: Vec<String> = stdout(&added).lines().map(str::to_owned).collect();
@@ -1389,7 +1399,7 @@ fn a_token_fold_cannot_check_now_is_stored_with_a_warning() {
     }
     fs::remove_file(sandbox.path("bin/claude")).unwrap();
     let without = sandbox
-        .command(&["account", "add", "work-d"])
+        .command(&["account", "add", "work-d", "--verify"])
         .env("PATH", sandbox.path("bin"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1427,7 +1437,7 @@ fn the_recorded_refusal_with_exit_code_1_is_refused_and_stores_nothing() {
     let sandbox = Sandbox::new();
     fs::write(sandbox.path("check-result.json"), RECORDED_REFUSAL).unwrap();
     fs::write(sandbox.path("check-exit"), "1").unwrap();
-    let refused = sandbox.fold_with_input(&["account", "add", "work-a"], TOKEN_A);
+    let refused = sandbox.fold_with_input(&["account", "add", "work-a", "--verify"], TOKEN_A);
     assert!(!refused.status.success());
     holds_no_token(&refused);
     let shown = stderr(&refused);
@@ -1438,11 +1448,11 @@ fn the_recorded_refusal_with_exit_code_1_is_refused_and_stores_nothing() {
 
     fs::remove_file(sandbox.path("check-result.json")).unwrap();
     fs::remove_file(sandbox.path("check-exit")).unwrap();
-    let added = sandbox.fold_with_input(&["account", "add", "work-a"], TOKEN_A);
+    let added = sandbox.fold_with_input(&["account", "add", "work-a", "--verify"], TOKEN_A);
     assert!(added.status.success(), "{}", stderr(&added));
     fs::write(sandbox.path("check-result.json"), RECORDED_REFUSAL).unwrap();
     fs::write(sandbox.path("check-exit"), "1").unwrap();
-    let update = sandbox.fold_with_input(&["account", "update", "work-a"], TOKEN_B);
+    let update = sandbox.fold_with_input(&["account", "update", "work-a", "--verify"], TOKEN_B);
     assert!(stderr(&update).contains("account_token_rejected: "));
     let (_, kept) = fold_daemon::services::agents::accounts::token(
         &sandbox.accounts(),
@@ -1773,4 +1783,114 @@ fn preview_refuses_project_plans_links_unsafe_permissions_and_slug_grants_withou
     refuse_nested();
     fs::remove_file(app.join(".fold/fold.db")).unwrap();
     refuse_nested();
+}
+
+#[test]
+fn a_piped_token_is_stored_not_verified_until_a_confirmed_verify() {
+    let sandbox = Sandbox::new();
+    let added = sandbox.fold_with_input(&["account", "add", "work-a"], TOKEN_A);
+    assert!(added.status.success(), "{}", stderr(&added));
+    holds_no_token(&added);
+    assert!(
+        sandbox.check_runs().is_empty(),
+        "no paid turn without consent"
+    );
+    assert!(
+        stdout(&added).contains("work-a is Not verified: `fld account verify work-a`"),
+        "{}",
+        stdout(&added)
+    );
+    let listed = sandbox.fold(&["account", "list"]);
+    assert!(stdout(&listed).contains("; stored setup token · Not verified"));
+
+    let unconfirmed = sandbox.fold(&["account", "verify", "work-a"]);
+    assert!(!unconfirmed.status.success());
+    assert!(
+        stderr(&unconfirmed).contains("paid_check_unconfirmed: "),
+        "{}",
+        stderr(&unconfirmed)
+    );
+    assert!(stderr(&unconfirmed).contains("fld account verify work-a --yes"));
+    assert!(sandbox.check_runs().is_empty());
+
+    let verified = sandbox.fold(&["account", "verify", "work-a", "--yes"]);
+    assert!(verified.status.success(), "{}", stderr(&verified));
+    holds_no_token(&verified);
+    assert_eq!(sandbox.check_runs().len(), 1, "one paid turn");
+    let listed = sandbox.fold(&["account", "list"]);
+    assert!(
+        stdout(&listed).contains("; stored setup token · verified "),
+        "{}",
+        stdout(&listed)
+    );
+    let skipped = sandbox.fold_with_input(&["account", "update", "work-a", "--no-verify"], TOKEN_B);
+    assert!(skipped.status.success(), "{}", stderr(&skipped));
+    assert_eq!(sandbox.check_runs().len(), 1, "--no-verify runs no turn");
+    let listed = sandbox.fold(&["account", "list"]);
+    assert!(
+        stdout(&listed).contains("; stored setup token · Not verified"),
+        "a new token is a new registration: {}",
+        stdout(&listed)
+    );
+    let both = sandbox.fold_with_input(
+        &["account", "add", "work-b", "--verify", "--no-verify"],
+        TOKEN_B,
+    );
+    assert!(!both.status.success(), "the flags exclude each other");
+}
+
+#[test]
+fn acceptance_ac07_drain_disable_and_enable_change_the_state_that_list_and_inspect_show() {
+    let sandbox = Sandbox::new();
+    let added = sandbox.fold_with_input(&["account", "add", "work-a", "--verify"], TOKEN_A);
+    assert!(added.status.success(), "{}", stderr(&added));
+    let drained = sandbox.fold(&["account", "drain", "work-a"]);
+    assert!(drained.status.success(), "{}", stderr(&drained));
+    assert!(stdout(&drained).contains("Claude Code login work-a drains"));
+    let inspected = sandbox.fold(&["account", "inspect", "work-a"]);
+    assert!(inspected.status.success(), "{}", stderr(&inspected));
+    let text = stdout(&inspected);
+    assert!(text.starts_with("work-a (anthropic)\n"), "{text}");
+    assert!(
+        text.contains("  Claude Code login: stored setup token · verified "),
+        "{text}"
+    );
+    assert!(text.contains(" · draining since "), "{text}");
+    assert!(text.contains("  selected by: no project"), "{text}");
+    assert!(
+        text.contains("the daemon is not running, so no agent runs on it now"),
+        "{text}"
+    );
+
+    let disabled = sandbox.fold(&["account", "disable", "work-a"]);
+    assert!(disabled.status.success(), "{}", stderr(&disabled));
+    assert!(stdout(&disabled).contains("fold makes no call with it"));
+    let listed = sandbox.fold(&["account", "list"]);
+    assert!(
+        stdout(&listed).contains("; stored setup token · Not verified · disabled since "),
+        "a disable forgets the verification: {}",
+        stdout(&listed)
+    );
+    let unconfirmed = sandbox.fold(&["account", "enable", "work-a"]);
+    assert!(!unconfirmed.status.success(), "an enable checks first");
+    assert!(stdout(&sandbox.fold(&["account", "list"])).contains(" · disabled since "));
+    let enabled = sandbox.fold(&["account", "enable", "work-a", "--yes"]);
+    assert!(enabled.status.success(), "{}", stderr(&enabled));
+    assert!(stdout(&enabled).contains("the Claude Code login work-a is active"));
+    let listed = sandbox.fold(&["account", "list"]);
+    let text = stdout(&listed);
+    assert!(text.contains("; stored setup token · verified "), "{text}");
+    assert!(!text.contains("disabled"), "{text}");
+    for output in [
+        &drained,
+        &inspected,
+        &disabled,
+        &unconfirmed,
+        &enabled,
+        &listed,
+    ] {
+        holds_no_token(output);
+    }
+    let unknown = sandbox.fold(&["account", "disable", "work-z"]);
+    assert!(stderr(&unknown).contains("account_not_found: "));
 }

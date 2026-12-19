@@ -4,13 +4,19 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use fold_core::accounts::{ACCOUNT_ENV, AccountName, AccountToken, OAUTH_TOKEN_ENV};
+use fold_core::accounts::{
+    ACCOUNT_ENV, AccountName, AccountToken, IdentityCheck, OAUTH_TOKEN_ENV, identity_changed,
+    identity_check,
+};
 use fold_core::layout::{AGENT_ENV, AGENT_TAGS_ENV, MAINTAIN_DIR_ENV, START_DIR_ENV};
 use fold_core::{FoldError, Timestamp, codes};
 
+use fold_core::config::{ANTHROPIC, Runtime};
+
+use super::lifecycle::{self, LoginKey};
 use super::{
     CREDENTIALS_FILE, INDEX_FILE, IndexEntry, accounts_io, check_index, io_error, is_key, lock,
-    random_file, read_index, write_index,
+    not_found, random_file, read_index, write_index,
 };
 use crate::push::write_private_here;
 
@@ -221,6 +227,95 @@ pub fn prepare_native(dir: &Path, name: &AccountName) -> Result<PathBuf, FoldErr
     supported(dir)?;
     let _lock = lock(dir)?;
     check_index(&read_index(dir)?, name, false)?;
+    reserve(dir, name)
+}
+
+/// [`prepare_native`] for a new sign-in of the native login `name`, which must exist: the sign-in goes into a fresh folder, so the running agents keep the old login until fold has compared the identities.
+pub fn prepare_relogin(dir: &Path, name: &AccountName) -> Result<PathBuf, FoldError> {
+    name.check_not_reserved()?;
+    supported(dir)?;
+    let _lock = lock(dir)?;
+    native_entry(&read_index(dir)?.accounts, name)?;
+    reserve(dir, name)
+}
+
+fn native_entry<'a>(
+    entries: &'a [IndexEntry],
+    name: &AccountName,
+) -> Result<&'a IndexEntry, FoldError> {
+    match entries.iter().find(|entry| &entry.name == name) {
+        Some(entry) if entry.native() => Ok(entry),
+        Some(_) => Err(FoldError::new(
+            codes::ACCOUNT_EXISTS,
+            format!("the account {name} holds a setup token, not a native login"),
+        )
+        .with_hint(format!(
+            "give it a new token with `fld account update {name}`"
+        ))
+        .with_details([("account", serde_json::json!(name.as_str()))])),
+        None => Err(not_found(name)),
+    }
+}
+
+/// Moves a new sign-in of the native login `name` from the folder `staging` that [`prepare_relogin`] reserved into the account, with `identity` the digest of the identity the sign-in showed. The same identity keeps the login's folder and its sessions: only the credentials file is replaced, by a rename. Another or an unknown identity takes the new folder only when `accept`, so the agents on the login start new sessions; without it nothing changes and the new sign-in is deleted. Either way the account gets a new registration time, so a running agent restarts with the new login at its next safe boundary and the login is Not verified until it is checked. Blocking.
+pub fn replace_native(
+    dir: &Path,
+    name: &AccountName,
+    staging: &Path,
+    identity: Option<String>,
+    accept: bool,
+    now: Timestamp,
+) -> Result<IdentityCheck, FoldError> {
+    supported(dir)?;
+    let key = native_key(staging).ok_or_else(|| accounts_io(io::ErrorKind::InvalidInput))?;
+    let file = format!("{NATIVE_PREFIX}{key}");
+    if staging.as_os_str() != dir.join(&file).as_os_str() {
+        return Err(accounts_io(io::ErrorKind::InvalidInput));
+    }
+    let _lock = lock(dir)?;
+    let mut index = read_index(dir)?;
+    let login = LoginKey::new(Runtime::Claude, ANTHROPIC, name);
+    let check = identity_check(
+        lifecycle::identity(dir, &login)?.as_deref(),
+        identity.as_deref(),
+    );
+    let pending = reservation(&file, &check_login(staging)?, name);
+    if check != IdentityCheck::Same && !accept {
+        let _ = fs::remove_file(dir.join(&pending));
+        let _ = fs::remove_dir_all(staging);
+        return Err(identity_changed(check, ANTHROPIC, name));
+    }
+    let entry = index
+        .accounts
+        .iter_mut()
+        .find(|entry| &entry.name == name && entry.native())
+        .ok_or_else(|| not_found(name))?;
+    let added_at = now.max(
+        entry
+            .added_at
+            .checked_add(std::time::Duration::from_millis(1))
+            .ok_or_else(|| accounts_io(io::ErrorKind::InvalidData))?,
+    );
+    if check == IdentityCheck::Same {
+        let home = dir.join(&entry.file);
+        check_login(&home)?;
+        fs::rename(staging.join(CREDENTIALS_FILE), home.join(CREDENTIALS_FILE))
+            .map_err(|error| io_error(&error))?;
+        entry.added_at = added_at;
+        write_index(dir, &index)?;
+        let _ = fs::remove_file(dir.join(&pending));
+        let _ = fs::remove_dir_all(staging);
+    } else {
+        entry.file = file;
+        entry.added_at = added_at;
+        fs::remove_file(dir.join(&pending)).map_err(|error| io_error(&error))?;
+        write_index(dir, &index)?;
+    }
+    lifecycle::set_identity_locked(dir, &login, identity)?;
+    Ok(check)
+}
+
+fn reserve(dir: &Path, name: &AccountName) -> Result<PathBuf, FoldError> {
     let file = random_file(NATIVE_PREFIX)?;
     let home = dir.join(&file);
     fs::DirBuilder::new()
@@ -238,6 +333,7 @@ pub fn register_native(
     dir: &Path,
     name: &AccountName,
     home: &Path,
+    identity: Option<String>,
     now: Timestamp,
 ) -> Result<(), FoldError> {
     name.check_not_reserved()?;
@@ -260,5 +356,10 @@ pub fn register_native(
         added_at: now,
         file,
     });
-    write_index(dir, &index)
+    write_index(dir, &index)?;
+    lifecycle::set_identity_locked(
+        dir,
+        &LoginKey::new(Runtime::Claude, ANTHROPIC, name),
+        identity,
+    )
 }

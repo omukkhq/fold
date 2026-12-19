@@ -35,6 +35,7 @@ mod back_to_todo;
 mod fresh;
 mod handoff;
 mod limits;
+mod logins;
 mod output;
 mod park_waits;
 mod pause;
@@ -46,13 +47,14 @@ mod streams;
 pub use account::{AccountSwitch, ProjectAccount, SwitchAgent};
 pub use back_to_todo::SentBackToTodo;
 pub use limits::WorkerLimitsChanged;
+pub use logins::Verified;
 pub use park_waits::{MAX_PARK_TASKS, follow_park_waits};
 pub use pause::PauseState;
 #[cfg(feature = "dev-launcher")]
 pub use process::{DEV_STUB_COMMAND, DEV_STUB_DIR};
 pub use process::{
-    Launcher, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, Park, RESTART_TURN, ResumeGroups,
-    StopTimeouts, Supervisor,
+    Launcher, LoginsApplied, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, Park, RESTART_TURN,
+    ResumeGroups, StopTimeouts, Supervisor,
 };
 pub(crate) use queue::ordered as ordered_starts;
 pub use queue::{
