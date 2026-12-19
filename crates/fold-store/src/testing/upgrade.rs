@@ -5,6 +5,8 @@ use sqlx::Connection;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 
+use super::image::Allowed;
+
 /// The first project migration that fold v0.12.0 did not ship; its last one is 0110.
 pub const V0_12_PROJECT_NEXT: i64 = 111;
 
@@ -16,6 +18,12 @@ pub const V0_12_PROJECT_ROWS: &str = include_str!("v0_12_0_project.sql");
 
 /// The rows of a host registry that fold v0.12.0 used, for a database at [`V0_12_REGISTRY_NEXT`].
 pub const V0_12_REGISTRY_ROWS: &str = include_str!("v0_12_0_registry.sql");
+
+/// What the project migrations after fold v0.12.0 change on purpose in rows an older database holds. A migration that rewrites, drops or renames something an older database holds adds it here with its reason, and every upgrade test of the store and the daemon allows it.
+pub const PROJECT_CHANGES: &[Allowed] = &[];
+
+/// What the registry migrations after fold v0.12.0 change on purpose in the rows that release wrote.
+pub const REGISTRY_CHANGES: &[Allowed] = &[];
 
 /// Which migrations a database takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

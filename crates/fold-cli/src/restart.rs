@@ -19,8 +19,8 @@ pub struct RestartArgs {
     /// Unix socket of the daemon; overrides daemon.toml (default $XDG_RUNTIME_DIR/fold/fold.sock)
     #[arg(long)]
     socket: Option<PathBuf>,
-    /// Stop the daemon and start none; the uninstaller runs it before it removes fld
-    #[arg(long, hide = true)]
+    /// Stop the daemon and start none, such as for a backup or before an uninstall; a service that fld setup installed starts none either
+    #[arg(long)]
     stop: bool,
 }
 

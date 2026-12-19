@@ -35,9 +35,10 @@ Use this method when the daemon must keep running. It needs the `sqlite3` comman
 3. Copy `.fold/objects/` of each project again into the same backup folder, and keep the files of the first copy: `rsync -a` without `--delete` does this.
 4. Copy the rest: the host data folder and the host settings folder without `registry.db` and its `-wal` and `-shm` files, and each project folder without `.fold/fold.db`, its `-wal` and `-shm` files and `.fold/objects/`.
 
-For a project in `~/work/shop` and the default host folders:
+For a project in `~/work/shop` and the default host folders, in a shell whose `umask 077` keeps the copies readable by you alone:
 
 ```bash
+umask 077
 mkdir -p /backup/shop/.fold /backup/fold-data
 rsync -a ~/work/shop/.fold/objects/ /backup/shop/.fold/objects/
 sqlite3 ~/.local/share/fold/registry.db "VACUUM INTO '/backup/fold-data/registry.db'"

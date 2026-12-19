@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use fold_core::container::completes_by_children;
+use fold_core::object::{ObjectKind, hash_object};
 use fold_core::status::calculate;
 use fold_core::{
     CheckRunId, MessageId, ProjectPaths, ProposalId, RevisionId, TaskId, TaskStatus, Timestamp,
@@ -12,16 +13,11 @@ use fold_store::projects;
 use fold_store::reviews::{self, checks};
 use fold_store::tasks::{self, plans};
 use fold_store::testing::assert_append_only;
-use fold_store::testing::image::{Allowed, Image, image};
-use fold_store::testing::upgrade::{self, Migrations};
+use fold_store::testing::image::{Image, image};
+use fold_store::testing::upgrade::{self, Migrations, PROJECT_CHANGES, REGISTRY_CHANGES};
 use fold_store::{Store, workspaces};
 use sqlx::Connection;
 use tempfile::TempDir;
-
-use crate::common::PROJECT_CHANGES;
-
-/// What the registry migrations after fold v0.12.0 change on purpose in the rows that release wrote.
-const REGISTRY_CHANGES: &[Allowed] = &[];
 
 /// The record families that a v0.12.0 project holds and an upgrade must keep; the fixture fills each.
 const FAMILIES: &[&str] = &[
@@ -61,6 +57,14 @@ const FAMILIES: &[&str] = &[
     "events",
     "counters",
 ];
+
+/// [`migrations_digest`] of the project migrations fold v0.12.0 shipped, 0001 to 0110.
+const V0_12_PROJECT_MIGRATIONS: &str =
+    "c26fd43d4327e95532cf4cfcc54ead8bb20bf7e55d6776d0b5f019bc653a9910";
+
+/// [`migrations_digest`] of the registry migrations fold v0.12.0 shipped, 0001 to 0007.
+const V0_12_REGISTRY_MIGRATIONS: &str =
+    "82fcf19dd7c215c8a3607f2843bc22ac60c8650dacbb68c23f6ff6655c63f8e2";
 
 /// Each task's column and blocked flag as v0.12.0 calculated them.
 const BOARD: &[(u32, TaskStatus, bool)] = &[
@@ -105,6 +109,30 @@ fn applied(image: &Image) -> Vec<i64> {
     versions
 }
 
+/// The BLAKE3 digest of each applied migration's version and checksum, one line each in version order.
+fn migrations_digest(image: &Image) -> String {
+    let table = &image.tables["_sqlx_migrations"];
+    let at = |name: &str| {
+        table
+            .columns
+            .iter()
+            .position(|found| found == name)
+            .unwrap()
+    };
+    let (version, checksum) = (at("version"), at("checksum"));
+    let mut rows: Vec<(i64, &str)> = table
+        .rows
+        .iter()
+        .map(|row| (row[version].parse().unwrap(), row[checksum].as_str()))
+        .collect();
+    rows.sort_unstable();
+    let text: String = rows
+        .iter()
+        .map(|(version, checksum)| format!("{version} {checksum}\n"))
+        .collect();
+    hash_object(ObjectKind::Blob, text.as_bytes()).to_string()
+}
+
 fn task(n: u32) -> TaskId {
     TaskId::from_number(n).unwrap()
 }
@@ -123,6 +151,8 @@ async fn a_v0_12_project_upgrades_to_this_schema_and_a_second_open_changes_nothi
         applied(&seeded).last(),
         Some(&(upgrade::V0_12_PROJECT_NEXT - 1))
     );
+    // The fixture's schema comes from this build's migrations 0001 to 0110, so they must be the files v0.12.0 shipped: a changed one would make the fixture follow it while a real v0.12.0 database fails its checksum.
+    assert_eq!(migrations_digest(&seeded), V0_12_PROJECT_MIGRATIONS);
 
     let store = Store::open_project(&paths).await.unwrap();
     let first = image_of(&store).await;
@@ -348,6 +378,7 @@ async fn a_v0_12_registry_upgrades_to_this_schema_and_a_second_open_changes_noth
     ] {
         assert!(seeded.rows(table) > 0, "the fixture holds no {table}");
     }
+    assert_eq!(migrations_digest(&seeded), V0_12_REGISTRY_MIGRATIONS);
 
     let store = Store::open_registry(&path).await.unwrap();
     let first = image_of(&store).await;
@@ -369,4 +400,39 @@ async fn a_v0_12_registry_upgrades_to_this_schema_and_a_second_open_changes_noth
     let store = Store::open_registry(&path).await.unwrap();
     assert_eq!(image_of(&store).await, first);
     store.close().await.unwrap();
+}
+
+/// The comparison is not vacuous on the fixture: a migration that drops a row, rewrites a value or renames a column of what v0.12.0 wrote is named, even with every allowed change.
+#[tokio::test]
+async fn an_upgrade_that_loses_or_rewrites_a_v0_12_row_is_named() {
+    let dir = TempDir::new().unwrap();
+    let paths = ProjectPaths::new(dir.path().join("project"));
+    let mut conn = upgrade::v0_12_project(&paths.db()).await;
+    let seeded = image(&mut conn).await;
+    conn.close().await.unwrap();
+    Store::open_project(&paths)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+
+    let mut conn = sqlx::SqliteConnection::connect(&format!("sqlite:{}", paths.db().display()))
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "DELETE FROM task_labels WHERE task_id = 15;
+         UPDATE requests SET body = 'rewritten' WHERE number = 1;
+         ALTER TABLE areas RENAME COLUMN instructions TO notes;",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let faulty = image(&mut conn).await;
+    conn.close().await.unwrap();
+    let problems = seeded.lost_in(&faulty, PROJECT_CHANGES);
+    assert_eq!(problems.len(), 3, "{problems:#?}");
+    assert!(problems[0].starts_with("column areas.instructions is gone"));
+    assert!(problems[1].starts_with("requests: 1 of 2 rows are lost or changed"));
+    assert!(problems[2].starts_with("task_labels: 1 of 6 rows are lost or changed"));
 }

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,7 @@ use fold_daemon::projects::ProjectHandle;
 use fold_daemon::services::reviews::checks::recover_check_runs;
 use fold_store::projects::ProjectRow;
 use fold_store::testing::image::{Allowed, Image, image};
-use fold_store::testing::upgrade;
+use fold_store::testing::upgrade::{self, PROJECT_CHANGES};
 use sqlx::Connection;
 use tempfile::TempDir;
 
@@ -78,6 +79,29 @@ async fn open_as_the_daemon(paths: &ProjectPaths) -> Image {
     opened
 }
 
+/// The rows of `table` in `after` whose values in the columns of `before` are not a row of `before`, by column name.
+fn changed_rows(before: &Image, after: &Image, table: &str) -> Vec<BTreeMap<String, String>> {
+    let (old, new) = (&before.tables[table], &after.tables[table]);
+    let named = |columns: &[String], row: &[String]| -> BTreeMap<String, String> {
+        columns.iter().cloned().zip(row.iter().cloned()).collect()
+    };
+    let kept: Vec<BTreeMap<String, String>> = old
+        .rows
+        .iter()
+        .map(|row| named(&old.columns, row))
+        .collect();
+    new.rows
+        .iter()
+        .map(|row| named(&new.columns, row))
+        .filter(|row| {
+            !kept.iter().any(|kept| {
+                kept.iter()
+                    .all(|(column, value)| row.get(column) == Some(value))
+            })
+        })
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_daemon_opens_a_v0_12_project_twice_and_the_second_open_adds_nothing() {
     let dir = TempDir::new().unwrap();
@@ -90,7 +114,34 @@ async fn the_daemon_opens_a_v0_12_project_twice_and_the_second_open_adds_nothing
     }
 
     let first = open_as_the_daemon(&paths).await;
-    seeded.assert_kept_in(&first, START);
+    seeded.assert_kept_in(&first, &[PROJECT_CHANGES, START].concat());
+    // The start changed only the run it cut short, the claims of that run's worker and the sessions it left open; every other row of those tables is as it was.
+    let changed = |table: &str| changed_rows(&seeded, &first, table);
+    let ended: Vec<Vec<String>> = changed("check_runs")
+        .iter()
+        .map(|row| {
+            ["number", "state", "reason"]
+                .map(|column| row[column].clone())
+                .to_vec()
+        })
+        .collect();
+    assert_eq!(ended, [["4", "'stopped'", "'daemon_stopped'"]]);
+    let renewed: Vec<String> = changed("claims")
+        .into_iter()
+        .map(|row| row["worker_id"].clone())
+        .collect();
+    assert!(
+        !renewed.is_empty() && renewed.iter().all(|worker| *worker == "6"),
+        "{renewed:?}"
+    );
+    let sessions = &first.tables["sessions"];
+    let ended_at = sessions
+        .columns
+        .iter()
+        .position(|found| found == "ended_at")
+        .unwrap();
+    assert!(!sessions.rows.is_empty());
+    assert!(sessions.rows.iter().all(|row| row[ended_at] != "NULL"));
     let second = open_as_the_daemon(&paths).await;
     first.assert_kept_in(&second, &[]);
     second.assert_kept_in(&first, &[]);

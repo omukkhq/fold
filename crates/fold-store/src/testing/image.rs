@@ -139,7 +139,8 @@ impl Image {
         );
     }
 
-    fn lost_in(&self, later: &Image, allowed: &[Allowed]) -> Vec<String> {
+    /// What `later` lost or changed of this image, beyond what `allowed` names: one line for each gone table, column, trigger and index, and one for each table with rows that are gone or hold other values. Empty when `later` keeps everything.
+    pub fn lost_in(&self, later: &Image, allowed: &[Allowed]) -> Vec<String> {
         let mut problems = Vec::new();
         for (name, table) in &self.tables {
             if allowed
@@ -321,6 +322,96 @@ mod tests {
             },
         ];
         assert!(before.lost_in(&after, &allowed).is_empty());
+    }
+
+    /// A database file with one table of each value kind, a trigger and an index, as a migration finds it.
+    async fn database(dir: &tempfile::TempDir) -> SqliteConnection {
+        use sqlx::Connection;
+        use sqlx::sqlite::SqliteConnectOptions;
+
+        let options = SqliteConnectOptions::new()
+            .filename(dir.path().join("db"))
+            .create_if_missing(true);
+        let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT, b BLOB, r REAL);
+             INSERT INTO t VALUES (1, 'a', x'00ff', 1.0), (2, 'b', x'01', 2.5), (3, NULL, NULL, NULL);
+             CREATE TABLE u (id INTEGER PRIMARY KEY);
+             CREATE INDEX t_v ON t (v);
+             CREATE TRIGGER t_no_delete BEFORE DELETE ON t BEGIN SELECT RAISE(ABORT, 't is append-only'); END;",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        conn
+    }
+
+    /// Each change a faulty migration can make to the rows, columns, tables, triggers or indexes of a real file is named, and a rebuild that keeps every row is not.
+    #[tokio::test]
+    async fn a_migration_that_loses_or_rewrites_anything_in_a_real_file_is_named() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "ALTER TABLE t RENAME COLUMN v TO w",
+                &["column t.v is gone"],
+            ),
+            (
+                "ALTER TABLE t RENAME TO t_all; CREATE VIEW t AS SELECT * FROM t_all WHERE id > 1",
+                &["table t is gone"],
+            ),
+            (
+                "DROP TABLE u; CREATE VIEW u AS SELECT 1 AS id WHERE 0",
+                &["table u is gone"],
+            ),
+            (
+                "UPDATE t SET v = 'x' WHERE id = 1",
+                &["t: 1 of 3 rows are lost or changed\n    (id=1, v='a', b=X'00FF', r=1.0)"],
+            ),
+            (
+                "DROP TRIGGER t_no_delete; DELETE FROM t WHERE id = 3",
+                &[
+                    "t: 1 of 3 rows are lost or changed\n    (id=3, v=NULL, b=NULL, r=NULL)",
+                    "trigger t_no_delete is gone",
+                ],
+            ),
+            (
+                "UPDATE t SET b = CAST(b AS TEXT) WHERE id = 2",
+                &["t: 1 of 3 rows are lost or changed\n    (id=2, v='b', b=X'01', r=2.5)"],
+            ),
+            (
+                "UPDATE t SET b = 1 WHERE id = 3",
+                &["t: 1 of 3 rows are lost or changed\n    (id=3, v=NULL, b=NULL, r=NULL)"],
+            ),
+            ("DROP INDEX t_v", &["index t_v is gone"]),
+        ];
+        for (migration, named) in cases {
+            let dir = tempfile::TempDir::new().unwrap();
+            let mut conn = database(&dir).await;
+            let before = image(&mut conn).await;
+            sqlx::raw_sql(AssertSqlSafe(*migration))
+                .execute(&mut conn)
+                .await
+                .unwrap();
+            let after = image(&mut conn).await;
+            assert_eq!(before.lost_in(&after, &[]), *named, "{migration}");
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut conn = database(&dir).await;
+        let before = image(&mut conn).await;
+        sqlx::raw_sql(
+            "CREATE TABLE t_new (id INTEGER PRIMARY KEY, v TEXT, b BLOB, r REAL, added TEXT);
+             INSERT INTO t_new (id, v, b, r) SELECT id, v, b, r FROM t ORDER BY id DESC;
+             DROP TABLE t;
+             ALTER TABLE t_new RENAME TO t;
+             CREATE INDEX t_v ON t (v);
+             CREATE TRIGGER t_no_delete BEFORE DELETE ON t BEGIN SELECT RAISE(ABORT, 'still append-only'); END;",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let rebuilt = image(&mut conn).await;
+        assert!(before.lost_in(&rebuilt, &[]).is_empty());
+        assert_ne!(before, rebuilt);
     }
 
     #[test]

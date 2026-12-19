@@ -262,15 +262,15 @@ INSERT INTO task_plan_draft_labels (id, draft_task_id, position, label) VALUES (
 INSERT INTO task_plan_draft_checklist_items (id, draft_task_id, position, text, checklist) VALUES (1, 1, 1, 'Add screenshots', 'Steps');
 
 INSERT INTO events (seq, type, actor, task_id, proposal_id, workspace_id, revision_id, data, created_at, message_id, reason) VALUES
-    (1, 'task.created', 'web-lead', 1, NULL, NULL, NULL, '{"title":"Add the login form"}', 1765800600000, NULL, NULL),
+    (1, 'task.created', 'web-lead', 1, NULL, NULL, NULL, '{"labels":["web"]}', 1765800600000, NULL, NULL),
     (2, 'workspace.created', 'builder', 1, NULL, 1, 1, '{"path":".fold/ws/t-1","worker":"builder"}', 1765801500000, NULL, NULL),
-    (3, 'proposal.opened', 'builder', 1, 1, 1, 1, '{"version":1}', 1765803060000, NULL, NULL),
-    (4, 'review.submitted', 'reviewer', 1, 1, NULL, NULL, '{"verdict":"approve","version":2}', 1765806000000, NULL, NULL),
-    (5, 'integration.succeeded', 'fold', 1, 1, NULL, 2, '{"integration":"i-1","kind":"proposal"}', 1765806600000, NULL, NULL),
+    (3, 'proposal.opened', 'builder', 1, 1, 1, 1, '{"version":1,"changeset":"C-1","author":"builder"}', 1765803060000, NULL, NULL),
+    (4, 'review.submitted', 'reviewer', 1, 1, NULL, NULL, '{"verdict":"approve","version":2,"comments":0}', 1765806000000, NULL, NULL),
+    (5, 'integration.succeeded', 'fold', 1, 1, NULL, 2, '{"integration":"i-1","kind":"proposal","version":2}', 1765806600000, NULL, NULL),
     (6, 'task.status_changed', 'fold', 1, NULL, NULL, NULL, '{"from":"review","to":"done"}', 1765807200000, NULL, NULL),
-    (7, 'message.sent', 'builder-2', 2, NULL, NULL, NULL, '{}', 1765807860000, 3, NULL),
-    (8, 'task.reopened', 'human:dev', 14, NULL, NULL, NULL, '{"completion":4}', 1765811400000, NULL, 'Passwords of 8 characters are refused.'),
-    (9, 'checks.started', 'builder-2', 2, NULL, 2, NULL, '{"run":"cr-4"}', 1765814700000, NULL, NULL);
+    (7, 'message.sent', 'builder-2', 2, NULL, NULL, NULL, '{"message":"m-3","thread":"m-3","reply_to":null,"recipients":["human:dev"]}', 1765807860000, 3, NULL),
+    (8, 'task.reopened', 'human:dev', 14, NULL, NULL, NULL, '{}', 1765811400000, NULL, NULL),
+    (9, 'checks.started', 'builder-2', 2, NULL, 2, 3, '{"run":"cr-4","stage":"proposal","purpose":"check"}', 1765814700000, NULL, NULL);
 
 INSERT INTO counters (kind, next) VALUES
     ('task', 18), ('proposal', 7), ('changeset', 8), ('revision', 6), ('workspace', 11), ('checkpoint', 6),

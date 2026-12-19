@@ -111,6 +111,22 @@ async fn restart_stops_the_running_daemon_cleanly_and_starts_a_new_one() {
     guard.stop().await;
 }
 
+/// A person who backs up with the daemon stopped finds the stop in the help.
+#[test]
+fn restart_help_names_the_stop() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_fld"))
+        .args(["restart", "--help"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        help.contains("--stop")
+            && help.contains("Stop the daemon and start none, such as for a backup"),
+        "{help}"
+    );
+}
+
 /// The uninstaller's stop: the daemon shuts down cleanly and no other starts.
 #[tokio::test]
 async fn restart_stop_stops_the_daemon_and_starts_none() {

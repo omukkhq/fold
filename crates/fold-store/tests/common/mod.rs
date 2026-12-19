@@ -1,8 +1,8 @@
 use std::borrow::Cow;
 
 use fold_core::ProjectPaths;
-use fold_store::testing::image::{Allowed, Image, image};
-use fold_store::testing::upgrade::{self, Migrations};
+use fold_store::testing::image::{Image, image};
+use fold_store::testing::upgrade::{self, Migrations, PROJECT_CHANGES};
 use fold_store::{Store, StoreError};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -52,9 +52,6 @@ pub async fn count(store: &Store, sql: &str) -> i64 {
         .unwrap()
         .get::<i64, _>(0)
 }
-
-/// What the migrations after fold v0.12.0 change on purpose in rows an older database holds. A migration that rewrites, drops or renames something an older database holds adds it here with its reason, and every upgrade test allows it.
-pub const PROJECT_CHANGES: &[Allowed] = &[];
 
 /// A project database that this build opened after the migrations before `version` wrote `rows`. The open kept everything the older database held, and the file is sound.
 pub struct Upgraded {
