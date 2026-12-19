@@ -1142,7 +1142,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** A goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements and regressions. */
+        /** A goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements, regressions, and the moves of tasks into or out of its milestones. */
         get: operations["get_goal_history"];
         put?: never;
         post?: never;
@@ -5911,6 +5911,7 @@ export interface components {
             request: string | null;
             /** @description The revision an achievement or a regression names, such as r12. */
             revision: string | null;
+            transfer: components["schemas"]["GoalHistoryTransfer"] | null;
             /**
              * Format: int32
              * @description The goal version the entry belongs to.
@@ -5921,7 +5922,7 @@ export interface components {
          * @description What one entry of a goal's history records.
          * @enum {string}
          */
-        GoalHistoryKind: "version" | "submitted" | "approved" | "returned" | "delegation_granted" | "delegation_revoked" | "plan_published" | "plan_returned" | "achieved" | "regression";
+        GoalHistoryKind: "version" | "submitted" | "approved" | "returned" | "delegation_granted" | "delegation_revoked" | "plan_published" | "plan_returned" | "achieved" | "regression" | "task_transferred";
         /** @description A milestone revision as a goal's history names it. */
         GoalHistoryPlan: {
             kind: components["schemas"]["PlanKindView"];
@@ -5936,6 +5937,21 @@ export interface components {
             route: components["schemas"]["PlanRouteView"] | null;
             /** Format: int32 */
             version: number;
+        };
+        /** @description A person's move of a task between milestones, as a goal's history names it. */
+        GoalHistoryTransfer: {
+            /**
+             * @description The milestone the task left.
+             * @example MS-1
+             */
+            from: string;
+            /** @example T-4 */
+            task: string;
+            /**
+             * @description The milestone the task joined.
+             * @example MS-3
+             */
+            to: string;
         };
         GoalHistoryView: {
             /** @description In time order; entries of one time in the order of their kinds. */

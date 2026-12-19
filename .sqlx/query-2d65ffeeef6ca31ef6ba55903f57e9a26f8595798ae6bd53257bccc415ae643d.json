@@ -1,0 +1,170 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH g AS (SELECT id FROM goals WHERE number = ?1),\n           entries (at, rank, kind, version, actor, reason, milestone, plan_name, plan_version, plan_revision,\n                    plan_kind, action, digest, revision, criterion, request, tiebreak,\n                    task, from_milestone, to_milestone) AS (\n               SELECT v.created_at, 1, 'version', v.version, v.created_by, NULL, NULL, NULL, NULL, NULL,\n                      NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL\n               FROM goal_versions v JOIN g ON g.id = v.goal_id\n               UNION ALL\n               SELECT s.created_at, 2, 'submitted', s.version, s.submitted_by, NULL, NULL, NULL, NULL, NULL,\n                      NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL\n               FROM goal_submissions s JOIN g ON g.id = s.goal_id\n               UNION ALL\n               SELECT d.created_at, 3, CASE d.action WHEN 'approve' THEN 'approved' ELSE 'returned' END, d.version,\n                      d.decided_by, d.reason, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL\n               FROM goal_decisions d JOIN g ON g.id = d.goal_id\n               UNION ALL\n               SELECT a.created_at, 4, 'delegation_granted', a.version, a.granted_by, NULL, NULL, NULL, NULL, NULL,\n                      NULL, NULL, a.digest, NULL, NULL, NULL, 0, NULL, NULL, NULL\n               FROM goal_delegation_grants a JOIN g ON g.id = a.goal_id\n               UNION ALL\n               SELECT r.created_at, 5, 'delegation_revoked', r.version, r.revoked_by, r.reason, NULL, NULL, NULL, NULL,\n                      NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL\n               FROM goal_delegation_revocations r JOIN g ON g.id = r.goal_id\n               UNION ALL\n               SELECT d.created_at, 6, CASE d.action WHEN 'request_changes' THEN 'plan_returned' ELSE 'plan_published' END,\n                      c.goal_version, d.actor, CASE d.action WHEN 'request_changes' THEN d.reason ELSE c.reason END, m.number, c.name, c.version,\n                      CASE WHEN d.milestone_number IS NULL THEN NULL ELSE d.expected_plan_revision + 1 END,\n                      c.kind, d.action, d.delegation_digest, NULL, NULL, NULL, COALESCE(d.expected_plan_revision, -1), NULL, NULL, NULL\n               FROM plan_decisions d\n               JOIN plan_candidates c ON c.name = d.name AND c.version = d.version\n               JOIN g ON g.id = c.goal_id\n               JOIN milestones m ON m.goal_id = c.goal_id AND m.key = c.milestone_key\n               UNION ALL\n               SELECT o.created_at, 7, 'achieved', o.version, NULL, NULL, NULL, NULL, NULL, NULL,\n                      NULL, NULL, NULL, o.revision_number, NULL, NULL, 0, NULL, NULL, NULL\n               FROM goal_outcomes o JOIN g ON g.id = o.goal_id\n               UNION ALL\n               SELECT e.created_at, 8, 'regression', e.version, e.actor, NULL, NULL, NULL, NULL, NULL,\n                      NULL, NULL, NULL, e.revision_number, e.criterion_key, e.regression, e.id, NULL, NULL, NULL\n               FROM criterion_evidence e JOIN g ON g.id = e.goal_id\n               WHERE e.regression IS NOT NULL\n               UNION ALL\n               SELECT v.created_at, 9, 'task_transferred',\n                      CASE WHEN tm.goal_id = g.id THEN v.goal_version\n                           ELSE (SELECT MAX(x.version) FROM goal_decisions x\n                                 WHERE x.goal_id = g.id AND x.action = 'approve' AND x.created_at <= v.created_at) END,\n                      v.actor, v.reason, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, v.id,\n                      v.task_number, fm.number, tm.number\n               FROM milestone_task_moves v\n               JOIN milestones fm ON fm.number = v.from_milestone_number\n               JOIN milestones tm ON tm.number = v.milestone_number\n               JOIN g ON g.id IN (fm.goal_id, tm.goal_id)\n               WHERE v.kind = 'transfer'\n           )\n           SELECT at AS \"at!: i64\", kind AS \"kind!: String\", version AS \"version!: i64\",\n                  actor AS \"actor?: String\", reason AS \"reason?: String\", milestone AS \"milestone?: i64\",\n                  plan_name AS \"plan_name?: String\", plan_version AS \"plan_version?: i64\",\n                  plan_revision AS \"plan_revision?: i64\", plan_kind AS \"plan_kind?: String\",\n                  action AS \"action?: String\", digest AS \"digest?: String\", revision AS \"revision?: i64\",\n                  criterion AS \"criterion?: String\", request AS \"request?: i64\",\n                  task AS \"task?: i64\", from_milestone AS \"from_milestone?: i64\", to_milestone AS \"to_milestone?: i64\"\n           FROM entries ORDER BY at, rank, version, tiebreak, plan_name, plan_version\n           LIMIT ?2 OFFSET ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "at!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "kind!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "version!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "actor?: String",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "actor"
+          }
+        }
+      },
+      {
+        "name": "reason?: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "milestone?: i64",
+        "ordinal": 5,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "plan_name?: String",
+        "ordinal": 6,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "plan_version?: i64",
+        "ordinal": 7,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "plan_revision?: i64",
+        "ordinal": 8,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "plan_kind?: String",
+        "ordinal": 9,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "action?: String",
+        "ordinal": 10,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "digest?: String",
+        "ordinal": 11,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "revision?: i64",
+        "ordinal": 12,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "criterion?: String",
+        "ordinal": 13,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "request?: i64",
+        "ordinal": 14,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "task?: i64",
+        "ordinal": 15,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "task_number"
+          }
+        }
+      },
+      {
+        "name": "from_milestone?: i64",
+        "ordinal": 16,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "to_milestone?: i64",
+        "ordinal": 17,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "2d65ffeeef6ca31ef6ba55903f57e9a26f8595798ae6bd53257bccc415ae643d"
+}

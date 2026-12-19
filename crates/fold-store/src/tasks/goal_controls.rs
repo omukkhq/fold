@@ -486,45 +486,96 @@ pub async fn mark_goal_stop(tx: &mut WriteTx, worker: i64, control: i64) -> Resu
     Ok(())
 }
 
-/// The goal stop of the worker row `worker`, if a goal's pause or cancellation stopped it and no start ran it since.
+/// A goal stop recorded on a worker row, with the worker's tasks.
+struct StopRow {
+    agent: String,
+    stop: GoalStop,
+    tasks: Vec<TaskId>,
+}
+
+/// The goal stops recorded on worker rows, of `worker` alone when given, whether or not they still hold.
+async fn stop_rows(
+    conn: &mut SqliteConnection,
+    worker: Option<i64>,
+) -> Result<Vec<StopRow>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT a.name AS "agent!: String", g.number AS "goal!: i64",
+                  c.action AS "action!: String",
+                  (SELECT json_group_array(t.number) FROM worker_tasks b JOIN tasks t ON t.id = b.task_id
+                   WHERE b.worker_process_id = w.id) AS "tasks!: String"
+           FROM worker_processes w JOIN agents a ON a.id = w.agent_id
+           JOIN goal_controls c ON c.id = w.goal_stop_id JOIN goals g ON g.id = c.goal_id
+           WHERE ?1 IS NULL OR w.id = ?1
+           ORDER BY w.id"#,
+        worker
+    )
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let numbers: Vec<i64> = serde_json::from_str(&row.tasks)
+                .map_err(|_| StoreError::Corrupt("worker_tasks.task_id"))?;
+            Ok(StopRow {
+                agent: row.agent,
+                stop: GoalStop {
+                    goal: goal_id(row.goal)?,
+                    action: ControlAction::parse(&row.action)
+                        .ok_or(StoreError::Corrupt("goal_controls.action"))?,
+                },
+                tasks: numbers.into_iter().map(task_id).collect::<Result<_, _>>()?,
+            })
+        })
+        .collect()
+}
+
+/// The stops of `rows` that still hold: a stop holds only while one of the worker's tasks is still a task of the stop's goal ([`goal_tasks`]), by its own newest ownership record or the one of a task above it. A task that moved to another goal, or that such a goal's cancellation released, frees its worker for the starts fold owes it; a cancellation keeps the history of the tasks it released, so its stop holds until a person moves or adopts the task.
+async fn holding(
+    conn: &mut SqliteConnection,
+    rows: Vec<StopRow>,
+) -> Result<Vec<StopRow>, StoreError> {
+    let mut tasks_of: BTreeMap<GoalId, BTreeSet<TaskId>> = BTreeMap::new();
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        let goal = row.stop.goal;
+        if let std::collections::btree_map::Entry::Vacant(slot) = tasks_of.entry(goal) {
+            slot.insert(goal_tasks(&mut *conn, goal).await?.into_iter().collect());
+        }
+        if tasks_of
+            .get(&goal)
+            .is_some_and(|tasks| row.tasks.iter().any(|task| tasks.contains(task)))
+        {
+            kept.push(row);
+        }
+    }
+    Ok(kept)
+}
+
+/// The goal stop of the worker row `worker`, if a goal's pause or cancellation stopped it, no start ran it since, and the stop still holds ([`holding`]).
 pub async fn goal_stop(
     conn: &mut SqliteConnection,
     worker: i64,
 ) -> Result<Option<GoalStop>, StoreError> {
-    let row = sqlx::query!(
-        r#"SELECT g.number AS "goal!: i64", c.action AS "action!: String"
-           FROM worker_processes w JOIN goal_controls c ON c.id = w.goal_stop_id JOIN goals g ON g.id = c.goal_id
-           WHERE w.id = ?"#,
-        worker
-    )
-    .fetch_optional(conn)
-    .await?;
-    row.map(|row| {
-        Ok(GoalStop {
-            goal: goal_id(row.goal)?,
-            action: ControlAction::parse(&row.action)
-                .ok_or(StoreError::Corrupt("goal_controls.action"))?,
-        })
-    })
-    .transpose()
+    let rows = stop_rows(&mut *conn, Some(worker)).await?;
+    Ok(holding(conn, rows)
+        .await?
+        .into_iter()
+        .next()
+        .map(|row| row.stop))
 }
 
-/// The agents whose worker rows a goal's pause or cancellation stopped and no start ran since.
+/// The agents whose worker rows a goal's pause or cancellation stopped, no start ran since, and whose stop still holds ([`holding`]).
 pub async fn goal_stopped_agents(
     conn: &mut SqliteConnection,
 ) -> Result<BTreeSet<AgentName>, StoreError> {
-    sqlx::query_scalar!(
-        r#"SELECT a.name AS "name!: String" FROM worker_processes w JOIN agents a ON a.id = w.agent_id
-           WHERE w.goal_stop_id IS NOT NULL"#
-    )
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .map(|name| AgentName::parse(&name).map_err(|_| StoreError::Corrupt("agents.name")))
-    .collect()
+    let rows = stop_rows(&mut *conn, None).await?;
+    holding(conn, rows)
+        .await?
+        .into_iter()
+        .map(|row| AgentName::parse(&row.agent).map_err(|_| StoreError::Corrupt("agents.name")))
+        .collect()
 }
 
-/// The worker row ids that a pause of `goal` stopped and no start ran since.
+/// The worker row ids that a pause of `goal` stopped and no start ran since, also those whose task moved to another goal since: the resume queues each, and its start ends the mark, which would hold again if the task moved back.
 pub async fn stopped_by_pause(
     conn: &mut SqliteConnection,
     goal: GoalId,

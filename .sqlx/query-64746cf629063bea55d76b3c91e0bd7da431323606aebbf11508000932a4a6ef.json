@@ -17,7 +17,7 @@
       {
         "name": "version!: i64",
         "ordinal": 1,
-        "type_info": "Null",
+        "type_info": "Integer",
         "origin": "Expression"
       }
     ],

@@ -37,27 +37,28 @@ CREATE TABLE milestone_task_moves (
 
 CREATE INDEX milestone_task_moves_task ON milestone_task_moves (task_number, id);
 
--- Every ownership record of every task: `seq` orders a task's records, 0 for its first owner and the row id for each later one. `source` names the table of the record, which a turn's owner column follows: `receipt`, `adoption` or `move`.
+-- Every ownership record of every task: `seq` orders a task's records, 0 for its first owner and the row id for each later one. `source` names the table of the record, which a turn's owner column follows: `receipt`, `adoption` or `move`. Each column has one affinity in every arm, so SQLite pushes a lookup by `task_number` into each arm's index instead of reading every record.
 CREATE VIEW milestone_task_records AS
-SELECT p.task_number, 0 AS seq, 'receipt' AS source, NULL AS move_id, p.name, p.version, d.milestone_number,
-       d.expected_plan_revision + 1 AS plan_revision, c.goal_id, c.goal_version
+SELECT p.task_number, CAST(0 AS INTEGER) AS seq, 'receipt' AS source, CAST(NULL AS INTEGER) AS move_id, p.name, p.version,
+       d.milestone_number, CAST(d.expected_plan_revision + 1 AS INTEGER) AS plan_revision, c.goal_id, c.goal_version
 FROM plan_candidate_tasks p JOIN plan_decisions d ON d.name = p.name AND d.version = p.version
 JOIN plan_candidates c ON c.name = p.name AND c.version = p.version
 WHERE d.milestone_number IS NOT NULL
 UNION ALL
-SELECT a.task_number, 0, 'adoption', NULL, a.name, a.version, d.milestone_number,
-       d.expected_plan_revision + 1, c.goal_id, c.goal_version
+SELECT a.task_number, CAST(0 AS INTEGER), 'adoption', CAST(NULL AS INTEGER), a.name, a.version, d.milestone_number,
+       CAST(d.expected_plan_revision + 1 AS INTEGER), c.goal_id, c.goal_version
 FROM milestone_adoptions a JOIN plan_decisions d ON d.name = a.name AND d.version = a.version
 JOIN plan_candidates c ON c.name = a.name AND c.version = a.version
 WHERE d.milestone_number IS NOT NULL
 UNION ALL
 SELECT v.task_number, v.id, 'move', v.id, v.name, v.version, d.milestone_number,
-       d.expected_plan_revision + 1, c.goal_id, c.goal_version
+       CAST(d.expected_plan_revision + 1 AS INTEGER), c.goal_id, c.goal_version
 FROM milestone_task_moves v JOIN plan_decisions d ON d.name = v.name AND d.version = v.version
 JOIN plan_candidates c ON c.name = v.name AND c.version = v.version
 WHERE v.kind = 'adoption' AND d.milestone_number IS NOT NULL
 UNION ALL
-SELECT v.task_number, v.id, 'move', v.id, NULL, NULL, v.milestone_number, v.plan_revision, m.goal_id, v.goal_version
+SELECT v.task_number, v.id, 'move', v.id, CAST(NULL AS TEXT), CAST(NULL AS INTEGER), v.milestone_number, v.plan_revision,
+       m.goal_id, v.goal_version
 FROM milestone_task_moves v JOIN milestones m ON m.number = v.milestone_number
 WHERE v.kind = 'transfer';
 

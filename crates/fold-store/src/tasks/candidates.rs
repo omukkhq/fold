@@ -570,7 +570,7 @@ pub async fn active_goal_of(
     .transpose()
 }
 
-/// The goals and active versions a milestone of which owns, by its receipt or its adoption, an open task of the area named `area`, in goal order: [`active_goal_of`] for each task that carries the area's label and is neither Done nor archived.
+/// The goals and active versions a milestone of which currently owns, by any ownership record, an open task of the area named `area`, in goal order: [`active_goal_of`] for each task that carries the area's label and is neither Done nor archived.
 pub async fn active_goals_of_area(
     conn: &mut SqliteConnection,
     area: &str,
@@ -581,9 +581,8 @@ pub async fn active_goals_of_area(
            JOIN task_labels tl ON tl.label_id = ar.label_id
            JOIN tasks t ON t.id = tl.task_id AND t.status <> 'done' AND t.archived_at IS NULL
            JOIN milestone_task_owners p ON p.task_number = t.number
-           JOIN plan_candidates c ON c.name = p.name AND c.version = p.version
            JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a
-             ON a.goal_id = c.goal_id
+             ON a.goal_id = p.goal_id
            JOIN goals g ON g.id = a.goal_id
            WHERE ar.name = ?
              AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = a.goal_id AND o.version = a.version)

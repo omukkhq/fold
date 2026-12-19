@@ -546,7 +546,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_REPLAN,
-            "Main agent only. Read how a goal's plans changed. With milestone, its published revisions in order, each with kind (plan, amendment or adoption), route (delegated, human or terminal), reason, operations, exposure and the decision with its actor; with revision too, only that one. With goal, the goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements and regressions; pass next as after for another page.",
+            "Main agent only. Read how a goal's plans changed. With milestone, its published revisions in order, each with kind (plan, amendment or adoption), route (delegated, human or terminal), reason, operations, exposure and the decision with its actor; with revision too, only that one. With goal, the goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements, regressions and the moves of tasks into or out of its milestones (task_transferred, with transfer naming the task and both milestones); pass next as after for another page.",
             schema_for_type::<candidates::GetReplanInput>(),
         ),
         Tool::new(

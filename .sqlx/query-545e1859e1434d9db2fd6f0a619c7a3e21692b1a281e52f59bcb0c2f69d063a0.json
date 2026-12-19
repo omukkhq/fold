@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT a.name AS \"agent!: String\", g.number AS \"goal!: i64\",\n                  c.action AS \"action!: String\",\n                  (SELECT json_group_array(t.number) FROM worker_tasks b JOIN tasks t ON t.id = b.task_id\n                   WHERE b.worker_process_id = w.id) AS \"tasks!: String\"\n           FROM worker_processes w JOIN agents a ON a.id = w.agent_id\n           JOIN goal_controls c ON c.id = w.goal_stop_id JOIN goals g ON g.id = c.goal_id\n           WHERE ?1 IS NULL OR w.id = ?1\n           ORDER BY w.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "agent!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "goal!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "action!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "action"
+          }
+        }
+      },
+      {
+        "name": "tasks!: String",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "545e1859e1434d9db2fd6f0a619c7a3e21692b1a281e52f59bcb0c2f69d063a0"
+}

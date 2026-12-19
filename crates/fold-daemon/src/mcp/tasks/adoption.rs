@@ -38,7 +38,7 @@ pub(super) struct GetTaskOwnershipInput {
 pub(super) fn ownership_tool() -> Tool {
     Tool::new(
         GET_TASK_OWNERSHIP,
-        "Read which milestone owns a task now and which owned it before, oldest first: the milestone revision that created it (receipt), an adoption, or a person's move to another milestone (transfer) with its reason. The newest record owns the task unless a person cancelled its goal; then milestone and goal are null and the task is a normal task. Turns keep the owner they were recorded with. Reads only. Only a person moves a task, in Goals or with fld goal transfer; ask one with send_message and asks_human.",
+        "Read which milestone owns a task now and which owned it before, oldest first: the milestone revision that created it (receipt), an adoption, or a person's move to another milestone (transfer) with its reason. The newest record owns the task unless a person cancelled its goal; then milestone and goal are null and the task is a normal task. Turns keep the owner they were recorded with. Reads only. Only a person moves a task, in Goals or with fld goal transfer: the main agent asks a person, an area lead or the review lead calls send_message to ask the main agent, and a task worker or reviewer asks its lead.",
         schema_for_type::<GetTaskOwnershipInput>(),
     )
 }

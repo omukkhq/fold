@@ -585,7 +585,7 @@ pub(super) struct GetReplanInput {
     /// With milestone only: one published revision, from 1. Leave out for all of them.
     #[serde(default, deserialize_with = "crate::mcp::args::optional_version")]
     revision: Option<u32>,
-    /// A goal such as G-1: its history in time order, with versions, decisions, delegation grants and withdrawals, milestone revisions, achievements and regressions.
+    /// A goal such as G-1: its history in time order, with versions, decisions, delegation grants and withdrawals, milestone revisions, achievements, regressions and the moves of tasks into or out of its milestones.
     goal: Option<String>,
     /// With goal only: continue after this many entries, the next of the previous page.
     after: Option<u32>,

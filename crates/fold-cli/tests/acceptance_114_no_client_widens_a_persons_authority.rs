@@ -328,6 +328,15 @@ async fn acceptance_114_no_client_widens_a_persons_authority() {
         ]
     );
     assert_eq!(owned["records"][1]["reason"], "The footer ships with sync.");
+    let history = stdout(&fld(&host, &["goal", "history", "G-1"]).await);
+    assert!(
+        history.contains("v1 T-3 moved from MS-1 to MS-2"),
+        "{history}"
+    );
+    assert!(
+        history.contains("reason: The footer ships with sync."),
+        "{history}"
+    );
     // The revoked browser's move of T-1 left no record: its receipt is still its only owner.
     let untouched = main.ok("get_task_ownership", json!({"task": "T-1"})).await;
     assert_eq!(untouched["milestone"], "MS-1", "{untouched}");

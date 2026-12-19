@@ -936,3 +936,73 @@ async fn acceptance_110_a_resume_before_the_stop_leaves_the_worker_running() {
     assert_eq!(fake.runs_of(WORKER).len(), runs);
     scenario.teardown();
 }
+
+/// A goal's pause holds the workers it stopped only while their tasks are the goal's: once a person moves a task to a running goal, the message that fold owes its worker runs it again in its own session. The goal's resume still queues a stopped worker whose task moved, so its start ends the mark and no stop of the old goal outlives the pause.
+#[tokio::test]
+async fn acceptance_110_a_worker_the_pause_stopped_runs_again_once_a_person_moves_its_task() {
+    let fake = FakeClaude::new("result");
+    let (h, _work) = two_goals(&fake, &["Store drafts", "Sync drafts"], &["Index notes"]).await;
+    let sync = start(&h, "T-2").await;
+    let session = worker(&h, &sync).await.session_id;
+    let (status, _) = control(
+        &h,
+        "G-1",
+        "pause",
+        json!({"request_key": "pause-1", "reason": "Rethink the storage."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    until_state(&h, WORKER, WorkerState::Stopped).await;
+    until_state(&h, &sync, WorkerState::Stopped).await;
+
+    for (task, key) in [("T-1", "move-1"), ("T-2", "move-2")] {
+        let (status, moved) = h
+            .http(
+                Method::POST,
+                &format!("{BASE}/milestones/MS-2/transfers"),
+                Some(&json!({"task": task, "reason": "Drafts ship with search.", "request_key": key})),
+                HUMAN,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{moved}");
+        assert_eq!(moved["goal"], "G-2", "{moved}");
+    }
+
+    let runs = fake.runs_of(&sync).len();
+    h.call(
+        LEAD,
+        "send_message",
+        json!({"to": [sync], "body": "Where does the sync stand?"}),
+    )
+    .await;
+    let again = until_runs(&fake, &sync, runs + 1).await;
+    assert_eq!(
+        again.last().unwrap().flag("--resume"),
+        Some(session.as_str()),
+        "the message fold owes the worker runs it in its own session"
+    );
+    assert_eq!(worker(&h, WORKER).await.state, WorkerState::Stopped);
+
+    let (status, _) = control(
+        &h,
+        "G-1",
+        "resume",
+        json!({"request_key": "resume-1", "reason": "The storage is settled."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(queued_resumes(&h).await, vec![WORKER.to_owned()]);
+    eventually(WAIT, async || {
+        h.events()
+            .await
+            .into_iter()
+            .find(|event| {
+                event.kind == "worker.started"
+                    && event.data["agent"] == WORKER
+                    && event.data["queued"] == true
+            })
+            .ok_or(())
+    })
+    .await;
+    assert_consistent(&h.project).await;
+}

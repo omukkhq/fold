@@ -16,7 +16,7 @@ mod review;
 pub use delegation::{
     DelegationRecord, DelegationState, Grant, Revocation, delegation, grant, revoke,
 };
-pub use history::{HistoryKind, HistoryPlan, HistoryRow, history};
+pub use history::{HistoryKind, HistoryPlan, HistoryRow, HistoryTransfer, history};
 pub use obligations::{
     ObligationCause, ObligationRow, Responsible, obligations, open_obligation, record_wakes, woken,
 };

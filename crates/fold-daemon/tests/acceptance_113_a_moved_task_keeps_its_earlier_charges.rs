@@ -382,6 +382,24 @@ async fn acceptance_113_a_moved_task_keeps_its_earlier_charges_and_charges_its_n
             (json!("transfer"), json!("MS-2"), json!("MS-1")),
         ]
     );
+    // The history of each goal shows the move, the one it left and the one it joined.
+    for goal in ["G-1", "G-2"] {
+        let history = h.call(MAIN, "get_replan", json!({"goal": goal})).await;
+        let moved: Vec<_> = history["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["kind"] == "task_transferred")
+            .collect();
+        assert_eq!(moved.len(), 1, "{goal}: {history}");
+        assert_eq!(
+            moved[0]["transfer"],
+            json!({"task": "T-2", "from": "MS-1", "to": "MS-2"}),
+            "{goal}"
+        );
+        assert_eq!(moved[0]["reason"], "The cache belongs to the sync work.");
+        assert_eq!(moved[0]["actor"], "human:ana");
+    }
     let progress = h
         .call(MAIN, "get_goal_progress", json!({"goal": "G-1"}))
         .await;

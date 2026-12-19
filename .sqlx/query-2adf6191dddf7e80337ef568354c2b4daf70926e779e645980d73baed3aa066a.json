@@ -17,19 +17,19 @@
       {
         "name": "source!: String",
         "ordinal": 1,
-        "type_info": "Null",
+        "type_info": "Text",
         "origin": "Expression"
       },
       {
         "name": "name?: String",
         "ordinal": 2,
-        "type_info": "Null",
+        "type_info": "Text",
         "origin": "Expression"
       },
       {
         "name": "version?: i64",
         "ordinal": 3,
-        "type_info": "Null",
+        "type_info": "Integer",
         "origin": "Expression"
       },
       {
@@ -134,7 +134,7 @@
       {
         "name": "current!: bool",
         "ordinal": 13,
-        "type_info": "Null",
+        "type_info": "Integer",
         "origin": "Expression"
       }
     ],
@@ -142,10 +142,10 @@
       "Right": 1
     },
     "nullable": [
-      null,
-      null,
-      null,
-      null,
+      false,
+      false,
+      true,
+      true,
       true,
       true,
       false,
@@ -155,7 +155,7 @@
       true,
       true,
       true,
-      null
+      false
     ]
   },
   "hash": "2adf6191dddf7e80337ef568354c2b4daf70926e779e645980d73baed3aa066a"

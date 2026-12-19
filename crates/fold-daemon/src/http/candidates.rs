@@ -754,6 +754,8 @@ pub enum GoalHistoryKind {
     PlanReturned,
     Achieved,
     Regression,
+    /// A person moved a task into or out of one of the goal's milestones; `transfer` names both sides.
+    TaskTransferred,
 }
 
 impl From<HistoryKind> for GoalHistoryKind {
@@ -769,6 +771,7 @@ impl From<HistoryKind> for GoalHistoryKind {
             HistoryKind::PlanReturned => Self::PlanReturned,
             HistoryKind::Achieved => Self::Achieved,
             HistoryKind::Regression => Self::Regression,
+            HistoryKind::TaskTransferred => Self::TaskTransferred,
         }
     }
 }
@@ -787,6 +790,19 @@ pub struct GoalHistoryPlan {
     /// How it reached the board; null for a return.
     #[schema(required = true)]
     pub route: Option<PlanRouteView>,
+}
+
+/// A person's move of a task between milestones, as a goal's history names it.
+#[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+pub struct GoalHistoryTransfer {
+    #[schema(value_type = String, example = "T-4")]
+    pub task: TaskId,
+    /// The milestone the task left.
+    #[schema(value_type = String, example = "MS-1")]
+    pub from: MilestoneId,
+    /// The milestone the task joined.
+    #[schema(value_type = String, example = "MS-3")]
+    pub to: MilestoneId,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
@@ -816,6 +832,9 @@ pub struct GoalHistoryEntry {
     /// The corrective request a regression links, such as RQ-3.
     #[schema(value_type = Option<String>, required = true)]
     pub request: Option<RequestId>,
+    /// The task a move names, with the milestone it left and the one it joined; the reason is in `reason`.
+    #[schema(required = true)]
+    pub transfer: Option<GoalHistoryTransfer>,
 }
 
 impl TryFrom<HistoryRow> for GoalHistoryEntry {
@@ -851,6 +870,11 @@ impl TryFrom<HistoryRow> for GoalHistoryEntry {
             revision: row.revision,
             criterion: row.criterion,
             request: row.request,
+            transfer: row.transfer.map(|transfer| GoalHistoryTransfer {
+                task: transfer.task,
+                from: transfer.from,
+                to: transfer.to,
+            }),
         })
     }
 }
@@ -890,7 +914,7 @@ struct GoalHistoryParams {
     limit: Option<u32>,
 }
 
-/// A goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements and regressions.
+/// A goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements, regressions, and the moves of tasks into or out of its milestones.
 #[utoipa::path(
     get,
     path = "/api/v1/projects/{slug}/goals/{goal}/history",

@@ -117,7 +117,7 @@ enum GoalCommand {
     },
     /// Link a check or flow, attest personally, report a regression or invalidate a link
     Evidence(EvidenceArgs),
-    /// List the goal's versions, decisions, delegation grants and withdrawals, milestone revisions, achievements and regressions in time order
+    /// List the goal's versions, decisions, delegation grants and withdrawals, milestone revisions, achievements, regressions and the moves of tasks into or out of its milestones in time order
     History {
         /// The goal, such as G-1
         goal: GoalId,
@@ -1597,6 +1597,13 @@ fn history_entry(entry: &GoalHistoryEntry) -> Result<Item, RemoteError> {
                 .map(|request| format!(" · {request}"))
                 .unwrap_or_default()
         ),
+        GoalHistoryKind::TaskTransferred => {
+            let transfer = entry.transfer.as_ref().ok_or(RemoteError::Answer)?;
+            format!(
+                "v{} {} moved from {} to {}",
+                entry.version, transfer.task, transfer.from, transfer.to
+            )
+        }
     };
     let mut item = Item::new(format!("{at}  {what}"));
     if let Some(actor) = &entry.actor {
