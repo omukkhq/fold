@@ -4,6 +4,40 @@
  */
 
 export interface paths {
+    "/api/v1/accounts/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Applies the host's login states to every open project at once, after `fld account drain`, `disable`, `enable` or a new sign-in changed them: each process on a disabled login ends and its agent waits for a login without a process, cancelling a turn in flight, and each agent that waited for a login that may be bound again runs again. Over the daemon's socket only, and never for an agent's process tree. */
+        post: operations["apply_logins"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/use": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The agents of every open project that run on a host login, wait for it, or would bind it at their queued start, for `fld account inspect` and `fld account remove`. Over the daemon's socket only, and never for an agent's process tree: an agent has no account management. */
+        get: operations["login_use"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/connections/usage": {
         parameters: {
             query?: never;
@@ -325,6 +359,23 @@ export interface paths {
         put?: never;
         /** Start again, each in its own session, the agents that failed after the provider's latest saved selection. The other agents keep their processes. The answer confirms the starts, not that the agents now run on the account. */
         post: operations["retry_account_switch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/account/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Checks a login that the project can select, now, and records it as verified when the check passed: for a Claude Code login one small paid model turn, which the person confirms; for an omp login omp's status and RPC credential, which sends no prompt. The answer comes after the check, which can take up to a minute. */
+        post: operations["verify_login"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2966,11 +3017,13 @@ export interface components {
     schemas: {
         /** @description One login a person can select for a provider. The host offers account names, never credentials. */
         AccountChoiceEntry: {
+            /** @description Each login of the account, in the order of `runtimes`; empty for `default`. */
+            logins: components["schemas"]["ChoiceLoginEntry"][];
             /** @example work-a */
             name: string;
             /** @description The harnesses this account holds a login of, Claude Code first: an Anthropic account can hold a Claude Code login and an omp login, an account of another provider only an omp login. Empty for `default`, which is the own login of whichever harness a role runs on. */
             runtimes: components["schemas"]["WorkerRuntime"][];
-            /** @description Whether the account holds a login of every harness that a role whose model goes to this provider runs on. Each role uses the login of its own harness, never the other one. */
+            /** @description Whether the account holds a login of every harness that a role whose model goes to this provider runs on, and none of them is draining or disabled. Each role uses the login of its own harness, never the other one. */
             usable: boolean;
         };
         /** @description The latest selection a person saved for a provider and where each agent on the provider stands. The selection is no proof that each agent moved: only an `applied` agent's latest launch bound it, and only a running process proves the login in use. An agent that failed after a turn succeeded on the selected login, or because its fold MCP server did not connect, moved and is left out. */
@@ -3778,6 +3831,14 @@ export interface components {
             /** @description False in the notice of the command's end. */
             running: boolean;
             setup: boolean;
+        };
+        /** @description One login of an account choice. */
+        ChoiceLoginEntry: {
+            kind: components["schemas"]["LoginKindEntry"];
+            /** @description Whether its check is one small paid model turn, which a person confirms; an omp check sends no prompt. */
+            paid_check: boolean;
+            runtime: components["schemas"]["WorkerRuntime"];
+            status: components["schemas"]["LoginStatusEntry"];
         };
         /** @enum {string} */
         ClaimKind: "implementation";
@@ -5990,6 +6051,65 @@ export interface components {
             /** @example ws-9 */
             workspace: string;
         };
+        /**
+         * @description How fold holds a login:
+         *     - `setup_token`: a `claude setup-token` token that fold stores privately on the host and gives to workers in their environment.
+         *     - `native`: a Claude Code login in a private folder of its own, whose files stay with Claude Code.
+         *     - `omp`: a login in a private omp profile.
+         * @enum {string}
+         */
+        LoginKindEntry: "setup_token" | "native" | "omp";
+        /**
+         * @description Where a login stands for new work:
+         *     - `active`: fold uses it.
+         *     - `draining`: nothing new starts on it; an agent whose session already runs on it keeps it until its work ends.
+         *     - `disabled`: fold makes no call with it; its agents wait for a login without a process. Only an enable after a new check uses it again.
+         * @enum {string}
+         */
+        LoginStateEntry: "active" | "draining" | "disabled";
+        /** @description A login's state and whether fold verified the registration it holds now. A verification says the provider answered a check, not that the login has spending capacity. */
+        LoginStatusEntry: {
+            state: components["schemas"]["LoginStateEntry"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the latest change of `state`; null for a login that was never drained or disabled.
+             */
+            state_since: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the check that verified the login as it is registered now; null while it is Not verified, as after a new token or a new sign-in.
+             */
+            verified_at: number | null;
+        };
+        /** @description The agents of one open project that depend on a login, by name. */
+        LoginUseEntry: {
+            /** @example demo */
+            project: string;
+            /** @description Agents whose live process runs on the login. */
+            running: string[];
+            /** @description Queued worker starts that bind the login when they start, because the project selects it for their role's provider. */
+            starts: string[];
+            /** @description Agents without a process whose turn waits for the login. */
+            waiting: string[];
+        };
+        LoginUseList: {
+            /** @description One entry for each open project that depends on the login, in slug order; a project without such agents is left out. */
+            uses: components["schemas"]["LoginUseEntry"][];
+        };
+        /** @description What applying the host's login states changed in one open project. */
+        LoginsAppliedEntry: {
+            /** @description Agents whose process fold ended because their login is disabled; each waits for a login without a process. */
+            parked: string[];
+            project: string;
+            /** @description Agents that waited for a login and run again on the login their project selects. */
+            resumed: string[];
+        };
+        LoginsAppliedList: {
+            /** @description The open projects that could not apply the states, in slug order; their agents keep what they had until a later apply or the daemon's next start. */
+            failed: string[];
+            /** @description The open projects where something changed, in slug order. */
+            projects: components["schemas"]["LoginsAppliedEntry"][];
+        };
         MainHandoffHook: {
             /** @description `FOLD_AGENT` of the session. */
             agent: string;
@@ -6302,7 +6422,7 @@ export interface components {
             /** @description The options of a `question` with choices; empty otherwise. */
             choices: components["schemas"]["MessageChoice"][];
             /**
-             * @description The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; absent for every other kind.
+             * @description The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; of a `login_refused` that fold holds because the host disabled or drains the login: `account_disabled` or `account_draining`; absent for every other kind.
              * @example workspace_cleanup_failed
              */
             code?: string | null;
@@ -9673,6 +9793,28 @@ export interface components {
          * @enum {string}
          */
         UsageLimitKind: "session" | "weekly" | "opus" | "sonnet" | "usage";
+        /** @description The status of the login after the check. */
+        VerifiedLoginEntry: {
+            status: components["schemas"]["LoginStatusEntry"];
+            /** @description Why the check could not tell, such as that Claude Code could not reach the model; null when it told. The login stays Not verified then. */
+            unchecked: string | null;
+        };
+        /** @description The login a person verifies. */
+        VerifyLoginBody: {
+            /**
+             * @description A named login; `default` has no registration to verify.
+             * @example work-a
+             */
+            account: string;
+            /** @description The person confirmed that the check of a Claude Code login runs one small paid model turn. An omp check sends no prompt and needs no confirmation. */
+            confirm_paid?: boolean;
+            /**
+             * @description The provider id as omp names it.
+             * @example anthropic
+             */
+            provider: string;
+            runtime: components["schemas"]["WorkerRuntime"];
+        };
         WaitingChangesView: {
             /** @description The live main workspace first, then the active and missing task workspaces by id. */
             workspaces: components["schemas"]["WaitingWorkspaceView"][];
@@ -10164,6 +10306,134 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    apply_logins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What changed in each project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginsAppliedList"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused` or `main_session_peer_refused`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    login_use: {
+        parameters: {
+            query: {
+                /** @description The provider id as omp names it, such as `anthropic`. */
+                provider: string;
+                /** @description The login's account name. */
+                account: string;
+                /** @description The harness of the login: `claude` or `omp`. */
+                runtime: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The agents that depend on the login */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginUseList"];
+                };
+            };
+            /** @description `invalid_request` or `invalid_account_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused` or `main_session_peer_refused`; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     connection_usage: {
         parameters: {
             query?: {
@@ -11767,6 +12037,96 @@ export interface operations {
                 };
             };
             /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    verify_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyLoginBody"];
+            };
+        };
+        responses: {
+            /** @description The login's status after the check */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifiedLoginEntry"];
+                };
+            };
+            /** @description `invalid_request`, `invalid_account_name`, `account_reserved` or `paid_check_unconfirmed` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` or `account_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `account_token_rejected` when the provider refused the login, `account_disabled` when the host disabled it, or `account_runtime_mismatch` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `accounts_io` or internal error */
             500: {
                 headers: {
                     [name: string]: unknown;
