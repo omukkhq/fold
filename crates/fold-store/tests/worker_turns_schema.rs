@@ -846,6 +846,22 @@ async fn inherited_owners_are_the_nearest_published_task_and_count_in_one_goal()
         (99, "164", "worker_turns owner via"),
         (3, "5", "worker_turns owner via"),
     ] {
+        if via != "NULL" {
+            let unphased = exec(
+                &store,
+                &format!(
+                    "INSERT INTO worker_turns(worker_process_id,role,area_id,task_id,cost_micro_usd,input_tokens,output_tokens,
+                         cache_read_tokens,cache_write_tokens,failed,interrupted,created_at,owner_via_task_number)
+                     VALUES({author},'task_worker',21,{task},0,0,0,0,0,0,0,30,{via})"
+                ),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                format!("{unphased:?}").contains("worker_turns_owner_via"),
+                "a turn without a phase stores no inherited owner: {unphased:?}"
+            );
+        }
         let refused = exec(
             &store,
             &format!(

@@ -2,7 +2,7 @@
 ALTER TABLE worker_turns ADD COLUMN owner_via_task_number INTEGER REFERENCES plan_candidate_tasks (task_number)
     CONSTRAINT worker_turns_owner_via CHECK (
         owner_via_task_number IS NULL
-        OR (owner_task_number IS NULL AND phase IN ('build', 'rework', 'review'))
+        OR (owner_task_number IS NULL AND phase IS NOT NULL AND phase IN ('build', 'rework', 'review'))
     );
 
 -- A build, rework or review turn without its own owner stores exactly the receipt of the nearest published task above its subject, fewest parent links first, then the lowest number, at most 64 links up; none when its subject has a receipt of its own or no such task exists.
