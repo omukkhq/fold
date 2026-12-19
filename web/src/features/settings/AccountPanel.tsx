@@ -42,6 +42,7 @@ import {
 } from "./accountModel";
 import {
   useAccountRetry,
+  useAccountRetryPending,
   useAccountSelection,
   useLoginVerify,
 } from "./useAccountSelection";
@@ -174,12 +175,12 @@ function AccountChoice({
     view?.account ?? "",
   );
   const retry = useAccountRetry(slug, provider, view?.account ?? "");
+  const retrying = useAccountRetryPending(slug, provider);
   if (!view) return null;
   const summary = switchSummary(view);
   const failed = retryTargets(view);
   const back = switchBackTarget(view);
-  const busy =
-    disabled || reconnecting || pending !== undefined || retry.pending;
+  const busy = disabled || reconnecting || pending !== undefined || retrying;
   const value = shownValue(view, pending);
   const roles = list.roles.filter(
     (entry) =>
@@ -207,6 +208,7 @@ function AccountChoice({
           disabled ||
           reconnecting ||
           pending !== undefined ||
+          retrying ||
           !view.accounts.length
         }
         onChange={(event) => {

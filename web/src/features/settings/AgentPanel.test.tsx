@@ -490,10 +490,12 @@ describe("AgentPanel", () => {
     expect(links).toHaveLength(2);
     expect(links[0]?.getAttribute("href")).toBe("/p/demo/settings#accounts");
     expect(
-      screen.queryByRole("button", { name: "Retry review-1 in a new session" }),
+      screen.queryByRole("button", {
+        name: "Retry in a new session: review-1",
+      }),
     ).toBeNull();
     await userEvent.click(
-      screen.getByRole("button", { name: "Retry web-1 in a new session" }),
+      screen.getByRole("button", { name: "Retry in a new session: web-1" }),
     );
     expect(
       await screen.findByRole("button", { name: "Retrying web-1…" }),
@@ -502,6 +504,8 @@ describe("AgentPanel", () => {
       true,
     );
     answer();
-    await screen.findByRole("button", { name: "Retry web-1 in a new session" });
+    await screen.findByRole("button", {
+      name: "Retry in a new session: web-1",
+    });
   });
 });

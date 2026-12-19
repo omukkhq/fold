@@ -16,6 +16,7 @@ import {
   switchPendingLabel,
   waitingAgents,
   waitingReset,
+  waitsForLogin,
 } from "@/app/limitActionsModel";
 import { HrefLink } from "@/app/HrefLink";
 import { LimitActions } from "@/app/LimitActions";
@@ -131,7 +132,7 @@ function ProviderSwitch({
         selected={view.account}
         accounts={view.accounts.filter((name) => name !== view.account)}
         waiting={waiting}
-        wait={{ reset, login: reset === null }}
+        wait={{ reset, login: waitsForLogin(list, view.provider) }}
         refreshing={refreshing}
       />
     );

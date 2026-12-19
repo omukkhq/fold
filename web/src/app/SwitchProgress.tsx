@@ -5,10 +5,14 @@ import {
   retryTargets,
   switchProgress,
 } from "../features/settings/accountModel";
-import { useAccountRetry } from "../features/settings/useAccountSelection";
+import { useLiveStatus } from "@/live/status";
+import {
+  useAccountRetry,
+  useAccountRetryPending,
+} from "../features/settings/useAccountSelection";
 import { ErrorNote } from "../features/workers/parts";
 
-/** What the provider's latest selection achieved while it is not fully applied, and Retry failed for the agents that failed after it. Only a named human retries; the retry stays pending until the daemon answers. */
+/** What the provider's latest selection achieved while it is not fully applied, and Retry failed for the agents that failed after it. Only a named human retries; the retry stays pending until the daemon answers, and no second retry starts from any place while one runs or while live updates reconnect. */
 export function SwitchProgress({
   slug,
   provider,
@@ -23,6 +27,8 @@ export function SwitchProgress({
   disabled?: boolean;
 }) {
   const retry = useAccountRetry(slug, provider, view?.account ?? "");
+  const retrying = useAccountRetryPending(slug, provider);
+  const reconnecting = useLiveStatus().state === "reconnecting";
   const progress = view ? switchProgress(view) : null;
   if (progress === null || view === null) return null;
   const failed = named ? retryTargets(view) : [];
@@ -35,7 +41,7 @@ export function SwitchProgress({
         <Button
           size="sm"
           icon={<RotateCcw aria-hidden="true" size={14} />}
-          disabled={disabled}
+          disabled={disabled || retrying || reconnecting}
           pending={retry.pending}
           pendingLabel="Retrying the failed agents…"
           onClick={() => {

@@ -10,7 +10,7 @@ import {
 
 const ALL = "";
 
-/** The Cost tab's filters. Each change goes to the URL, so a reload and a link keep it; a goal, task or agent screen can open the tab with them set. */
+/** The Cost tab's filters. Each change goes to the URL, so a reload and a link keep it. */
 export function CostFilters({
   options,
   filter,
@@ -27,7 +27,7 @@ export function CostFilters({
     <div
       role="group"
       aria-label="Cost filters"
-      className="grid grid-cols-1 items-end gap-12 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto]"
+      className="grid grid-cols-1 items-end gap-12 sm:grid-cols-2 lg:grid-cols-3"
     >
       <Select
         label="Role"
@@ -88,9 +88,38 @@ export function CostFilters({
           </option>
         ))}
       </Select>
+      <Select
+        label="Goal"
+        value={filter.goal ?? ALL}
+        onChange={(event) => {
+          choose("goal", event.target.value);
+        }}
+      >
+        <option value={ALL}>All goals</option>
+        {options.goals.map((goal) => (
+          <option key={goal} value={goal}>
+            {goal}
+          </option>
+        ))}
+      </Select>
+      <Select
+        label="Task"
+        value={filter.task ?? ALL}
+        onChange={(event) => {
+          choose("task", event.target.value);
+        }}
+      >
+        <option value={ALL}>All tasks</option>
+        {options.tasks.map((task) => (
+          <option key={task.value} value={task.value}>
+            {task.label}
+          </option>
+        ))}
+      </Select>
       {isFilteredCost(filter) ? (
         <Button
           variant="ghost"
+          className="justify-self-start"
           onClick={() => {
             onFilter({});
           }}

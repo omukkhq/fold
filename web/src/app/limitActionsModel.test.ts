@@ -9,6 +9,7 @@ import {
   switchPendingLabel,
   waitingAgents,
   waitingReset,
+  waitsForLogin,
   waitText,
 } from "./limitActionsModel";
 import { RESET_UNKNOWN } from "./needsYouModel";
@@ -288,6 +289,24 @@ describe("waitingReset and waitText", () => {
     );
     expect(waitText("work-a", null, true)).toBe(
       "To wait, do nothing. fold tries the waiting turns again when the work-a login works.",
+    );
+  });
+
+  it("names both ends when agents wait for a usage limit and for a login", () => {
+    const mixed = wait({ wait_reset: "Mon 12:00am" });
+    expect(waitsForLogin(mixed, "anthropic")).toBe(true);
+    expect(
+      waitsForLogin(
+        workerList({
+          workers: [workerProcess("web-1", { waits_for: "usage_limit" })],
+        }),
+        "anthropic",
+      ),
+    ).toBe(false);
+    expect(
+      waitText("work-a", waitingReset(mixed, "anthropic", now), true),
+    ).toBe(
+      "To wait, do nothing. fold tries the usage-limit turns on work-a again after the reset (resets Mon 12:00am), and the login turns when the work-a login works.",
     );
   });
 });

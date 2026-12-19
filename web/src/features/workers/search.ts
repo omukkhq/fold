@@ -3,6 +3,8 @@ import { type CostRange, isCostRange } from "@/features/cost/cost";
 
 const QUESTION = /^pq-[1-9][0-9]{0,9}$/;
 const BATCH = /^rb-[1-9][0-9]{0,9}$/;
+const GOAL = /^G-[1-9][0-9]{0,9}$/;
+const TASK = /^T-[1-9][0-9]{0,9}$/;
 /** A name the URL can hold for an agent, an area, a model or an account: printable, without spaces at its ends, and short. */
 const NAME = /^[^\s\p{Cc}](?:[^\p{Cc}]{0,198}[^\s\p{Cc}])?$/u;
 
@@ -33,6 +35,10 @@ export interface AgentsSearch {
   area?: string;
   /** Cost: only the turns of this model. */
   model?: string;
+  /** Cost: only the turns attributed to this goal, such as `G-7`. */
+  goal?: string;
+  /** Cost: only the turns of this task, such as `T-12`. */
+  task?: string;
 }
 
 function name(value: unknown): string | undefined {
@@ -43,10 +49,10 @@ function isRole(value: unknown): value is WorkerRole {
   return ROLES.some((role) => role === value);
 }
 
-/** Keeps a well-formed question id, the Cost tab, a known range, a known role, the Waiting-only switch and bounded names; the URL is user input. */
+/** Keeps a well-formed question, goal and task id, the Cost tab, a known range, a known role, the Waiting-only switch and bounded names; the URL is user input. */
 export function parseAgentsSearch(raw: Record<string, unknown>): AgentsSearch {
   const search: AgentsSearch = {};
-  const { question, tab, range, waiting, role } = raw;
+  const { question, tab, range, waiting, role, goal, task } = raw;
   if (typeof question === "string" && QUESTION.test(question)) {
     search.question = question;
   }
@@ -61,6 +67,12 @@ export function parseAgentsSearch(raw: Record<string, unknown>): AgentsSearch {
   }
   if (isRole(role)) {
     search.role = role;
+  }
+  if (typeof goal === "string" && GOAL.test(goal)) {
+    search.goal = goal;
+  }
+  if (typeof task === "string" && TASK.test(task)) {
+    search.task = task;
   }
   for (const key of ["agent", "account", "area", "model"] as const) {
     const value = name(raw[key]);
@@ -91,15 +103,19 @@ export interface CostFilter {
   area?: string;
   model?: string;
   account?: string;
+  goal?: string;
+  task?: string;
 }
 
 export function costFilter(search: AgentsSearch): CostFilter {
-  const { role, area, model, account } = search;
+  const { role, area, model, account, goal, task } = search;
   return {
     ...(role === undefined ? {} : { role }),
     ...(area === undefined ? {} : { area }),
     ...(model === undefined ? {} : { model }),
     ...(account === undefined ? {} : { account }),
+    ...(goal === undefined ? {} : { goal }),
+    ...(task === undefined ? {} : { task }),
   };
 }
 

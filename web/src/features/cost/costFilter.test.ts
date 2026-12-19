@@ -5,8 +5,10 @@ import {
   contextFollowsFilter,
   costFilterOptions,
   filteredCost,
+  filterNote,
   filterText,
   isFilteredCost,
+  reviewerFixes,
 } from "./costFilter";
 
 const today = 1_760_000_000_000;
@@ -144,25 +146,61 @@ describe("cost filters", () => {
     expect(only.measurements.map((row) => row.worker)).toEqual(["a", "c"]);
   });
 
+  it("keeps only the turns of a goal or of a task", () => {
+    const goal = filteredCost(view, { goal: "G-2" });
+    expect(goal.measurements.every((row) => row.goal === "G-2")).toBe(true);
+    expect(goal.attribution.unattributed.turns).toBe(0);
+    expect(goal.attribution.shared.turns).toBe(0);
+    expect(goal.slots).toEqual([]);
+    const task = filteredCost(view, { task: "T-3" });
+    expect(task.tasks.map((entry) => entry.task)).toEqual(["T-3"]);
+    expect(task.measurements.every((row) => row.task === "T-3")).toBe(true);
+    expect(task.total.turns).toBe(
+      task.measurements.reduce((sum, row) => sum + row.turns, 0),
+    );
+  });
+
+  it("leaves out the reviewer fix count, a count of the whole range, while a filter is set", () => {
+    expect(reviewerFixes(view, {})).toBe(view.rework.reviewer_fix_versions);
+    expect(reviewerFixes(view, { role: "reviewer" })).toBeUndefined();
+  });
+
   it("offers the values the turns name and keeps a chosen one that no turn names", () => {
     expect(costFilterOptions(view.measurements, {})).toEqual({
       roles: ["area_lead", "review_lead", "task_worker", "reviewer"],
       areas: ["web"],
       models: ["claude-sonnet-5"],
       accounts: ["default"],
+      goals: ["G-2"],
+      tasks: [
+        { value: "T-3", label: "T-3" },
+        { value: "T-12", label: "T-12" },
+      ],
     });
     expect(
-      costFilterOptions(view.measurements, {
-        role: "main",
-        area: "api",
-        model: "opus",
-        account: "work-z",
-      }),
+      costFilterOptions(
+        view.measurements,
+        {
+          role: "main",
+          area: "api",
+          model: "opus",
+          account: "work-z",
+          goal: "G-10",
+          task: "T-40",
+        },
+        [{ task: "T-12", title: "Sign in" }],
+      ),
     ).toEqual({
       roles: ["main", "area_lead", "review_lead", "task_worker", "reviewer"],
       areas: ["api", "web"],
       models: ["claude-sonnet-5", "opus"],
       accounts: ["default", "work-z"],
+      goals: ["G-2", "G-10"],
+      tasks: [
+        { value: "T-3", label: "T-3" },
+        { value: "T-12", label: "T-12 · Sign in" },
+        { value: "T-40", label: "T-40" },
+      ],
     });
   });
 
@@ -176,6 +214,15 @@ describe("cost filters", () => {
         account: "work-a",
       }),
     ).toBe("Role: Reviewers · Area: web · Model: opus · Account: work-a");
+    expect(filterText({ goal: "G-2", task: "T-12" })).toBe(
+      "Goal: G-2 · Task: T-12",
+    );
+    expect(filterNote({ area: "web" })).toBe(
+      "Filtered by Area: web. Totals, breakdowns, tasks and workers count only the matching turns. Usage by login follows only the account filter, and experiments follow none.",
+    );
+    expect(chartFollowsFilter({ goal: "G-2" })).toBe(false);
+    expect(chartFollowsFilter({ task: "T-12" })).toBe(false);
+    expect(isFilteredCost({ task: "T-12" })).toBe(true);
     expect(chartFollowsFilter({ role: "reviewer" })).toBe(true);
     expect(chartFollowsFilter({ account: "work-a" })).toBe(false);
     expect(contextFollowsFilter({ model: "opus" })).toBe(false);

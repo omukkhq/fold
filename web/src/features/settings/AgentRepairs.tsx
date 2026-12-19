@@ -55,7 +55,7 @@ function RetryAgent({
         aria-label={
           restart.isPending
             ? `Retrying ${repair.name}…`
-            : `Retry ${repair.name} in a new session`
+            : `Retry in a new session: ${repair.name}`
         }
         disabled={disabled || repair.blocked !== null}
         pending={restart.isPending}
@@ -73,7 +73,7 @@ function RetryAgent({
   );
 }
 
-/** The agents of one role that stopped on a failed launch or wait for a working login, each with its repair. */
+/** The agents of one role whose process failed or that wait for a working login, each with its repair. */
 export function AgentRepairs({
   slug,
   repairs,

@@ -443,8 +443,25 @@ describe("roleRepairs", () => {
       reviewer,
     );
     expect(unnamed[0]).toMatchObject({
-      reason: "Launch failed",
+      reason: "Failed",
       blocked: null,
+      accounts: false,
+    });
+    const crashed = roleRepairs(
+      list({
+        workers: [
+          workerProcess("review-1", {
+            role: "reviewer",
+            state: "failed",
+            failed_reason: "exited",
+          }),
+        ],
+      }),
+      reviewer,
+    );
+    expect(crashed[0]).toMatchObject({
+      reason: "Process ended unexpectedly (exited)",
+      retry: true,
       accounts: false,
     });
   });

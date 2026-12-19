@@ -1378,9 +1378,13 @@ describe("AgentsScreen", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "Show only claude-sonnet-5" }),
     );
+    await userEvent.selectOptions(screen.getByLabelText("Goal"), "G-2");
+    await userEvent.selectOptions(screen.getByLabelText("Task"), "T-12");
     await userEvent.click(screen.getByRole("button", { name: "Today" }));
     expect(searches).toEqual([
       { tab: "cost", role: "task_worker", model: "claude-sonnet-5" },
+      { tab: "cost", role: "task_worker", goal: "G-2" },
+      { tab: "cost", role: "task_worker", task: "T-12" },
       { tab: "cost", role: "task_worker", range: "today" },
     ]);
   });

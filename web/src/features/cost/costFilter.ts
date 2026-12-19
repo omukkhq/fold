@@ -14,20 +14,24 @@ export function isFilteredCost(filter: CostFilter): boolean {
     filter.role !== undefined ||
     filter.area !== undefined ||
     filter.model !== undefined ||
-    filter.account !== undefined
+    filter.account !== undefined ||
+    filter.goal !== undefined ||
+    filter.task !== undefined
   );
 }
 
-/** The cost by time splits only by role, so a filter of an area, a model or an account leaves it without a matching series. */
+/** The cost by time splits only by role, so any other filter leaves it without a matching series. */
 export function chartFollowsFilter(filter: CostFilter): boolean {
   return (
     filter.area === undefined &&
     filter.model === undefined &&
-    filter.account === undefined
+    filter.account === undefined &&
+    filter.goal === undefined &&
+    filter.task === undefined
   );
 }
 
-/** The context of a role's turns cannot be split by area, model or account. */
+/** The context of a role's turns splits by nothing but the role. */
 export function contextFollowsFilter(filter: CostFilter): boolean {
   return chartFollowsFilter(filter);
 }
@@ -37,7 +41,9 @@ function matches(row: Measurement, filter: CostFilter): boolean {
     (filter.role === undefined || row.role === filter.role) &&
     (filter.area === undefined || row.area === filter.area) &&
     (filter.model === undefined || row.model === filter.model) &&
-    (filter.account === undefined || row.account === filter.account)
+    (filter.account === undefined || row.account === filter.account) &&
+    (filter.goal === undefined || row.goal === filter.goal) &&
+    (filter.task === undefined || row.task === filter.task)
   );
 }
 
@@ -46,13 +52,19 @@ export interface CostFilterOptions {
   areas: string[];
   models: string[];
   accounts: string[];
+  goals: string[];
+  /** The tasks by id, each with its title when the range names one. */
+  tasks: { value: string; label: string }[];
 }
 
 function sorted(values: Iterable<string | null>, chosen?: string): string[] {
   const set = new Set<string>();
   for (const value of values) if (value !== null) set.add(value);
   if (chosen !== undefined) set.add(chosen);
-  return Array.from(set).sort((a, b) => a.localeCompare(b));
+  // Numeric, so `T-3` comes before `T-12`.
+  return Array.from(set).sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true }),
+  );
 }
 
 const ROLE_ORDER: readonly WorkerRole[] = [
@@ -67,7 +79,9 @@ const ROLE_ORDER: readonly WorkerRole[] = [
 export function costFilterOptions(
   rows: readonly Measurement[],
   filter: CostFilter,
+  tasks: readonly { task: string; title: string }[] = [],
 ): CostFilterOptions {
+  const titles = new Map(tasks.map((entry) => [entry.task, entry.title]));
   const roles = new Set<WorkerRole>(rows.map((row) => row.role));
   if (filter.role !== undefined) roles.add(filter.role);
   return {
@@ -84,6 +98,17 @@ export function costFilterOptions(
       rows.map((row) => row.account),
       filter.account,
     ),
+    goals: sorted(
+      rows.map((row) => row.goal),
+      filter.goal,
+    ),
+    tasks: sorted(
+      rows.map((row) => row.task),
+      filter.task,
+    ).map((task) => {
+      const title = titles.get(task);
+      return { value: task, label: title ? `${task} · ${title}` : task };
+    }),
   };
 }
 
@@ -94,7 +119,22 @@ export function filterText(filter: CostFilter): string {
     ...(filter.area === undefined ? [] : [`Area: ${filter.area}`]),
     ...(filter.model === undefined ? [] : [`Model: ${filter.model}`]),
     ...(filter.account === undefined ? [] : [`Account: ${filter.account}`]),
+    ...(filter.goal === undefined ? [] : [`Goal: ${filter.goal}`]),
+    ...(filter.task === undefined ? [] : [`Task: ${filter.task}`]),
   ].join(" · ");
+}
+
+/** What a filter covers: the totals, breakdowns, tasks and workers count only the matching turns, while Usage by login follows only the account filter and the experiments none. */
+export function filterNote(filter: CostFilter): string {
+  return `Filtered by ${filterText(filter)}. Totals, breakdowns, tasks and workers count only the matching turns. Usage by login follows only the account filter, and experiments follow none.`;
+}
+
+/** The reviewer fix versions are a count of the whole range, not of turns, so a filtered view leaves them out. */
+export function reviewerFixes(
+  view: ProjectCost,
+  filter: CostFilter,
+): number | undefined {
+  return isFilteredCost(filter) ? undefined : view.rework.reviewer_fix_versions;
 }
 
 const NO_TOKENS: TokenCounts = {
@@ -149,7 +189,7 @@ function byCost<T extends { cost_micro_usd: number }>(a: T, b: T): number {
 }
 
 /**
- * The cost view of only the turns the filter keeps, summed from the same per-turn measurements that the daemon's totals come from, so a filtered view is one calculation with the whole view. The chart's slots stay only for a role filter, and the context only for a role filter, since neither splits further. Without a filter, the view as it is.
+ * The cost view of only the turns the filter keeps, summed from the same per-turn measurements that the daemon's totals come from, so a filtered view is one calculation with the whole view. The chart's slots and the context follow only a role filter, since neither splits further; the rework view stays the range's. Without a filter, the view as it is.
  */
 export function filteredCost(
   view: ProjectCost,

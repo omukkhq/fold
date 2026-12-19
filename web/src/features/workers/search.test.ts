@@ -65,6 +65,15 @@ describe("filters", () => {
     });
   });
 
+  it("keeps a well-formed goal and task id only", () => {
+    expect(parseAgentsSearch({ goal: "G-7", task: "T-12" })).toEqual({
+      goal: "G-7",
+      task: "T-12",
+    });
+    expect(parseAgentsSearch({ goal: "g-7", task: "T-0" })).toEqual({});
+    expect(parseAgentsSearch({ goal: 7, task: "T-12 " })).toEqual({});
+  });
+
   it("splits the filters of each tab and keeps them apart in the other tab's search", () => {
     const search = {
       tab: "cost" as const,
@@ -76,6 +85,8 @@ describe("filters", () => {
       role: "reviewer" as const,
       area: "web",
       model: "opus",
+      goal: "G-2",
+      task: "T-12",
     };
     expect(teamFilter(search)).toEqual({
       agent: "web-1",
@@ -88,6 +99,8 @@ describe("filters", () => {
       area: "web",
       model: "opus",
       account: "work-a",
+      goal: "G-2",
+      task: "T-12",
     });
     expect(costFilter({})).toEqual({});
     expect(costSearch(search, { model: "opus" })).toEqual({

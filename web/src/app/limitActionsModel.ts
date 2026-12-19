@@ -199,12 +199,26 @@ export function waitingReset(
   return `resets at ${formatAsOfMinute(now, first)} ${formatTimeZone(first)}`;
 }
 
-/** What waiting means for the incident: fold tries the waiting turns on the same login again by itself, so waiting needs no action. */
+/** Whether an agent of the provider waits for a working login, which a reset does not end. */
+export function waitsForLogin(
+  list: WorkerList,
+  provider: AccountProvider,
+): boolean {
+  const waiting = waitingAgents(list, provider);
+  return list.workers.some(
+    (worker) => worker.waits_for === "login" && waiting.includes(worker.name),
+  );
+}
+
+/** What waiting means for the incident: fold tries the waiting turns on the same login again by itself, so waiting needs no action. `reset` is null without a usage-limit wait; with both kinds of wait, both ends are named. */
 export function waitText(
   selected: string,
   reset: string | null,
   login: boolean,
 ): string {
+  if (login && reset !== null) {
+    return `To wait, do nothing. fold tries the usage-limit turns on ${selected} again after the reset (${reset}), and the login turns when the ${selected} login works.`;
+  }
   if (login) {
     return `To wait, do nothing. fold tries the waiting turns again when the ${selected} login works.`;
   }

@@ -34,8 +34,9 @@ import {
   contextFollowsFilter,
   costFilterOptions,
   filteredCost,
-  filterText,
+  filterNote,
   isFilteredCost,
+  reviewerFixes,
 } from "./costFilter";
 import {
   contextRows,
@@ -143,14 +144,13 @@ export function CostTab({
       ) : (
         <>
           <CostFilters
-            options={costFilterOptions(view.measurements, filter)}
+            options={costFilterOptions(view.measurements, filter, view.tasks)}
             filter={filter}
             onFilter={onFilter}
           />
           {filtered ? (
             <p role="status" className="text-14 text-text-2">
-              Filtered by {filterText(filter)}. Every amount counts only the
-              matching turns.
+              {filterNote(filter)}
             </p>
           ) : null}
           {isEmptyCost(shown) ? (
@@ -272,7 +272,7 @@ function CostContent({
           slug={slug}
           measurements={view.measurements}
           total={usage}
-          reviewerFixes={view.rework.reviewer_fix_versions}
+          reviewerFixes={reviewerFixes(view, filter)}
         />
       </section>
       {chartFollowsFilter(filter) ? (
@@ -281,8 +281,8 @@ function CostContent({
         <section aria-label="Cost by time" className={PANEL}>
           <h2 className={PANEL_TITLE}>Cost by time</h2>
           <p className="text-14 text-text-2">
-            The chart splits cost only by role. Clear the area, model and
-            account filters to see it.
+            The chart splits cost only by role. Clear the other filters to see
+            it.
           </p>
         </section>
       )}
@@ -336,7 +336,7 @@ function ContextTable({
           Unknown, never 0.
           {contextFollowsFilter(filter)
             ? ""
-            : " The area, model and account filters do not split context."}
+            : " Only the role filter splits context."}
         </p>
       </div>
       {rows.length === 0 ? (

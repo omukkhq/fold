@@ -217,6 +217,13 @@ export function loginBlock(
   return null;
 }
 
+/** Why a worker's latest process failed: `exited` ends a process that ran, every other recorded reason a launch; null predates the stored reason. */
+function failedText(code: string | null): string {
+  if (code === null) return "Failed";
+  if (code === "exited") return "Process ended unexpectedly (exited)";
+  return `Launch failed (${code})`;
+}
+
 /** One agent of a role that a person can repair from the role's settings. */
 export interface RoleRepair {
   name: string;
@@ -231,7 +238,7 @@ export interface RoleRepair {
 }
 
 /**
- * The agents of the role whose launch failed or whose turn waits for a working login, in the list's order. A failed launch retries in a new session on the assignment's own runtime and model, so the retry waits until that route has a usable login and the project runs.
+ * The agents of the role whose process failed or whose turn waits for a working login, in the list's order. A failed agent retries in a new session on the assignment's own runtime and model, so the retry waits until that route has a usable login and the project runs.
  */
 export function roleRepairs(list: WorkerList, entry: RoleEntry): RoleRepair[] {
   return list.workers.flatMap((worker): RoleRepair[] => {
@@ -248,7 +255,7 @@ export function roleRepairs(list: WorkerList, entry: RoleEntry): RoleRepair[] {
       return [
         {
           name: worker.name,
-          reason: code ? `Launch failed (${code})` : "Launch failed",
+          reason: failedText(code),
           blocked,
           accounts: login !== null || (code?.startsWith("account_") ?? false),
           retry: true,
