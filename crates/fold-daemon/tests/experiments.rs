@@ -107,6 +107,19 @@ async fn the_arms_alternate_by_task_apply_only_to_the_launch_and_a_restart_keeps
     assert_eq!(view.report.control.tasks, 1);
     assert_eq!(view.report.treatment.tasks, 1);
     assert_eq!(view.report.treatment.arm, Arm::Treatment);
+    // Each arm's launches joined their turns, the treatment's restart included.
+    for arm in [&view.report.control, &view.report.treatment] {
+        assert!(arm.turns >= 1, "{arm:?}");
+        assert!(
+            arm.cost_micro_usd > 0 || arm.cost_unknown_turns > 0,
+            "{arm:?}"
+        );
+    }
+    assert!(
+        view.report.treatment.turns >= 2,
+        "{:?}",
+        view.report.treatment
+    );
     assert!(view.report.comparison.is_some());
 
     let decided = agents

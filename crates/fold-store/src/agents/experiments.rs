@@ -381,7 +381,7 @@ pub async fn assign(
     row.decode()
 }
 
-/// Each task of `experiment` with what its arm's launches did, for [`fold_core::experiments::experiment_report`]. Only turns of launches in the arm count, failed and interrupted ones too.
+/// Each task of `experiment` with what its arm's launches did, for [`fold_core::experiments::experiment_report`]. A turn counts for the task when a launch in the task's arm ran it on that task or on one of its proposals, failed and interrupted ones too; a turn on another task of the same worker, or on no task, counts for none.
 pub async fn arm_tasks(
     executor: impl SqliteExecutor<'_>,
     experiment: i64,
@@ -398,6 +398,8 @@ pub async fn arm_tasks(
                JOIN worker_session_routes r ON r.experiment_arm_id = a.id
                JOIN worker_turns t ON t.launch_id = r.id
                WHERE a.experiment_id = ?1
+                 AND (t.task_id = a.task_id
+                      OR t.proposal_id IN (SELECT p.id FROM proposals p WHERE p.task_id = a.task_id))
            ),
            first_done AS (
                SELECT a.id AS arm_id, (
