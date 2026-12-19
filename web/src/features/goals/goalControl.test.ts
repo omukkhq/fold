@@ -48,6 +48,7 @@ function progress(
     milestones: [],
     next: "Finish the outstanding milestone work.",
     delegation: null,
+    obligations: [],
     lifecycle: life,
   };
 }

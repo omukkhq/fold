@@ -1067,6 +1067,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/goals/{goal}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel a goal as the signed-in person, confirming the impact of the cancel preview by its digest. Its task workers stop, its queued starts drop, and no plan, amendment, version or evidence of it is written. Its open tasks become normal tasks again: a person finishes, archives or adopts them into another goal. Its proposals, claims, workspaces and history stay for a person to dispose of through their own commands. */
+        post: operations["cancel_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/cancel-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read what a cancellation of the goal would leave for a person: its tasks, open proposals, claims, queued starts, live workspaces, task workers and the work of others that needs it, with the digest a cancellation confirms. Side-effect free. */
+        get: operations["get_goal_cancel_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/goals/{goal}/cost": {
         parameters: {
             query?: never;
@@ -1135,6 +1169,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/goals/{goal}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause a goal as the signed-in person: fold starts, restarts and claims none of its work until a resume, and main's delegated plans of it wait for a person's decision. Its task workers stop with their claims, files and sessions kept, and their places under the worker limits go to other work. Running checks, reviews and integrations go on, and so does the work of other goals. */
+        post: operations["pause_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/goals/{goal}/progress": {
         parameters: {
             query?: never;
@@ -1146,6 +1197,23 @@ export interface paths {
         get: operations["get_goal_progress"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume a paused goal as the signed-in person: the task workers its pause stopped go back into the start queue in the order they had and run again in their own sessions as places free, its claims get a full lease and its queued starts are served. */
+        post: operations["resume_goal"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3753,6 +3821,16 @@ export interface components {
              */
             task?: string | null;
         };
+        CancelGoalBody: {
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description The `digest` of the cancel preview you read. */
+            preview_digest: string;
+            /** @description Why the goal ends, 1 to 1000 characters. */
+            reason: string;
+            /** @description Reuse only to retry this exact command. */
+            request_key: string;
+        };
         /** @description The runs a cancel ended. */
         CancelledCheckRuns: {
             /**
@@ -4093,6 +4171,11 @@ export interface components {
             paid_check: boolean;
             runtime: components["schemas"]["WorkerRuntime"];
             status: components["schemas"]["LoginStatusEntry"];
+        };
+        ClaimImpactView: {
+            /** @description The agent whose worker holds the claim. */
+            holder: string;
+            task: string;
         };
         /** @enum {string} */
         ClaimKind: "implementation";
@@ -4894,7 +4977,7 @@ export interface components {
             workspace: string | null;
         };
         /** @enum {string} */
-        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.route_bound" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "workers.roles_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted" | "goal.submitted" | "goal.decided" | "plan.staged" | "plan.decided" | "milestone.plan_published" | "goal.evidence_linked" | "goal.achieved" | "goal.regression_reported" | "milestone.verified" | "goal.verification_needed" | "checks.repeated_failure" | "worker.repeating" | "goal.delegation_granted" | "goal.delegation_revoked" | "experiment.started" | "experiment.decided" | "worker.route_planned" | "team_mode.changed" | "knowledge.recorded" | "knowledge.decided" | "knowledge.switched";
+        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.route_bound" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "workers.roles_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted" | "goal.submitted" | "goal.decided" | "plan.staged" | "plan.decided" | "milestone.plan_published" | "goal.evidence_linked" | "goal.achieved" | "goal.regression_reported" | "milestone.verified" | "goal.verification_needed" | "checks.repeated_failure" | "worker.repeating" | "goal.delegation_granted" | "goal.delegation_revoked" | "experiment.started" | "experiment.decided" | "worker.route_planned" | "team_mode.changed" | "knowledge.recorded" | "knowledge.decided" | "knowledge.switched" | "goal.paused" | "goal.resumed" | "goal.cancelled";
         /**
          * @description `needs`: this task needs the other task. `needed_by`: the other task needs this one.
          * @enum {string}
@@ -5604,6 +5687,44 @@ export interface components {
             push_on_integrate: boolean;
             pushed: components["schemas"]["GitPushed"] | null;
         };
+        GoalControlBody: {
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Why the goal pauses or resumes, 1 to 1000 characters. */
+            reason: string;
+            /** @description Reuse only to retry this exact command. */
+            request_key: string;
+        };
+        /** @description A control command's result: the goal's control after it and the impact read after the commit. */
+        GoalControlOutcome: {
+            control: components["schemas"]["GoalControlView"];
+            impact: components["schemas"]["GoalImpactView"];
+        };
+        /**
+         * @description The control a goal is under: `runs`, `paused` or `cancelled`.
+         * @enum {string}
+         */
+        GoalControlState: "runs" | "paused" | "cancelled";
+        /** @description The person's latest pause, resume or cancellation of a goal; every field but `control` is null for a goal no person controlled. */
+        GoalControlView: {
+            /** @description `pause`, `resume` or `cancel`. */
+            action: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the action.
+             */
+            at: number | null;
+            /** @description The person who took the action. */
+            by: string | null;
+            control: components["schemas"]["GoalControlState"];
+            goal: string;
+            reason: string | null;
+            /**
+             * Format: int32
+             * @description The active approved version the person saw.
+             */
+            version: number | null;
+        };
         /** @description Reported equivalents for the work on one goal in all time: the turns whose recorded owner is the goal, and the turns of its tasks that have no recorded owner. Shared work is in no goal. */
         GoalCostView: {
             /**
@@ -5742,6 +5863,53 @@ export interface components {
              */
             next: number | null;
         };
+        /** @description What a pause leaves in place and what a cancellation leaves for a person to dispose of. A cancellation names `digest`, so the person cancels only the impact they read; it drops the queued starts and releases the tasks to normal tasks, and fold deletes, releases or closes nothing else here. */
+        GoalImpactView: {
+            claims: components["schemas"]["ClaimImpactView"][];
+            control: components["schemas"]["GoalControlView"];
+            /** @description Names this impact; null for a goal that cannot be cancelled now. */
+            digest: string | null;
+            goal: string;
+            /** @description Tasks of other work that need a task of this goal, which a pause holds back too. */
+            needed_by: string[];
+            /** @description Open proposals of those tasks; a person approves, integrates or closes each through the review commands. */
+            proposals: string[];
+            /** @description Worker starts waiting in the queue for those tasks. */
+            queued_starts: components["schemas"]["QueuedImpactView"][];
+            /** @description The goal's tasks: those on its milestone receipts and their children. */
+            tasks: string[];
+            /**
+             * Format: int32
+             * @description The active approved version; null for a goal without one.
+             */
+            version: number | null;
+            /** @description Task workers of those tasks that have not ended; a pause or cancellation stops them and keeps their claims, files and sessions. */
+            workers: string[];
+            /** @description Live task workspaces; their files stay as they are. */
+            workspaces: components["schemas"]["WorkspaceImpactView"][];
+        };
+        /**
+         * @description Where a goal stands in its life (see `GoalState` in fold-core):
+         *     - `draft`, `awaiting_approval`: the version is not approved yet; `superseded`: a newer approval replaced it.
+         *     - `active`: work runs, or main owes the next plan.
+         *     - `waiting`: no work runs and a milestone plan waits for a person's decision.
+         *     - `paused`: a person paused the goal; new starts of its work wait for the resume.
+         *     - `verifying`: every milestone's work is complete and its proof is outstanding.
+         *     - `achieved`; `follow_up`: failing proof came after the achievement, which stays, and a linked request or successor carries the fix.
+         *     - `cancelled`: a person cancelled the goal; its history stays.
+         * @enum {string}
+         */
+        GoalLifecycleState: "draft" | "awaiting_approval" | "superseded" | "active" | "waiting" | "paused" | "verifying" | "achieved" | "follow_up" | "cancelled";
+        GoalLifecycleView: {
+            control: components["schemas"]["GoalControlView"];
+            next_actor: components["schemas"]["GoalNextActor"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds since the goal is in `state`, from the stored record that put it there; null when no record gives the time.
+             */
+            since: number | null;
+            state: components["schemas"]["GoalLifecycleState"];
+        };
         GoalMilestone: {
             /** @description The keys of the criteria this milestone serves. */
             criteria: string[];
@@ -5771,6 +5939,11 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /**
+         * @description Who acts next: a `person`, `main`, the `workers` and leads of the goal's tasks, or `nobody`.
+         * @enum {string}
+         */
+        GoalNextActor: "person" | "main" | "workers" | "nobody";
         GoalPageView: {
             goals: components["schemas"]["GoalSummaryView"][];
             /** @description Pass as after to fetch the next page. Null on the last page. */
@@ -5800,6 +5973,8 @@ export interface components {
             goal: string;
             head: string;
             health: string;
+            /** @description Where the goal stands in its life, since when and who acts next, with a person's latest pause, resume or cancellation. */
+            lifecycle: components["schemas"]["GoalLifecycleView"];
             milestones: components["schemas"]["MilestoneProgress"][];
             next: string;
             /** @description The verification jobs of this version in criterion key order: who establishes each criterion's proof, where, and whether evidence satisfies it now. */
@@ -8088,11 +8263,12 @@ export interface components {
          *     - `role_limit`: the running workers fill the limit of the start's role.
          *     - `area_limit`: the running workers fill the limit of the start's area.
          *     - `project_paused`: the agents of the project are paused.
+         *     - `goal_paused`: a person paused the goal of one of its tasks; the starts of other goals go on.
          *     - `drops`: its work is taken or has ended, the worker it restarts runs again, or its start refuses it for a cause of its own, such as a task on hold; the next pass drops it.
          *     - `retry`: its last try failed for a cause that passes, or fold cannot read what decides it now, such as a `.fold/config.toml` that does not parse; a later pass tries it again.
          * @enum {string}
          */
-        QueueWaitReason: "next" | "owed_resume" | "setup_of_main" | "setup_of_main_failed" | "role_limit" | "area_limit" | "project_paused" | "drops" | "retry";
+        QueueWaitReason: "next" | "owed_resume" | "setup_of_main" | "setup_of_main_failed" | "role_limit" | "area_limit" | "project_paused" | "goal_paused" | "drops" | "retry";
         /** @description An integration that waits for its turn and has no run yet. */
         QueuedCheckRun: {
             /**
@@ -8154,6 +8330,14 @@ export interface components {
          * @enum {string}
          */
         QueuedCheckRunWait: "next" | "behind_run" | "behind_queue" | "main_checks_invalid";
+        QueuedImpactView: {
+            area: string | null;
+            /** @description The actor label of whoever queued the start. */
+            queued_by: string;
+            /** @description `task_worker` or `reviewer`. */
+            role: string;
+            tasks: string[];
+        };
         /** @description One worker start that waits for a place: a queued `start_worker`, or the queued `restart_worker` of the stopped worker `name`. */
         QueuedStartEntry: {
             area?: string | null;
@@ -10809,6 +10993,10 @@ export interface components {
             /** @description The title of the task; null for the main workspace. */
             task_title: string | null;
             watch: components["schemas"]["WatchModeView"] | null;
+        };
+        WorkspaceImpactView: {
+            task: string;
+            workspace: string;
         };
         /** @enum {string} */
         WorkspaceKindView: "task" | "review" | "main";
@@ -16505,6 +16693,177 @@ export interface operations {
             };
         };
     };
+    cancel_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelGoalBody"];
+            };
+        };
+        responses: {
+            /** @description The goal's control and the impact left after the cancellation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalControlOutcome"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `achieved`) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_version_stale` (`details.reason` `impact_changed`: read the preview again), `goal_not_approved`, `goal_cancelled` or `goal_request_conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_goal_cancel_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The goal's control and impact */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalImpactView"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     goal_cost: {
         parameters: {
             query?: never;
@@ -16844,6 +17203,98 @@ export interface operations {
             };
         };
     };
+    pause_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoalControlBody"];
+            };
+        };
+        responses: {
+            /** @description The goal's control and impact after the pause */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalControlOutcome"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `already_paused` or `achieved`) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_not_approved`, `goal_cancelled` or `goal_request_conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_goal_progress: {
         parameters: {
             query?: {
@@ -16899,6 +17350,98 @@ export interface operations {
             };
             /** @description `not_found` or `project_not_found` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resume_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoalControlBody"];
+            };
+        };
+        responses: {
+            /** @description The goal's control and impact after the resume */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalControlOutcome"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `not_paused`) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_not_approved`, `goal_cancelled` or `goal_request_conflict` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
