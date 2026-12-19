@@ -140,6 +140,7 @@ mod auto_checkpoints;
 mod auto_integrate;
 #[cfg(feature = "failpoints")]
 mod auto_integrate_failpoints;
+mod backup_restore;
 mod batch_integration;
 mod blocked_integration;
 mod bounded_lists;
