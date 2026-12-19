@@ -714,6 +714,25 @@ impl Supervisor {
     }
 }
 
+/// The label of the area of `row`, and for a task worker of an area without a lead the agent that started it, which the worker reports to: the main agent in the compact team. A first turn built again names both, as the first turn of the start did.
+pub(super) async fn turn_area(
+    store: &Store,
+    row: &fold_store::agents::WorkerProcessRow,
+) -> Result<(Option<fold_core::LabelName>, Option<fold_core::AgentName>), fold_store::StoreError> {
+    let Some(area) = &row.area else {
+        return Ok((None, None));
+    };
+    let Some(area) = fold_store::agents::find_area(store.read(), area).await? else {
+        return Ok((None, None));
+    };
+    let coordinator = if row.role == fold_core::Role::TaskWorker && area.lead.is_none() {
+        crate::push::starter_agent(&row.started_by)
+    } else {
+        None
+    };
+    Ok((Some(area.label), coordinator))
+}
+
 /// The open batch that the reviewer of `row` holds, which fold made of its two or more proposals at its start, for a first turn built again. It is found by its holder, not by a member, because the reviewer may have taken any member out of it.
 pub(super) async fn reviewer_batch(
     store: &Store,

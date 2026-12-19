@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::own_work::{ENDED, OwnWork, items_of};
-use super::{Input, Supervisor, lock, reviewer_batch};
+use super::{Input, Supervisor, lock, reviewer_batch, turn_area};
 use crate::services::agents::claude::{ClaudeMessage, SystemMessage};
 use crate::services::agents::workers::limits::{Turn, check_running};
 use crate::services::agents::workers::{
@@ -1193,12 +1193,7 @@ impl Supervisor {
             Some(more) => format!("{instructions}\n\n{more}"),
             None => instructions,
         };
-        let label = match &row.area {
-            Some(area) => agents::find_area(self.inner.store.read(), area)
-                .await?
-                .map(|area| area.label),
-            None => None,
-        };
+        let (label, coordinator) = turn_area(&self.inner.store, &row).await?;
         let turn = first_turn(&StartFacts {
             role: row.role,
             name: agent,
@@ -1206,6 +1201,7 @@ impl Supervisor {
             tasks: &row.tasks,
             proposals: &row.proposals,
             batch: reviewer_batch(&self.inner.store, &row).await?,
+            coordinator: coordinator.as_ref(),
             instructions: Some(&instructions),
         });
         self.launch(&row, false, Some(turn)).await?;

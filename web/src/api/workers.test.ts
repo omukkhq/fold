@@ -16,6 +16,7 @@ import {
   restartWorker,
   runSetupPreflightAgain,
   setProjectAccount,
+  setTeamMode,
   startWorker,
   stopWorker,
 } from "./workers";
@@ -47,6 +48,20 @@ describe("workers", () => {
     expect(started.state).toBe("starting");
     expect(calls[1]?.body).toEqual({ role: "area_lead", area: "web" });
     expect((await stopWorker("demo", "web-lead")).state).toBe("stopping");
+  });
+
+  it("chooses the team mode and passes a refusal on with its code", async () => {
+    const chosen = { mode: "compact", set_by: "human:ana", set_at: 5 } as const;
+    const calls = stubFetch({ [`PUT ${BASE}/team-mode`]: { body: chosen } });
+    expect(await setTeamMode("demo", "compact")).toEqual(chosen);
+    expect(calls[0]?.body).toEqual({ mode: "compact" });
+    stubFetch({
+      [`PUT ${BASE}/team-mode`]: errorReply(401, "human_name_required"),
+    });
+    const refused: unknown = await setTeamMode("demo", "standard").catch(
+      (error: unknown) => error,
+    );
+    expect(isApiError(refused, "human_name_required")).toBe(true);
   });
 
   it("chooses the project's account by name and refuses an unknown one", async () => {

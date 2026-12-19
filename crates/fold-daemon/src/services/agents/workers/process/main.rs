@@ -688,6 +688,7 @@ impl Supervisor {
             tasks: &[],
             proposals: &[],
             batch: None,
+            coordinator: None,
             instructions: None,
         });
         let direct = if turn.is_none() {

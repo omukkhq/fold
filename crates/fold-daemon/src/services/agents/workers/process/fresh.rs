@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::own_work::OwnWork;
 use super::stop::stopped_event;
-use super::{Supervisor, lock, resume, reviewer_batch};
+use super::{Supervisor, lock, resume, reviewer_batch, turn_area};
 use crate::services::agents::workers::limits::{Turn, check_running};
 use crate::services::agents::workers::{new_session, not_supervised, refuse_while_paused};
 use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, Told, assignment_text};
@@ -304,12 +304,7 @@ impl Supervisor {
         fresh: &WorkerProcessRow,
         text: &str,
     ) -> Result<String, AgentError> {
-        let label = match &fresh.area {
-            Some(area) => agents::find_area(self.inner.store.read(), area)
-                .await?
-                .map(|area| area.label),
-            None => None,
-        };
+        let (label, coordinator) = turn_area(&self.inner.store, fresh).await?;
         Ok(first_turn(&StartFacts {
             role: fresh.role,
             name: &fresh.agent,
@@ -317,6 +312,7 @@ impl Supervisor {
             tasks: &fresh.tasks,
             proposals: &fresh.proposals,
             batch: reviewer_batch(&self.inner.store, fresh).await?,
+            coordinator: coordinator.as_ref(),
             instructions: Some(text),
         }))
     }

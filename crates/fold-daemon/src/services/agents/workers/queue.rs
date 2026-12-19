@@ -18,8 +18,8 @@ use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
 use super::limits::{Turn, check_running};
 use super::{
-    AgentError, AgentService, StartWorker, StartedWorker, binding_area, check_start,
-    is_limit_refusal, is_preflight_refusal,
+    AgentError, AgentService, Binding, StartWorker, StartedWorker, binding_area, check_start,
+    direct_area, is_limit_refusal, is_preflight_refusal,
 };
 use crate::services::events::{BusMessage, EventBuffer, EventBus};
 use crate::services::messages::tell_actor_in_tx;
@@ -788,7 +788,18 @@ impl AgentService {
         let starter = self.starter(actor).await?;
         let area = match restart {
             Some(row) => row.area.clone(),
-            None => binding_area(role, &starter, request)?,
+            None => match binding_area(role, &starter, request)? {
+                Binding::Area(area) => area,
+                Binding::TaskArea => {
+                    let mut conn = self
+                        .store
+                        .read()
+                        .acquire()
+                        .await
+                        .map_err(StoreError::from)?;
+                    Some(direct_area(&mut conn, &request.tasks).await?)
+                }
+            },
         };
         let by = actor.event_actor();
         let own = match restart {
@@ -1350,7 +1361,7 @@ fn drop_words(reason: DropReason) -> &'static str {
     }
 }
 
-/// The stored events after which a queued start may run or drop: a worker that started, resumed or restarted outside the queue, which can make a queued restart drop or leave a place an owed resume did not take, a worker process that ended, new limits, the end of a pause, a new queued start, a task or proposal that a start waits for that was claimed, Done, archived or ended, and a setup preflight of main that ended or that a human let pass.
+/// The stored events after which a queued start may run or drop: a worker that started, resumed or restarted outside the queue, which can make a queued restart drop or leave a place an owed resume did not take, a worker process that ended, new limits, a new team mode, the end of a pause, a new queued start, a task or proposal that a start waits for that was claimed, Done, archived or ended, and a setup preflight of main that ended or that a human let pass.
 fn moves_the_queue(event: &fold_core::Event) -> bool {
     [
         types::WORKER_STARTED,
@@ -1359,6 +1370,7 @@ fn moves_the_queue(event: &fold_core::Event) -> bool {
         types::WORKER_STOPPED,
         types::WORKER_FAILED,
         types::WORKERS_LIMITS_CHANGED,
+        types::TEAM_MODE_CHANGED,
         types::PROJECT_RESUMED,
         types::WORKER_START_QUEUED,
         types::CLAIM_ACQUIRED,

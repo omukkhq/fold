@@ -95,6 +95,65 @@ async function show(list: WorkerList, canWrite = true) {
 }
 
 describe("AgentPanel", () => {
+  it("saves the compact team with a pending state and shows the mode only after the daemon answers", async () => {
+    let answer!: () => void;
+    const response = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const chosen = {
+      mode: "compact",
+      set_by: "human:ana",
+      set_at: 1_760_000_000_000,
+    } as const;
+    const calls = stubFetch({
+      "PUT /api/v1/projects/demo/team-mode": async () => {
+        await response;
+        return { body: chosen };
+      },
+      [WORKERS]: { body: { ...original, team: chosen } },
+    });
+    await show(original);
+    const box = screen.getByRole<HTMLButtonElement>("checkbox", {
+      name: /Compact team/,
+    });
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText(/Standard team · the default/)).toBeTruthy();
+    await userEvent.click(box);
+    expect(await screen.findByText("Saving the team mode…")).toBeTruthy();
+    expect(box.disabled).toBe(true);
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    answer();
+    await waitFor(() => {
+      expect(box.getAttribute("aria-checked")).toBe("true");
+    });
+    expect(
+      await screen.findByText(/Compact team · chosen by ana/),
+    ).toBeTruthy();
+    expect(
+      calls.filter((call) => call.method === "PUT").map((call) => call.body),
+    ).toEqual([{ mode: "compact" }]);
+  });
+
+  it("shows a refused team mode choice and keeps the saved mode", async () => {
+    stubFetch({
+      "PUT /api/v1/projects/demo/team-mode": errorReply(
+        401,
+        "human_name_required",
+      ),
+      [WORKERS]: { body: original },
+    });
+    await show(original);
+    const box = screen.getByRole<HTMLButtonElement>("checkbox", {
+      name: /Compact team/,
+    });
+    await userEvent.click(box);
+    await waitFor(() => {
+      expect(box.disabled).toBe(false);
+    });
+    expect(box.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("alert")).toBeTruthy();
+  });
+
   it("keeps personal main independent and confirms the exact destination before saving only edited roles", async () => {
     // The web target is ES2023; Promise.withResolvers needs ES2024.
     let answer!: () => void;
@@ -194,7 +253,9 @@ describe("AgentPanel", () => {
       screen.getByLabelText("Reviewer model"),
       "openai-codex/gpt-6.3-astra",
     );
-    await userEvent.click(screen.getByRole("checkbox"));
+    await userEvent.click(
+      screen.getByRole("checkbox", { name: /proposal details/ }),
+    );
     await userEvent.click(save);
     await screen.findByText(/stale_version/);
     expect(runtime.value).toBe("omp");
@@ -281,7 +342,9 @@ describe("AgentPanel", () => {
       screen.getByLabelText("Task worker model"),
       "haiku",
     );
-    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(
+      screen.queryByRole("checkbox", { name: /proposal details/ }),
+    ).toBeNull();
     await userEvent.click(save);
     await screen.findByText(/Role settings saved for new assignments/);
     expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
@@ -328,7 +391,9 @@ describe("AgentPanel", () => {
     expect(
       screen.getByText(/Changed · Claude Code · opus .* · Effort medium/),
     ).toBeTruthy();
-    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(
+      screen.queryByRole("checkbox", { name: /proposal details/ }),
+    ).toBeNull();
     await userEvent.click(save);
     await screen.findByText(/Role settings saved for new assignments/);
     expect(calls.find((call) => call.method === "PUT")?.body).toEqual({

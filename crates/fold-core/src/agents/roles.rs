@@ -514,6 +514,8 @@ pub struct StartFacts<'a> {
     pub proposals: &'a [ProposalId],
     /// The batch fold made of a reviewer's proposals when the lead gave it two or more.
     pub batch: Option<ReviewBatchId>,
+    /// The agent a task worker reports to when its area has no lead: the main agent that started it in the compact team.
+    pub coordinator: Option<&'a AgentName>,
     pub instructions: Option<&'a str>,
 }
 
@@ -530,11 +532,19 @@ pub fn first_turn(facts: &StartFacts<'_>) -> String {
             "fold started you as {}, the review lead. Give each open proposal its own reviewer with start_worker. Put proposals in one group, and so in one batch, only when they cannot work without each other; when a task that a proposal cannot work without can still open its proposal, make a review plan with create_review_plan first; you never review a proposal yourself.",
             facts.name
         ),
-        (Role::TaskWorker, _) => format!(
-            "fold started you as {}, a task worker for {}, and gave you the claim on each of them. Read each task with get_task and reuse its workspace when present. For a proposal task, work only in its task workspace and send create_proposal or update_proposal with an intent: a summary of how the change works in the code and parts that cover every changed file, with contracts, decisions and not_changed only when they apply. For a no_proposal task, create no workspace and send report_task with verifiable evidence.",
-            facts.name,
-            ids(facts.tasks.iter().map(ToString::to_string).collect())
-        ),
+        (Role::TaskWorker, _) => {
+            let line = format!(
+                "fold started you as {}, a task worker for {}, and gave you the claim on each of them. Read each task with get_task and reuse its workspace when present. For a proposal task, work only in its task workspace and send create_proposal or update_proposal with an intent: a summary of how the change works in the code and parts that cover every changed file, with contracts, decisions and not_changed only when they apply. For a no_proposal task, create no workspace and send report_task with verifiable evidence.",
+                facts.name,
+                ids(facts.tasks.iter().map(ToString::to_string).collect())
+            );
+            match facts.coordinator {
+                Some(lead) => format!(
+                    "{line} Your area has no lead: {lead} started you in the compact team, so send {lead} with send_message what your steps send your area lead. Review stays independent: the review lead gives your proposal to a reviewer."
+                ),
+                None => line,
+            }
+        }
         (Role::Main, _) => format!(
             "fold started you as {}, the main agent of this project, as a supervised worker without a terminal. Read the project first, then handle what waits for you, one item per turn.",
             facts.name
@@ -1253,6 +1263,7 @@ mod tests {
             tasks: &[],
             proposals: &[],
             batch: None,
+            coordinator: None,
             instructions: None,
         });
         assert!(
@@ -1603,6 +1614,7 @@ mod tests {
             tasks: &[],
             proposals: &[],
             batch: None,
+            coordinator: None,
             instructions: None,
         });
         assert!(turn.contains("you never review a proposal yourself"));
@@ -1640,6 +1652,7 @@ mod tests {
             tasks: &[],
             proposals: &[],
             batch: None,
+            coordinator: None,
             instructions: None,
         });
         assert!(turn.contains("make a review plan with create_review_plan first"));
@@ -1666,6 +1679,7 @@ mod tests {
             tasks: &tasks,
             proposals: &proposals,
             batch,
+            coordinator: None,
             instructions: None,
         };
         let worker = first_turn(&facts(Role::TaskWorker, None));
@@ -1846,6 +1860,7 @@ mod tests {
             tasks: &[],
             proposals: &[],
             batch: None,
+            coordinator: None,
             instructions: Some("  Start with the board.  "),
         });
         assert!(lead_turn.contains("area lead of area web"));
@@ -1858,10 +1873,28 @@ mod tests {
             tasks: &[task],
             proposals: &[],
             batch: None,
+            coordinator: None,
             instructions: Some(" "),
         });
         assert!(task_worker_turn.contains("task worker for T-4"));
         assert!(!task_worker_turn.contains("\n\n"));
+        assert!(!task_worker_turn.contains("compact team"));
+        let main = AgentName::parse("main").unwrap();
+        let direct_turn = first_turn(&StartFacts {
+            role: Role::TaskWorker,
+            name: &task_worker,
+            area: Some((&web, &label)),
+            tasks: &[task],
+            proposals: &[],
+            batch: None,
+            coordinator: Some(&main),
+            instructions: None,
+        });
+        assert!(
+            direct_turn.contains("main started you in the compact team, so send main with send_message what your steps send your area lead"),
+            "{direct_turn}"
+        );
+        assert!(direct_turn.contains("the review lead gives your proposal to a reviewer"));
         let reviewer_turn = first_turn(&StartFacts {
             role: Role::Reviewer,
             name: &task_worker,
@@ -1869,6 +1902,7 @@ mod tests {
             tasks: &[],
             proposals: &[proposal],
             batch: None,
+            coordinator: None,
             instructions: None,
         });
         assert!(reviewer_turn.contains("reviewer for P-2"));
@@ -1881,6 +1915,7 @@ mod tests {
             tasks: &[],
             proposals: &[proposal, other],
             batch: ReviewBatchId::from_number(7),
+            coordinator: None,
             instructions: None,
         });
         assert!(batch_turn.contains("reviewer for P-2, P-3"));
@@ -1896,6 +1931,7 @@ mod tests {
                 tasks: &[],
                 proposals: &[],
                 batch: None,
+                coordinator: None,
                 instructions: None,
             });
             assert!(turn.starts_with("fold started you as web-lead"));

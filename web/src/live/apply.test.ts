@@ -1501,6 +1501,12 @@ describe("invalidation rules", () => {
     }
   });
 
+  it("refreshes the workers when a person chooses the team mode", () => {
+    applyEvent(client, slug, ev("team_mode.changed"));
+    expect(hit(keys.workers(slug))).toBe(true);
+    expect(refreshes(keys.workers("other"))).toBe(false);
+  });
+
   it("refreshes the workers for a new or changed area", () => {
     for (const type of ["area.defined", "area.updated"]) {
       invalidated = [];

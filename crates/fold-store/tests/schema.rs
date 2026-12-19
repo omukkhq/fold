@@ -112,9 +112,10 @@ INSERT INTO goal_delegation_providers VALUES (2, 1, 'openai-codex');
 INSERT INTO goal_delegation_payers VALUES (2, 1, 'work');
 INSERT INTO goal_delegation_resources VALUES (2, 1, 'bucket');
 INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key) VALUES (2, 1, 'bounded', '', 'human:ana', 0, 'second');
+INSERT INTO team_modes (mode,set_by,created_at) VALUES ('compact','human:ana',0);
 ";
 
-const APPEND_ONLY: [&str; 75] = [
+const APPEND_ONLY: [&str; 76] = [
     "milestone_adoptions",
     "goal_delegation_providers",
     "goal_delegation_payers",
@@ -123,6 +124,7 @@ const APPEND_ONLY: [&str; 75] = [
     "plan_candidate_spend",
     "verification_obligations",
     "goal_wakes",
+    "team_modes",
     "goal_delegations",
     "goal_delegation_areas",
     "goal_delegation_kinds",
@@ -401,6 +403,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "task_reopens",
         "task_reports",
         "tasks",
+        "team_modes",
         "tool_schema_hashes",
         "verification_obligations",
         "worker_cursors",

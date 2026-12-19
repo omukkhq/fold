@@ -43,6 +43,7 @@ mod process;
 mod queue;
 mod resume_groups;
 mod streams;
+mod team_mode;
 
 pub use account::{AccountSwitch, ProjectAccount, SwitchAgent};
 pub use back_to_todo::SentBackToTodo;
@@ -63,6 +64,7 @@ pub use queue::{
 };
 pub use resume_groups::{DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP};
 pub use streams::{StreamFacts, WorkerStreams};
+pub use team_mode::TeamModeState;
 
 /// The failure reason of a worker whose session fold found gone when it resumed the worker.
 pub(crate) const SESSION_LOST: &str = "session_lost";
@@ -944,12 +946,14 @@ impl AgentService {
                 live.follow_owners().await;
             }
         }
-        let label = match &area {
-            Some(area) => agents::find_area(self.store.read(), area)
-                .await?
-                .map(|area| area.label),
+        let area_now = match &area {
+            Some(area) => agents::find_area(self.store.read(), area).await?,
             None => None,
         };
+        let label = area_now.as_ref().map(|area| area.label.clone());
+        let coordinator = own.filter(|_| {
+            role == Role::TaskWorker && area_now.as_ref().is_some_and(|area| area.lead.is_none())
+        });
         let turn = |name: &AgentName| {
             first_turn(&StartFacts {
                 role,
@@ -958,6 +962,7 @@ impl AgentService {
                 tasks: &request.tasks,
                 proposals: &assigned.proposals,
                 batch: assigned.batch,
+                coordinator,
                 instructions: request.instructions.as_deref(),
             })
         };
@@ -1162,8 +1167,15 @@ pub(super) async fn check_start(
         )
     })?;
     let starter = starter_in(&mut *conn, actor).await?;
-    policy::can_start_worker(&starter, role).map_err(FoldError::from)?;
-    let area = binding_area(role, &starter, request)?;
+    let mode = agents::team_mode(&mut *conn)
+        .await?
+        .map(|row| row.mode)
+        .unwrap_or_default();
+    policy::can_start_worker(&starter, role, mode).map_err(FoldError::from)?;
+    let area = match binding_area(role, &starter, request)? {
+        Binding::Area(area) => area,
+        Binding::TaskArea => Some(direct_area(&mut *conn, &request.tasks).await?),
+    };
     if let Some(area) = &area {
         check_led_area(area)?;
     }
@@ -1178,6 +1190,19 @@ pub(super) async fn check_start(
         ),
         None => None,
     };
+    if role == Role::TaskWorker
+        && starter == Starter::MainAgent
+        && let Some(area) = &area_row
+        && let Some(lead) = &area.lead
+    {
+        return Err(FoldError::new(
+            codes::WORKER_START_DENIED,
+            format!("area {} has the lead {lead}, which starts its task workers", area.name),
+        )
+        .with_details([("area", json!(area.name.as_str())), ("lead", json!(lead.as_str()))])
+        .with_hint("call send_message to the area's lead to start the task worker; start a task worker yourself only for a task whose area has no lead")
+        .into());
+    }
     let mut task_models = Vec::new();
     if role == Role::TaskWorker {
         let label = area_row
@@ -1237,12 +1262,63 @@ pub(super) async fn check_start(
     })
 }
 
-/// The area a start binds: an area lead names its own, a task worker takes its lead's, the other roles have none. It also checks that each role gets only its own kind of binding.
-fn binding_area(
+/// The area of a start, as [`binding_area`] finds it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Binding {
+    Area(Option<AreaName>),
+    /// A task worker that the main agent starts in the compact team: the area is the one whose label its tasks carry, which [`direct_area`] reads.
+    TaskArea,
+}
+
+/// The one area whose label every task of a direct start carries. The main agent names no area: the task's labels decide it, as they decide the area of a task an area lead plans.
+pub(super) async fn direct_area(
+    conn: &mut SqliteConnection,
+    tasks: &[TaskId],
+) -> Result<AreaName, AgentError> {
+    let areas = agents::list_areas(&mut *conn).await?;
+    let mut found: Option<AreaName> = None;
+    for task in tasks {
+        let labels = tasks::labels_for_conn(&mut *conn, *task).await?;
+        let mut of_task = areas
+            .iter()
+            .filter(|area| labels.iter().any(|label| label.name == area.label));
+        let (Some(area), None) = (of_task.next(), of_task.next()) else {
+            return Err(FoldError::new(
+                codes::TASK_OUTSIDE_AREA,
+                format!("task {task} does not carry the label of exactly one area"),
+            )
+            .with_details([("task", json!(task.to_string()))])
+            .with_hint("give the task the label of one area with update_task, then call start_worker again")
+            .into());
+        };
+        match &found {
+            Some(first) if *first != area.name => {
+                return Err(FoldError::new(
+                    codes::TASK_OUTSIDE_AREA,
+                    "the tasks of one task worker belong to one area",
+                )
+                .with_details([("task", json!(task.to_string()))])
+                .with_hint("start one task worker for each area's tasks")
+                .into());
+            }
+            Some(_) => {}
+            None => found = Some(area.name.clone()),
+        }
+    }
+    found.ok_or_else(|| {
+        invalid(
+            "a task worker is bound to one or more tasks",
+            "pass the task ids in tasks",
+        )
+    })
+}
+
+/// The area a start binds: an area lead names its own, a task worker takes its lead's, or for the main agent in the compact team the area of its tasks; the other roles have none. It also checks that each role gets only its own kind of binding.
+pub(super) fn binding_area(
     role: Role,
     starter: &Starter,
     request: &StartWorker,
-) -> Result<Option<AreaName>, AgentError> {
+) -> Result<Binding, AgentError> {
     let no_tasks = request.tasks.is_empty();
     let no_proposals = request.proposals.is_empty() && request.plan.is_none();
     if request.plan.is_some() && !request.proposals.is_empty() {
@@ -1268,7 +1344,7 @@ fn binding_area(
             request
                 .area
                 .clone()
-                .map(Some)
+                .map(|area| Binding::Area(Some(area)))
                 .ok_or_else(|| invalid("an area lead needs an area", "pass the area's name"))
         }
         Role::ReviewLead => {
@@ -1278,15 +1354,9 @@ fn binding_area(
                     "leave area, tasks and proposals out",
                 ));
             }
-            Ok(None)
+            Ok(Binding::Area(None))
         }
         Role::TaskWorker => {
-            let Starter::AreaLead(own) = starter else {
-                return Err(invalid(
-                    "a task worker needs an area lead",
-                    "ask an area lead",
-                ));
-            };
             if no_tasks || !no_proposals {
                 return Err(invalid(
                     "a task worker is bound to one or more tasks",
@@ -1294,6 +1364,23 @@ fn binding_area(
                 ));
             }
             named_once(&request.tasks, "tasks")?;
+            let own = match starter {
+                Starter::AreaLead(own) => own,
+                // `can_start_worker` lets the main agent start a task worker only in the compact team.
+                Starter::MainAgent if request.area.is_none() => return Ok(Binding::TaskArea),
+                Starter::MainAgent => {
+                    return Err(invalid(
+                        "the task's label decides the area of a task worker the main agent starts",
+                        "leave area out",
+                    ));
+                }
+                _ => {
+                    return Err(invalid(
+                        "a task worker needs an area lead",
+                        "ask an area lead",
+                    ));
+                }
+            };
             if request.area.as_ref().is_some_and(|area| area != own) {
                 return Err(FoldError::new(
                     codes::WORKER_START_DENIED,
@@ -1302,7 +1389,7 @@ fn binding_area(
                 .with_hint("leave area out")
                 .into());
             }
-            Ok(Some(own.clone()))
+            Ok(Binding::Area(Some(own.clone())))
         }
         // `can_start_worker` refuses every start of the supervised main before its binding is read.
         Role::Main => Err(invalid(
@@ -1317,7 +1404,7 @@ fn binding_area(
                 ));
             }
             named_once(&request.proposals, "proposals")?;
-            Ok(None)
+            Ok(Binding::Area(None))
         }
     }
 }
@@ -1532,7 +1619,7 @@ mod tests {
                 &request(Some("web"), vec![], vec![])
             )
             .unwrap(),
-            Some(area("web"))
+            Binding::Area(Some(area("web")))
         );
         assert!(
             binding_area(
@@ -1557,7 +1644,7 @@ mod tests {
                 &request(None, vec![], vec![])
             )
             .unwrap(),
-            None
+            Binding::Area(None)
         );
         assert!(
             binding_area(
@@ -1569,13 +1656,31 @@ mod tests {
         );
         assert_eq!(
             binding_area(Role::TaskWorker, &lead, &request(None, vec![task], vec![])).unwrap(),
-            Some(area("web"))
+            Binding::Area(Some(area("web")))
         );
         assert!(binding_area(Role::TaskWorker, &lead, &request(None, vec![], vec![])).is_err());
+        assert_eq!(
+            binding_area(
+                Role::TaskWorker,
+                &Starter::MainAgent,
+                &request(None, vec![task], vec![])
+            )
+            .unwrap(),
+            Binding::TaskArea,
+            "the task's label decides the area of a direct start"
+        );
         assert!(
             binding_area(
                 Role::TaskWorker,
                 &Starter::MainAgent,
+                &request(Some("web"), vec![task], vec![])
+            )
+            .is_err()
+        );
+        assert!(
+            binding_area(
+                Role::TaskWorker,
+                &Starter::ReviewLead,
                 &request(None, vec![task], vec![])
             )
             .is_err()
@@ -1596,7 +1701,7 @@ mod tests {
                 &request(None, vec![], vec![proposal])
             )
             .unwrap(),
-            None
+            Binding::Area(None)
         );
         assert!(
             binding_area(

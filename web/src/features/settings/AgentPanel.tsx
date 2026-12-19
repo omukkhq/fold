@@ -10,6 +10,7 @@ import {
   type RoleSettingsChange,
   type WorkerList,
   setAgentSettings,
+  setTeamMode,
 } from "@/api/workers";
 import { HrefLink } from "@/app/HrefLink";
 import { Button } from "@/components/button/Button";
@@ -40,6 +41,12 @@ import {
   settingsFailure,
   shownEffort,
 } from "./agentModel";
+import {
+  COMPACT_TEAM_HINT,
+  COMPACT_TEAM_LABEL,
+  teamModeFor,
+  teamModeText,
+} from "./teamModel";
 import { useAnyAccountPending } from "./useAccountSelection";
 
 function RoleRow({
@@ -265,6 +272,42 @@ function RoleRow({
   );
 }
 
+/** The checkbox shows the saved mode until the daemon answers, so a save never looks done before it is. */
+function TeamModeRow({
+  slug,
+  list,
+  locked,
+}: {
+  slug: string;
+  list: WorkerList;
+  locked: boolean;
+}) {
+  const client = useQueryClient();
+  const save = useMutation({
+    mutationFn: (checked: boolean) => setTeamMode(slug, teamModeFor(checked)),
+    onSettled: () => client.invalidateQueries({ queryKey: keys.workers(slug) }),
+  });
+  return (
+    <div className="flex min-w-0 flex-col gap-6">
+      <Checkbox
+        label={COMPACT_TEAM_LABEL}
+        hint={COMPACT_TEAM_HINT}
+        checked={list.team.mode === "compact"}
+        disabled={locked || save.isPending}
+        onCheckedChange={(checked) => {
+          save.mutate(checked);
+        }}
+      />
+      <p role="status" className="text-14 text-text-2">
+        {save.isPending ? "Saving the team mode…" : teamModeText(list.team)}
+      </p>
+      {save.isError ? (
+        <ErrorNote failure={settingsFailure(save.error)} />
+      ) : null}
+    </div>
+  );
+}
+
 export function AgentPanel({
   slug,
   canWrite,
@@ -354,6 +397,13 @@ export function AgentPanel({
   };
   return (
     <div className={`${className} wrap-anywhere`}>
+      <TeamModeRow
+        slug={slug}
+        list={list}
+        locked={
+          !canWrite || workers.isFetching || workers.isError || reconnecting
+        }
+      />
       {list.roles.map((entry) => (
         <RoleRow
           key={entry.role}

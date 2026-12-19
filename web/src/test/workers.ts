@@ -108,6 +108,7 @@ export function workerList(fields: Partial<WorkerList> = {}): WorkerList {
     roles: [],
     limits: { reviewer: 3, task_worker: 4, max_per_area: null },
     pause: { paused_since: null, paused_by: null },
+    team: { mode: "standard", set_by: null, set_at: null },
     main_supervised: false,
     account,
     providers: [

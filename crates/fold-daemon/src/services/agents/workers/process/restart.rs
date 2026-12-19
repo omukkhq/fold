@@ -17,7 +17,7 @@ use fold_store::tasks::requests;
 use fold_store::{StoreError, tasks};
 
 use super::own_work::OwnWork;
-use super::{Supervisor, lock, resume, reviewer_batch};
+use super::{Supervisor, lock, resume, reviewer_batch, turn_area};
 use crate::services::agents::AgentError;
 use crate::services::agents::workers::code_of;
 use crate::services::messages::unread_needing_turn;
@@ -466,12 +466,7 @@ impl Supervisor {
 
     /// The first turn of a start, from the row's role, area and bound tasks and proposals. fold never stores a starter's instructions, so this turn goes without them.
     async fn rebuilt_first_turn(&self, row: &WorkerProcessRow) -> Result<String, AgentError> {
-        let label = match &row.area {
-            Some(area) => agents::find_area(self.inner.store.read(), area)
-                .await?
-                .map(|area| area.label),
-            None => None,
-        };
+        let (label, coordinator) = turn_area(&self.inner.store, row).await?;
         Ok(first_turn(&StartFacts {
             role: row.role,
             name: &row.agent,
@@ -479,6 +474,7 @@ impl Supervisor {
             tasks: &row.tasks,
             proposals: &row.proposals,
             batch: reviewer_batch(&self.inner.store, row).await?,
+            coordinator: coordinator.as_ref(),
             instructions: None,
         }))
     }

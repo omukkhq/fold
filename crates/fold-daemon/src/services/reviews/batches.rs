@@ -27,7 +27,9 @@ use super::claims::{TAKEN_OVER, already_claimed, take_review_claim};
 use super::comments::{CommentInput, CommentLocation, MAX_BODY_CHARS, check_ranges, check_shape};
 use super::proposals::require_open;
 use super::scopes::{SuggestedScope, check_choices, choose_scope_in_tx};
-use super::verdicts::{BatchCommentLink, ReviewRecord, record_review, review_task, verdict_gate};
+use super::verdicts::{
+    BatchCommentLink, ReviewRecord, record_review, review_task, started_author, verdict_gate,
+};
 use super::{ReviewError, ReviewService};
 use crate::services::events::EventBuffer;
 use crate::services::tasks::{recompute, task_in_main_area, worker_row};
@@ -826,8 +828,16 @@ impl ReviewService {
         for verdict in &verdicts {
             if let Some(proposal) = reviews::get_proposal(&mut *conn, verdict.proposal).await? {
                 let task = review_task(&mut conn, &proposal).await?;
+                let started_it = started_author(&mut conn, actor, &proposal).await?;
                 let update = next_version_run(&mut conn, proposal.task, proposal.id).await?;
-                verdict_gate(actor, standing, verdict.verdict, &proposal, task, update)?;
+                verdict_gate(
+                    actor,
+                    standing,
+                    verdict.verdict,
+                    &proposal,
+                    (task, started_it),
+                    update,
+                )?;
             }
         }
         drop(conn);

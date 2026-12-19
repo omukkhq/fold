@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use fold_core::accounts::{AccountName, SwitchOutcome, SwitchResult};
 use fold_core::config::{RoleConfig, Runtime};
 use fold_core::effort::Effort;
+use fold_core::policy::TeamMode;
 use fold_core::profiles::looks_like_credential;
 use fold_core::roles::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, WorkerLimits, WorkerLimitsChange,
@@ -26,8 +27,8 @@ use crate::services::agents::workers::account::{
     AccountChoice, EffortChange, LoginKind, ProviderAccounts, RoleChange, SettingsChange,
 };
 use crate::services::agents::{
-    AccountSwitch, PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor, WorkerFacts,
-    peers,
+    AccountSwitch, PauseState, ProjectAccount, QueueEntry, StartWorker, TeamModeState, WaitingFor,
+    WorkerFacts, peers,
 };
 use crate::socket::SocketPeer;
 
@@ -41,6 +42,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(set_worker_limits))
         .routes(routes!(pause_project))
         .routes(routes!(resume_project))
+        .routes(routes!(set_team_mode))
         .routes(routes!(set_project_account))
         .routes(routes!(retry_account_switch))
         .routes(routes!(set_agent_settings))
@@ -64,6 +66,7 @@ pub struct WorkerList {
     #[schema(required = true)]
     pub limits: Option<LimitsEntry>,
     pub pause: PauseEntry,
+    pub team: TeamModeEntry,
     /// Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on.
     pub main_supervised: bool,
     pub account: ProjectAccountEntry,
@@ -515,6 +518,63 @@ impl From<PauseState> for PauseEntry {
             paused_by: state.paused_by,
         }
     }
+}
+
+/// Who starts the task workers of the project:
+/// - `standard`: only an area lead starts a task worker; the mode of a project that never chose one.
+/// - `compact`: the main agent also starts the task worker of a task whose area has no lead. Review stays with the review lead and its reviewers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamModeName {
+    Standard,
+    Compact,
+}
+
+impl From<TeamMode> for TeamModeName {
+    fn from(mode: TeamMode) -> Self {
+        match mode {
+            TeamMode::Standard => Self::Standard,
+            TeamMode::Compact => Self::Compact,
+        }
+    }
+}
+
+impl From<TeamModeName> for TeamMode {
+    fn from(mode: TeamModeName) -> Self {
+        match mode {
+            TeamModeName::Standard => Self::Standard,
+            TeamModeName::Compact => Self::Compact,
+        }
+    }
+}
+
+/// The project's team mode and the newest choice of it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct TeamModeEntry {
+    pub mode: TeamModeName,
+    /// Who chose the mode, such as `human:ana`; null for a project that never chose.
+    #[schema(required = true)]
+    pub set_by: Option<String>,
+    /// UTC milliseconds of the choice; null for a project that never chose.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub set_at: Option<Timestamp>,
+}
+
+impl From<TeamModeState> for TeamModeEntry {
+    fn from(state: TeamModeState) -> Self {
+        let (set_by, set_at) = state.set.unzip();
+        Self {
+            mode: state.mode.into(),
+            set_by,
+            set_at,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TeamModeBody {
+    pub mode: TeamModeName,
 }
 
 /// The `[workers]` limits: how many short-lived workers run at once.
@@ -1281,6 +1341,7 @@ pub async fn list_workers(
         roles,
         limits: config.as_ref().map(|config| config.workers.limits().into()),
         pause: agents.pause_state().await?.into(),
+        team: agents.team_mode().await?.into(),
         main_supervised: config.as_ref().is_some_and(|config| config.main.supervised),
         account: account.into(),
         providers: providers
@@ -1594,6 +1655,35 @@ pub async fn pause_project(human: Human, project: Project) -> Result<Json<PauseE
 )]
 pub async fn resume_project(human: Human, project: Project) -> Result<Json<PauseEntry>, ApiError> {
     let state = project.0.agents().resume_project(&human.actor()).await?;
+    Ok(Json(state.into()))
+}
+
+/// A named human chooses who starts the task workers. A running worker keeps running when the mode changes; a waiting start that the new mode refuses drops at the queue's next pass. Choosing the mode the project has already changes nothing.
+#[utoipa::path(
+    put,
+    path = "/api/v1/projects/{slug}/team-mode",
+    operation_id = "set_team_mode",
+    params(("slug" = String, Path, description = "The project slug")),
+    request_body = TeamModeBody,
+    responses(
+        (status = 200, description = "The team mode after the choice", body = TeamModeEntry),
+        (status = 400, description = "`invalid_request`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn set_team_mode(
+    human: Human,
+    project: Project,
+    ApiJson(body): ApiJson<TeamModeBody>,
+) -> Result<Json<TeamModeEntry>, ApiError> {
+    let state = project
+        .0
+        .agents()
+        .set_team_mode(&human.actor(), body.mode.into())
+        .await?;
     Ok(Json(state.into()))
 }
 

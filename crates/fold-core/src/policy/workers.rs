@@ -2,6 +2,7 @@ use crate::actor::Actor;
 use crate::agents::roles::Role;
 use crate::agents::{AreaName, Tag};
 use crate::error::codes;
+use crate::reviews::Verdict;
 
 use super::PolicyDenied;
 use super::user_words::{UserWords, human_or_main_with_words};
@@ -117,12 +118,38 @@ pub fn account_step(starter: &Starter, step: &str) -> String {
     }
 }
 
-/// The main agent or a named human starts the leads; an area lead starts the task workers of its own area; the review lead starts the reviewers. A short-lived worker and a lead of another kind start nothing, and nobody starts the supervised main: fold runs it when the project's setting says so.
-pub fn can_start_worker(starter: &Starter, role: Role) -> Result<(), PolicyDenied> {
+/// Who starts the task workers of the project, which a named human chooses for the whole project. Standard, the default and the mode of a project that never chose, leaves every task worker to an area lead. Compact lets the main agent also start the task worker of a task whose area has no lead, so a small, isolated task needs no lead of its own; review stays with the review lead and its reviewers, and every other gate stays as it is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TeamMode {
+    #[default]
+    Standard,
+    Compact,
+}
+
+impl TeamMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TeamMode::Standard => "standard",
+            TeamMode::Compact => "compact",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<TeamMode> {
+        match text {
+            "standard" => Some(TeamMode::Standard),
+            "compact" => Some(TeamMode::Compact),
+            _ => None,
+        }
+    }
+}
+
+/// The main agent or a named human starts the leads; an area lead starts the task workers of its own area, and in the compact team mode the main agent also starts a task worker; the review lead starts the reviewers. A short-lived worker and a lead of another kind start nothing, and nobody starts the supervised main: fold runs it when the project's setting says so.
+pub fn can_start_worker(starter: &Starter, role: Role, mode: TeamMode) -> Result<(), PolicyDenied> {
     match (role, starter) {
         (Role::AreaLead | Role::ReviewLead, Starter::Human | Starter::MainAgent)
         | (Role::TaskWorker, Starter::AreaLead(_))
         | (Role::Reviewer, Starter::ReviewLead) => Ok(()),
+        (Role::TaskWorker, Starter::MainAgent) if mode == TeamMode::Compact => Ok(()),
         (Role::AreaLead | Role::ReviewLead, Starter::Unsupervised) => Err(not_the_main_agent(
             "ask the main agent to call start_worker",
         )),
@@ -131,11 +158,7 @@ pub fn can_start_worker(starter: &Starter, role: Role) -> Result<(), PolicyDenie
             message: "only the main agent or a human can start a lead",
             hint: "ask the main agent to call start_worker",
         }),
-        (Role::TaskWorker, _) => Err(PolicyDenied {
-            code: codes::WORKER_START_DENIED,
-            message: "only an area lead can start a task worker",
-            hint: "ask the lead of the task's area to call start_worker",
-        }),
+        (Role::TaskWorker, _) => Err(task_worker_start_denied(starter, mode)),
         (Role::Reviewer, _) => Err(PolicyDenied {
             code: codes::WORKER_START_DENIED,
             message: "only the review lead can start a reviewer",
@@ -147,6 +170,70 @@ pub fn can_start_worker(starter: &Starter, role: Role) -> Result<(), PolicyDenie
             hint: "set supervised = true under [main] in .fold/config.toml; fold then runs the main agent and starts it for its work",
         }),
     }
+}
+
+/// The refusal of a task worker start, with the step of the refused actor: the main agent in the standard team starts the area's lead, or asks the user for the compact team; a human starts the area's lead; every other actor asks the one who starts task workers.
+fn task_worker_start_denied(starter: &Starter, mode: TeamMode) -> PolicyDenied {
+    let message = match mode {
+        TeamMode::Standard => "only an area lead can start a task worker",
+        TeamMode::Compact => "only an area lead or the main agent can start a task worker",
+    };
+    let hint = match (starter, mode) {
+        (Starter::MainAgent, _) => {
+            "start the lead of the task's area with start_worker and let it start the task worker; for a small, isolated task, ask the user whether to turn on the compact team in Settings → Agents, which lets you start the task worker yourself"
+        }
+        (Starter::Human, _) => {
+            "start the lead of the task's area in Agents, or ask the main agent; the lead starts the task worker"
+        }
+        (Starter::Unsupervised, _) => {
+            "ask the main agent, which starts the lead of the task's area"
+        }
+        (Starter::ShortLived, _) => "call send_message to ask your lead to start the task worker",
+        (Starter::AreaLead(_) | Starter::ReviewLead, TeamMode::Standard) => {
+            "call send_message to ask the lead of the task's area to call start_worker"
+        }
+        (Starter::AreaLead(_) | Starter::ReviewLead, TeamMode::Compact) => {
+            "call send_message to ask the lead of the task's area, or the main agent when the area has no lead, to call start_worker"
+        }
+        (Starter::System, _) => "a lead or the main agent starts the task worker",
+    };
+    PolicyDenied {
+        code: codes::WORKER_START_DENIED,
+        message,
+        hint,
+    }
+}
+
+/// The agent that started a task worker coordinates its work, as the main agent does in the compact team, so its approval or rejection of that worker's proposal would be no independent look: it comments or asks for changes, and a reviewer or a human decides. `started_it` is whether the acting agent started the author's task worker.
+pub fn can_decide_started_work(verdict: Verdict, started_it: bool) -> Result<(), PolicyDenied> {
+    match verdict {
+        Verdict::Approve | Verdict::Reject if started_it => Err(PolicyDenied {
+            code: codes::AUTHOR_CANNOT_REVIEW,
+            message: "the agent that started the author's task worker cannot approve or reject its proposal",
+            hint: "call send_message to the review lead so a reviewer reviews it, or ask a human to decide it; comment and request_changes stay open to you",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The team mode decides who starts the task workers of the whole project, so only a named human chooses it; the main agent asks the user, and every other agent asks through the main agent.
+pub fn can_set_team_mode(starter: &Starter) -> Result<(), PolicyDenied> {
+    let hint = match starter {
+        Starter::Human => return Ok(()),
+        Starter::MainAgent | Starter::Unsupervised => {
+            "ask the user to choose the team mode in Settings → Agents"
+        }
+        Starter::AreaLead(_) | Starter::ReviewLead => {
+            "call send_message to the main agent with the reason; the user chooses the team mode in Settings → Agents"
+        }
+        Starter::ShortLived => THROUGH_YOUR_LEAD,
+        Starter::System => "a person chooses the team mode in Settings → Agents",
+    };
+    Err(PolicyDenied {
+        code: codes::HUMAN_REQUIRED,
+        message: "only a human chooses the team mode of the project",
+        hint,
+    })
 }
 
 /// Whoever may start a worker may stop it: the main agent, a named human or the daemon stops any worker, an area lead the task workers of its area, the review lead the reviewers. `area` is the target worker's area.
@@ -862,7 +949,7 @@ mod tests {
             Starter::ReviewLead,
             Starter::System,
         ] {
-            let refused = can_start_worker(&starter, Role::Main).unwrap_err();
+            let refused = can_start_worker(&starter, Role::Main, TeamMode::Standard).unwrap_err();
             assert_eq!(refused.code(), codes::WORKER_START_DENIED);
             assert!(refused.hint().contains("[main]"));
         }
@@ -1051,12 +1138,13 @@ mod tests {
         assert_eq!(denied.code(), codes::ORCHESTRATOR_REQUIRED);
         assert!(denied.hint().contains("update_area"));
         for role in [Role::AreaLead, Role::ReviewLead] {
-            let denied = can_start_worker(&Starter::Unsupervised, role).unwrap_err();
+            let denied =
+                can_start_worker(&Starter::Unsupervised, role, TeamMode::Standard).unwrap_err();
             assert_eq!(denied.code(), codes::ORCHESTRATOR_REQUIRED);
             assert!(denied.hint().contains("start_worker"));
         }
         assert_eq!(
-            can_start_worker(&Starter::Unsupervised, Role::TaskWorker)
+            can_start_worker(&Starter::Unsupervised, Role::TaskWorker, TeamMode::Standard)
                 .unwrap_err()
                 .code(),
             codes::WORKER_START_DENIED
@@ -1077,9 +1165,9 @@ mod tests {
             assert!(can_update_area(&starter).is_ok());
             assert!(can_set_worker_limits(&starter).is_ok());
             assert!(can_pause_project(&starter).is_ok());
-            assert!(can_start_worker(&starter, Role::AreaLead).is_ok());
-            assert!(can_start_worker(&starter, Role::ReviewLead).is_ok());
-            assert!(can_start_worker(&starter, Role::TaskWorker).is_err());
+            assert!(can_start_worker(&starter, Role::AreaLead, TeamMode::Standard).is_ok());
+            assert!(can_start_worker(&starter, Role::ReviewLead, TeamMode::Standard).is_ok());
+            assert!(can_start_worker(&starter, Role::TaskWorker, TeamMode::Standard).is_err());
         }
         for starter in [
             Starter::AreaLead(area("web")),
@@ -1104,7 +1192,7 @@ mod tests {
                 codes::MAIN_AGENT_REQUIRED
             );
             assert_eq!(
-                can_start_worker(&starter, Role::AreaLead)
+                can_start_worker(&starter, Role::AreaLead, TeamMode::Standard)
                     .unwrap_err()
                     .code(),
                 codes::MAIN_AGENT_REQUIRED
@@ -1114,20 +1202,31 @@ mod tests {
 
     #[test]
     fn task_workers_come_from_area_leads_and_reviewers_from_the_review_lead() {
-        assert!(can_start_worker(&Starter::AreaLead(area("web")), Role::TaskWorker).is_ok());
-        assert!(can_start_worker(&Starter::ReviewLead, Role::Reviewer).is_ok());
+        assert!(
+            can_start_worker(
+                &Starter::AreaLead(area("web")),
+                Role::TaskWorker,
+                TeamMode::Standard
+            )
+            .is_ok()
+        );
+        assert!(can_start_worker(&Starter::ReviewLead, Role::Reviewer, TeamMode::Standard).is_ok());
         for starter in [Starter::ReviewLead, Starter::ShortLived] {
             assert_eq!(
-                can_start_worker(&starter, Role::TaskWorker)
+                can_start_worker(&starter, Role::TaskWorker, TeamMode::Standard)
                     .unwrap_err()
                     .code(),
                 codes::WORKER_START_DENIED
             );
         }
         assert_eq!(
-            can_start_worker(&Starter::AreaLead(area("web")), Role::Reviewer)
-                .unwrap_err()
-                .code(),
+            can_start_worker(
+                &Starter::AreaLead(area("web")),
+                Role::Reviewer,
+                TeamMode::Standard
+            )
+            .unwrap_err()
+            .code(),
             codes::WORKER_START_DENIED
         );
     }
@@ -1425,5 +1524,112 @@ mod tests {
             assert!(denied.hint().contains("write_handoff"), "{starter:?}");
             assert_ne!(denied.hint(), short.hint(), "{starter:?}");
         }
+    }
+
+    #[test]
+    fn only_the_compact_team_lets_the_main_agent_start_a_task_worker() {
+        assert!(can_start_worker(&Starter::MainAgent, Role::TaskWorker, TeamMode::Compact).is_ok());
+        for mode in [TeamMode::Standard, TeamMode::Compact] {
+            assert!(
+                can_start_worker(&Starter::AreaLead(area("web")), Role::TaskWorker, mode).is_ok()
+            );
+            for role in [Role::AreaLead, Role::ReviewLead] {
+                assert!(can_start_worker(&Starter::MainAgent, role, mode).is_ok());
+            }
+            assert!(can_start_worker(&Starter::ReviewLead, Role::Reviewer, mode).is_ok());
+            for starter in [
+                Starter::MainAgent,
+                Starter::Human,
+                Starter::AreaLead(area("web")),
+            ] {
+                assert_eq!(
+                    can_start_worker(&starter, Role::Reviewer, mode)
+                        .unwrap_err()
+                        .code(),
+                    codes::WORKER_START_DENIED,
+                    "{starter:?} never starts a reviewer, so review stays independent"
+                );
+            }
+        }
+        let standard = can_start_worker(&Starter::MainAgent, Role::TaskWorker, TeamMode::Standard)
+            .unwrap_err();
+        assert_eq!(standard.code(), codes::WORKER_START_DENIED);
+        assert!(standard.hint().contains("Settings → Agents"));
+        assert!(standard.hint().contains("ask the user"));
+    }
+
+    #[test]
+    fn a_refused_task_worker_start_names_the_step_of_each_kind_of_actor() {
+        for mode in [TeamMode::Standard, TeamMode::Compact] {
+            for (starter, step) in [
+                (Starter::Human, "in Agents"),
+                (Starter::Unsupervised, "ask the main agent"),
+                (Starter::ShortLived, "ask your lead"),
+                (Starter::ReviewLead, "lead of the task's area"),
+                (Starter::System, "a lead or the main agent"),
+            ] {
+                let denied = can_start_worker(&starter, Role::TaskWorker, mode).unwrap_err();
+                assert_eq!(denied.code(), codes::WORKER_START_DENIED, "{starter:?}");
+                assert!(
+                    denied.hint().contains(step),
+                    "{starter:?}: {}",
+                    denied.hint()
+                );
+            }
+        }
+        let compact = can_start_worker(&Starter::ReviewLead, Role::TaskWorker, TeamMode::Compact)
+            .unwrap_err();
+        assert!(
+            compact
+                .hint()
+                .contains("main agent when the area has no lead")
+        );
+        assert!(compact.to_string().contains("or the main agent"));
+    }
+
+    #[test]
+    fn only_a_human_chooses_the_team_mode_and_each_other_actor_gets_its_own_step() {
+        assert!(can_set_team_mode(&Starter::Human).is_ok());
+        for (starter, step) in [
+            (Starter::MainAgent, "ask the user"),
+            (Starter::Unsupervised, "ask the user"),
+            (
+                Starter::AreaLead(area("web")),
+                "send_message to the main agent",
+            ),
+            (Starter::ReviewLead, "send_message to the main agent"),
+            (Starter::ShortLived, "your area lead"),
+            (Starter::System, "a person"),
+        ] {
+            let denied = can_set_team_mode(&starter).unwrap_err();
+            assert_eq!(denied.code(), codes::HUMAN_REQUIRED, "{starter:?}");
+            assert!(
+                denied.hint().contains(step),
+                "{starter:?}: {}",
+                denied.hint()
+            );
+        }
+    }
+
+    #[test]
+    fn the_starter_of_a_task_worker_comments_but_never_decides_its_proposal() {
+        for verdict in [Verdict::Approve, Verdict::Reject] {
+            let denied = can_decide_started_work(verdict, true).unwrap_err();
+            assert_eq!(denied.code(), codes::AUTHOR_CANNOT_REVIEW);
+            assert!(denied.hint().contains("review lead"));
+            assert!(can_decide_started_work(verdict, false).is_ok());
+        }
+        for verdict in [Verdict::Comment, Verdict::RequestChanges] {
+            assert!(can_decide_started_work(verdict, true).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_team_mode_reads_back_from_its_name() {
+        for mode in [TeamMode::Standard, TeamMode::Compact] {
+            assert_eq!(TeamMode::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(TeamMode::parse("solo"), None);
+        assert_eq!(TeamMode::default(), TeamMode::Standard);
     }
 }

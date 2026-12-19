@@ -1413,6 +1413,15 @@ const SPECS: Record<EventType, Spec> = {
           : `decided ${id}`;
     },
   },
+  "team_mode.changed": {
+    icon: Bot,
+    text: (e) =>
+      e.data.mode === "compact"
+        ? "turned on the compact team: the main agent may start task workers"
+        : e.data.mode === "standard"
+          ? "chose the standard team: area leads start task workers"
+          : "changed the team mode",
+  },
   "worker.waiting": { icon: Hourglass, text: waitingText },
   "worker.wait_ended": {
     icon: Play,

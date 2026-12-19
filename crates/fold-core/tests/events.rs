@@ -191,6 +191,7 @@ fn all_equals_the_plans_event_types() {
         "experiment.started",
         "experiment.decided",
         "worker.route_planned",
+        "team_mode.changed",
     ]);
     assert_eq!(declared, expected);
 }

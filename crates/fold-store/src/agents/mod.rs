@@ -22,6 +22,7 @@ mod questions;
 pub mod routes;
 mod selections;
 mod start_queue;
+mod team_modes;
 mod tool_schemas;
 mod turns;
 mod workers;
@@ -50,6 +51,7 @@ pub use start_queue::{
     last_queued_starts_by_area, mark_queued_start_started, merge_into_queued_start, queued_start,
     waiting_starts,
 };
+pub use team_modes::{TeamModeRow, record_team_mode, team_mode};
 pub use tool_schemas::{record_tool_schema_hashes, tool_schema_hashes};
 pub use turns::{CostSlot, CostTotals, cost_groups, cost_slots, cost_totals, turn_contexts};
 pub use workers::{

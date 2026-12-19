@@ -41,6 +41,8 @@ export type WorkerEffort = Schemas["WorkerEffort"];
 export type RoleSettingsChange = Schemas["RoleSettingsChange"];
 export type ApplyRoleSettingsBody = Schemas["ApplyRoleSettingsBody"];
 export type SetupPreflightAnswer = Schemas["SetupPreflightAnswer"];
+export type TeamMode = Schemas["TeamModeName"];
+export type TeamModeEntry = Schemas["TeamModeEntry"];
 
 /** The areas in name order and every worker fold runs or ran, in start order. */
 export function listWorkers(
@@ -115,6 +117,19 @@ export function setAgentSettings(
     api.PUT("/api/v1/projects/{slug}/agent-settings", {
       params: { path: { slug } },
       body,
+    }),
+  );
+}
+
+/** A named human chooses who starts the task workers; the answer is the mode after the choice. */
+export function setTeamMode(
+  slug: string,
+  mode: TeamMode,
+): Promise<TeamModeEntry> {
+  return unwrap(
+    api.PUT("/api/v1/projects/{slug}/team-mode", {
+      params: { path: { slug } },
+      body: { mode },
     }),
   );
 }

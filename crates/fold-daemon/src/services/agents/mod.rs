@@ -75,7 +75,8 @@ pub use workers::{
     MAX_PARK_TASKS, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, PauseState, ProjectAccount,
     QUEUE_PASS_EVERY, QueueEntry, QueuePass, QueueRetries, QueuedWorkerStart, RESTART_TURN,
     RestartOutcome, ResumeGroups, SentBackToTodo, StartOutcome, StartWorker, StartedWorker,
-    StopTimeouts, StoppedWorker, StreamFacts, Supervisor, SwitchAgent, Verified, WaitingFor,
+    StopTimeouts, StoppedWorker, StreamFacts, Supervisor, SwitchAgent, TeamModeState, Verified,
+    WaitingFor,
     WorkerLimitsChanged, WorkerStreams, follow_park_waits, follow_queued_starts, new_session_id,
 };
 #[cfg(feature = "dev-launcher")]

@@ -417,6 +417,13 @@ describe("eventLine", () => {
       line("experiment.decided", { experiment: "X-2", decision: "reject" }),
     ).toBe("decided to reject the treatment of X-2");
     expect(line("experiment.decided", {})).toBe("decided an experiment");
+    expect(line("team_mode.changed", { mode: "compact" })).toBe(
+      "turned on the compact team: the main agent may start task workers",
+    );
+    expect(line("team_mode.changed", { mode: "standard" })).toBe(
+      "chose the standard team: area leads start task workers",
+    );
+    expect(line("team_mode.changed", {})).toBe("changed the team mode");
     expect(line("worker.route_planned", { agent: "review-1" })).toBe(
       "pinned the current role settings to review-1 for its next start",
     );
