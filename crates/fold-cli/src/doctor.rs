@@ -270,8 +270,8 @@ fn write_summary(sections: &[Section], out: &mut impl Write) -> io::Result<()> {
 
 /// Exit code 1 comes from the `ChecksFailed` error; warnings alone end with success.
 pub fn run(args: &DoctorArgs, out: &mut impl Write) -> Result<(), DoctorError> {
-    if let Some(DoctorCommand::Context(context)) = &args.command {
-        return context::run(context, out);
+    if let Some(project) = context_project(args) {
+        return context::run(project, out);
     }
     let host = Host::from_env();
     let now = SystemClock.now();
@@ -289,6 +289,15 @@ pub fn run(args: &DoctorArgs, out: &mut impl Write) -> Result<(), DoctorError> {
             names: failed_names(&report.sections),
         }),
     }
+}
+
+/// For `fld doctor context`, the project it measures, as `--project` names it before or after `context`: `Some(None)` for the current directory, `None` for the other checks.
+fn context_project(args: &DoctorArgs) -> Option<Option<&Path>> {
+    args.command
+        .as_ref()
+        .map(|DoctorCommand::Context(context)| {
+            context.project.as_deref().or(args.project.as_deref())
+        })
 }
 
 pub(crate) fn collect(

@@ -195,7 +195,11 @@ pub fn run_cost(args: &CostArgs, out: &mut impl Write) -> Result<(), RemoteError
         if args.json {
             json_lines(&response)?
         } else {
-            let progress = ask(&format!("goals/{goal}/progress"))?;
+            // A shared project's socket refuses the progress route to its members, which leaves the criteria unavailable, not the cost.
+            let progress = ask(&format!("goals/{goal}/progress")).unwrap_or(Response {
+                status: 0,
+                body: Value::Null,
+            });
             goal_lines(&response, &progress, &output::local_time)?
         }
     } else if let Some(task) = &args.task {
@@ -545,7 +549,7 @@ fn launched_models(report: &Value) -> Result<Vec<String>, RemoteError> {
     if pairs.is_empty() {
         lines.push("  no turns".to_owned());
     }
-    lines.push("Requested is the model a launch passed; not recorded is a launch fold has no record of or that left the model to Claude Code.".to_owned());
+    lines.push("Requested is the model a launch passed; not recorded is a launch fold has no record of or that left the model to Claude Code. An alias that the runtime resolved, such as sonnet, differs by name.".to_owned());
     Ok(lines)
 }
 
@@ -1131,11 +1135,11 @@ fn elapsed_line(report: &Value, progress: &Response) -> String {
     match (at(&report["first_turn_at"]), at(&report["last_turn_at"])) {
         (Some(first), Some(last)) => match achieved {
             Some(achieved) if achieved >= first => format!(
-                "Elapsed: {} from the first turn to the achievement",
+                "Elapsed: {} from the end of the first turn to the achievement",
                 span_text(achieved - first)
             ),
             _ => format!(
-                "Elapsed: {} from the first turn to the latest",
+                "Elapsed: {} from the end of the first turn to the end of the latest",
                 span_text(last - first)
             ),
         },
@@ -2337,7 +2341,7 @@ mod tests {
                 "G-7  $7.00  owned $6.00 · unattributed $1.00 · 7 turns",
                 "Cost reports: 6 of 8 · Token reports: 5 of 7",
                 "Verified criteria of v1: 1 of 2 required",
-                "Elapsed: 3 h 20 min from the first turn to the latest",
+                "Elapsed: 3 h 20 min from the end of the first turn to the end of the latest",
                 "",
                 "MILESTONE     PHASE    TURNS    COST",
                 "  v1 · MS-2   build        4   $4.00",
@@ -2400,7 +2404,7 @@ mod tests {
             goal_lines(&ok(body), &achieved, &utc).unwrap()[2..4],
             [
                 "Verified criteria of v2: 2 of 2 required · achieved 16 Oct 2026, 10:05",
-                "Elapsed: 2 d 2 h from the first turn to the achievement",
+                "Elapsed: 2 d 2 h from the end of the first turn to the achievement",
             ]
         );
     }
@@ -2437,7 +2441,7 @@ mod tests {
                 "  openai-codex/gpt-6.3-astra   openai-codex/gpt-6.3-astra       1   $2.00     20%   same",
                 "  claude-haiku-5-5-20261001    claude-haiku-5-5                 1   $3.00     30%   same",
                 "  not recorded                 unknown                          1   $0.00      0%   -",
-                "Requested is the model a launch passed; not recorded is a launch fold has no record of or that left the model to Claude Code.",
+                "Requested is the model a launch passed; not recorded is a launch fold has no record of or that left the model to Claude Code. An alias that the runtime resolved, such as sonnet, differs by name.",
             ]
         );
     }

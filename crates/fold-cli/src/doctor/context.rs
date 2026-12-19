@@ -24,17 +24,19 @@ const PROJECT_RULES: &str = "CLAUDE.md";
 pub struct ContextArgs {
     /// The project directory or a directory inside it; defaults to the current directory
     #[arg(long, value_name = "DIR")]
-    project: Option<PathBuf>,
+    pub(super) project: Option<PathBuf>,
 }
 
 /// What one role reads at the start of a session, measured from the text fold writes for its launch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RoleContext {
     role: Role,
+    /// fold measures what a Claude Code session reads; an omp session reads other text.
+    runtime: Runtime,
     prompt: usize,
     /// The prompt is the project's own role text with fold's shared rules.
     own_prompt: bool,
-    /// `None` when the skill's folder is missing.
+    /// The skill's `SKILL.md`; `None` when it is missing.
     skill: Option<usize>,
     loaded: (usize, usize),
     deferred: (usize, usize),
@@ -44,10 +46,9 @@ struct RoleContext {
     cache: String,
 }
 
-/// Prints what each supervised role of the project at or above `args.project` reads at the start of a session: sizes only, never the text.
-pub(super) fn run(args: &ContextArgs, out: &mut impl Write) -> Result<(), DoctorError> {
-    let paths = crate::commands::remote::project_paths(args.project.as_deref())
-        .map_err(DoctorError::Project)?;
+/// Prints what each supervised role of the project at or above `project` reads at the start of a session: sizes only, never the text.
+pub(super) fn run(project: Option<&Path>, out: &mut impl Write) -> Result<(), DoctorError> {
+    let paths = crate::commands::remote::project_paths(project).map_err(DoctorError::Project)?;
     let config = super::project_config(&paths).map_err(DoctorError::Project)?;
     let runtime = crate::serve::current_thread_runtime().map_err(DoctorError::Runtime)?;
     let areas = runtime.block_on(area_instructions(&paths.db()));
@@ -80,21 +81,14 @@ async fn area_instructions(db: &Path) -> Option<Vec<(String, String)>> {
     rows
 }
 
-/// The bytes of every file directly in `dir`, as a worker's start folder copies them; `None` when the folder is missing.
-fn folder_bytes(dir: &Path) -> std::io::Result<Option<usize>> {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
-    let mut sum = 0_usize;
-    for entry in entries {
-        let entry = entry?;
-        if entry.file_type()?.is_file() {
-            sum = sum.saturating_add(usize::try_from(entry.metadata()?.len()).unwrap_or(0));
-        }
+/// The bytes of the `SKILL.md` in `dir`, which Claude Code reads when the agent loads the skill; the skill's other files are read only when it names them. `None` when it is missing.
+fn skill_bytes(dir: &Path) -> std::io::Result<Option<usize>> {
+    match std::fs::metadata(dir.join("SKILL.md")) {
+        Ok(meta) if meta.is_file() => Ok(Some(usize::try_from(meta.len()).unwrap_or(usize::MAX))),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
-    Ok(Some(sum))
 }
 
 /// The count and bytes of `tools`.
@@ -115,7 +109,7 @@ fn measure(
         Err(error) => return Err(error),
     };
     let prompt = launch_prompt(role, own.as_deref(), None).len();
-    let skill = folder_bytes(&paths.root().join(SKILLS_DIR).join(role.skill()))?;
+    let skill = skill_bytes(&paths.root().join(SKILLS_DIR).join(role.skill()))?;
     let tools = listed_tools(Seat::Role(role));
     let settings = config.role(role);
     let model = resolve_model(role, None, None, None, &settings).map(str::to_owned);
@@ -133,6 +127,7 @@ fn measure(
     };
     Ok(RoleContext {
         role,
+        runtime: settings.runtime,
         prompt,
         own_prompt: own.is_some(),
         skill,
@@ -217,7 +212,7 @@ fn lines(
         [
             "ROLE",
             "PROMPT",
-            "SKILL",
+            "SKILL.MD",
             "TOOLS AT START",
             "DEFERRED TOOLS",
             "TOKENS AT START",
@@ -226,6 +221,13 @@ fn lines(
         .to_vec(),
     ];
     for role in roles {
+        if role.runtime == Runtime::Omp {
+            let mut row = vec![role.role.to_string()];
+            row.extend(std::iter::repeat_n("-".to_owned(), 4));
+            row.push("not measured (omp)".to_owned());
+            rows.push(row);
+            continue;
+        }
         let at_start = role
             .prompt
             .saturating_add(role.skill.unwrap_or(0))
@@ -245,7 +247,7 @@ fn lines(
         ]);
     }
     out.extend(table(&rows));
-    out.push("The role's prompt is appended to Claude Code's system prompt; its prompt tells it to load its skill at once. A deferred tool's schema costs context only once the agent looks the tool up. (own) is the project's own role text from .fold/roles with fold's shared rules.".to_owned());
+    out.push("The role's prompt is appended to Claude Code's system prompt; its prompt tells it to load its skill at once, and the skill's other files load only when it names them. A deferred tool's schema costs context only once the agent looks the tool up. (own) is the project's own role text from .fold/roles with fold's shared rules. A role on omp reads other text, which fold does not measure here.".to_owned());
     out.push(String::new());
     let mut rows = vec![
         ["ROLE", "MODEL", "ADVISOR", "EFFORT", "CACHE"]
@@ -302,6 +304,34 @@ fn lines(
 mod tests {
     use super::*;
 
+    #[derive(clap::Parser)]
+    struct Doctor {
+        #[command(flatten)]
+        args: super::super::DoctorArgs,
+    }
+
+    #[test]
+    fn the_project_can_be_named_before_or_after_context() {
+        use clap::Parser;
+        for argv in [
+            ["fld", "--project", "/p", "context"],
+            ["fld", "context", "--project", "/p"],
+        ] {
+            let args = Doctor::try_parse_from(argv).unwrap().args;
+            assert_eq!(
+                super::super::context_project(&args),
+                Some(Some(Path::new("/p"))),
+                "{argv:?}"
+            );
+        }
+        let here = Doctor::try_parse_from(["fld", "context"]).unwrap().args;
+        assert_eq!(super::super::context_project(&here), Some(None));
+        let checks = Doctor::try_parse_from(["fld", "--project", "/p"])
+            .unwrap()
+            .args;
+        assert_eq!(super::super::context_project(&checks), None);
+    }
+
     #[test]
     fn sizes_read_as_bytes_and_estimated_tokens() {
         assert_eq!(bytes_text(0), "0 B");
@@ -336,7 +366,7 @@ mod tests {
         let reviewer = measure(&paths, &config, Role::Reviewer).unwrap();
         assert_eq!(reviewer.prompt, Role::Reviewer.prompt().len());
         assert!(!reviewer.own_prompt);
-        assert_eq!(reviewer.skill, Some(1_500), "only the files fold copies");
+        assert_eq!(reviewer.skill, Some(1_200), "the skill's SKILL.md alone");
         let tools = listed_tools(Seat::Role(Role::Reviewer));
         assert_eq!(reviewer.loaded.0 + reviewer.deferred.0, tools.len());
         assert_eq!(
@@ -383,6 +413,7 @@ mod tests {
     fn the_report_prints_sizes_settings_and_area_additions_never_text() {
         let role = RoleContext {
             role: Role::TaskWorker,
+            runtime: Runtime::Claude,
             prompt: 12_000,
             own_prompt: false,
             skill: Some(4_000),
@@ -440,8 +471,22 @@ mod tests {
             "AREAS  unavailable: the project database cannot be read"
         );
         assert_eq!(
-            lines(&[role], None, Some(&[])).last().unwrap(),
+            lines(std::slice::from_ref(&role), None, Some(&[]))
+                .last()
+                .unwrap(),
             "AREAS  no area adds instructions"
+        );
+        let omp = RoleContext {
+            role: Role::Reviewer,
+            runtime: Runtime::Omp,
+            ..role
+        };
+        let printed = lines(&[omp], None, Some(&[]));
+        assert!(
+            printed
+                .iter()
+                .any(|line| line.starts_with("  reviewer") && line.ends_with("not measured (omp)")),
+            "{printed:#?}"
         );
     }
 }
