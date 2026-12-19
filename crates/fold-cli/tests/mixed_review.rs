@@ -629,11 +629,15 @@ async fn a_claude_code_author_and_an_omp_reviewer_each_run_on_their_own_login_of
         .unwrap();
     assert_eq!(anthropic["account"], "writer");
     assert_eq!(anthropic["runtimes"], json!(["claude", "omp"]));
-    assert!(
-        anthropic["choices"]
-            .as_array()
-            .unwrap()
-            .contains(&json!({"name": "writer", "runtimes": ["claude", "omp"], "usable": true})),
+    let writer = anthropic["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["name"] == "writer")
+        .unwrap_or_else(|| panic!("{anthropic}"));
+    assert_eq!(
+        (&writer["runtimes"], &writer["usable"]),
+        (&json!(["claude", "omp"]), &json!(true)),
         "{anthropic}"
     );
 }
