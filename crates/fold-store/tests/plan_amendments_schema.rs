@@ -991,6 +991,7 @@ async fn the_rebuild_keeps_every_historical_row_and_rule() {
         "trigger plan_decisions_delegated",
         "trigger plan_decisions_retry_limit",
         "trigger plan_operations_sealed",
+        "trigger worker_turns_owner_via",
     ];
     let mut expected: Vec<String> = before
         .iter()
