@@ -407,7 +407,7 @@ async fn main_facts(conn: &mut SqliteConnection) -> Result<MainFacts, AgentError
     let mut goals_waiting = Vec::new();
     let mut after = None;
     loop {
-        let page = goals::list(&mut *conn, after, MAIN_PAGE).await?;
+        let page = goals::list(&mut *conn, after, MAIN_PAGE, goals::GoalFilter::Awaiting).await?;
         goals_waiting.extend(
             page.goals
                 .iter()
