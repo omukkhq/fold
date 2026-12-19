@@ -81,7 +81,7 @@ test("the project switcher moves between projects without carrying the board fil
   await expect(
     page.getByRole("button", { name: `Project ${fold.plans}, switch project` }),
   ).toBeVisible();
-  await page.goto(`/p/${fold.plans}/board`);
+  expect(new URL(page.url()).search).not.toContain("schema");
   await expect(
     page.getByRole("searchbox", { name: "Search tasks" }),
   ).toHaveValue("");

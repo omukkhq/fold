@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { SECOND_HUMAN } from "./support/fold";
+import { CLIENT_HEADER, SECOND_HUMAN } from "./support/fold";
 import { expect, test } from "./support/fixtures";
 
 /** Fills the draft dialog with one required criterion and one milestone, the least a goal needs before it can be submitted. */
@@ -79,6 +79,23 @@ test("a goal is drafted, submitted and approved, and a decision on a replaced ve
     approval.getByRole("button", { name: "Approve goal · v1" }),
   ).toHaveCount(0);
   await approval.getByRole("button", { name: "Dismiss" }).click();
+
+  // The daemon refuses a decision on version 1 too, whatever the page shows.
+  const goal = new URL(goalUrl).pathname.split("/").pop() ?? "";
+  const refused = await reviewer.request.post(
+    `/api/v1/projects/${fold.demo}/goals/${goal}/versions/1/decision`,
+    {
+      headers: CLIENT_HEADER,
+      data: {
+        action: "approve",
+        expected_human: SECOND_HUMAN,
+        request_key: crypto.randomUUID(),
+      },
+    },
+  );
+  expect(refused.status()).toBe(409);
+  const { error } = (await refused.json()) as { error: { code: string } };
+  expect(["goal_version_stale", "goal_not_pending"]).toContain(error.code);
 
   await submitLatest(author, 2);
   await reviewer.goto(goalUrl);

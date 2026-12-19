@@ -1,7 +1,8 @@
+import type { Page } from "@playwright/test";
 import { CLIENT_HEADER, PLAN, SECOND_HUMAN } from "./support/fold";
 import { expect, test } from "./support/fixtures";
 
-test("a plan is reviewed in two browsers: the replaced version turns read-only and the second person publishes the exact latest version once", async ({
+test("a plan is reviewed in two browsers: the replaced version turns read-only and both people approve the exact latest version and it publishes once", async ({
   signIn,
   fold,
 }) => {
@@ -45,19 +46,24 @@ test("a plan is reviewed in two browsers: the replaced version turns read-only a
     ).toHaveCount(0);
   }
 
-  await second.goto(`/p/${fold.plans}/plan-reviews/${PLAN}/2`);
-  await expect(second.getByText("Search titles and labels")).toBeVisible();
-  await second.getByRole("button", { name: "Approve and publish v2" }).click();
-  await expect(
-    second.getByRole("button", { name: "Approve and publish v2" }),
-  ).toHaveCount(0);
+  // Both people approve version 2 at the same moment; the tasks are published once.
+  const v2 = `/p/${fold.plans}/plan-reviews/${PLAN}/2`;
+  for (const page of [first, second]) {
+    await page.goto(v2);
+    await expect(
+      page.getByText("Search titles and labels").first(),
+    ).toBeVisible();
+  }
+  const approve = (page: Page) =>
+    page.getByRole("button", { name: "Approve and publish v2" });
+  await Promise.all([approve(first).click(), approve(second).click()]);
+  for (const page of [first, second]) {
+    await expect(approve(page)).toHaveCount(0);
+    await expect(
+      page.getByRole("status").filter({ hasText: "v2 · By" }),
+    ).toBeVisible();
+  }
 
-  // The first person sees the recorded decision and the published task, never a second publication.
-  await first.goto(`/p/${fold.plans}/plan-reviews/${PLAN}/2`);
-  await expect(
-    first.getByRole("button", { name: "Approve and publish v2" }),
-  ).toHaveCount(0);
-  await expect(first.getByText(SECOND_HUMAN).first()).toBeVisible();
   await first.goto(`/p/${fold.plans}/board`);
   await expect(
     first.getByRole("link", { name: "Search titles and labels" }),
