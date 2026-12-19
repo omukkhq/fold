@@ -152,6 +152,17 @@ describe("cost filters", () => {
     expect(goal.attribution.unattributed.turns).toBe(0);
     expect(goal.attribution.shared.turns).toBe(0);
     expect(goal.slots).toEqual([]);
+    const shared = projectCost(today, {
+      measurements: [
+        measurement({ goal: "G-2", phase: "build", worker: "a" }),
+        measurement({ goal: "G-2", phase: "shared", worker: "b" }),
+      ],
+    });
+    expect(
+      filteredCost(shared, { goal: "G-2" }).measurements.map(
+        (row) => row.worker,
+      ),
+    ).toEqual(["a"]);
     const task = filteredCost(view, { task: "T-3" });
     expect(task.tasks.map((entry) => entry.task)).toEqual(["T-3"]);
     expect(task.measurements.every((row) => row.task === "T-3")).toBe(true);
@@ -219,6 +230,9 @@ describe("cost filters", () => {
     );
     expect(filterNote({ area: "web" })).toBe(
       "Filtered by Area: web. Totals, breakdowns, tasks and workers count only the matching turns. Usage by login follows only the account filter, and experiments follow none.",
+    );
+    expect(filterNote({ goal: "G-2" })).toContain(
+      "The goal filter counts only the turns that a milestone of G-2 owns. The goal page also counts its tasks without a recorded owner.",
     );
     expect(chartFollowsFilter({ goal: "G-2" })).toBe(false);
     expect(chartFollowsFilter({ task: "T-12" })).toBe(false);

@@ -42,7 +42,9 @@ function matches(row: Measurement, filter: CostFilter): boolean {
     (filter.area === undefined || row.area === filter.area) &&
     (filter.model === undefined || row.model === filter.model) &&
     (filter.account === undefined || row.account === filter.account) &&
-    (filter.goal === undefined || row.goal === filter.goal) &&
+    // A shared turn names no owner, as in the goal's own cost.
+    (filter.goal === undefined ||
+      (row.goal === filter.goal && row.phase !== "shared")) &&
     (filter.task === undefined || row.task === filter.task)
   );
 }
@@ -124,9 +126,13 @@ export function filterText(filter: CostFilter): string {
   ].join(" · ");
 }
 
-/** What a filter covers: the totals, breakdowns, tasks and workers count only the matching turns, while Usage by login follows only the account filter and the experiments none. */
+/** What a filter covers: the totals, breakdowns, tasks and workers count only the matching turns, while Usage by login follows only the account filter and the experiments none. A turn names its goal only through the milestone that owns it, so the goal's tasks without a recorded owner, which the goal's own cost counts, stay out. */
 export function filterNote(filter: CostFilter): string {
-  return `Filtered by ${filterText(filter)}. Totals, breakdowns, tasks and workers count only the matching turns. Usage by login follows only the account filter, and experiments follow none.`;
+  const goal =
+    filter.goal === undefined
+      ? ""
+      : ` The goal filter counts only the turns that a milestone of ${filter.goal} owns. The goal page also counts its tasks without a recorded owner.`;
+  return `Filtered by ${filterText(filter)}. Totals, breakdowns, tasks and workers count only the matching turns.${goal} Usage by login follows only the account filter, and experiments follow none.`;
 }
 
 /** The reviewer fix versions are a count of the whole range, not of turns, so a filtered view leaves them out. */
