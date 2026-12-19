@@ -21,6 +21,7 @@ use super::super::output::{Activity, LineEffect, Request, RowChange, ToolEvent, 
 use super::lines::Lines;
 use super::resume;
 use super::stop::stopped_event;
+use super::turns;
 use super::{Control, Inner, Input, Process, Supervisor, lock};
 use crate::push::Receipt;
 use crate::services::agents::AgentError;
@@ -303,8 +304,10 @@ impl Supervisor {
                     error.text = "Claude Code reported an error on the named native login. Check the account on the host.".to_owned();
                 }
                 ended = Some(windows);
-                // A turn that ended well without a reported context still read the notices it showed the model; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread. A turn that never reached the model, waits, or ended in an interrupt or error gives the messages it did not settle back to the wakes.
-                let settled = process.turns.ended(error.is_none());
+                // A turn that ended well and reached the model read the notices it showed the model, even without a reported context; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread. A turn that never reached the model, waits, or ended in an interrupt or error gives the messages it did not settle back to the wakes.
+                let settled = process
+                    .turns
+                    .ended(error.is_none() && turns::reached_model(&totals));
                 for receipt in settled.taken {
                     receipt.taken().await;
                 }

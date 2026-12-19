@@ -1,5 +1,7 @@
 use std::sync::Mutex;
 
+use fold_store::agents::TurnTotals;
+
 use crate::push::Receipt;
 use crate::support::lock;
 
@@ -155,9 +157,59 @@ impl<R> Turns<R> {
     }
 }
 
+/// Whether the turn of `totals` reached the model, so it showed the model the lines it took: the usage it reports holds a token, or, without a usage, its split by model does. A turn that reports no tokens at all read nothing.
+pub(super) fn reached_model(totals: &TurnTotals) -> bool {
+    let used = totals
+        .input_tokens
+        .saturating_add(totals.output_tokens)
+        .saturating_add(totals.cache_read_tokens)
+        .saturating_add(totals.cache_write_tokens);
+    used > 0 || totals.models.iter().any(|model| model.tokens.total() > 0)
+}
+
 #[cfg(test)]
 mod tests {
+    use fold_core::agents::cost::{Tokens, TurnModel};
+
     use super::*;
+
+    #[test]
+    fn only_a_turn_with_tokens_of_its_own_reached_the_model() {
+        assert!(!reached_model(&TurnTotals::default()));
+        assert!(reached_model(&TurnTotals {
+            tokens_reported: true,
+            output_tokens: 3,
+            ..TurnTotals::default()
+        }));
+        assert!(reached_model(&TurnTotals {
+            tokens_reported: true,
+            cache_read_tokens: 120,
+            ..TurnTotals::default()
+        }));
+        assert!(reached_model(&TurnTotals {
+            models: vec![TurnModel {
+                model: "claude-haiku-5-5".to_owned(),
+                cost_micro_usd: 10,
+                tokens: Tokens {
+                    input: 4,
+                    output: 2,
+                    cache_read: 0,
+                    cache_write: 0,
+                },
+                thinking_tokens: None,
+            }],
+            ..TurnTotals::default()
+        }));
+        // Such a turn drops what it holds instead of taking it.
+        let turns = turns();
+        turns.written(Some(1));
+        let settled = turns.ended(reached_model(&TurnTotals {
+            tokens_reported: true,
+            ..TurnTotals::default()
+        }));
+        assert!(settled.taken.is_empty());
+        assert_eq!(settled.dropped, [1]);
+    }
 
     fn turns() -> Turns<u32> {
         Turns::default()
