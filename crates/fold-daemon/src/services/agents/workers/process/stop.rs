@@ -363,11 +363,15 @@ impl Supervisor {
         tokio::time::timeout(most, settled).await.unwrap_or(false)
     }
 
-    /// Whether `agent` is still a finished worker after the wait for its turn: done by the rule of [`Supervisor::stop_done_workers`], with no user turn waiting in its stdin besides the turn it is `in_turn`.
+    /// Whether `agent` is still a finished worker after the wait for its turn: done by the rule of [`Supervisor::stop_done_workers`], with no user line written to its stdin since the turn it is `in_turn` began, or since its turn ended.
     async fn still_done(&self, agent: &AgentName, in_turn: bool) -> bool {
-        let queued = lock(&self.inner.running)
-            .get(agent)
-            .is_some_and(|run| run.open_turns.load(Ordering::SeqCst) > u64::from(in_turn));
+        let queued = lock(&self.inner.running).get(agent).is_some_and(|run| {
+            if in_turn {
+                run.turns.joined() > 0
+            } else {
+                run.turns.is_open()
+            }
+        });
         if queued {
             // The waiting turn, such as fold's message about a check run's end, may leave the work done: its end looks again.
             lock(&self.inner.kept_waiting).insert(agent.clone());

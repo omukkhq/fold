@@ -1,6 +1,6 @@
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fold_core::accounts::{AccountName, AccountStamp};
 use fold_core::config::{RoleSettings, Runtime};
@@ -25,7 +25,7 @@ use super::experiment;
 use super::omp;
 use super::stderr::StderrTail;
 use super::{
-    Control, Input, Launcher, Process, Running, StartWatch, Supervisor, lock, own_binary,
+    Control, Input, Launcher, Process, Running, StartWatch, Supervisor, Turns, lock, own_binary,
     stdin_sink,
 };
 use crate::services::agents::accounts::lifecycle::LoginKey;
@@ -389,7 +389,7 @@ impl Supervisor {
         let (exit, exited) = watch::channel(false);
         let detached = Arc::new(AtomicBool::new(false));
         let reaped = Arc::new(AtomicBool::new(false));
-        let open_turns = Arc::new(AtomicU64::new(0));
+        let turns = Arc::new(Turns::default());
         let park_ended = Arc::new(AtomicBool::new(false));
         let (session, sessions) = watch::channel(None);
         let review = review.map(|pin| Arc::new(std::sync::Mutex::new(pin)));
@@ -407,8 +407,7 @@ impl Supervisor {
             lost_after_ready: watch::channel(false).0,
             session: Arc::new(session),
             stderr: StderrTail::read(stderr),
-            open_turns: Arc::clone(&open_turns),
-            receipts: Arc::default(),
+            turns: Arc::clone(&turns),
             park_ended: Arc::clone(&park_ended),
             confined: starts_apart(row.role),
         };
@@ -449,7 +448,7 @@ impl Supervisor {
             pid,
             detached: Arc::clone(&detached),
             reaped: Arc::clone(&reaped),
-            open_turns,
+            turns,
             account: stamp.cloned(),
             model: model.map(str::to_owned),
             park_ended,
@@ -831,8 +830,7 @@ impl Supervisor {
                 break;
             }
             if let Some(noted) = turn {
-                lock(&process.receipts).push_back(receipt);
-                process.open_turns.fetch_add(1, Ordering::SeqCst);
+                process.turns.written(receipt);
                 self.turn_written(&process);
                 let marked = self
                     .inner

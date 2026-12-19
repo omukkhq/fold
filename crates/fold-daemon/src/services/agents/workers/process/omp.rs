@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering;
 
 use fold_core::config::ProjectConfig;
 use fold_core::layout::AGENT_ENV;
@@ -271,7 +270,7 @@ impl Supervisor {
             return None;
         }
         let current = self.pin(&active).await.ok()?;
-        if process.open_turns.load(Ordering::SeqCst) > 0 {
+        if process.turns.is_open() {
             // Keep the wake, not a second copy of the authority. after_turn serves it against the then-current version.
             lock(&self.inner.switch_turns)
                 .entry(process.agent.clone())

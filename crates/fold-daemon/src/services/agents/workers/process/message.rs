@@ -346,7 +346,7 @@ impl Supervisor {
     pub(super) async fn answered(&self, agent: &AgentName) -> Result<bool, StoreError> {
         let queued = lock(&self.inner.running)
             .get(agent)
-            .is_some_and(|run| run.open_turns.load(Ordering::SeqCst) > 0);
+            .is_some_and(|run| run.turns.is_open());
         if queued {
             return Ok(false);
         }

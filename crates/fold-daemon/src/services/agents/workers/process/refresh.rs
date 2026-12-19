@@ -196,8 +196,11 @@ impl Supervisor {
         }
     }
 
-    /// Sends the turns of `held` as one user turn of the agent's running process, with one receipt for their notices. Without a running process the receipt ends untaken, so its messages become owed again.
+    /// Sends the turns of `held` as one user turn of the agent's running process, with one receipt for their notices, and nothing when `held` is empty. Without a running process the receipt ends untaken, so its messages become owed again.
     pub(super) fn send_held(&self, agent: &AgentName, held: Vec<HeldTurn>) {
+        if held.is_empty() {
+            return;
+        }
         let (texts, receipts): (Vec<String>, Vec<Option<Receipt>>) = held.into_iter().unzip();
         let text = texts.join("\n\n");
         let turn = Input::Notice(text, Receipt::join(receipts.into_iter().flatten()));

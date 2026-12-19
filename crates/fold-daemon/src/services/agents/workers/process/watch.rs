@@ -75,7 +75,7 @@ impl Supervisor {
             .tool_windows
             .close_all(&process.agent, file_clock_now());
         // The notices whose turns the process never answered go back to the wakes before its exit is recorded, so the exit's serving of owed messages finds them. A process that the daemon's stop let go of keeps their marks: the next start points the worker to its inbox.
-        let unanswered: Vec<Receipt> = lock(&process.receipts).drain(..).flatten().collect();
+        let unanswered = process.turns.drain();
         if detached.load(Ordering::SeqCst) {
             unanswered.into_iter().for_each(Receipt::forget);
         } else {
@@ -141,7 +141,15 @@ impl Supervisor {
             activity,
             change,
             request,
+            input,
         } = output;
+        let starts = matches!(change, RowChange::TurnStarted { .. });
+        if !detached && (input || starts) {
+            // Only Claude Code starts a turn for lines it queued while another turn ran.
+            process
+                .turns
+                .boundary(starts && process.runtime == Runtime::Claude);
+        }
         if process.confined
             && let Activity::Tools { calls, .. } = &activity
         {
@@ -275,10 +283,9 @@ impl Supervisor {
                 .map_err(AgentError::from),
             RowChange::Context { tokens, model } => {
                 let recorded = self.record_context(process, tokens, model.as_deref()).await;
-                // The model's first answer in a notice's turn has read the notice: its messages are read before the turn's Stop hook counts the unread ones.
+                // The model's answer has read the notices that its turn showed it: their messages are read before the turn's Stop hook counts the unread ones.
                 if tokens > 0 {
-                    let receipt = lock(&process.receipts).front_mut().and_then(Option::take);
-                    if let Some(receipt) = receipt {
+                    for receipt in process.turns.answered() {
                         receipt.taken().await;
                     }
                 }
@@ -296,24 +303,14 @@ impl Supervisor {
                     error.text = "Claude Code reported an error on the named native login. Check the account on the host.".to_owned();
                 }
                 ended = Some(windows);
-                // A turn that ended well without a reported context still read its notice; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread. A turn that never reached the model, or waits, gives its messages back to the wakes.
-                let receipt = lock(&process.receipts).pop_front().flatten();
-                if let Some(receipt) = receipt {
-                    if error
-                        .as_ref()
-                        .is_none_or(|error| error.reached_model && error.wait.is_none())
-                    {
-                        receipt.taken().await;
-                    } else {
-                        receipt.dropped().await;
-                    }
+                // A turn that ended well without a reported context still read the notices it showed the model; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread. A turn that never reached the model, waits, or ended in an interrupt or error gives the messages it did not settle back to the wakes.
+                let settled = process.turns.ended(error.is_none());
+                for receipt in settled.taken {
+                    receipt.taken().await;
                 }
-                let _ =
-                    process
-                        .open_turns
-                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
-                            open.checked_sub(1)
-                        });
+                for receipt in settled.dropped {
+                    receipt.dropped().await;
+                }
                 match self.end_turn(process, *totals, error.as_deref()).await {
                     Ok(true) => {
                         waits = true;

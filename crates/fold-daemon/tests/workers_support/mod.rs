@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use fold_daemon::services::agents::Launcher;
 use tempfile::TempDir;
 
-/// A stand-in for `claude -p` in stream-json mode, so no test needs Claude Code. It records its arguments, environment, `nice` value, working directory and every stdin line under `FOLD_FAKE_CLAUDE_DIR`, answers `initialize` and `interrupt` as Claude Code does, replays the fixture `FOLD_FAKE_CLAUDE_TURN` for each user turn, waits after a `can_use_tool` request until fold answers it, and exits when stdin closes. With `FOLD_FAKE_CLAUDE_STUBBORN` set it ignores SIGINT and a closed stdin, so only SIGTERM or SIGKILL ends it. With `FOLD_FAKE_CLAUDE_RESUME_TURN` naming a fixture, a run with `--resume` replays that one for each user turn instead, so a resumed session can go on with the running total of the session. With `FOLD_FAKE_CLAUDE_HOLD` naming a folder, user turn n of a run with `--resume` waits until the file `n` is in that folder and replays the fixture that the file names, or the run's own when the file is empty, so a test can write a line to stdin while a turn is under way. With `FOLD_FAKE_CLAUDE_LOST` naming a fixture, a run with `--resume` answers its first user turn with that fixture and exits with code 1, as Claude Code does for a session it cannot find. With `FOLD_FAKE_CLAUDE_STDERR` set it answers its first user turn by writing a line and that text in red to stderr and exits with code 1, as a process that cannot run does. With `FOLD_FAKE_CLAUDE_WARN` set it writes that text to stderr when it starts and runs on. With `FOLD_FAKE_CLAUDE_REJECT` naming a file that holds the run's account token, the run exits with code 1 once it reads its first line, as Claude Code does on a login the provider refuses. With `FOLD_FAKE_CLAUDE_TOUCH` naming a relative path it creates that empty file in its working directory when it starts, as a tool's shell command with a relative redirect target does. With `FOLD_FAKE_CLAUDE_TOOL_RUN` naming a script that exists, it runs the script after each `tool_use` line it writes and before the next line, as the tool itself would. With `FOLD_FAKE_CLAUDE_LATE` naming a fixture, it writes that fixture once its stdin closes, as a process that fold let go of can still write. With `FOLD_FAKE_CLAUDE_CHILD` set it starts a background `sleep` first, as a tool's command would, and records its pid; with `FOLD_FAKE_CLAUDE_NOISE` set it writes a line that is not UTF-8 and a line over the supervisor's length cap before each turn. Once its stdin closes it records that.
+/// A stand-in for `claude -p` in stream-json mode, so no test needs Claude Code. It records its arguments, environment, `nice` value, working directory and every stdin line under `FOLD_FAKE_CLAUDE_DIR`, answers `initialize` and `interrupt` as Claude Code does, replays the fixture `FOLD_FAKE_CLAUDE_TURN` for each user turn, waits after a `can_use_tool` request until fold answers it, and exits when stdin closes. With `FOLD_FAKE_CLAUDE_STUBBORN` set it ignores SIGINT and a closed stdin, so only SIGTERM or SIGKILL ends it. With `FOLD_FAKE_CLAUDE_RESUME_TURN` naming a fixture, a run with `--resume` replays that one for each user turn instead, so a resumed session can go on with the running total of the session. With `FOLD_FAKE_CLAUDE_HOLD` naming a folder, user turn n of a run with `--resume` waits until the file `n` is in that folder and replays the fixture that the file names, or the run's own when the file is empty, so a test can write a line to stdin while a turn is under way. With `FOLD_FAKE_CLAUDE_LOST` naming a fixture, a run with `--resume` answers its first user turn with that fixture and exits with code 1, as Claude Code does for a session it cannot find. With `FOLD_FAKE_CLAUDE_STDERR` set it answers its first user turn by writing a line and that text in red to stderr and exits with code 1, as a process that cannot run does. With `FOLD_FAKE_CLAUDE_WARN` set it writes that text to stderr when it starts and runs on. With `FOLD_FAKE_CLAUDE_REJECT` naming a file that holds the run's account token, the run exits with code 1 once it reads its first line, as Claude Code does on a login the provider refuses. With `FOLD_FAKE_CLAUDE_TOUCH` naming a relative path it creates that empty file in its working directory when it starts, as a tool's shell command with a relative redirect target does. With `FOLD_FAKE_CLAUDE_TOOL_RUN` naming a script that exists, it runs the script after each `tool_use` line it writes and before the next line, as the tool itself would. With `FOLD_FAKE_CLAUDE_LATE` naming a fixture, it writes that fixture once its stdin closes, as a process that fold let go of can still write. With `FOLD_FAKE_CLAUDE_CHILD` set it starts a background `sleep` first, as a tool's command would, and records its pid; with `FOLD_FAKE_CLAUDE_NOISE` set it writes a line that is not UTF-8 and a line over the supervisor's length cap before each turn. Once its stdin closes it records that. As Claude Code does, it runs one turn at a time and ends each with one result: a user line that it reads while a turn runs, one that has written no result yet, joins that turn and starts none, and an interrupt writes a result only while a turn runs. With `FOLD_FAKE_CLAUDE_GATE` naming a folder, the k-th line `{"type":"fake_wait"}` of a turn's fixture waits until the file `k` is in that folder and then joins the number of user lines that the file names to the turn before it plays on, so the user frame that follows shows them to the model, as Claude Code adds queued lines to the next request of a running turn; with 0 the turn plays on alone, and the lines written meanwhile start the next turn after its result, as lines that come as a turn ends do.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 dir="$FOLD_FAKE_CLAUDE_DIR"
 for arg in "$@"; do printf '%s\n' "$arg"; done > "$dir/$$.args"
@@ -23,6 +23,8 @@ fi
 lost=""
 resumed=""
 turns=0
+open=""
+waits=0
 turn="$FOLD_FAKE_CLAUDE_TURN"
 for arg in "$@"; do
   if [ "$arg" = "--resume" ]; then
@@ -43,8 +45,12 @@ while IFS= read -r line; do
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{}}}\n' "$id" ;;
     *'"subtype":"interrupt"'*)
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"still_queued":[]}}}\n' "$id"
-      printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"session_id":"fake","total_cost_usd":0}' ;;
+      if [ -n "$open" ]; then
+        printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"session_id":"fake","total_cost_usd":0}'
+        open=""
+      fi ;;
     *'"type":"user"'*)
+      if [ -n "$open" ]; then continue; fi
       if [ -n "$lost" ]; then cat "$FOLD_FAKE_CLAUDE_LOST"; exit 1; fi
       if [ -n "$FOLD_FAKE_CLAUDE_STDERR" ]; then
         printf 'starting\n\033[31m%s\033[0m\n' "$FOLD_FAKE_CLAUDE_STDERR" >&2
@@ -61,7 +67,21 @@ while IFS= read -r line; do
         while [ ! -e "$FOLD_FAKE_CLAUDE_HOLD/$turns" ]; do sleep 0.05; done
         if [ -s "$FOLD_FAKE_CLAUDE_HOLD/$turns" ]; then play=$(cat "$FOLD_FAKE_CLAUDE_HOLD/$turns"); fi
       fi
+      open=1
       while IFS= read -r out <&3; do
+        case "$out" in
+          *'"type":"fake_wait"'*)
+            waits=$((waits + 1))
+            while [ ! -e "$FOLD_FAKE_CLAUDE_GATE/$waits" ]; do sleep 0.05; done
+            joins=$(cat "$FOLD_FAKE_CLAUDE_GATE/$waits")
+            while [ "${joins:-0}" -gt 0 ]; do
+              IFS= read -r joined || exit 0
+              printf '%s\n' "$joined" >> "$dir/$$.stdin"
+              case "$joined" in *'"type":"user"'*) joins=$((joins - 1)) ;; esac
+            done
+            continue ;;
+          *'"type":"result"'*) open="" ;;
+        esac
         printf '%s\n' "$out"
         case "$out" in
           *'"type":"tool_use"'*)
@@ -261,6 +281,26 @@ impl FakeClaude {
             fixture(turn).to_string_lossy().into_owned(),
         ));
         self
+    }
+
+    /// Each `{"type":"fake_wait"}` line of a turn's fixture waits for [`FakeClaude::open_wait`].
+    #[must_use]
+    pub fn waiting_at_gates(mut self) -> Self {
+        let gate = self.dir.path().join("gate");
+        std::fs::create_dir(&gate).unwrap();
+        self.launcher.env.push((
+            "FOLD_FAKE_CLAUDE_GATE".to_owned(),
+            gate.to_string_lossy().into_owned(),
+        ));
+        self
+    }
+
+    /// Lets the `k`-th wait of each gated run go on, after it has joined the next `joins` user lines to its turn.
+    pub fn open_wait(&self, k: u32, joins: u32) {
+        let gate = self.dir.path().join("gate");
+        let partial = gate.join(format!(".{k}"));
+        std::fs::write(&partial, joins.to_string()).unwrap();
+        std::fs::rename(partial, gate.join(k.to_string())).unwrap();
     }
 
     /// Lets user turn `n` of each held run go on, replaying the fixture `turn`, or the run's own one when `turn` is `None`.

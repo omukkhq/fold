@@ -351,7 +351,7 @@ impl Supervisor {
                 run.generation == generation
                     && !run.detached.load(Ordering::SeqCst)
                     && !run.reaped.load(Ordering::SeqCst)
-                    && run.open_turns.load(Ordering::SeqCst) == 0
+                    && !run.turns.is_open()
                     && run
                         .input
                         .send(Input::Turn(conversation_turn(&owed)))

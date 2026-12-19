@@ -28,6 +28,8 @@ pub(super) struct LineEffect {
     pub activity: Activity,
     pub change: RowChange,
     pub request: Option<Request>,
+    /// A user frame of the session's own loop, such as a tool result: the model's next request in the turn carries the user lines that Claude Code queued until then.
+    pub input: bool,
 }
 
 impl LineEffect {
@@ -37,6 +39,7 @@ impl LineEffect {
             activity: Activity::Output,
             change: RowChange::None,
             request: None,
+            input: false,
         }
     }
 }
@@ -144,8 +147,12 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
             }
         }
         ClaudeMessage::User(user) => {
+            let input = user.parent_tool_use_id.is_none();
             let UserContent::Blocks(blocks) = user.message.content else {
-                return plain("user");
+                return LineEffect {
+                    input,
+                    ..plain("user")
+                };
             };
             let step = blocks
                 .first()
@@ -157,7 +164,8 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
                 _ => None,
             });
             LineEffect {
-                activity: tools(user.parent_tool_use_id.is_some(), calls),
+                activity: tools(!input, calls),
+                input,
                 ..LineEffect::new(step)
             }
         }
@@ -216,6 +224,7 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
                     error: error.map(Box::new),
                 },
                 request: None,
+                input: false,
             }
         }
         ClaudeMessage::ControlRequest(ControlRequest {

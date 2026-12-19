@@ -143,6 +143,7 @@ pub(in crate::services::agents::workers) fn decode(
                     windows: Vec::new(),
                 },
                 request: None,
+                input: false,
             }
         }
     };

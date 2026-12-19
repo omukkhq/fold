@@ -459,7 +459,7 @@ impl Supervisor {
                 return Ok(None);
             }
         }
-        if run.open_turns.load(Ordering::SeqCst) > 0 {
+        if run.turns.is_open() {
             return Ok(None);
         }
         if target.is_none() && run.account == current && relogin.is_none() {
@@ -519,7 +519,7 @@ impl Supervisor {
         };
         self.inner.push.register_stdin(agent, sink);
         // A turn that reached the process before its notices were held keeps the process, with every notice held since.
-        if run.open_turns.load(Ordering::SeqCst) > 0 {
+        if run.turns.is_open() {
             self.inner
                 .push
                 .register_stdin(agent, stdin_sink(run.input.clone()));

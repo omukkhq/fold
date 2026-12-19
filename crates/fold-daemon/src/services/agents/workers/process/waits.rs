@@ -553,7 +553,7 @@ impl Supervisor {
 fn idle(run: &Running) -> bool {
     !run.detached.load(Ordering::SeqCst)
         && !run.reaped.load(Ordering::SeqCst)
-        && run.open_turns.load(Ordering::SeqCst) == 0
+        && !run.turns.is_open()
 }
 
 /// The loop holds the supervisor weakly between reads. It ends when no row or held notice waits.

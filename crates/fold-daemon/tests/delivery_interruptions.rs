@@ -465,3 +465,132 @@ async fn a_message_whose_turn_a_goal_cancellation_stopped_stays_owed_for_the_lea
     harness.connect(WORKER).await;
     assert_eq!(harness.inbox(WORKER).await, [message]);
 }
+
+/// The user lines of `run` that carry an empty text, which no turn of fold may write.
+fn empty_turns(run: &crate::workers_support::Run) -> usize {
+    run.stdin
+        .iter()
+        .filter(|line| line.contains(r#""type":"user""#) && line.contains(r#""content":"""#))
+        .count()
+}
+
+/// Claude Code adds the notices written while a turn runs to that turn, which ends with one result: the turn's next request shows them to the model, whose answer reads every one of them, the worker ends idle with no turn open, and the next message starts a turn of its own.
+#[tokio::test]
+async fn notices_written_during_a_turn_join_it_and_its_answer_reads_each_once() {
+    let dir = TempDir::new().unwrap();
+    let (fake, turn) = fake_with_turn(&dir, &read_fixture("held_turn"));
+    let fake = fake.waiting_at_gates();
+    let (harness, lead) = lead_working_on(&fake).await;
+    let mut sent = Vec::new();
+    for _ in 0..3 {
+        sent.push(send_to(&harness, &lead).await);
+    }
+    eventually(WAIT, async || {
+        let mut unmarked = Vec::new();
+        for message in &sent {
+            if !marked(&harness, &lead, message).await {
+                unmarked.push(message.clone());
+            }
+        }
+        if unmarked.is_empty() {
+            Ok(())
+        } else {
+            Err(unmarked)
+        }
+    })
+    .await;
+    assert_eq!(worker(&harness, &lead).await.state, WorkerState::Working);
+
+    fake.open_wait(1, 3);
+    let row = until_idle(&harness, &lead, |row| row.turns == 1).await;
+    assert_eq!(row.turns, 1, "the four lines ran as one turn");
+    assert_eq!(carried(&fake, &lead), [3], "each body went to stdin once");
+    assert!(harness.inbox(&lead).await.is_empty(), "the turn read them");
+
+    set_turn(&turn, &read_fixture("result"));
+    let next = send_to(&harness, &lead).await;
+    until_idle(&harness, &lead, |row| row.turns == 2).await;
+    assert!(harness.inbox(&lead).await.is_empty(), "{next} was read");
+    assert_eq!(fake.runs_of(&lead).len(), 1);
+}
+
+/// A notice that reaches Claude Code as its turn ends misses that turn, and Claude Code starts a new turn for it: the end of the first turn leaves the message unread, and while the new turn has not answered, a person's stop gives it back to the wakes, so fold starts the worker for it once and it is never lost.
+#[tokio::test]
+async fn a_notice_that_missed_its_turn_stays_unread_until_a_turn_answers_it() {
+    let dir = TempDir::new().unwrap();
+    let (fake, turn) = fake_with_turn(&dir, &read_fixture("held_turn_end"));
+    let fake = fake.waiting_at_gates();
+    let (mut harness, lead) = lead_working_on(&fake).await;
+    let message = send_to(&harness, &lead).await;
+    eventually(WAIT, async || {
+        if marked(&harness, &lead, &message).await {
+            Ok(())
+        } else {
+            Err(())
+        }
+    })
+    .await;
+    // The turn that Claude Code starts for the notice never answers.
+    set_turn(&turn, &read_fixture("init"));
+    fake.open_wait(1, 0);
+    eventually(WAIT, async || {
+        let seen = carried(&fake, &lead);
+        let row = worker(&harness, &lead).await;
+        if seen == [1] && row.turns == 1 && row.state == WorkerState::Working {
+            Ok(())
+        } else {
+            Err((seen, row.turns, row.state))
+        }
+    })
+    .await;
+    assert_eq!(
+        harness.inbox(&lead).await,
+        std::slice::from_ref(&message),
+        "no turn has read it yet"
+    );
+    // The worker's own session ends with its process.
+    harness.disconnect(&lead).await;
+
+    set_turn(&turn, &read_fixture("result"));
+    let (status, body) = harness
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/demo/workers/{lead}/stop"),
+            None,
+            "ana",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let runs = until_runs(&fake, &lead, 2).await;
+    assert_eq!(told(&fake, &lead, &message), [0, 1], "{:?}", runs[1].stdin);
+    until_idle(&harness, &lead, |row| row.turns >= 1).await;
+    assert_eq!(carried(&fake, &lead), [1, 0], "the body went to stdin once");
+    harness.connect(&lead).await;
+    assert_eq!(harness.inbox(&lead).await, std::slice::from_ref(&message));
+}
+
+/// A person's restart of a worker that holds no notice for a stop writes only the restart's turn: no empty user line follows it.
+#[tokio::test]
+async fn a_restart_without_held_notices_writes_no_empty_turn() {
+    let fake = FakeClaude::new("init");
+    let (harness, lead) = lead_working_on(&fake).await;
+    let (status, body) = harness
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/demo/workers/{lead}/restart"),
+            Some(&json!({})),
+            "ana",
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    until_runs(&fake, &lead, 2).await;
+    // A later line shows that every line written before it reached the process.
+    send_to(&harness, &lead).await;
+    eventually(WAIT, async || {
+        let seen = carried(&fake, &lead);
+        if seen == [0, 1] { Ok(()) } else { Err(seen) }
+    })
+    .await;
+    let runs = fake.runs_of(&lead);
+    assert!(runs.iter().all(|run| empty_turns(run) == 0), "{runs:?}");
+}

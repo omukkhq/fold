@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -27,6 +27,7 @@ use crate::services::events::EventBus;
 use crate::services::projects::ToolWindows;
 use crate::support::lock;
 use questions::Waiter;
+use turns::Turns;
 use watch::watch_done;
 
 mod account;
@@ -57,6 +58,7 @@ mod send_back;
 mod stderr;
 mod stop;
 mod stops;
+mod turns;
 mod waits;
 mod watch;
 
@@ -249,8 +251,8 @@ struct Running {
     detached: Arc<AtomicBool>,
     /// Set once the process is reaped, after which its pid may belong to another process and is never signalled.
     reaped: Arc<AtomicBool>,
-    /// The user turns written to the process's stdin that no result has ended yet. Claude Code queues a turn written during another one, and a worker whose next turn waits in that queue has not answered it.
-    open_turns: Arc<AtomicU64>,
+    /// Shared with [`Process::turns`].
+    turns: Arc<Turns>,
     /// The account the process started with, `None` for Claude Code's own login. A process that needs another account switches when it is idle.
     account: Option<AccountStamp>,
     /// The launch's resolved model, whose provider the account belongs to.
@@ -382,10 +384,8 @@ struct Process {
     native: bool,
     lost_after_ready: tokio::sync::watch::Sender<bool>,
     stderr: stderr::StderrTail,
-    /// Shared with [`Running::open_turns`].
-    open_turns: Arc<AtomicU64>,
-    /// One entry for each user turn written to stdin that no result has ended yet, in the order of the writes: the receipt of a push notice's turn, `None` for any other turn. Claude Code ends its queued turns in that order.
-    receipts: Arc<Mutex<VecDeque<Option<Receipt>>>>,
+    /// The open turn and the receipts of the notices written into it.
+    turns: Arc<Turns>,
     /// Shared with [`Running::park_ended`].
     park_ended: Arc<AtomicBool>,
     /// The worker runs in its own start folder, apart from the project folder, so its tool calls place the project folder's changes (see [`ToolWindows`]); `false` for the supervised main, which works in the project folder.
