@@ -466,9 +466,12 @@ pub struct TurnMeasurement {
     /// Actual launch runtime. Null without a recorded binding.
     #[schema(required = true)]
     pub runtime: Option<WorkerRuntime>,
-    /// The worker's model at the end of the turn.
+    /// The worker's model at the end of the turn, as the runtime reported it.
     #[schema(required = true)]
     pub model: Option<String>,
+    /// The model the launch of the turns asked for, which the runtime can resolve to another name, such as an alias; null without a recorded launch or for a launch that named none.
+    #[schema(required = true)]
+    pub launch_model: Option<String>,
     /// The task built or reviewed. Null for shared work.
     #[schema(required = true)]
     pub task: Option<String>,
@@ -525,6 +528,7 @@ impl From<TurnGroup> for TurnMeasurement {
             part: group.part().into(),
             runtime: coverage.runtime.map(WorkerRuntime::from),
             model: group.model,
+            launch_model: group.launch_model,
             task: group.subject.map(|(task, _)| task.to_string()),
             proposal: proposal.map(|proposal| proposal.to_string()),
             proposal_version: coverage
@@ -842,6 +846,12 @@ pub struct GoalCostView {
     pub rework: ReworkView,
     /// The same turns by worker and assignment, with report coverage.
     pub measurements: Vec<TurnMeasurement>,
+    /// UTC milliseconds of the end of the goal's earliest turn; null without a turn.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub first_turn_at: Option<Timestamp>,
+    /// UTC milliseconds of the end of the goal's latest turn; null without a turn.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub last_turn_at: Option<Timestamp>,
 }
 
 fn goal_cost_view(goal: GoalId, report: GoalCostReport, groups: Vec<TurnGroup>) -> GoalCostView {
@@ -871,6 +881,8 @@ fn goal_cost_view(goal: GoalId, report: GoalCostReport, groups: Vec<TurnGroup>) 
             .collect(),
         rework: report.rework.into(),
         measurements: groups.into_iter().map(TurnMeasurement::from).collect(),
+        first_turn_at: report.first_turn_at,
+        last_turn_at: report.last_turn_at,
     }
 }
 
@@ -915,6 +927,7 @@ mod tests {
             area: Some(AreaName::parse("web").unwrap()),
             state: WorkerState::Idle,
             model: None,
+            launch_model: None,
             task: None,
             proposal,
             subject: Some((TaskId::from_number(1).unwrap(), "A".to_owned())),

@@ -5176,8 +5176,18 @@ export interface components {
         };
         /** @description Reported equivalents for the work on one goal in all time: the turns whose recorded owner is the goal, and the turns of its tasks that have no recorded owner. Shared work is in no goal. */
         GoalCostView: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the end of the goal's earliest turn; null without a turn.
+             */
+            first_turn_at: number | null;
             /** @example G-7 */
             goal: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the end of the goal's latest turn; null without a turn.
+             */
+            last_turn_at: number | null;
             /** @description The same turns by worker and assignment, with report coverage. */
             measurements: components["schemas"]["TurnMeasurement"][];
             /** @description By goal version, milestone and phase. */
@@ -9321,8 +9331,10 @@ export interface components {
              * @description Interruptions are not turns, but their reported cost still counts.
              */
             interrupted: number;
+            /** @description The model the launch of the turns asked for, which the runtime can resolve to another name, such as an alias; null without a recorded launch or for a launch that named none. */
+            launch_model: string | null;
             milestone: string | null;
-            /** @description The worker's model at the end of the turn. */
+            /** @description The worker's model at the end of the turn, as the runtime reported it. */
             model: string | null;
             /** @description The part of the task's cost, the same split as the task's build and review amounts. A shared turn is `build`. */
             part: components["schemas"]["CostPartKind"];

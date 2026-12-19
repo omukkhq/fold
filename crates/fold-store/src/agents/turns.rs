@@ -330,7 +330,7 @@ async fn turn_helpers(
         .collect())
 }
 
-/// The turns that ended at or after `since`, every turn without it, in groups of one worker, model and subject, in worker start order. A stop's interrupt adds its cost but is not counted as a turn. With `task`, only the turns that built the task or reviewed one of its proposals. With `goal`, only the turns whose recorded owner is the goal, and those of the goal's tasks with no recorded owner; [`TurnGroup::in_goal`] then leaves out the shared work among them. The queries read one snapshot.
+/// The turns that ended at or after `since`, every turn without it, in groups of one worker, launch model, model and subject, in worker start order. A stop's interrupt adds its cost but is not counted as a turn. With `task`, only the turns that built the task or reviewed one of its proposals. With `goal`, only the turns whose recorded owner is the goal, and those of the goal's tasks with no recorded owner; [`TurnGroup::in_goal`] then leaves out the shared work among them. The queries read one snapshot.
 pub async fn cost_groups<'c>(
     executor: impl Acquire<'c, Database = Sqlite>,
     since: Option<Timestamp>,
@@ -354,7 +354,8 @@ async fn read_cost_groups(
     let goal = goal.map(GoalId::to_db);
     let rows = sqlx::query!(
         r#"SELECT g.name AS "agent!: String", x.role AS "role!: String", a.name AS "area?: String",
-                  r.runtime AS "runtime?: String", x.phase AS "phase?: String",
+                  r.runtime AS "runtime?: String", r.model AS "launch_model?: String",
+                  x.phase AS "phase?: String",
                   goal.number AS "goal?: i64", c.goal_version AS "goal_version?: i64",
                   sg.number AS "subject_goal?: i64",
                   d.milestone_number AS "milestone?: i64",
@@ -418,7 +419,7 @@ async fn read_cost_groups(
            WHERE x.created_at >= ?1 AND (?2 IS NULL OR t.number = ?2 OR pt.number = ?2)
              AND (?3 IS NULL OR goal.number = ?3 OR (x.owner_task_number IS NULL AND sg.number = ?3))
            GROUP BY x.worker_process_id, x.model, x.task_id, x.proposal_id,
-                    r.runtime, x.owner_task_number, x.version_id, x.phase, x.rework_cause
+                    r.runtime, r.model, x.owner_task_number, x.version_id, x.phase, x.rework_cause
            ORDER BY x.worker_process_id, MIN(x.created_at), MIN(x.id)"#,
         since,
         task,
@@ -466,6 +467,7 @@ async fn read_cost_groups(
                 state: WorkerState::parse(&row.state)
                     .ok_or(StoreError::Corrupt("worker_processes.state"))?,
                 model: row.model,
+                launch_model: row.launch_model,
                 task: row.task.map(task_of).transpose()?,
                 proposal: row
                     .proposal

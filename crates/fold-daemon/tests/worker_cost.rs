@@ -137,6 +137,15 @@ async fn a_stopped_and_resumed_task_worker_keeps_every_turn_in_the_project_and_t
     );
     let build = measurements.iter().find(|m| m["task"] == "T-1").unwrap();
     assert_eq!(build["runtime"], "claude");
+    assert_eq!(
+        build["launch_model"],
+        fold_core::roles::DEFAULT_TASK_WORKER_MODEL,
+        "both launches asked for the role's model"
+    );
+    assert_eq!(
+        build["model"], "claude-haiku-5-5",
+        "the turns report the model the runtime ran"
+    );
     assert_eq!(build["phase"], "build");
     assert_eq!(build["part"], "build");
     assert_eq!(build["area"], "web");
@@ -472,6 +481,11 @@ async fn a_goals_cost_holds_its_tasks_turns_and_the_project_attributes_them() {
 
     let goal = get(&harness, &format!("/api/v1/projects/{SLUG}/goals/G-7/cost")).await;
     assert_eq!(goal["goal"], "G-7");
+    let (first, last) = (
+        goal["first_turn_at"].as_i64().unwrap(),
+        goal["last_turn_at"].as_i64().unwrap(),
+    );
+    assert!(first <= last, "{goal}");
     assert_eq!(goal["total"]["cost_micro_usd"], built);
     assert_eq!(goal["owned_total"]["cost_micro_usd"], built);
     assert_eq!(goal["unattributed_total"]["cost_micro_usd"], 0);

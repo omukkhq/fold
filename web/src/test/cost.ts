@@ -43,6 +43,7 @@ export function measurement(over: Partial<Measurement> = {}): Measurement {
     part: over.role === "reviewer" ? "review" : "build",
     runtime: "claude",
     model: "claude-sonnet-5",
+    launch_model: null,
     task: "T-12",
     proposal: null,
     proposal_version: null,
@@ -383,6 +384,8 @@ export function taskCost(over: Partial<TaskCost> = {}): TaskCost {
 export function goalCost(over: Partial<GoalCost> = {}): GoalCost {
   return {
     goal: "G-2",
+    first_turn_at: null,
+    last_turn_at: null,
     total: amount(6_000_000, 1_200_000, 21, 3),
     owned_total: amount(5_500_000, 1_100_000, 20, 2),
     owned: [

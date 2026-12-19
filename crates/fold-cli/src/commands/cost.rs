@@ -195,7 +195,8 @@ pub fn run_cost(args: &CostArgs, out: &mut impl Write) -> Result<(), RemoteError
         if args.json {
             json_lines(&response)?
         } else {
-            goal_lines(&response)?
+            let progress = ask(&format!("goals/{goal}/progress"))?;
+            goal_lines(&response, &progress, &output::local_time)?
         }
     } else if let Some(task) = &args.task {
         let task: TaskId = task.parse().map_err(fold_core::FoldError::from)?;
@@ -484,6 +485,67 @@ fn by_model(report: &Value) -> Result<Vec<String>, RemoteError> {
         lines.push("  no turns".to_owned());
     }
     lines.extend(table(&rows, &[2, 3]));
+    lines.push(String::new());
+    lines.extend(launched_models(report)?);
+    Ok(lines)
+}
+
+/// The model each launch asked for beside the model the runtime reported for its turns, with their turns and cost. A pair whose names differ but name one model, such as a dated name, is the same model; an alias the runtime resolved differs by name.
+fn launched_models(report: &Value) -> Result<Vec<String>, RemoteError> {
+    let total = number(&report["total"], "cost_micro_usd")?;
+    type Pair = (Option<String>, Option<String>);
+    let mut pairs: Vec<(Pair, Vec<&Value>)> = Vec::new();
+    for row in list(report, "measurements")? {
+        let key = (
+            text(row, "launch_model").map(str::to_owned),
+            text(row, "model").map(str::to_owned),
+        );
+        match pairs.iter_mut().find(|(seen, _)| *seen == key) {
+            Some((_, rows)) => rows.push(row),
+            None => pairs.push((key, vec![row])),
+        }
+    }
+    let mut rows = vec![
+        ["REQUESTED", "REPORTED", "TURNS", "COST", "SHARE", "MATCH"]
+            .map(str::to_owned)
+            .to_vec(),
+    ];
+    for ((asked, reported), group) in &pairs {
+        let (mut turns, mut cost, mut reports, mut expected) = (0_u64, 0_u64, 0_u64, 0_u64);
+        for row in group {
+            turns = turns.saturating_add(number(row, "turns")?);
+            cost = cost.saturating_add(row["cost_micro_usd"].as_u64().unwrap_or(0));
+            reports = reports.saturating_add(number(row, "cost_reports")?);
+            expected = expected
+                .saturating_add(number(row, "turns")?)
+                .saturating_add(number(row, "interrupted")?);
+        }
+        let [money, part] = money_cells(cost, reports > 0 || expected == 0, total);
+        let name = |model: &Option<String>, none: &str| {
+            model
+                .as_deref()
+                .map_or_else(|| none.to_owned(), output::escape_control)
+        };
+        rows.push(vec![
+            name(asked, "not recorded"),
+            name(reported, "unknown"),
+            turns.to_string(),
+            money,
+            part,
+            match (asked, reported) {
+                (Some(asked), Some(reported)) if fold_core::roles::same_model(asked, reported) => {
+                    "same".to_owned()
+                }
+                (Some(_), Some(_)) => "differs".to_owned(),
+                _ => "-".to_owned(),
+            },
+        ]);
+    }
+    let mut lines = headed_table(&rows, &[2, 3, 4]);
+    if pairs.is_empty() {
+        lines.push("  no turns".to_owned());
+    }
+    lines.push("Requested is the model a launch passed; not recorded is a launch fold has no record of or that left the model to Claude Code.".to_owned());
     Ok(lines)
 }
 
@@ -1026,7 +1088,66 @@ fn by_advisor(report: &Value) -> Result<Vec<String>, RemoteError> {
 }
 
 /// What `fld cost --goal` prints: the goal's total, its parts by version, milestone and phase, its rework and review, and its task work with no recorded owner.
-fn goal_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
+/// `45 min`, `3 h 20 min` or `2 d 4 h`: a time span of whole minutes.
+fn span_text(millis: i64) -> String {
+    let minutes = millis.max(0) / 60_000;
+    match minutes {
+        0 => "under 1 min".to_owned(),
+        1..60 => format!("{minutes} min"),
+        60..1_440 => format!("{} h {} min", minutes / 60, minutes % 60),
+        _ => format!("{} d {} h", minutes / 1_440, minutes % 1_440 / 60),
+    }
+}
+
+/// The line of a goal's verified criteria, from its progress answer: unavailable when the daemon gives no progress, such as for a goal without an approved version.
+fn criteria_line(progress: &Response, time: &dyn Fn(Timestamp) -> String) -> String {
+    let body = &progress.body;
+    match (
+        progress.is_success(),
+        body["verified"].as_u64(),
+        body["required"].as_u64(),
+    ) {
+        (true, Some(verified), Some(required)) => {
+            let version = body["version"]
+                .as_u64()
+                .map_or_else(String::new, |version| format!(" of v{version}"));
+            let achieved = body["achieved_at"]
+                .as_i64()
+                .and_then(|at| Timestamp::from_millis(at).ok())
+                .map_or_else(String::new, |at| format!(" · achieved {}", time(at)));
+            format!("Verified criteria{version}: {verified} of {required} required{achieved}")
+        }
+        _ => "Verified criteria: unavailable".to_owned(),
+    }
+}
+
+/// The line of the time the goal's work took: from the end of its first turn to its achievement, or to the end of its latest turn while it is not achieved.
+fn elapsed_line(report: &Value, progress: &Response) -> String {
+    let at = |value: &Value| value.as_i64();
+    let achieved = progress
+        .is_success()
+        .then(|| at(&progress.body["achieved_at"]))
+        .flatten();
+    match (at(&report["first_turn_at"]), at(&report["last_turn_at"])) {
+        (Some(first), Some(last)) => match achieved {
+            Some(achieved) if achieved >= first => format!(
+                "Elapsed: {} from the first turn to the achievement",
+                span_text(achieved - first)
+            ),
+            _ => format!(
+                "Elapsed: {} from the first turn to the latest",
+                span_text(last - first)
+            ),
+        },
+        _ => "Elapsed: no turn yet".to_owned(),
+    }
+}
+
+fn goal_lines(
+    response: &Response,
+    progress: &Response,
+    time: &dyn Fn(Timestamp) -> String,
+) -> Result<Vec<String>, RemoteError> {
     refusal(response)?;
     let report = &response.body;
     let total = number(&report["total"], "cost_micro_usd")?;
@@ -1054,6 +1175,8 @@ fn goal_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
             reports_text(cost_reports, cost_expected),
             reports_text(token_reports, turns)
         ),
+        criteria_line(progress, time),
+        elapsed_line(report, progress),
         String::new(),
     ];
     let mut rows = vec![
@@ -1959,9 +2082,12 @@ mod tests {
             &utc,
         )
         .unwrap();
-        assert_eq!(
-            range.last().map(String::as_str),
-            Some("  claude-sonnet-5   12 turns   $10.00   100%")
+        assert!(range.contains(&"  claude-sonnet-5   12 turns   $10.00   100%".to_owned()));
+        assert!(
+            range
+                .last()
+                .is_some_and(|line| line.starts_with("Requested is the model")),
+            "no main note ends a supervised main's range: {range:?}"
         );
         let task = json!({
             "task": "T-12", "build_micro_usd": 1, "review_micro_usd": 0,
@@ -2199,12 +2325,19 @@ mod tests {
                 {"turns": 6, "interrupted": 1, "cost_reports": 6, "token_reports": 5},
                 {"turns": 1, "interrupted": 0, "cost_reports": 0, "token_reports": 0},
             ],
+            "first_turn_at": at("2026-10-14T08:00:00Z").as_millis(),
+            "last_turn_at": at("2026-10-14T11:20:30Z").as_millis(),
         });
+        let progress = ok(
+            json!({"goal": "G-7", "version": 1, "required": 2, "verified": 1, "achieved_at": null}),
+        );
         assert_eq!(
-            goal_lines(&ok(body)).unwrap(),
+            goal_lines(&ok(body.clone()), &progress, &utc).unwrap(),
             [
                 "G-7  $7.00  owned $6.00 · unattributed $1.00 · 7 turns",
                 "Cost reports: 6 of 8 · Token reports: 5 of 7",
+                "Verified criteria of v1: 1 of 2 required",
+                "Elapsed: 3 h 20 min from the first turn to the latest",
                 "",
                 "MILESTONE     PHASE    TURNS    COST",
                 "  v1 · MS-2   build        4   $4.00",
@@ -2235,27 +2368,78 @@ mod tests {
             },
             "measurements": [{"turns": 0, "interrupted": 1, "cost_reports": 0, "token_reports": 0}],
         });
-        let lines = goal_lines(&ok(unreported)).unwrap();
-        assert_eq!(
-            lines[..2],
-            [
-                "G-7  unavailable  owned unavailable · unattributed unavailable · 1 turn",
-                "Cost reports: 0 of 1 · Token reports: 0 of 0",
-            ],
-            "a turn without a cost report is unknown, never $0"
-        );
-        assert!(
-            lines[6].starts_with("REWORK  unavailable (- of the goal)"),
-            "{lines:?}"
-        );
         let refused = Response {
             status: 404,
             body: json!({"error": {"code": "not_found", "message": "no goal G-9"}}),
         };
+        let lines = goal_lines(&ok(unreported), &refused, &utc).unwrap();
+        assert_eq!(
+            lines[..4],
+            [
+                "G-7  unavailable  owned unavailable · unattributed unavailable · 1 turn",
+                "Cost reports: 0 of 1 · Token reports: 0 of 0",
+                "Verified criteria: unavailable",
+                "Elapsed: no turn yet",
+            ],
+            "a turn without a cost report is unknown, never $0"
+        );
+        assert!(
+            lines[8].starts_with("REWORK  unavailable (- of the goal)"),
+            "{lines:?}"
+        );
         assert!(matches!(
-            goal_lines(&refused),
+            goal_lines(&refused, &progress, &utc),
             Err(RemoteError::Refused { code, .. }) if code == "not_found"
         ));
+
+        let achieved = ok(
+            json!({"goal": "G-7", "version": 2, "required": 2, "verified": 2,
+            "achieved_at": at("2026-10-16T10:05:00Z").as_millis()}),
+        );
+        assert_eq!(
+            goal_lines(&ok(body), &achieved, &utc).unwrap()[2..4],
+            [
+                "Verified criteria of v2: 2 of 2 required · achieved 16 Oct 2026, 10:05",
+                "Elapsed: 2 d 2 h from the first turn to the achievement",
+            ]
+        );
+    }
+
+    #[test]
+    fn spans_read_in_minutes_hours_or_days() {
+        assert_eq!(span_text(-5), "under 1 min");
+        assert_eq!(span_text(59_999), "under 1 min");
+        assert_eq!(span_text(45 * 60_000), "45 min");
+        assert_eq!(span_text(60 * 60_000), "1 h 0 min");
+        assert_eq!(span_text((23 * 60 + 59) * 60_000), "23 h 59 min");
+        assert_eq!(span_text((49 * 60 + 30) * 60_000), "2 d 1 h");
+    }
+
+    #[test]
+    fn the_model_split_pairs_each_requested_model_with_the_reported_one() {
+        let mut body = attributed();
+        let rows = body["measurements"].as_array_mut().unwrap();
+        rows[0]["launch_model"] = json!("claude-sonnet-5");
+        rows[1]["launch_model"] = json!("sonnet");
+        rows[2]["launch_model"] = json!("openai-codex/gpt-6.3-astra");
+        rows[3]["launch_model"] = json!("claude-haiku-5-5-20261001");
+        let lines = by_model(&body).unwrap();
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with("REQUESTED"))
+            .unwrap();
+        assert_eq!(
+            lines[at..],
+            [
+                "REQUESTED                      REPORTED                     TURNS    COST   SHARE   MATCH",
+                "  claude-sonnet-5              claude-sonnet-5                  1   $3.00     30%   same",
+                "  sonnet                       claude-sonnet-5                  1   $2.00     20%   differs",
+                "  openai-codex/gpt-6.3-astra   openai-codex/gpt-6.3-astra       1   $2.00     20%   same",
+                "  claude-haiku-5-5-20261001    claude-haiku-5-5                 1   $3.00     30%   same",
+                "  not recorded                 unknown                          1   $0.00      0%   -",
+                "Requested is the model a launch passed; not recorded is a launch fold has no record of or that left the model to Claude Code.",
+            ]
+        );
     }
 
     #[derive(Parser)]

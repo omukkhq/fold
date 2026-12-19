@@ -45,6 +45,8 @@ pub struct TurnGroup {
     pub state: WorkerState,
     /// The model of the turns; `None` for turns that ended before Claude Code named one.
     pub model: Option<String>,
+    /// The model the launch of the turns asked for; `None` without a recorded launch or for a launch that named none.
+    pub launch_model: Option<String>,
     /// The task a task worker's turns built.
     pub task: Option<TaskId>,
     /// The proposal a reviewer's turns reviewed.
@@ -879,6 +881,9 @@ pub struct GoalCostReport {
     pub unattributed: Vec<(TaskId, String, Amount)>,
     pub unattributed_total: Amount,
     pub rework: ReworkReport,
+    /// When the earliest and the latest of the goal's turns ended; `None` without a turn.
+    pub first_turn_at: Option<Timestamp>,
+    pub last_turn_at: Option<Timestamp>,
 }
 
 impl TurnGroup {
@@ -945,6 +950,8 @@ pub fn goal_report(goal: GoalId, groups: &[TurnGroup]) -> GoalCostReport {
         owned_total: owned_total.amount,
         unattributed,
         unattributed_total: unattributed_total.amount,
+        first_turn_at: mine.iter().map(|group| group.first_at).min(),
+        last_turn_at: mine.iter().map(|group| group.last_at).max(),
         rework: rework_report(&mine),
     }
 }
@@ -1064,6 +1071,7 @@ mod tests {
             area: area.map(|area| AreaName::parse(area).unwrap()),
             state: WorkerState::Idle,
             model: Some("sonnet".to_owned()),
+            launch_model: None,
             task: None,
             proposal: None,
             subject: None,
