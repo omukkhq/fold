@@ -147,9 +147,10 @@ test("a goal approved plan by plan has its delegation granted from a second brow
     .click();
   await expect(reviewer.getByRole("dialog")).toBeHidden();
 
-  // Both browsers now offer the grant of the terms left out of the approval.
+  // Both browsers now offer the grant of the terms left out of the approval, on the goal's Delegation tab.
   for (const page of [author, reviewer]) {
     await expect(page.getByText("Active v1").first()).toBeVisible();
+    await page.getByRole("tab", { name: "Delegation" }).click();
     await expect(
       page.getByRole("button", { name: "Grant delegation" }),
     ).toBeVisible();

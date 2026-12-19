@@ -21,7 +21,7 @@ import type { ThreadView } from "@/api/messages";
 import { pendingPlansQuery } from "@/api/planCandidates";
 import { message, recipient, thread } from "@/test/messages";
 import { needsItem, workerList } from "@/test/workers";
-import { errorReply, stubFetch } from "@/test/stubFetch";
+import { errorReply, stubFetch, type StubReply } from "@/test/stubFetch";
 import { MessagesScreen } from "./MessagesScreen";
 import type { MessagesSearch } from "./search";
 
@@ -605,6 +605,24 @@ describe("MessagesScreen and main", () => {
       await screen.findByRole("region", { name: `Main · ${SHARED}` }),
     ).toBeTruthy();
     expect(screen.getByRole("link", { name: "Message main" })).toBeTruthy();
+  });
+
+  it("still opens the main thread when the setting arrives after the chats", async () => {
+    let answer: (reply: StubReply) => void = () => undefined;
+    stubFetch({
+      "GET /api/v1/projects/demo/workers": () =>
+        new Promise<StubReply>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    await setup({}, [question, shared]);
+    expect(
+      screen.queryByRole("region", { name: `Main · ${SHARED}` }),
+    ).toBeNull();
+    answer({ body: workerList({ main_supervised: true }) });
+    expect(
+      await screen.findByRole("region", { name: `Main · ${SHARED}` }),
+    ).toBeTruthy();
   });
 
   it("keeps a linked chat over the main default", async () => {

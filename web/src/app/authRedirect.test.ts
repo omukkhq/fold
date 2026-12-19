@@ -39,6 +39,25 @@ describe("redirectToSignIn", () => {
     expect(client.getQueryData(keys.board("demo"))).toBeUndefined();
   });
 
+  it("keeps the person's unsent main drafts and drops every read and write of the session", async () => {
+    const client = new QueryClient();
+    const draft = keys.mainDraft("demo", "ana", null);
+    client.setQueryData(draft, { text: "Ship it", request: { key: "k-1" } });
+    client.setQueryData(keys.mainThreads("demo"), { items: [] });
+    client.getMutationCache().build(client, { mutationKey: draft });
+    await redirectToSignIn(
+      client,
+      { pathname: "/p/demo/messages", href: "/p/demo/messages?main=1" },
+      () => Promise.resolve(),
+    );
+    expect(client.getQueryData(draft)).toEqual({
+      text: "Ship it",
+      request: { key: "k-1" },
+    });
+    expect(client.getQueryData(keys.mainThreads("demo"))).toBeUndefined();
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+  });
+
   it("does nothing on the sign-in screen", async () => {
     const client = new QueryClient();
     client.setQueryData(keys.session(), { human: null, authenticated: false });

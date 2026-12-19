@@ -167,10 +167,13 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
     pinnedKey(pin, scope),
     offer === "compose",
   );
+  // Nothing is pinned before the main setting is read, so the newest main thread can still become the default once it is.
   const pinned = pinKey(
     pin,
     scope,
-    target.kind === "listed" ? (target.chat?.key ?? null) : null,
+    target.kind === "listed" && offer !== "checking"
+      ? (target.chat?.key ?? null)
+      : null,
   );
   if (pinned !== pin) setPin(pinned);
   const composing = search.main === true;
