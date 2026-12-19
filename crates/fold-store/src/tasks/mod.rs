@@ -11,6 +11,7 @@ use crate::columns::time as timestamp;
 use crate::error::StoreError;
 use crate::store::WriteTx;
 
+pub mod adoption;
 pub mod candidates;
 pub mod checklists;
 pub mod claims;

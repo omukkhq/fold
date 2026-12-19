@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 131] = [
+const FOLD_TOOLS: [&str; 132] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -125,6 +125,7 @@ const FOLD_TOOLS: [&str; 131] = [
     "list_goals",
     "get_milestone",
     "get_goal_cost",
+    "get_adoption_preview",
     "create_task",
     "create_task_plan",
     "publish_task_plan",
@@ -226,7 +227,7 @@ const FOLD_TOOLS: [&str; 131] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 1] = ["get_replan"];
+const PENDING_TOOLS: [&str; 2] = ["get_replan", "get_adoption_preview"];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 248] = [
@@ -542,8 +543,10 @@ const INVALID_REQUEST_REASONS: [&str; 55] = [
     "adoption_shape",
 ];
 
-const NON_TOOL_NAMES: [&str; 161] = [
+const NON_TOOL_NAMES: [&str; 163] = [
     "awaiting_approval",
+    "preview_changed",
+    "standalone_plan",
     "expected_scope",
     "expected_paths",
     "later_asks",
@@ -2282,7 +2285,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 66] = [
+const REFERENCE_NAMES: [&str; 71] = [
     "in_progress",
     "turns_without_cost",
     "owned_micro_usd",
@@ -2290,6 +2293,11 @@ const REFERENCE_NAMES: [&str; 66] = [
     "total_micro_usd",
     "turns",
     "rework_micro_usd",
+    "live_claim",
+    "mixed_areas",
+    "open_proposals",
+    "open_proposal",
+    "unowned_cost_micro_usd",
     "repeated_failure",
     "plan_by_plan",
     "add_prerequisite",

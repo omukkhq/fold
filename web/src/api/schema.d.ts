@@ -1050,6 +1050,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/goals/{goal}/adoption-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview the adoption of existing tasks into a milestone of the goal's active version. Reads only. */
+        get: operations["get_adoption_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/goals/{goal}/cost": {
         parameters: {
             query?: never;
@@ -1334,6 +1351,23 @@ export interface paths {
         get: operations["get_milestone"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/milestones/{id}/adoptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Make existing tasks the milestone's own as the signed-in person. One write records the adoption, its approval and the receipt; statuses, completions, claims and workspaces stay as they are, no delegation is granted, and earlier turns keep no owner. A retry with the same key returns the same receipt. */
+        post: operations["adopt_tasks"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3107,6 +3141,90 @@ export interface components {
              * @description The version the human read and commented on. When the current version is another one, nothing is written and the answer is `stale_version`.
              */
             version: number;
+        };
+        AdoptTasksBody: {
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /**
+             * Format: int32
+             * @description The milestone's `revision` from the preview.
+             */
+            expected_plan_revision: number;
+            /** @description The `digest` of the preview of exactly these tasks. */
+            preview_digest: string;
+            /** @description Why these tasks serve the milestone, 1 to 2000 characters. */
+            reason: string;
+            /** @description Reuse only to retry this exact adoption. */
+            request_key: string;
+            /** @description The tasks to adopt, such as `["T-4", "T-9"]`: 1 to 1000 different tasks. */
+            tasks: string[];
+        };
+        /** @description Tasks that belong together, under one feature or root parent or joined by needs. The flags are for the person who decides; none refuses the adoption. */
+        AdoptionGroupView: {
+            /**
+             * @description The feature parent or root parent the group hangs from.
+             * @example T-2
+             */
+            anchor: string | null;
+            /** @description Its tasks are in more than one area, or some in none. */
+            mixed_areas: boolean;
+            /** @description Its tasks with an open proposal. */
+            open_proposals: string[];
+            tasks: string[];
+        };
+        /** @description What adopting existing tasks into a milestone of the goal's active version would mean now. */
+        AdoptionPreviewView: {
+            /** @description Names the facts of `tasks` at this revision. An adoption of exactly these tasks gives it as `preview_digest`, and is refused with `adoption_conflict` when they changed. */
+            digest: string;
+            /** @example G-1 */
+            goal: string;
+            /**
+             * Format: int32
+             * @description The active approved version, whose milestone the tasks would join.
+             */
+            goal_version: number;
+            /** @description Every task that no receipt names and no archive closed, in groups. */
+            groups: components["schemas"]["AdoptionGroupView"][];
+            /** @example MS-1 */
+            milestone: string;
+            /**
+             * Format: int32
+             * @description The milestone's published revision; an adoption gives it as `expected_plan_revision` and publishes the next one.
+             */
+            revision: number;
+            /** @description The selected tasks, or every task of `groups` without a selection, in task order. */
+            tasks: components["schemas"]["AdoptionTaskView"][];
+        };
+        /** @description One task as an adoption preview shows it. */
+        AdoptionTaskView: {
+            archived: boolean;
+            /** @description The area its labels put it in. */
+            area: string | null;
+            feature: boolean;
+            /** @example T-4 */
+            id: string;
+            /** @description An unreleased implementation claim; an adoption keeps it. */
+            live_claim: boolean;
+            /**
+             * @description The milestone that owns it.
+             * @example MS-1
+             */
+            milestone: string | null;
+            open_proposal: boolean;
+            /** @description A receipt already names it, a milestone's or a decided stand-alone plan's, so no milestone can adopt it. */
+            owned: boolean;
+            /**
+             * @description The task whose checklist links it.
+             * @example T-2
+             */
+            parent: string | null;
+            status: components["schemas"]["TaskStatus"];
+            title: string;
+            /**
+             * Format: int64
+             * @description The cost of the turns on it so far, in millionths of a US dollar. An adoption leaves these turns without an owner.
+             */
+            unowned_cost_micro_usd: number;
         };
         /** @description One attention item of a task the agent holds a claim on; `kind` is `stalled` or `stale_claim`. */
         AgentAttentionItem: {
@@ -16060,6 +16178,99 @@ export interface operations {
             };
         };
     };
+    get_adoption_preview: {
+        parameters: {
+            query: {
+                /** @description The milestone the tasks would join, such as MS-2. */
+                milestone: string;
+                /** @description The tasks to adopt, comma separated, such as `T-4,T-9`: `tasks` and `digest` then name exactly these. Omit to list every task that could join. */
+                tasks?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The groups, the listed tasks and their digest */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdoptionPreviewView"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: the milestone is not the goal's; `task_not_found`: a selected task does not exist; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_not_approved` or `milestone_blocked`: the milestone is outside the active version */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     goal_cost: {
         parameters: {
             query?: never;
@@ -17342,7 +17553,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle`, `dependency_exists`, `goal_not_approved`, `goal_evidence_stale`, `task_closed` or `amendment_target_started` */
+            /** @description `plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle`, `dependency_exists`, `goal_not_approved`, `goal_evidence_stale`, `task_closed`, `amendment_target_started` or `adoption_conflict`: a task of an adoption belongs to a milestone or a stand-alone plan now */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17585,6 +17796,98 @@ export interface operations {
             };
             /** @description `not_found`: no such milestone; `project_not_found` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    adopt_tasks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The milestone id, such as MS-1 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdoptTasksBody"];
+            };
+        };
+        responses: {
+            /** @description The adoption and its receipt, including on an identical retry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCandidateView"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`, `task_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `adoption_conflict`: a task belongs to a milestone or a stand-alone plan, or changed after the preview (`details.reason` `preview_changed`); `plan_version_stale`: the milestone's revision changed; `plan_request_conflict`, `goal_not_approved`, `milestone_blocked`, `dependency_cycle` or `task_closed` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

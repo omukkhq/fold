@@ -1981,3 +1981,128 @@ describe("goal verification", () => {
     ).toBeNull();
   });
 });
+
+describe("goal adoption", () => {
+  const subject = `${base}/goals/G-7`;
+  const row = {
+    title: "Write the export",
+    status: "todo" as const,
+    area: "web",
+    parent: null,
+    feature: false,
+    archived: false,
+    owned: false,
+    milestone: null,
+    open_proposal: false,
+    live_claim: false,
+    unowned_cost_micro_usd: 0,
+  };
+
+  it("adopts exactly the previewed tasks, reads a new preview after a conflict and waits for the reply", async () => {
+    let finish: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let reads = 0;
+    let posts = 0;
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: approved },
+      [`GET ${subject}/progress`]: { body: progress },
+      [`GET ${base}/milestones/MS-2/plans`]: {
+        body: { revision: 0, plans: [] },
+      },
+      [`GET ${subject}/adoption-preview`]: (request) => {
+        const selected = request.search.get("tasks");
+        if (selected) reads++;
+        return {
+          body: {
+            goal: "G-7",
+            goal_version: 1,
+            milestone: "MS-2",
+            revision: 0,
+            groups: [
+              {
+                anchor: null,
+                tasks: ["T-4"],
+                mixed_areas: false,
+                open_proposals: [],
+              },
+            ],
+            tasks: [{ ...row, id: "T-4", live_claim: reads > 1 }],
+            digest: `digest-${String(reads)}`,
+          },
+        };
+      },
+      [`POST ${base}/milestones/MS-2/adoptions`]: async () => {
+        posts++;
+        if (posts === 1) return errorReply(409, "adoption_conflict");
+        await pending;
+        return { body: {} };
+      },
+    });
+    open("goals/G-7?version=1&milestone=MS-2");
+    await click("Preview adoption");
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.click(
+      await within(dialog).findByRole("checkbox", {
+        name: "T-4 Write the export",
+      }),
+    );
+    await within(dialog).findByText(/Joins/);
+    fill("Reason", "It serves the store.");
+    const adopt = await within(dialog).findByRole("button", {
+      name: "Adopt 1 task",
+    });
+    await waitFor(() => {
+      expect(adopt.hasAttribute("disabled")).toBe(false);
+    });
+    await userEvent.click(adopt);
+    expect(
+      await within(dialog).findByText(
+        "A task belongs to a milestone or changed after the preview. Review the new preview and choose again.",
+      ),
+    ).toBeTruthy();
+    expect(
+      await within(dialog).findByText(/Claimed; the claim stays/),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        within(dialog)
+          .getByRole("button", { name: "Adopt 1 task" })
+          .hasAttribute("disabled"),
+      ).toBe(false);
+    });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Adopt 1 task" }),
+    );
+    expect(
+      await within(dialog).findByRole("button", { name: "Adopting tasks…" }),
+    ).toBeTruthy();
+    finish?.();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    const sent = calls.filter(
+      (call) => call.method === "POST" && call.path.endsWith("/adoptions"),
+    );
+    expect(sent.map((call) => call.body)).toEqual([
+      {
+        tasks: ["T-4"],
+        expected_plan_revision: 0,
+        preview_digest: "digest-1",
+        reason: "It serves the store.",
+        request_key: expect.stringMatching(/\S/) as unknown,
+        expected_human: "tanim",
+      },
+      {
+        tasks: ["T-4"],
+        expected_plan_revision: 0,
+        preview_digest: "digest-2",
+        reason: "It serves the store.",
+        request_key: expect.stringMatching(/\S/) as unknown,
+        expected_human: "tanim",
+      },
+    ]);
+  });
+});

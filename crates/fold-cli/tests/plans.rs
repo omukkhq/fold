@@ -464,3 +464,102 @@ async fn showing_a_delegated_split_names_its_route_and_operations() {
     );
     daemon.shutdown().await;
 }
+
+/// `fld goal adopt` prints the preview of exactly the named tasks, asks before it adopts them, refuses a revision that is no longer the milestone's, and gives the same receipt on a retry.
+#[tokio::test]
+async fn adopting_tasks_shows_their_preview_and_asks_first() {
+    let host = Host::new().await;
+    let (daemon, main) = with_main(&host).await;
+    let project = daemon.state().projects.handles().pop().unwrap();
+    lead_frontend_area(&project.store).await;
+    let ana = Actor::human(HumanName::parse("ana").unwrap());
+    project
+        .tasks
+        .create_task(
+            &ana,
+            fold_daemon::services::tasks::CreateTask {
+                title: TaskTitle::parse("Write the export").unwrap(),
+                description: TaskDescription::new("Export the edits."),
+                labels: work_labels_of("frontend"),
+            },
+        )
+        .await
+        .unwrap();
+    let draft: GoalDraft = serde_json::from_value(json!({
+        "outcome": "Export the edits", "rationale": "", "constraints": [], "exclusions": [],
+        "criteria": [{"key": "export", "required": true, "proof": "human", "expect": "The file opens", "target": "export"}],
+        "milestones": [{"key": "export", "outcome": "Export", "criteria": ["export"], "needs": []}]
+    }))
+    .unwrap();
+    let goal: GoalId = "G-1".parse().unwrap();
+    project
+        .tasks
+        .draft_goal(&main, None, 0, "draft", &draft)
+        .await
+        .unwrap();
+    project
+        .tasks
+        .submit_goal(&main, goal, 1, "submit")
+        .await
+        .unwrap();
+    project
+        .tasks
+        .decide_goal(&ana, goal, 1, "approve", GoalDecisionAction::Approve, None)
+        .await
+        .unwrap();
+
+    let adopt = [
+        "goal",
+        "adopt",
+        "MS-1",
+        "--tasks",
+        "T-1",
+        "--revision",
+        "0",
+        "--reason",
+        "The export serves the goal.",
+    ];
+    let mut preview = adopt.to_vec();
+    preview.push("--preview");
+    let shown = success(&host, &preview).await;
+    assert!(
+        shown.contains("Adopt into MS-1 of G-1 v1 at plan revision 0"),
+        "{shown}"
+    );
+    assert!(shown.contains("T-1  Write the export · to do"), "{shown}");
+    assert!(shown.contains("area frontend-work"), "{shown}");
+
+    let asked = run(&host, &adopt).await;
+    assert!(!asked.status.success(), "{asked:?}");
+    let error = String::from_utf8_lossy(&asked.stderr);
+    assert!(error.contains("records a person's approval"), "{error}");
+    let mut stale = adopt.to_vec();
+    stale[6] = "4";
+    stale.push("--yes");
+    let refused = run(&host, &stale).await;
+    assert!(!refused.status.success(), "{refused:?}");
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains("plan_version_stale"), "{error}");
+
+    let mut yes = adopt.to_vec();
+    yes.push("--yes");
+    let adopted = success(&host, &yes).await;
+    for text in [
+        "approved and published  Adopt T-1 into MS-1",
+        "adoption · route: a person decides",
+        "why: The export serves the goal.",
+        "1. adopt T-1",
+        "T-1 → T-1",
+    ] {
+        assert!(adopted.contains(text), "{text}: {adopted}");
+    }
+    // A retry prints the new preview, which shows the task as owned, then the same receipt.
+    let receipt = |text: &str| text[text.find("adopt-MS-1-").unwrap()..].to_owned();
+    let again = success(&host, &yes).await;
+    assert!(
+        again.contains("owned by MS-1: cannot be adopted"),
+        "{again}"
+    );
+    assert_eq!(receipt(&again), receipt(&adopted));
+    drop(daemon);
+}

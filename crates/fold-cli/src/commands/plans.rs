@@ -180,7 +180,7 @@ fn headline(plan: &PlanCandidateSummary) -> String {
     )
 }
 
-fn plan_lines(view: PlanCandidateView) -> Result<Vec<String>, RemoteError> {
+pub(super) fn plan_lines(view: PlanCandidateView) -> Result<Vec<String>, RemoteError> {
     let plan = view.summary;
     let mut item = Item::new(headline(&plan));
     item.detail(format_args!(

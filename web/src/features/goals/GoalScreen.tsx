@@ -1,6 +1,6 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { isApiError } from "@/api/errors";
 import {
   goalQuery,
@@ -13,6 +13,7 @@ import {
 import { sessionQuery } from "@/api/queries";
 import { HrefLink } from "@/app/HrefLink";
 import { MissingPanel } from "@/app/MissingPanel";
+import { Button } from "@/components/button/Button";
 import { Card } from "@/components/card/Card";
 import { Id } from "@/components/id/Id";
 import { Skeleton } from "@/components/states/Skeleton";
@@ -24,6 +25,7 @@ import { PersonName } from "@/people/PersonName";
 import { goalPath, projectPath } from "@/routes/paths";
 import { GoalCostSection } from "../cost/GoalCostSection";
 import { MilestonePlans } from "../plan-reviews/MilestonePlans";
+import { AdoptionDialog } from "./AdoptionDialog";
 import { GoalActions } from "./GoalActions";
 import { GoalDiff } from "./GoalDiff";
 import { GoalEditor } from "./GoalEditor";
@@ -354,6 +356,9 @@ function Milestone({ slug, value, id }: Detail & { id: string }) {
         )}
       />
       <MilestonePlans slug={slug} id={id} />
+      {summary.review.active_version === summary.version && (
+        <Adoption slug={slug} goal={summary.goal} milestone={id} />
+      )}
       <HrefLink
         className={cn(LINK, "self-start")}
         href={goalPath(slug, summary.goal)}
@@ -361,6 +366,50 @@ function Milestone({ slug, value, id }: Detail & { id: string }) {
         Latest version of {summary.goal}
       </HrefLink>
     </>
+  );
+}
+
+/** A signed-in person can make existing tasks the milestone's own; main can only stage that for them. */
+function Adoption({
+  slug,
+  goal,
+  milestone,
+}: {
+  slug: string;
+  goal: string;
+  milestone: string;
+}) {
+  const session = useQuery(sessionQuery()).data;
+  const human = session?.authenticated ? session.human : null;
+  const [open, setOpen] = useState(false);
+  if (!human) return null;
+  return (
+    <section className="flex flex-col items-start gap-8">
+      <h2 className={SECTION}>Existing tasks</h2>
+      <p className={NOTE}>
+        Tasks made before this goal can join this milestone. Nothing changes in
+        their work.
+      </p>
+      <Button
+        onClick={() => {
+          setOpen(true);
+        }}
+      >
+        Preview adoption
+      </Button>
+      {open && (
+        <AdoptionDialog
+          key={human}
+          slug={slug}
+          goal={goal}
+          milestone={milestone}
+          human={human}
+          close={() => {
+            setOpen(false);
+          }}
+        />
+      )}
+    </section>
   );
 }
 

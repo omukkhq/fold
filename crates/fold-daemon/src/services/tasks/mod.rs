@@ -49,7 +49,8 @@ mod watches;
 pub use attention::{AttentionItem, AttentionKind, PersonAction, attention, stalled_tasks};
 pub(crate) use candidates::require_goal_model;
 pub use candidates::{
-    FrozenStep, FrozenTask, PlanOptions, PlanPreview, PlanSource, ReplanInput, route_of,
+    Adoption, AdoptionPreview, FrozenStep, FrozenTask, PlanOptions, PlanPreview, PlanSource,
+    ReplanInput, route_of,
 };
 pub use checklists::{
     ChecklistItemPatch, ChecklistItemView, ChecklistProgress, ChecklistView, ItemContent,

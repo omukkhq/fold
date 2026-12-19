@@ -6,7 +6,7 @@ pub mod candidates;
 pub mod diff;
 pub mod error;
 pub mod events;
-mod goals;
+pub mod goals;
 pub mod hooks;
 pub mod host;
 pub mod messages;

@@ -2,20 +2,25 @@ use std::num::NonZeroU32;
 
 use axum::Json;
 use axum::extract::Path;
+use fold_core::tasks::adoption::AdoptionGroup;
 use fold_core::tasks::goals::{GoalDecisionAction, GoalDraft, Object};
-use fold_core::{FoldError, GoalId, codes};
-use serde::Deserialize;
+use fold_core::{FoldError, GoalId, MilestoneId, TaskId, codes};
+use fold_store::tasks::adoption::AdoptionRow;
+use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use super::Project;
 use super::actor::Human;
+use super::candidates::PlanCandidateView;
 use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
-use super::tasks::id;
+use super::tasks::{TaskStatus, id};
 use crate::daemon::AppState;
 use crate::goal_wire::{GoalDecisionRequest, GoalDraftBody, GoalPageView, GoalVersionView};
-use crate::services::tasks::{EvidenceSource, GoalMilestones, GoalProgress, LinkEvidence};
+use crate::services::tasks::{
+    Adoption, AdoptionPreview, EvidenceSource, GoalMilestones, GoalProgress, LinkEvidence,
+};
 
 pub(super) fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -29,6 +34,8 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(decide_goal))
         .routes(routes!(change_goal_delegation))
         .routes(routes!(get_milestone))
+        .routes(routes!(get_adoption_preview))
+        .routes(routes!(adopt_tasks))
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -619,4 +626,223 @@ async fn change_goal_delegation(
         }
     };
     Ok(Json(GoalVersionView::at(changed, project.tasks.now())))
+}
+
+/// One task as an adoption preview shows it.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct AdoptionTaskView {
+    #[schema(value_type = String, example = "T-4")]
+    pub id: TaskId,
+    pub title: String,
+    pub status: TaskStatus,
+    /// The area its labels put it in.
+    #[schema(required = true)]
+    pub area: Option<String>,
+    /// The task whose checklist links it.
+    #[schema(value_type = Option<String>, required = true, example = "T-2")]
+    pub parent: Option<TaskId>,
+    pub feature: bool,
+    pub archived: bool,
+    /// A receipt already names it, a milestone's or a decided stand-alone plan's, so no milestone can adopt it.
+    pub owned: bool,
+    /// The milestone that owns it.
+    #[schema(value_type = Option<String>, required = true, example = "MS-1")]
+    pub milestone: Option<MilestoneId>,
+    pub open_proposal: bool,
+    /// An unreleased implementation claim; an adoption keeps it.
+    pub live_claim: bool,
+    /// The cost of the turns on it so far, in millionths of a US dollar. An adoption leaves these turns without an owner.
+    pub unowned_cost_micro_usd: u64,
+}
+
+impl From<AdoptionRow> for AdoptionTaskView {
+    fn from(row: AdoptionRow) -> Self {
+        Self {
+            id: row.task,
+            title: row.title.as_str().to_owned(),
+            status: row.status.into(),
+            area: row.area.map(|area| area.as_str().to_owned()),
+            parent: row.parent,
+            feature: row.feature,
+            archived: row.archived,
+            owned: row.receipted,
+            milestone: row.milestone,
+            open_proposal: row.open_proposal,
+            live_claim: row.live_claim,
+            unowned_cost_micro_usd: row.unowned_cost_micro_usd,
+        }
+    }
+}
+
+/// Tasks that belong together, under one feature or root parent or joined by needs. The flags are for the person who decides; none refuses the adoption.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct AdoptionGroupView {
+    /// The feature parent or root parent the group hangs from.
+    #[schema(value_type = Option<String>, required = true, example = "T-2")]
+    pub anchor: Option<TaskId>,
+    #[schema(value_type = Vec<String>)]
+    pub tasks: Vec<TaskId>,
+    /// Its tasks are in more than one area, or some in none.
+    pub mixed_areas: bool,
+    /// Its tasks with an open proposal.
+    #[schema(value_type = Vec<String>)]
+    pub open_proposals: Vec<TaskId>,
+}
+
+impl From<AdoptionGroup> for AdoptionGroupView {
+    fn from(group: AdoptionGroup) -> Self {
+        Self {
+            anchor: group.anchor,
+            tasks: group.tasks,
+            mixed_areas: group.mixed_areas,
+            open_proposals: group.open_proposals,
+        }
+    }
+}
+
+/// What adopting existing tasks into a milestone of the goal's active version would mean now.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct AdoptionPreviewView {
+    #[schema(value_type = String, example = "G-1")]
+    pub goal: GoalId,
+    /// The active approved version, whose milestone the tasks would join.
+    pub goal_version: u32,
+    #[schema(value_type = String, example = "MS-1")]
+    pub milestone: MilestoneId,
+    /// The milestone's published revision; an adoption gives it as `expected_plan_revision` and publishes the next one.
+    pub revision: u32,
+    /// Every task that no receipt names and no archive closed, in groups.
+    pub groups: Vec<AdoptionGroupView>,
+    /// The selected tasks, or every task of `groups` without a selection, in task order.
+    pub tasks: Vec<AdoptionTaskView>,
+    /// Names the facts of `tasks` at this revision. An adoption of exactly these tasks gives it as `preview_digest`, and is refused with `adoption_conflict` when they changed.
+    pub digest: String,
+}
+
+impl From<AdoptionPreview> for AdoptionPreviewView {
+    fn from(preview: AdoptionPreview) -> Self {
+        Self {
+            goal: preview.goal,
+            goal_version: preview.goal_version,
+            milestone: preview.milestone,
+            revision: preview.revision,
+            groups: preview.groups.into_iter().map(Into::into).collect(),
+            tasks: preview.tasks.into_iter().map(Into::into).collect(),
+            digest: preview.digest,
+        }
+    }
+}
+
+/// The tasks of a comma separated list such as `T-4,T-9`.
+pub fn task_list(text: &str) -> Result<Vec<TaskId>, FoldError> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse::<TaskId>().map_err(FoldError::from))
+        .collect()
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+struct AdoptionPreviewParams {
+    /// The milestone the tasks would join, such as MS-2.
+    milestone: String,
+    /// The tasks to adopt, comma separated, such as `T-4,T-9`: `tasks` and `digest` then name exactly these. Omit to list every task that could join.
+    tasks: Option<String>,
+}
+
+/// Preview the adoption of existing tasks into a milestone of the goal's active version. Reads only.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/goals/{goal}/adoption-preview",
+    operation_id = "get_adoption_preview",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-1"),
+        AdoptionPreviewParams,
+    ),
+    responses(
+        (status = 200, description = "The groups, the listed tasks and their digest", body = AdoptionPreviewView),
+        (status = 400, description = "`invalid_id` or `invalid_request`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found`: the milestone is not the goal's; `task_not_found`: a selected task does not exist; `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`goal_not_approved` or `milestone_blocked`: the milestone is outside the active version", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn get_adoption_preview(
+    Project(project): Project,
+    Path((_slug, goal)): Path<(String, String)>,
+    ApiQuery(params): ApiQuery<AdoptionPreviewParams>,
+) -> Result<Json<AdoptionPreviewView>, ApiError> {
+    let selection = params.tasks.as_deref().map(task_list).transpose()?;
+    let preview = project
+        .tasks
+        .adoption_preview(id(&goal)?, id(&params.milestone)?, selection.as_deref())
+        .await?;
+    Ok(Json(preview.into()))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct AdoptTasksBody {
+    /// If supplied, reject a changed session. This does not identify the caller.
+    expected_human: Option<String>,
+    /// The tasks to adopt, such as `["T-4", "T-9"]`: 1 to 1000 different tasks.
+    tasks: Vec<String>,
+    /// The milestone's `revision` from the preview.
+    expected_plan_revision: u32,
+    /// The `digest` of the preview of exactly these tasks.
+    preview_digest: String,
+    /// Why these tasks serve the milestone, 1 to 2000 characters.
+    #[schema(min_length = 1, max_length = 2000)]
+    reason: String,
+    /// Reuse only to retry this exact adoption.
+    #[schema(min_length = 1, max_length = 128)]
+    request_key: String,
+}
+
+/// Make existing tasks the milestone's own as the signed-in person. One write records the adoption, its approval and the receipt; statuses, completions, claims and workspaces stay as they are, no delegation is granted, and earlier turns keep no owner. A retry with the same key returns the same receipt.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/milestones/{id}/adoptions",
+    operation_id = "adopt_tasks",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The milestone id, such as MS-1"),
+    ),
+    request_body = AdoptTasksBody,
+    responses(
+        (status = 200, description = "The adoption and its receipt, including on an identical retry", body = PlanCandidateView),
+        (status = 400, description = "`invalid_id`, `invalid_request` or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required` or `auth_required`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found`, `task_not_found` or `project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`adoption_conflict`: a task belongs to a milestone or a stand-alone plan, or changed after the preview (`details.reason` `preview_changed`); `plan_version_stale`: the milestone's revision changed; `plan_request_conflict`, `goal_not_approved`, `milestone_blocked`, `dependency_cycle` or `task_closed`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn adopt_tasks(
+    Project(project): Project,
+    human: Human,
+    Path((_slug, milestone)): Path<(String, String)>,
+    ApiJson(Object(body)): ApiJson<Object<AdoptTasksBody>>,
+) -> Result<Json<PlanCandidateView>, ApiError> {
+    check_session(&human, body.expected_human.as_deref())?;
+    let tasks = body
+        .tasks
+        .iter()
+        .map(|task| id(task))
+        .collect::<Result<Vec<TaskId>, _>>()?;
+    let adoption = Adoption {
+        milestone: id(&milestone)?,
+        tasks,
+        expected_plan_revision: body.expected_plan_revision,
+        preview_digest: body.preview_digest,
+        reason: body.reason,
+        request_key: body.request_key,
+    };
+    let adopted = project.tasks.adopt(&human.actor(), adoption).await?;
+    Ok(Json(adopted.try_into()?))
 }

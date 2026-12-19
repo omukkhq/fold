@@ -404,6 +404,11 @@ pub(super) enum OperationInput {
         /// An existing task such as T-3, or the key of a new task in tasks.
         needs: String,
     },
+    /// Make an existing task that no milestone or decided plan owns the milestone's own, whatever its status. An adoption has only adopt operations and no tasks, and a person always decides it; get_adoption_preview lists the tasks that can join.
+    Adopt {
+        /// The task to adopt, such as T-9.
+        task: String,
+    },
     /// Answer the latest failure of a criterion of this milestone, or the newest failed flow test of its feature parent, with one corrective task.
     Retry {
         /// The key of the corrective task in tasks. Under a feature parent its parent is that feature; otherwise it is in the area of the failed work.
@@ -440,6 +445,13 @@ impl OperationInput {
             Self::AddPrerequisite { task, needs } => Operation::AddPrerequisite {
                 task: task_ref(&task)?,
                 needs: PlanRef::parse(&needs),
+            },
+            Self::Adopt { task } => Operation::Adopt {
+                task: id(&task).map_err(|error| {
+                    error.with_hint(
+                        "call get_adoption_preview for the tasks that can join, such as T-9",
+                    )
+                })?,
             },
             Self::Retry {
                 task,
@@ -494,7 +506,7 @@ pub(super) struct ProposeReplanInput {
     /// The keys of the goal version's criteria this change serves, such as ["sync"]. A retry of a criterion lists it.
     #[serde(default)]
     criteria: Vec<String>,
-    /// The changes in order: split, order, add_prerequisite or retry. Each new task in tasks is named by exactly one of them.
+    /// The changes in order: split, order, add_prerequisite or retry, each new task in tasks named by exactly one of them; or only adopt, with no tasks, to adopt existing tasks.
     operations: Vec<OperationInput>,
     /// The new tasks the operations name by key, in the form of create_task_plan. Leave out when the change creates no task.
     #[serde(default)]

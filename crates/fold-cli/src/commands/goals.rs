@@ -17,6 +17,8 @@ use fold_daemon::http::candidates::{
     GoalHistoryEntry, GoalHistoryKind, GoalHistoryView, MilestoneReplansView, PlanDecisionAction,
     PlanKindView, PlanOperationView, PlanRouteView, ReplanView,
 };
+use fold_daemon::http::goals::AdoptionPreviewView;
+use fold_daemon::http::tasks::TaskStatus;
 use fold_daemon::services::tasks::{GoalEvidenceView, GoalProgress};
 use hyper::Method;
 use serde::de::DeserializeOwned;
@@ -70,6 +72,8 @@ enum GoalCommand {
         #[command(subcommand)]
         command: DelegationCommand,
     },
+    /// Make existing tasks a milestone's own: shows the preview of exactly those tasks and asks before it adopts them; their status, claims and history stay
+    Adopt(AdoptArgs),
     /// Return a submitted version for revision, explaining what must change
     Return {
         #[command(flatten)]
@@ -145,6 +149,30 @@ enum DelegationCommand {
         #[arg(long)]
         reason: String,
     },
+}
+
+#[derive(Args, Debug)]
+struct AdoptArgs {
+    /// The milestone of an approved goal the tasks join, such as MS-2
+    milestone: MilestoneId,
+    /// The tasks to adopt, comma separated, such as T-4,T-9
+    #[arg(long, value_name = "TASKS", value_delimiter = ',', required = true)]
+    tasks: Vec<TaskId>,
+    /// The milestone's published revision you read; the preview prints it
+    #[arg(long, value_name = "N")]
+    revision: u32,
+    /// Why these tasks serve the milestone (1–2000 characters)
+    #[arg(long)]
+    reason: String,
+    /// Print the preview only and adopt nothing
+    #[arg(long)]
+    preview: bool,
+    /// Retry key; defaults to a stable key for this milestone, revision and set of tasks
+    #[arg(long, value_name = "KEY")]
+    request_key: Option<String>,
+    /// Adopt without asking; only for a script a person set up for this
+    #[arg(long, conflicts_with = "preview")]
+    yes: bool,
 }
 
 #[derive(Args, Debug, Serialize)]
@@ -444,6 +472,7 @@ impl GoalArgs {
                 out,
             ),
             GoalCommand::Delegation { command } => self.delegation(command, out),
+            GoalCommand::Adopt(args) => self.adopt(args, out),
             GoalCommand::Show { goal, version } => {
                 let action = match version {
                     Some(version) => format!("goals/{goal}?version={version}"),
@@ -601,6 +630,139 @@ impl GoalArgs {
             &mut io::stdin().lock(),
             &mut prompt,
         )
+    }
+}
+
+impl GoalArgs {
+    /// Reads the preview of exactly the named tasks, prints it, and adopts them with its digest once the person agrees, so an adoption never covers tasks that changed after the person read them.
+    fn adopt(&self, args: &AdoptArgs, out: &mut impl Write) -> Result<(), RemoteError> {
+        let read = |action: &str| -> Result<Value, RemoteError> {
+            let response = request_project_with(
+                self.options.socket.as_deref(),
+                self.options.project.as_deref(),
+                Method::GET,
+                action,
+                None,
+            )?;
+            refusal(&response)?;
+            Ok(response.body)
+        };
+        let milestone = args.milestone;
+        let version: GoalVersion =
+            serde_json::from_value(read(&format!("milestones/{milestone}"))?)
+                .map_err(|_| RemoteError::Answer)?;
+        let tasks: Vec<String> = args.tasks.iter().map(ToString::to_string).collect();
+        let body = read(&format!(
+            "goals/{}/adoption-preview?milestone={milestone}&tasks={}",
+            version.summary.goal,
+            tasks.join(",")
+        ))?;
+        let preview: AdoptionPreviewView =
+            serde_json::from_value(body.clone()).map_err(|_| RemoteError::Answer)?;
+        if args.preview && self.options.json {
+            writeln!(out, "{body:#}")?;
+            return Ok(());
+        }
+        let mut prompt: Box<dyn Write + '_> = if self.options.json {
+            Box::new(io::stderr())
+        } else {
+            Box::new(&mut *out)
+        };
+        for line in adoption_lines(&preview) {
+            output::line(&mut prompt, &line)?;
+        }
+        if args.preview {
+            return Ok(());
+        }
+        let command = format!(
+            "fld goal adopt {milestone} --tasks {} --revision {} --reason {}",
+            tasks.join(","),
+            args.revision,
+            output::shell_quote(Path::new(&args.reason))
+        );
+        let agreed = Consent::of(args.yes).ask_because(
+            &format!("Adopt these tasks into {milestone}? It records your approval"),
+            &self.options.with_paths(command),
+            "records a person's approval",
+            &mut io::stdin().lock(),
+            &mut prompt,
+        )?;
+        drop(prompt);
+        if !agreed {
+            return output::line(out, "nothing adopted").map_err(Into::into);
+        }
+        let request_key = args
+            .request_key
+            .clone()
+            .unwrap_or_else(|| format!("fld:{milestone}:r{}:{}", args.revision, tasks.join(",")));
+        let body = json!({
+            "tasks": tasks,
+            "expected_plan_revision": args.revision,
+            "preview_digest": preview.digest,
+            "reason": args.reason,
+            "request_key": request_key,
+        });
+        self.options.request(
+            &format!("milestones/{milestone}/adoptions"),
+            Some(&body),
+            out,
+            super::plans::plan_lines,
+        )
+    }
+}
+
+/// The preview of the named tasks: the milestone and its revision, then each task with what the person should know before it joins.
+fn adoption_lines(preview: &AdoptionPreviewView) -> Vec<String> {
+    let mut items = vec![Item::new(format!(
+        "Adopt into {} of {} v{} at plan revision {}",
+        preview.milestone, preview.goal, preview.goal_version, preview.revision
+    ))];
+    for task in &preview.tasks {
+        let mut item = Item::new(format!(
+            "{}  {} · {}",
+            task.id,
+            escape_control(&task.title),
+            status_name(task.status)
+        ));
+        if let Some(area) = &task.area {
+            item.detail(format_args!("area {}", escape_control(area)));
+        }
+        if let Some(parent) = task.parent {
+            item.detail(format_args!("under {parent}"));
+        }
+        if task.owned {
+            item.detail(match task.milestone {
+                Some(owner) => format!("owned by {owner}: cannot be adopted"),
+                None => "owned by a decided stand-alone plan: cannot be adopted".to_owned(),
+            });
+        }
+        if task.archived {
+            item.detail("archived: cannot be adopted");
+        }
+        if task.live_claim {
+            item.detail("claimed; the claim stays");
+        }
+        if task.open_proposal {
+            item.detail("has an open proposal");
+        }
+        if task.unowned_cost_micro_usd > 0 {
+            item.detail(format_args!(
+                "cost so far {}, which stays without a goal",
+                super::cost::dollars(task.unowned_cost_micro_usd)
+            ));
+        }
+        items.push(item);
+    }
+    output::items(items)
+}
+
+fn status_name(status: TaskStatus) -> &'static str {
+    match status {
+        TaskStatus::Backlog => "backlog",
+        TaskStatus::Todo => "to do",
+        TaskStatus::InProgress => "in progress",
+        TaskStatus::Review => "review",
+        TaskStatus::Done => "done",
     }
 }
 

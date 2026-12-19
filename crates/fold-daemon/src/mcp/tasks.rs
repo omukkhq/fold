@@ -37,6 +37,7 @@ use crate::services::tasks::{
     problem_json,
 };
 
+mod adoption;
 pub mod candidates;
 mod goals;
 pub mod requests;
@@ -539,7 +540,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             PROPOSE_REPLAN,
-            "Main agent only. Change a milestone's published work with named operations: split an unstarted task into linked children, order two unstarted tasks, add a prerequisite, or retry the latest failure of a criterion or a feature's flow test with a corrective task. Give the reason and the criteria served. Under a goal delegation that covers the change, fold publishes it (route delegated); otherwise it waits for a person (state awaiting_approval, with escalations), or personal main passes the user's words as approval. A started target is refused. Use dry_run true to see the route first.",
+            "Main agent only. Change a milestone's published work with named operations: split an unstarted task into linked children, order two unstarted tasks, add a prerequisite, or retry the latest failure of a criterion or a feature's flow test with a corrective task. Give the reason and the criteria served. Under a goal delegation that covers the change, fold publishes it (route delegated); otherwise it waits for a person (state awaiting_approval, with escalations), or personal main passes the user's words as approval. A started target is refused. With only adopt operations and no tasks it stages an adoption of existing tasks from get_adoption_preview, which a person always decides. Use dry_run true to see the route first.",
             schema_for_type::<candidates::ProposeReplanInput>(),
         ),
         Tool::new(
@@ -669,6 +670,7 @@ pub fn tools() -> Vec<Tool> {
         ),
     ];
     tools.extend(goals::tools());
+    tools.push(adoption::tool());
     tools
 }
 
@@ -901,6 +903,9 @@ async fn run(
         GET_PLAN_CANDIDATE => candidates::get(&server.tasks, actor, arguments).await?,
         PROPOSE_REPLAN => candidates::propose(server, actor, arguments).await?,
         GET_REPLAN => candidates::get_replan(&server.tasks, actor, arguments).await?,
+        adoption::GET_ADOPTION_PREVIEW => {
+            adoption::preview(&server.tasks, actor, arguments).await?
+        }
         DISCARD_TASK_PLAN => discard_task_plan(server, actor, arguments).await?,
         UPDATE_TASK => update_task(server, actor, arguments).await?,
         DELETE_TASK => delete_task(server, actor, arguments).await?,

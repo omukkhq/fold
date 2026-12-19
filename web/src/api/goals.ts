@@ -17,6 +17,11 @@ export type DelegationOperation = Schemas["DelegatedOpBody"];
 export type DelegationTaskKind = Schemas["DelegatedKindBody"];
 export type DelegationStanding = Schemas["DelegationStanding"];
 export type ChangeDelegation = Schemas["GoalDelegationBody"];
+export type AdoptionPreview = Schemas["AdoptionPreviewView"];
+export type AdoptionTask = Schemas["AdoptionTaskView"];
+export type AdoptionGroup = Schemas["AdoptionGroupView"];
+export type AdoptTasks = Schemas["AdoptTasksBody"];
+type PlanCandidate = Schemas["PlanCandidateView"];
 type GoalPage = Schemas["GoalPageView"];
 
 export const goalsQuery = (slug: string) =>
@@ -156,5 +161,46 @@ export function changeDelegation(
       "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/delegation",
       { params: { path: { slug, goal, version } }, body },
     ),
+  );
+}
+
+/** The adoption preview of a milestone: every task that can join, or with `tasks` exactly those, with the digest an adoption of them returns. A dialog reads it when it opens and again for each selection; the stream does not cover it. */
+export const adoptionPreviewQuery = (
+  slug: string,
+  goal: string,
+  milestone: string,
+  tasks?: string[],
+) =>
+  queryOptions({
+    queryKey: keys.adoptionPreview(
+      slug,
+      goal,
+      milestone,
+      tasks?.join(",") ?? "",
+    ),
+    queryFn: ({ signal }) =>
+      unwrap<AdoptionPreview>(
+        api.GET("/api/v1/projects/{slug}/goals/{goal}/adoption-preview", {
+          signal,
+          params: {
+            path: { slug, goal },
+            query: { milestone, tasks: tasks?.join(",") },
+          },
+        }),
+      ),
+    staleTime: 0,
+  });
+
+/** Adopts exactly the tasks of a preview as the signed-in person. */
+export function adoptTasks(
+  slug: string,
+  milestone: string,
+  body: AdoptTasks,
+): Promise<PlanCandidate> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/milestones/{id}/adoptions", {
+      params: { path: { slug, id: milestone } },
+      body,
+    }),
   );
 }

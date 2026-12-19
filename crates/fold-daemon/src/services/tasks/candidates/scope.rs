@@ -1,5 +1,5 @@
 use fold_core::tasks::{DraftFacts, PlannedTask, milestones};
-use fold_core::{FoldError, MilestoneId, codes};
+use fold_core::{FoldError, MilestoneId, TaskId, codes};
 use fold_store::tasks::candidates::{self, MilestoneScope};
 use fold_store::tasks::goals;
 use fold_store::{SqliteConnection, StoreError};
@@ -7,10 +7,12 @@ use serde_json::json;
 
 use super::TaskError;
 
+/// `adopted` are the existing tasks the revision makes the milestone's own: they join the milestone order as its work, like its new tasks.
 pub(super) async fn check(
     conn: &mut SqliteConnection,
     scope: MilestoneScope,
     plan: &[PlannedTask],
+    adopted: &[TaskId],
     facts: &DraftFacts,
 ) -> Result<(), TaskError> {
     let active = goals::active_version(conn, scope.goal).await?;
@@ -52,7 +54,14 @@ pub(super) async fn check(
     }
     let needs = candidates::prerequisites(conn).await?;
     if !needs.is_empty() {
-        let owners = candidates::owners(conn).await?;
+        let mut owners = candidates::owners(conn).await?;
+        // A task another milestone owns is refused as an adoption conflict, so only an unowned one joins the order here.
+        let adopted: Vec<_> = adopted
+            .iter()
+            .filter(|task| !owners.iter().any(|(owned, _)| owned == *task))
+            .map(|task| (*task, scope.milestone))
+            .collect();
+        owners.extend(adopted);
         milestones::check_order(Some(scope.milestone), plan, &facts.edges, &owners, &needs)?;
     }
     let status = super::super::evidence::assessment(conn, &version).await?;

@@ -28,6 +28,13 @@ export const keys = {
     [slug, "goal-version", goal, version] as const,
   milestones: (slug: string) => [slug, "milestone"] as const,
   milestone: (slug: string, id: string) => [slug, "milestone", id] as const,
+  /** Under the adoption prefix, so a refused adoption reads every preview of the milestone again. */
+  adoptionPreview: (
+    slug: string,
+    goal: string,
+    milestone: string,
+    tasks: string,
+  ) => [slug, "adoption-preview", goal, milestone, tasks] as const,
   task: (slug: string, task: string) => [slug, "task", task] as const,
   activity: (slug: string) => [slug, "activity"] as const,
   /** A comparison without `from` is a state against its base. `from` sits at index 2 and `to` at index 3 of both diff keys, where the event stream finds the diffs a change makes stale. */

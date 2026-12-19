@@ -23,11 +23,13 @@ use super::{ReviewAll, TaskError, TaskService, area_labels, drafts, recompute};
 use crate::services::agents::{starter_in, starter_of};
 use crate::services::events::EventBuffer;
 
+mod adoption;
 mod frozen;
 mod notices;
 mod route;
 mod scope;
 
+pub use adoption::{Adoption, AdoptionPreview};
 pub use frozen::{FrozenStep, FrozenTask};
 
 pub struct PlanOptions {
@@ -477,9 +479,15 @@ impl TaskService {
                 }
             };
             let count = plan.len();
-            let mut problems = context.problems(tx, options.kind, &plan, &models, &areas, options.scope).await?;
+            let mut problems = context.problems(tx, options.kind, &plan, &models, &areas, options.scope, &options.operations).await?;
             if !problems.is_empty() && !options.dry_run {
                 return Err(drafts::draft_refused(&options.name, &problems).into());
+            }
+            let receipted = adoption::receipted(tx.conn(), &options.operations, &starter).await?;
+            match receipted.into_iter().next() {
+                Some(conflict) if !options.dry_run => return Err(conflict.into()),
+                Some(conflict) => problems.push(conflict),
+                None => {}
             }
             let mut route = None;
             let mut escalations = Vec::new();
@@ -604,6 +612,17 @@ impl TaskService {
         input: ReplanInput,
         registry: Option<&Store>,
     ) -> Result<PlanPreview, TaskError> {
+        // Only adopt operations make an adoption, which a person always decides; a mix is refused by the amendment rules.
+        let kind = if !input.operations.is_empty()
+            && input
+                .operations
+                .iter()
+                .all(|op| matches!(op, Operation::Adopt { .. }))
+        {
+            CandidateKind::Adoption
+        } else {
+            CandidateKind::Amendment
+        };
         let options = PlanOptions {
             name: input.name,
             expected_version: input.expected_version,
@@ -614,7 +633,7 @@ impl TaskService {
             dry_run: input.dry_run,
             approval: input.approval,
             draft_digest: None,
-            kind: CandidateKind::Amendment,
+            kind,
             reason: Some(input.reason),
             criteria: input.criteria,
             operations: input.operations,
@@ -680,12 +699,22 @@ impl TaskService {
                     tasks: vec![],
                     delegation_digest: None,
                 };
-                let decision = if approve {
+                let decision = if approve && candidate.kind == CandidateKind::Adoption {
+                    adoption::approve(tx, &mut buffer, &context, &candidate, decision).await?
+                } else if approve {
                     let publisher = publisher(tx, &candidate).await?;
                     let areas = area_labels(tx.conn()).await?;
                     let (plan, models) = restore(&candidate, &areas, context.review_all)?;
                     let problems = context
-                        .problems(tx, candidate.kind, &plan, &models, &areas, candidate.scope)
+                        .problems(
+                            tx,
+                            candidate.kind,
+                            &plan,
+                            &models,
+                            &areas,
+                            candidate.scope,
+                            &candidate.operations,
+                        )
                         .await?;
                     if !problems.is_empty() {
                         return Err(drafts::draft_refused(name, &problems).into());
@@ -757,6 +786,10 @@ impl Context {
     }
 
     /// An amendment may create no task, so only a plan needs at least one.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the plan's own inputs plus the operations whose adopted tasks join the milestone order"
+    )]
     async fn problems(
         &self,
         tx: &mut WriteTx,
@@ -765,6 +798,7 @@ impl Context {
         models: &BTreeMap<String, String>,
         areas: &[(AreaName, LabelName)],
         scope: Option<MilestoneScope>,
+        operations: &[Operation],
     ) -> Result<Vec<FoldError>, TaskError> {
         let facts = drafts::draft_facts(tx.conn(), plan, areas.to_vec()).await?;
         let mut problems = if plan.is_empty() && kind != CandidateKind::Plan {
@@ -787,7 +821,14 @@ impl Context {
             }
         }
         if let Some(scope) = scope {
-            scope::check(tx.conn(), scope, plan, &facts).await?;
+            let adopted: Vec<TaskId> = operations
+                .iter()
+                .filter_map(|op| match op {
+                    Operation::Adopt { task } => Some(*task),
+                    _ => None,
+                })
+                .collect();
+            scope::check(tx.conn(), scope, plan, &adopted, &facts).await?;
         } else if problems.is_empty() && plan.iter().any(|task| task.parent.is_some()) {
             let needs = store::prerequisites(tx.conn()).await?;
             if !needs.is_empty() {
