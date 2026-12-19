@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use super::WorkerStreams;
-use crate::push::PushTargets;
+use crate::push::{PushTargets, Receipt, StdinSink};
 use crate::services::agents::accounts;
 use crate::services::agents::claude::{
     ADVISOR_OFF_ENV, ClaudeVersion, LOCATION_ENV, PermissionDecision, env_value, transcript_path,
@@ -61,7 +61,7 @@ mod watch;
 
 pub use goal_pause::GOAL_PAUSE_TURN;
 pub use groups::ResumeGroups;
-pub use restart::{MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, RESTART_TURN};
+pub use restart::{MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, RESTART_TURN, UNREAD_AFTER_RESTART};
 pub(super) use resume::Asker;
 pub use stop::Park;
 
@@ -221,7 +221,20 @@ enum Control {
 enum Input {
     Control(Control),
     Turn(String),
+    /// A push notice as a user turn, with the receipt that the end of its turn reports.
+    Notice(String, Receipt),
     Close,
+}
+
+/// The stdin target of a running process: each notice goes into its input as a user turn, with its receipt.
+fn stdin_sink(input: mpsc::UnboundedSender<Input>) -> StdinSink {
+    Arc::new(move |text: &str, receipt: Option<Receipt>| {
+        let turn = match receipt {
+            Some(receipt) => Input::Notice(text.to_owned(), receipt),
+            None => Input::Turn(text.to_owned()),
+        };
+        input.send(turn).is_ok()
+    })
 }
 
 #[derive(Clone)]
@@ -369,6 +382,8 @@ struct Process {
     stderr: stderr::StderrTail,
     /// Shared with [`Running::open_turns`].
     open_turns: Arc<AtomicU64>,
+    /// One entry for each user turn written to stdin that no result has ended yet, in the order of the writes: the receipt of a push notice's turn, `None` for any other turn. Claude Code ends its queued turns in that order.
+    receipts: Arc<Mutex<VecDeque<Option<Receipt>>>>,
     /// Shared with [`Running::park_ended`].
     park_ended: Arc<AtomicBool>,
     /// The worker runs in its own start folder, apart from the project folder, so its tool calls place the project folder's changes (see [`ToolWindows`]); `false` for the supervised main, which works in the project folder.

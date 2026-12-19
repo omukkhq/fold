@@ -476,7 +476,7 @@ pub struct StopCarry {
     pub messages: Vec<MessageId>,
 }
 
-/// What a wake carries: its text, the recipient rows of the messages in it, which count as delivered once the text reaches the agent, the messages it gives in full, which count as read then, and each message with its thread.
+/// What a wake carries: its text, the recipient rows of the messages in it, which count as delivered once the text reaches the agent, the messages it gives in full, which count as read once the agent has read the text (for a worker's stdin, once the model answered the turn that carried it; see [`crate::push::Receipt`]), and each message with its thread.
 pub(crate) struct CarriedInbox {
     pub text: String,
     pub rows: Vec<i64>,

@@ -106,8 +106,42 @@ fn unix_connect() -> Connect {
     Arc::new(|path| Box::pin(async move { UnixStream::connect(path).await }))
 }
 
-/// Hands one notice text to a supervised worker's stdin as a user turn; it returns false once the worker's process is gone.
-pub type StdinSink = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// Hands one notice text to a supervised worker's stdin as a user turn, with the receipt of the messages the text gives in full; it returns false once the worker's process is gone.
+pub type StdinSink = Arc<dyn Fn(&str, Option<Receipt>) -> bool + Send + Sync>;
+
+/// The read marks that a notice on a worker's stdin owes the messages it gives in full. A write to stdin proves only that Claude Code queued the text: a process that ends before the turn, or a turn that ends at a usage limit or without reaching the model, never showed it to the model. So the messages stay unread, and the inbox shows them again, until the supervisor reports with [`Receipt::taken`] that the model answered the turn that carried them. Dropped untaken, the receipt writes nothing.
+pub struct Receipt {
+    targets: Weak<Inner>,
+    agent: AgentName,
+    read: Vec<MessageId>,
+    seq: u64,
+}
+
+impl Receipt {
+    /// Marks the messages that the turn gave in full read, as the model answered the turn that carried them.
+    pub async fn taken(self) {
+        let Some(recorder) = self
+            .targets
+            .upgrade()
+            .and_then(|inner| inner.recorder.get().cloned())
+        else {
+            return;
+        };
+        let now = recorder.clock.now();
+        if let Err(error) = crate::services::messages::record_pushed(
+            &recorder.store,
+            &self.agent,
+            &[],
+            &[],
+            &self.read,
+            now,
+        )
+        .await
+        {
+            tracing::warn!(agent = %self.agent, seq = self.seq, code = error.log_code(), "session push could not record the messages a worker's turn read");
+        }
+    }
+}
 
 /// How an agent's notices reach it now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -448,13 +482,19 @@ impl PushTargets {
                 let Some(prepared) = prepare(&targets, &agent, &notice, true).await else {
                     continue;
                 };
-                if !sink(&prepared.text) {
+                let receipt = (!prepared.read.is_empty()).then(|| Receipt {
+                    targets: targets.clone(),
+                    agent: agent.clone(),
+                    read: prepared.read.clone(),
+                    seq: notice.seq,
+                });
+                if !sink(&prepared.text, receipt) {
                     if let Some(inner) = targets.upgrade() {
                         PushTargets { inner }.clear_stdin_queue(&agent, &queue);
                     }
                     return;
                 }
-                record(&targets, &agent, &notice, &prepared).await;
+                record(&targets, &agent, &notice, &prepared, &[]).await;
             }
         });
     }
@@ -848,8 +888,14 @@ async fn prepare_own(
     }
 }
 
-/// Records a notice that just got through: its carried rows become delivered, the messages it gives in full become read, and the messages it is about or carries get `pushed_at`, each followed by a live `message.pushed` when that set it a first time, so the web's delivery line of its thread refreshes. A failure is logged with the agent and the event's seq alone and leaves the rows undelivered.
-async fn record(targets: &Weak<Inner>, agent: &AgentName, notice: &Queued, prepared: &Prepared) {
+/// Records a notice that just got through: its carried rows become delivered, the messages of `read` become read, and the messages it is about or carries get `pushed_at`, each followed by a live `message.pushed` when that set it a first time, so the web's delivery line of its thread refreshes. A socket's post reads the messages it gives in full as it gets through; a worker's stdin leaves them to its [`Receipt`]. A failure is logged with the agent and the event's seq alone and leaves the rows undelivered.
+async fn record(
+    targets: &Weak<Inner>,
+    agent: &AgentName,
+    notice: &Queued,
+    prepared: &Prepared,
+    read: &[MessageId],
+) {
     if prepared.messages.is_empty() && prepared.rows.is_empty() {
         return;
     }
@@ -866,7 +912,7 @@ async fn record(targets: &Weak<Inner>, agent: &AgentName, notice: &Queued, prepa
         agent,
         &ids,
         &prepared.rows,
-        &prepared.read,
+        read,
         now,
     )
     .await
@@ -1084,7 +1130,14 @@ impl Sender {
             let posted = self.post(&prepared.text).await;
             if posted.is_ok() {
                 self.queue.failing.store(false, Ordering::Relaxed);
-                record(&self.targets, &self.agent, &notice, &prepared).await;
+                record(
+                    &self.targets,
+                    &self.agent,
+                    &notice,
+                    &prepared,
+                    &prepared.read,
+                )
+                .await;
             }
             drop(turn);
             let Err(error) = posted else {
@@ -1348,7 +1401,7 @@ pub(crate) fn remove_temporary(dir: &Path) -> io::Result<()> {
 /// The project's push delivery.
 pub type PushTask = ProjectTask;
 
-/// Starts the delivery task of one project: it reads each event from the bus, which carries an event only after its commit, and queues the notices the event sends. Push is a hint: an event committed while no socket was registered is never replayed. The only writes come once a notice gets through: the recipients' `pushed_at` for a notice about a message, followed by a live `message.pushed`, `delivered_at` on the rows of the messages it carried, and the read marks of the messages it gives in full.
+/// Starts the delivery task of one project: it reads each event from the bus, which carries an event only after its commit, and queues the notices the event sends. Push is a hint: an event committed while no socket was registered is never replayed. The only writes come once a notice gets through: the recipients' `pushed_at` for a notice about a message, followed by a live `message.pushed`, `delivered_at` on the rows of the messages it carried, and the read marks of the messages it gives in full: at once for a socket, and for a worker's stdin once the model answered the turn that carried them (see [`Receipt`]).
 pub fn run(store: Store, clock: Arc<dyn Clock>, bus: &EventBus, targets: PushTargets) -> PushTask {
     targets.record_pushes_in(store.clone(), clock.clone(), bus.clone());
     let receiver = bus.subscribe();

@@ -2,11 +2,11 @@ use std::collections::BTreeSet;
 
 use fold_core::assignment::{
     ASSIGNMENT_DECISIONS, AssignedProposal, AssignedReview, AssignedTask, AssignedWorker,
-    AssignedWorkspace, AssignmentFacts, FailedRun, Finding, LeadFacts, MainFacts, QueuedStart,
-    newest_decisions, render,
+    AssignedWorkspace, AssignmentFacts, FailedRun, Finding, LeadFacts, LeadProposal, MainFacts,
+    NextActor, QueuedStart, changed_contracts, newest_decisions, render,
 };
-use fold_core::reviews::Verdict;
 use fold_core::reviews::checks::{RunState, Stage};
+use fold_core::reviews::{Verdict, human_approval_standing};
 use fold_core::stall::ProposalTurn;
 use fold_core::{
     AgentName, CheckRunId, EventActor, ProposalId, Role, TaskId, TaskStatus, Timestamp, WorkerName,
@@ -14,6 +14,7 @@ use fold_core::{
 use fold_store::agents::{self, WorkerProcessRow};
 use fold_store::reviews::{self, ProposalState, checks};
 use fold_store::tasks::claims::{self, ClaimTarget};
+use fold_store::tasks::{candidates, goals};
 use fold_store::{SqliteConnection, Store, StoreError, tasks, workspaces};
 
 use super::{AgentError, AgentService};
@@ -21,6 +22,9 @@ use crate::services::tasks::open_milestones;
 
 /// How many check runs of a reviewer's version the summary names.
 const REVIEW_RUNS: usize = 5;
+
+/// How many goals or plans one read of the main agent's summary takes at a time.
+const MAIN_PAGE: u32 = 100;
 
 /// The longest assignment summary in the first turn of a new session, in characters.
 pub(crate) const TURN_SUMMARY_CHARS: usize = 2000;
@@ -80,9 +84,7 @@ pub(crate) async fn read_assignment(
         Role::TaskWorker => AssignmentFacts::TaskWorker(task_facts(&mut tx, row, now).await?),
         Role::Reviewer => AssignmentFacts::Reviewer(review_facts(&mut tx, row).await?),
         Role::AreaLead | Role::ReviewLead => AssignmentFacts::Lead(lead_facts(&mut tx, row).await?),
-        Role::Main => AssignmentFacts::Main(MainFacts {
-            milestones: open_milestones(&mut tx).await?,
-        }),
+        Role::Main => AssignmentFacts::Main(main_facts(&mut tx).await?),
     };
     tx.commit().await.map_err(StoreError::from)?;
     Ok(facts)
@@ -331,6 +333,13 @@ async fn review_facts(
             .take(REVIEW_RUNS)
             .map(|run| (run.id, run.stage, run.state))
             .collect();
+        let contracts = reviews::list_versions(&mut *conn, id)
+            .await?
+            .into_iter()
+            .find(|row| row.version == version)
+            .and_then(|row| row.intent)
+            .map(|intent| changed_contracts(&intent.contracts))
+            .unwrap_or_default();
         let checkout = match workers.iter().find(|(proposal, _)| *proposal == id) {
             Some((_, worker)) => {
                 workspaces::active_review_checkout(&mut *conn, id, version, *worker).await?
@@ -345,17 +354,95 @@ async fn review_facts(
             scope,
             runs,
             checkout,
+            contracts,
+            earlier_findings: earlier_findings(&mut *conn, id, version).await?,
         });
     }
     Ok(facts)
+}
+
+/// The reviews that requested changes on the versions of `proposal` before `version`, newest version first, one finding for each reviewer and version with the ids of that reviewer's comments on the version.
+async fn earlier_findings(
+    conn: &mut SqliteConnection,
+    proposal: ProposalId,
+    version: u32,
+) -> Result<Vec<Finding>, StoreError> {
+    let mut found: Vec<(u32, &EventActor)> = Vec::new();
+    let reviews = reviews::list_reviews(&mut *conn, proposal).await?;
+    for review in &reviews {
+        let key = (review.version, &review.reviewer);
+        if review.version < version
+            && review.verdict == Verdict::RequestChanges
+            && !found.contains(&key)
+        {
+            found.push(key);
+        }
+    }
+    if found.is_empty() {
+        return Ok(Vec::new());
+    }
+    found.sort_by(|(a, _), (b, _)| b.cmp(a));
+    let comments = reviews::list_comments(&mut *conn, proposal, None).await?;
+    Ok(found
+        .into_iter()
+        .map(|(version, reviewer)| Finding {
+            version,
+            reviewer: reviewer.to_string(),
+            comments: comments
+                .iter()
+                .filter(|comment| {
+                    comment.version == version
+                        && comment.author == *reviewer
+                        && comment.verdict == Verdict::RequestChanges
+                })
+                .map(|comment| comment.id)
+                .collect(),
+        })
+        .collect())
+}
+
+/// What the supervised main reads: the open milestones, the goal versions that wait for a person's decision and the plans that wait for a decision.
+async fn main_facts(conn: &mut SqliteConnection) -> Result<MainFacts, AgentError> {
+    let milestones = open_milestones(&mut *conn).await?;
+    let mut goals_waiting = Vec::new();
+    let mut after = None;
+    loop {
+        let page = goals::list(&mut *conn, after, MAIN_PAGE).await?;
+        goals_waiting.extend(
+            page.goals
+                .iter()
+                .filter(|goal| goal.review.submitted_at.is_some() && goal.review.decision.is_none())
+                .map(|goal| (goal.goal, goal.version)),
+        );
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    let mut plans_waiting = Vec::new();
+    let mut after: Option<String> = None;
+    loop {
+        let page = candidates::list(&mut *conn, true, after.as_deref(), MAIN_PAGE).await?;
+        let full = page.len() == MAIN_PAGE as usize;
+        after = page.last().map(|plan| plan.name.clone());
+        plans_waiting.extend(page.into_iter().map(|plan| (plan.name, plan.version)));
+        if !full {
+            break;
+        }
+    }
+    Ok(MainFacts {
+        milestones,
+        goals_waiting,
+        plans_waiting,
+    })
 }
 
 async fn lead_facts(
     conn: &mut SqliteConnection,
     row: &WorkerProcessRow,
 ) -> Result<LeadFacts, AgentError> {
-    let (mut ready, mut blocked, mut others, mut unreviewed) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut ready, mut blocked, mut others, mut unreviewed, mut proposals) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let led = match row.role {
         Role::AreaLead => Role::TaskWorker,
         _ => Role::Reviewer,
@@ -369,7 +456,9 @@ async fn lead_facts(
         };
         // A lead without an area of its own oversees no tasks rather than every task.
         if label.is_some() {
-            for task in agents::area_task_states(&mut *conn, label).await? {
+            let states = agents::area_task_states(&mut *conn, label).await?;
+            proposals = area_proposals(&mut *conn, &states).await?;
+            for task in states {
                 if task.ready {
                     ready.push(task.id);
                 } else if task.blocked {
@@ -421,7 +510,52 @@ async fn lead_facts(
         blocked,
         others,
         unreviewed,
+        proposals,
         workers,
         queued,
     })
+}
+
+/// The open proposals of the tasks of `states`, in id order, each with whose move is next.
+async fn area_proposals(
+    conn: &mut SqliteConnection,
+    states: &[agents::AreaTaskState],
+) -> Result<Vec<LeadProposal>, AgentError> {
+    let turns = reviews::open_turns(&mut *conn).await?;
+    let mut proposals = Vec::new();
+    for summary in reviews::proposal_summaries(&mut *conn, None).await? {
+        if summary.integrated || !states.iter().any(|state| state.id == summary.task) {
+            continue;
+        }
+        let turn = turns
+            .iter()
+            .find(|open| open.proposal == summary.id)
+            .map_or(ProposalTurn::Others, |open| {
+                ProposalTurn::of(open.changes_requested_at, open.flagged_at)
+            });
+        let person_owed = match summary.verdict {
+            Some(Verdict::Approve) => {
+                match reviews::integration_facts(&mut *conn, summary.id).await? {
+                    Some(facts) => {
+                        !(facts.human_approval_kept
+                            || human_approval_standing(
+                                facts.human_review.as_ref(),
+                                &facts.reviews,
+                                None,
+                            ))
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        };
+        proposals.push(LeadProposal {
+            id: summary.id,
+            task: summary.task,
+            version: summary.version,
+            next: NextActor::of(turn, summary.verdict, summary.conflicted, person_owed),
+        });
+    }
+    proposals.sort_by_key(|proposal| proposal.id);
+    Ok(proposals)
 }

@@ -26,6 +26,10 @@ use crate::services::projects::load_config;
 /// The turn a worker that was working gets after a daemon restart resumed its session.
 pub const RESTART_TURN: &str = "fold restarted while you were working. Check your claims and your workspace, then continue your work.";
 
+/// What follows [`RESTART_TURN`] while messages wait unread: a notice that the earlier process took into its stdin may never have reached the model, and its messages stay unread until a turn of the model read them.
+pub const UNREAD_AFTER_RESTART: &str =
+    "Messages you have not read wait in your inbox: read them with get_inbox.";
+
 /// The turn of a worker that could not reach fold, which a daemon start resumed. Its claims stayed with it, but their leases ran on.
 pub const MCP_RETRY_TURN: &str = "fold resumed you after your fold MCP server failed to start or connect, so your last turn may have run without the fold tools. You kept your claims, but a lease can have expired while you waited: check your claims before you continue. Check your inbox and your workspace, then continue your work.";
 
@@ -107,7 +111,7 @@ impl Supervisor {
             }
             WorkerState::Working | WorkerState::Idle => {
                 let turn = if row.state == WorkerState::Working {
-                    Some(RESTART_TURN.to_owned())
+                    Some(self.restart_turn(row).await)
                 } else {
                     self.recover_wait(row).await?
                 };
@@ -125,6 +129,28 @@ impl Supervisor {
             WorkerState::Stopped | WorkerState::Failed => {}
         }
         Ok(())
+    }
+
+    /// [`RESTART_TURN`], followed by [`UNREAD_AFTER_RESTART`] when messages that need a turn of the worker wait unread. A read that fails leaves the pointer out: the inbox still holds the messages.
+    async fn restart_turn(&self, row: &WorkerProcessRow) -> String {
+        let unread = async {
+            let mut conn = self
+                .inner
+                .store
+                .read()
+                .acquire()
+                .await
+                .map_err(StoreError::from)?;
+            unread_needing_turn(&mut conn, row.agent_id).await
+        };
+        match unread.await {
+            Ok(0) => RESTART_TURN.to_owned(),
+            Ok(_) => format!("{RESTART_TURN} {UNREAD_AFTER_RESTART}"),
+            Err(error) => {
+                tracing::warn!(agent = %row.agent, code = error.log_code(), "could not read a restarted worker's unread messages");
+                RESTART_TURN.to_owned()
+            }
+        }
     }
 
     /// Runs a worker whose row kept its state without a process again in its own session with `--resume`, after a daemon start or a pause; a task worker that a paused goal holds is stopped for the pause instead ([`Supervisor::stop_for_goal`]), and the resume of the goal queues it again; a worker whose session is gone starts again in a new one, which also gets `lost` after its own note. A worker with an open question waits without a process until a human answers it. `told` is the own work that `turn` tells; see [`Supervisor::relaunch_told`].

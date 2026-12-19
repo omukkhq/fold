@@ -1,8 +1,10 @@
 use crate::agents::roles::{Role, WorkerState};
 use crate::agents::{AgentName, AreaName};
-use crate::ids::{CheckRunId, CommentId, MilestoneId, ProposalId, RevisionId, TaskId, WorkspaceId};
+use crate::ids::{
+    CheckRunId, CommentId, GoalId, MilestoneId, ProposalId, RevisionId, TaskId, WorkspaceId,
+};
 use crate::reviews::checks::{RunState, Stage};
-use crate::reviews::{ReviewScope, Verdict};
+use crate::reviews::{ContractKind, Contracts, ReviewScope, Verdict};
 use crate::tasks::TaskKind;
 use crate::tasks::decisions::{DecisionLine, parse_decisions};
 use crate::tasks::evidence::Stage as MilestoneStage;
@@ -112,6 +114,20 @@ pub struct AssignedReview {
     pub runs: Vec<(CheckRunId, Stage, RunState)>,
     /// The reviewer's active review checkout of the newest version.
     pub checkout: Option<WorkspaceId>,
+    /// The contract kinds that the newest version's intent says it adds or changes, each with its number of entries, in [`ContractKind`] order. The entries themselves are the author's text, which the reviewer reads with the proposal.
+    pub contracts: Vec<(ContractKind, usize)>,
+    /// The reviews that requested changes on the versions before the newest one, newest version first: what the reviewer checks the new version against.
+    pub earlier_findings: Vec<Finding>,
+}
+
+/// The contract kinds of `contracts` that have entries, with their number, in [`ContractKind`] order.
+pub fn changed_contracts(contracts: &Contracts) -> Vec<(ContractKind, usize)> {
+    contracts
+        .by_kind()
+        .into_iter()
+        .filter(|(_, entries)| !entries.is_empty())
+        .map(|(kind, entries)| (kind, entries.len()))
+        .collect()
 }
 
 /// What a lead oversees: the ready, blocked and other open tasks of an area lead's area, the proposals that wait for a reviewer of the review lead, the workers it started and the starts that wait in the queue.
@@ -125,8 +141,59 @@ pub struct LeadFacts {
     pub others: Vec<(TaskId, TaskStatus)>,
     /// Open proposals with no review claim and no verdict on the newest version, with that version.
     pub unreviewed: Vec<(ProposalId, u32)>,
+    /// The open proposals of an area lead's area, in id order, each with whose move is next.
+    pub proposals: Vec<LeadProposal>,
     pub workers: Vec<AssignedWorker>,
     pub queued: Vec<QueuedStart>,
+}
+
+/// An open proposal of a lead's area and whose move it waits for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeadProposal {
+    pub id: ProposalId,
+    pub task: TaskId,
+    pub version: u32,
+    pub next: NextActor,
+}
+
+/// Who moves an open proposal on next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextActor {
+    /// Its author: changes were requested, or the version failed its integration checks.
+    Author,
+    /// A reviewer: the newest version has no approval yet, or the version a reviewer approved conflicts with main, which goes to that reviewer.
+    Reviewer,
+    /// A person: the task's human review mark waits for a human approval of the approved version.
+    Person,
+    /// The integration of the approved version.
+    Integration,
+}
+
+impl NextActor {
+    /// From the proposal's turn, the latest verdict on its newest version, whether that version conflicts with main, and whether the task's human review mark still waits for a person's approval.
+    pub fn of(
+        turn: ProposalTurn,
+        verdict: Option<Verdict>,
+        conflicted: bool,
+        person_owed: bool,
+    ) -> Self {
+        match (turn, verdict) {
+            (ProposalTurn::Author { .. }, _) => Self::Author,
+            (ProposalTurn::Others, Some(Verdict::Approve)) if conflicted => Self::Reviewer,
+            (ProposalTurn::Others, Some(Verdict::Approve)) if person_owed => Self::Person,
+            (ProposalTurn::Others, Some(Verdict::Approve)) => Self::Integration,
+            (ProposalTurn::Others, _) => Self::Reviewer,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Author => "author",
+            Self::Reviewer => "reviewer",
+            Self::Person => "a person",
+            Self::Integration => "integration",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +217,10 @@ pub struct QueuedStart {
 pub struct MainFacts {
     /// The milestones of the approved goals that are not verified yet, in id order.
     pub milestones: Vec<(MilestoneId, MilestoneStage)>,
+    /// The goal versions sent for a person's decision that have none yet, in goal id order.
+    pub goals_waiting: Vec<(GoalId, u32)>,
+    /// The plans and plan changes that wait for a decision, by name and newest version, in name order.
+    pub plans_waiting: Vec<(String, u32)>,
 }
 
 /// The newest `limit` entries of the `Decisions` section of `description`, newest date first and the later entry first on the same date, each text cut to [`ASSIGNMENT_DECISION_CHARS`]. An item without the entry form has no date to order by, so it is left out.
@@ -320,6 +391,22 @@ fn review_lines(reviews: &[AssignedReview]) -> Vec<String> {
             None => line.push_str("; no review checkout yet"),
         }
         lines.push(line);
+        if !review.contracts.is_empty() {
+            let kinds: Vec<String> = review
+                .contracts
+                .iter()
+                .map(|(kind, count)| format!("{kind} {count}"))
+                .collect();
+            lines.push(format!("- changed contracts: {}", kinds.join(", ")));
+        }
+        for finding in &review.earlier_findings {
+            lines.push(format!(
+                "- earlier findings on v{} by {}: {}",
+                finding.version,
+                finding.reviewer,
+                comments_text(&finding.comments)
+            ));
+        }
         let runs: Vec<String> = review
             .runs
             .iter()
@@ -358,6 +445,20 @@ fn lead_lines(lead: &LeadFacts) -> Vec<String> {
             .map(|(task, status)| format!("{task} {status}"))
             .collect();
         lines.push(counted("Other open tasks", &others));
+        let proposals: Vec<String> = lead
+            .proposals
+            .iter()
+            .map(|proposal| {
+                format!(
+                    "{} v{} ({}) {}",
+                    proposal.id,
+                    proposal.version,
+                    proposal.task,
+                    proposal.next.as_str()
+                )
+            })
+            .collect();
+        lines.push(counted("Open proposals, next move", &proposals));
     }
     if lead.workers.is_empty() {
         lines.push("Your workers: none.".to_owned());
@@ -401,9 +502,21 @@ fn main_lines(main: &MainFacts) -> Vec<String> {
         .iter()
         .map(|(id, stage)| format!("{id} {}", stage.as_str()))
         .collect();
+    let goals: Vec<String> = main
+        .goals_waiting
+        .iter()
+        .map(|(goal, version)| format!("{goal} v{version}"))
+        .collect();
+    let plans: Vec<String> = main
+        .plans_waiting
+        .iter()
+        .map(|(name, version)| format!("{name} v{version}"))
+        .collect();
     vec![
         "The project, from fold records:".to_owned(),
         counted("Open milestones", &milestones),
+        counted("Goals that wait for a person's decision", &goals),
+        counted("Plans that wait for a decision", &plans),
     ]
 }
 
@@ -704,6 +817,8 @@ mod tests {
                 scope: None,
                 runs: Vec::new(),
                 checkout: None,
+                contracts: Vec::new(),
+                earlier_findings: Vec::new(),
             },
             AssignedReview {
                 proposal: proposal(3),
@@ -724,6 +839,8 @@ mod tests {
                     ),
                 ],
                 checkout: Some(WorkspaceId::from_number(11).unwrap()),
+                contracts: Vec::new(),
+                earlier_findings: Vec::new(),
             },
         ];
         assert_eq!(
@@ -742,6 +859,8 @@ mod tests {
             scope: None,
             runs: Vec::new(),
             checkout: None,
+            contracts: Vec::new(),
+            earlier_findings: Vec::new(),
         };
         assert!(
             render(&AssignmentFacts::Reviewer(vec![done]), 2000)
@@ -761,6 +880,7 @@ mod tests {
                 (task(22), TaskStatus::Review),
             ],
             unreviewed: Vec::new(),
+            proposals: Vec::new(),
             workers: vec![AssignedWorker {
                 name: AgentName::parse("web-worker").unwrap(),
                 role: Role::TaskWorker,
@@ -780,6 +900,7 @@ mod tests {
              Ready tasks (14): T-1, T-2, T-3, T-4, T-5, T-6, T-7, T-8, T-9, T-10, T-11, T-12 and 2 more\n\
              Blocked tasks (1): T-20\n\
              Other open tasks (2): T-21 backlog, T-22 review\n\
+             Open proposals, next move: none.\n\
              Your workers:\n\
              - web-worker (task_worker, working): T-15, T-16\n\
              Queued starts:\n\
@@ -792,6 +913,7 @@ mod tests {
             blocked: Vec::new(),
             others: Vec::new(),
             unreviewed: vec![(proposal(4), 2)],
+            proposals: Vec::new(),
             workers: Vec::new(),
             queued: Vec::new(),
         };
@@ -817,11 +939,226 @@ mod tests {
                     MilestoneStage::Verifying,
                 ),
             ],
+            goals_waiting: vec![(GoalId::from_number(2).unwrap(), 3)],
+            plans_waiting: vec![("checkout-plan".to_owned(), 1), ("web-amend".to_owned(), 2)],
         };
         assert_eq!(
             render(&AssignmentFacts::Main(main), 2000),
             "The project, from fold records:\n\
-             Open milestones (2): MS-1 working, MS-4 verifying"
+             Open milestones (2): MS-1 working, MS-4 verifying\n\
+             Goals that wait for a person's decision (1): G-2 v3\n\
+             Plans that wait for a decision (2): checkout-plan v1, web-amend v2"
         );
+        let quiet = MainFacts {
+            milestones: Vec::new(),
+            goals_waiting: Vec::new(),
+            plans_waiting: Vec::new(),
+        };
+        assert_eq!(
+            render(&AssignmentFacts::Main(quiet), 2000),
+            "The project, from fold records:\n\
+             Open milestones: none.\n\
+             Goals that wait for a person's decision: none.\n\
+             Plans that wait for a decision: none."
+        );
+    }
+
+    #[test]
+    fn a_reviewer_reads_the_changed_contract_kinds_and_the_findings_of_earlier_versions() {
+        let contracts = Contracts {
+            routes: vec!["GET /a".to_owned(), "POST /b".to_owned()],
+            events: vec!["task.moved".to_owned()],
+            ..Contracts::default()
+        };
+        let review = AssignedReview {
+            proposal: proposal(3),
+            task: task(12),
+            version: 3,
+            own_verdict: Some((2, Verdict::RequestChanges)),
+            scope: None,
+            runs: Vec::new(),
+            checkout: None,
+            contracts: changed_contracts(&contracts),
+            earlier_findings: vec![
+                Finding {
+                    version: 2,
+                    reviewer: "reviewer".to_owned(),
+                    comments: vec![
+                        CommentId::from_number(8).unwrap(),
+                        CommentId::from_number(9).unwrap(),
+                    ],
+                },
+                Finding {
+                    version: 1,
+                    reviewer: "human:ana".to_owned(),
+                    comments: Vec::new(),
+                },
+            ],
+        };
+        let text = render(&AssignmentFacts::Reviewer(vec![review]), 2000);
+        assert_eq!(
+            text,
+            "Your proposals to review, from fold records:\n\
+             P-3 for T-12: review v3 since v2, where your verdict was request_changes; no review checkout yet\n\
+             - changed contracts: routes 2, events 1\n\
+             - earlier findings on v2 by reviewer: 2 comments (rc-8, rc-9)\n\
+             - earlier findings on v1 by human:ana: no comments\n\
+             - stored check runs: none"
+        );
+        assert!(
+            !text.contains("GET /a"),
+            "the entries stay the author's text"
+        );
+        assert!(changed_contracts(&Contracts::default()).is_empty());
+    }
+
+    #[test]
+    fn an_area_lead_reads_whose_move_each_open_proposal_waits_for() {
+        let since = Timestamp::from_millis(1).unwrap();
+        let lead = LeadFacts {
+            role: Role::AreaLead,
+            area: Some(AreaName::parse("web").unwrap()),
+            ready: Vec::new(),
+            blocked: Vec::new(),
+            others: vec![(task(4), TaskStatus::Review)],
+            unreviewed: Vec::new(),
+            proposals: vec![
+                LeadProposal {
+                    id: proposal(2),
+                    task: task(4),
+                    version: 2,
+                    next: NextActor::of(ProposalTurn::Author { since }, None, false, false),
+                },
+                LeadProposal {
+                    id: proposal(5),
+                    task: task(6),
+                    version: 1,
+                    next: NextActor::of(ProposalTurn::Others, Some(Verdict::Approve), false, true),
+                },
+            ],
+            workers: Vec::new(),
+            queued: Vec::new(),
+        };
+        assert_eq!(
+            render(&AssignmentFacts::Lead(lead), 2000),
+            "Area web, from fold records:\n\
+             Ready tasks: none.\n\
+             Blocked tasks: none.\n\
+             Other open tasks (1): T-4 review\n\
+             Open proposals, next move (2): P-2 v2 (T-4) author, P-5 v1 (T-6) a person\n\
+             Your workers: none.\n\
+             Queued starts: none."
+        );
+    }
+
+    #[test]
+    fn the_next_move_goes_to_the_author_then_a_reviewer_a_person_or_the_integration() {
+        let since = Timestamp::from_millis(1).unwrap();
+        let author = ProposalTurn::Author { since };
+        let others = ProposalTurn::Others;
+        let approve = Some(Verdict::Approve);
+        assert_eq!(
+            NextActor::of(author, approve, true, true),
+            NextActor::Author
+        );
+        assert_eq!(
+            NextActor::of(others, None, false, true),
+            NextActor::Reviewer
+        );
+        assert_eq!(
+            NextActor::of(others, Some(Verdict::Comment), false, false),
+            NextActor::Reviewer
+        );
+        assert_eq!(
+            NextActor::of(others, approve, true, true),
+            NextActor::Reviewer
+        );
+        assert_eq!(
+            NextActor::of(others, approve, false, true),
+            NextActor::Person
+        );
+        assert_eq!(
+            NextActor::of(others, approve, false, false),
+            NextActor::Integration
+        );
+    }
+
+    #[test]
+    fn every_role_summary_stays_within_its_budget_and_counts_what_it_leaves_out() {
+        let findings: Vec<Finding> = (1..=40)
+            .map(|version| Finding {
+                version,
+                reviewer: "reviewer".to_owned(),
+                comments: (1..=9)
+                    .map(|n| CommentId::from_number(n).unwrap())
+                    .collect(),
+            })
+            .collect();
+        let review = AssignedReview {
+            proposal: proposal(1),
+            task: task(1),
+            version: 41,
+            own_verdict: None,
+            scope: None,
+            runs: Vec::new(),
+            checkout: None,
+            contracts: Vec::new(),
+            earlier_findings: findings,
+        };
+        let lead = LeadFacts {
+            role: Role::AreaLead,
+            area: Some(AreaName::parse("web").unwrap()),
+            ready: Vec::new(),
+            blocked: Vec::new(),
+            others: Vec::new(),
+            unreviewed: Vec::new(),
+            proposals: (1..=200)
+                .map(|n| LeadProposal {
+                    id: proposal(n),
+                    task: task(n),
+                    version: 1,
+                    next: NextActor::Reviewer,
+                })
+                .collect(),
+            workers: (1..=60)
+                .map(|n| AssignedWorker {
+                    name: AgentName::parse(&format!("web-worker-{n}")).unwrap(),
+                    role: Role::TaskWorker,
+                    state: WorkerState::Working,
+                    tasks: vec![task(n)],
+                    proposals: Vec::new(),
+                })
+                .collect(),
+            queued: Vec::new(),
+        };
+        let main = MainFacts {
+            milestones: (1..=200)
+                .map(|n| {
+                    (
+                        MilestoneId::from_number(n).unwrap(),
+                        MilestoneStage::Working,
+                    )
+                })
+                .collect(),
+            goals_waiting: (1..=200)
+                .map(|n| (GoalId::from_number(n).unwrap(), 1))
+                .collect(),
+            plans_waiting: (1..=200).map(|n| (format!("plan-{n}"), 1)).collect(),
+        };
+        for facts in [
+            AssignmentFacts::Reviewer(vec![review]),
+            AssignmentFacts::Lead(lead),
+            AssignmentFacts::Main(main),
+        ] {
+            for budget in [300, 1500, 2000] {
+                let text = render(&facts, budget);
+                assert!(text.chars().count() <= budget, "{budget}: {text}");
+                assert_eq!(
+                    text,
+                    render(&facts, budget),
+                    "the same facts give the same text"
+                );
+            }
+        }
     }
 }

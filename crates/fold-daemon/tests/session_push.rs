@@ -351,7 +351,9 @@ async fn a_private_review_wakes_only_for_its_inbox_and_no_pointer_acknowledges_a
         let (sender, mut posted) = mpsc::unbounded_channel();
         targets.register_stdin(
             &review,
-            Arc::new(move |text| sender.send(text.to_owned()).is_ok()),
+            Arc::new(move |text: &str, _: Option<fold_daemon::push::Receipt>| {
+                sender.send(text.to_owned()).is_ok()
+            }),
         );
         let message = |proposal, body: &str| SendMessage {
             to: Address::parse_all(&["review"]).unwrap(),
@@ -1654,14 +1656,15 @@ async fn a_notice_that_gets_through_records_its_push_time_on_the_agents_rows() {
     let sink = Arc::clone(&posted);
     fixture.targets.register_stdin(
         &name("docs"),
-        Arc::new(move |text: &str| {
+        Arc::new(move |text: &str, _: Option<fold_daemon::push::Receipt>| {
             sink.lock().unwrap().push(text.to_owned());
             true
         }),
     );
-    fixture
-        .targets
-        .register_stdin(&name("frontend"), Arc::new(|_: &str| false));
+    fixture.targets.register_stdin(
+        &name("frontend"),
+        Arc::new(|_: &str, _: Option<fold_daemon::push::Receipt>| false),
+    );
     let mut bus = fixture.bus.subscribe();
     let sent = fixture
         .messages

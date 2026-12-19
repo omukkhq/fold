@@ -605,3 +605,73 @@ async fn a_restarted_task_worker_reads_its_failed_run_open_proposal_and_decision
         "{later}"
     );
 }
+
+/// The summary of `agent` as fold renders it for a first turn.
+async fn summary_of(harness: &Harness, agent: &str) -> String {
+    let facts = harness
+        .handle
+        .agents()
+        .assignment(&fold_core::AgentName::parse(agent).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    fold_core::assignment::render(&facts, 2000)
+}
+
+#[tokio::test]
+async fn a_reviewer_reads_the_earlier_findings_and_changed_contracts_and_the_lead_whose_move_is_next()
+ {
+    let fake = FakeClaude::new("result");
+    let (harness, work) = crate::worker_resume::reviewed_by_a_started_reviewer(&fake).await;
+    assert!(
+        summary_of(&harness, LEAD)
+            .await
+            .contains("\nOpen proposals, next move (1): P-1 v1 (T-1) author\n"),
+        "changes were requested on v1"
+    );
+
+    work.write(&[("page.html", "<h1>page</h1>\n")]);
+    harness
+        .call(
+            TASK_WORKER,
+            "record_changes",
+            json!({"ws": work.workspace, "message": "Address the review"}),
+        )
+        .await;
+    let intent = json!({
+        "summary": "The page shows a heading.",
+        "parts": [{"name": "Page", "does": "Shows a heading.", "files": ["page.html"]}],
+        "contracts": {"routes": ["GET /page"], "events": ["page.shown"]},
+    });
+    let updated = harness
+        .call(
+            TASK_WORKER,
+            "update_proposal",
+            json!({"id": "P-1", "intent": intent}),
+        )
+        .await;
+    assert_eq!(updated["version"], "v2", "{updated}");
+
+    let reviewer = summary_of(&harness, crate::worker_resume::REVIEWER).await;
+    assert!(
+        reviewer
+            .contains("\nP-1 for T-1: review v2 since v1, where your verdict was request_changes;"),
+        "{reviewer}"
+    );
+    assert!(
+        reviewer.contains("\n- changed contracts: routes 1, events 1\n"),
+        "{reviewer}"
+    );
+    assert!(
+        reviewer.contains("\n- earlier findings on v1 by reviewer: "),
+        "{reviewer}"
+    );
+    assert!(!reviewer.contains("GET /page"), "{reviewer}");
+    assert!(!reviewer.contains("Split the page."), "{reviewer}");
+    assert!(
+        summary_of(&harness, LEAD)
+            .await
+            .contains("\nOpen proposals, next move (1): P-1 v2 (T-1) reviewer\n"),
+        "v2 waits for its review"
+    );
+}

@@ -13,8 +13,8 @@ use fold_store::agents::{self, ProcessEnd};
 use serde_json::json;
 
 use super::stop::stopped_event;
-use super::{Input, Process, Supervisor, lock};
-use crate::push::StdinSink;
+use super::{Process, Supervisor, lock, stdin_sink};
+use crate::push::{Receipt, StdinSink};
 use crate::services::agents::workers::code_of;
 use crate::services::agents::{AgentError, accounts};
 use crate::services::events::EventBuffer;
@@ -507,7 +507,8 @@ impl Supervisor {
         let held: Arc<Mutex<Vec<String>>> = Arc::default();
         let sink: StdinSink = {
             let held = Arc::clone(&held);
-            Arc::new(move |text: &str| {
+            // The receipt goes: the held text reaches the next process in another turn, and its messages stay unread until the inbox shows them.
+            Arc::new(move |text: &str, _: Option<Receipt>| {
                 lock(&held).push(text.to_owned());
                 true
             })
@@ -515,10 +516,9 @@ impl Supervisor {
         self.inner.push.register_stdin(agent, sink);
         // A turn that reached the process before its notices were held keeps the process, with every notice held since.
         if run.open_turns.load(Ordering::SeqCst) > 0 {
-            let input = run.input.clone();
-            let live: StdinSink =
-                Arc::new(move |text: &str| input.send(Input::Turn(text.to_owned())).is_ok());
-            self.inner.push.register_stdin(agent, live);
+            self.inner
+                .push
+                .register_stdin(agent, stdin_sink(run.input.clone()));
             lock(&self.inner.switching).remove(agent);
             lock(&self.inner.refreshing).remove(agent);
             return Ok(Some((false, std::mem::take(&mut *lock(&held)))));

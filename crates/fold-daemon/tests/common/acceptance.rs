@@ -571,7 +571,7 @@ impl Harness {
         sent["id"].as_str().unwrap().to_owned()
     }
 
-    /// The bodies of every message from fold to `agent`'s workers, read or not, oldest first. A notice that a push or a wait gave whole counts as read, so `get_inbox` no longer lists it.
+    /// The bodies of every message from fold to `agent`'s workers, read or not, oldest first. A notice that a push or a wait gave whole counts as read, on a worker's stdin once the model answered its turn, so `get_inbox` no longer lists it.
     pub async fn fold_messages(&self, agent: &str) -> Vec<String> {
         sqlx::query_scalar(
             "SELECT m.body FROM messages m

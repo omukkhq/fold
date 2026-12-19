@@ -3747,3 +3747,54 @@ fn the_texts_describe_the_since_the_note_file_and_no_stop_hook_ask() {
     }
     assert!(docs.contains("A new main session also gets `.fold/main-since-note.md`"));
 }
+
+/// Each role keeps the lines that tell it when to go on and when to stop, and how to recover a write or a message whose delivery it cannot be sure of: the prompt of the worker roles and the main agent's skill.
+#[test]
+fn each_role_keeps_its_lines_on_going_on_stopping_and_recovering() {
+    let kept: [(&str, &str, &[&str]); 5] = [
+        (
+            "task worker prompt",
+            Role::TaskWorker.prompt(),
+            &[
+                "Choose the method within the assigned scope, and continue through verification and correction.",
+                "When your approach fails, try another approach that the task allows.",
+                "Stop for a human's authority or a real dependency, not for routine local verification.",
+                "After an interrupted or uncertain write, read its result from fold before retrying",
+            ],
+        ),
+        (
+            "reviewer prompt",
+            Role::Reviewer.prompt(),
+            &[
+                "Check the approved behaviour against the submitted version and its evidence.",
+                "Each finding names a reproducible defect or a concrete code path; the author's agreement with your reading does not prove the code correct.",
+            ],
+        ),
+        (
+            "area lead prompt",
+            Role::AreaLead.prompt(),
+            &[
+                "While such a decision is pending, start no work that depends on it, and end your turn once no other work of your area can go on.",
+            ],
+        ),
+        (
+            "main skill",
+            role_skill(Role::Main),
+            &[
+                "Work toward the approved outcome. Plan the next independently verifiable milestone. Adapt implementation inside the recorded delegation. Present a versioned amendment before changing an approved boundary. Report which criteria have current evidence and what still waits.",
+            ],
+        ),
+        (
+            "shared skill rules",
+            SHARED,
+            &[
+                "A message whose notice your turn may not have read, because a restart or a usage limit ended that turn, stays unread in `get_inbox`, so you can meet it twice: check its thread before you act on it again.",
+            ],
+        ),
+    ];
+    for (place, text, lines) in kept {
+        for line in lines {
+            assert!(text.contains(line), "the {place} lost: {line}");
+        }
+    }
+}

@@ -253,7 +253,15 @@ impl Supervisor {
                 .await
                 .map_err(AgentError::from),
             RowChange::Context { tokens, model } => {
-                self.record_context(process, tokens, model.as_deref()).await
+                let recorded = self.record_context(process, tokens, model.as_deref()).await;
+                // The model's first answer in a notice's turn has read the notice: its messages are read before the turn's Stop hook counts the unread ones.
+                if tokens > 0 {
+                    let receipt = lock(&process.receipts).front_mut().and_then(Option::take);
+                    if let Some(receipt) = receipt {
+                        receipt.taken().await;
+                    }
+                }
+                recorded
             }
             RowChange::TurnEnded {
                 totals,
@@ -267,6 +275,15 @@ impl Supervisor {
                     error.text = "Claude Code reported an error on the named native login. Check the account on the host.".to_owned();
                 }
                 ended = Some(windows);
+                // A turn that ended well without a reported context still read its notice; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread.
+                let receipt = lock(&process.receipts).pop_front().flatten();
+                if let Some(receipt) = receipt
+                    && error
+                        .as_ref()
+                        .is_none_or(|error| error.reached_model && error.wait.is_none())
+                {
+                    receipt.taken().await;
+                }
                 let _ =
                     process
                         .open_turns

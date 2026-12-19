@@ -56,7 +56,7 @@ pub use pause::PauseState;
 pub use process::{DEV_STUB_COMMAND, DEV_STUB_DIR};
 pub use process::{
     GOAL_PAUSE_TURN, Launcher, LoginsApplied, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, Park,
-    RESTART_TURN, ResumeGroups, StopTimeouts, Supervisor,
+    RESTART_TURN, ResumeGroups, StopTimeouts, Supervisor, UNREAD_AFTER_RESTART,
 };
 pub(crate) use queue::drop_in_tx as drop_queued_start_in_tx;
 pub(crate) use queue::ordered as ordered_starts;

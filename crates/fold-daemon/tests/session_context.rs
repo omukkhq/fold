@@ -725,6 +725,59 @@ fn a_supervised_task_workers_summary_takes_the_place_of_its_claims_and_leaves_th
     assert!(!text.ends_with('…'), "no line is cut: {text}");
 }
 
+#[test]
+fn a_supervised_reviewers_summary_names_changed_contracts_and_earlier_findings_within_the_limit() {
+    use fold_core::assignment::{AssignedReview, AssignmentFacts, Finding};
+    use fold_core::reviews::{ContractKind, Verdict};
+    use fold_core::{CommentId, ProposalId};
+    let review = AssignedReview {
+        proposal: ProposalId::from_number(3).unwrap(),
+        task: t(7),
+        version: 30,
+        own_verdict: Some((29, Verdict::RequestChanges)),
+        scope: None,
+        runs: Vec::new(),
+        checkout: None,
+        contracts: vec![(ContractKind::Routes, 2), (ContractKind::Database, 1)],
+        earlier_findings: (1..30)
+            .rev()
+            .map(|version| Finding {
+                version,
+                reviewer: "reviewer".to_owned(),
+                comments: (1..=9)
+                    .map(|n| CommentId::from_number(n).unwrap())
+                    .collect(),
+            })
+            .collect(),
+    };
+    let facts = SessionFacts {
+        project: "demo".to_owned(),
+        agent: name("reviewer"),
+        registered: true,
+        unread: 0,
+        requests: None,
+        claims: Vec::new(),
+        ready: Vec::new(),
+        note: None,
+        assignment: Some(AssignmentFacts::Reviewer(vec![review])),
+    };
+    let text = render_session_context(&facts);
+    assert!(text.chars().count() <= MAX_SESSION_CONTEXT, "{text}");
+    assert!(
+        text.contains(
+            "P-3 for T-7: review v30 since v29, where your verdict was request_changes; no review checkout yet\n\
+             - changed contracts: routes 2, database 1\n\
+             - earlier findings on v29 by reviewer: 9 comments (rc-1, rc-2, rc-3, rc-4, rc-5 and 4 more)\n"
+        ),
+        "the newest findings come first: {text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("- and ") && line.ends_with(" more")),
+        "the summary counts the findings it leaves out: {text}"
+    );
+}
+
 #[tokio::test]
 async fn an_orchestrator_that_starts_after_a_request_was_made_gets_the_requests_that_wait_for_a_drafter()
  {

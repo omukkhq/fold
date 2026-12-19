@@ -54,7 +54,7 @@ A worker may spawn Claude Code subagents for small, atomic tasks inside its sess
 
 When a refusal's hint does not settle the next step, read `.claude/skills/fold/ERRORS.md` of the `fold` skill: every error code with what to do.
 
-After resumption, read current tasks, claims, workers and proposal versions, and reuse them. A notice is a cue to read state, not a new assignment. After an interrupted or uncertain write, read state before retrying. Never report an approval, integration or completion without fold's confirmation. `SHARED.md` has the rest, with auto mode and `AskUserQuestion`.
+After resumption, read current tasks, claims, workers and proposal versions, and reuse them. A notice is a cue to read state, not a new assignment. A message whose notice your turn may not have read, because a restart or a usage limit ended that turn, stays unread in `get_inbox`, so you can meet it twice: check its thread before you act on it again. After an interrupted or uncertain write, read state before retrying. Never report an approval, integration or completion without fold's confirmation. `SHARED.md` has the rest, with auto mode and `AskUserQuestion`.
 
 ## Never
 

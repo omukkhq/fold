@@ -1589,7 +1589,7 @@ async fn a_member_with_only_a_comment_holds_the_batch_and_the_review_lead_hears_
     let sink = std::sync::Arc::clone(&heard);
     scene.fx.handle.push.register_stdin(
         &AgentName::parse("lead").unwrap(),
-        std::sync::Arc::new(move |text: &str| {
+        std::sync::Arc::new(move |text: &str, _: Option<fold_daemon::push::Receipt>| {
             sink.lock().unwrap().push(text.to_owned());
             true
         }),
@@ -1674,7 +1674,7 @@ fn listen(scene: &Scene, text: &'static str) -> std::sync::Arc<std::sync::Mutex<
     let sink = std::sync::Arc::clone(&heard);
     scene.fx.handle.push.register_stdin(
         &AgentName::parse("lead").unwrap(),
-        std::sync::Arc::new(move |line: &str| {
+        std::sync::Arc::new(move |line: &str, _: Option<fold_daemon::push::Receipt>| {
             if line.contains(text) {
                 sink.lock().unwrap().push(line.to_owned());
             }

@@ -24,8 +24,10 @@ use super::claude::{self, FilesError};
 use super::experiment;
 use super::omp;
 use super::stderr::StderrTail;
-use super::{Control, Input, Launcher, Process, Running, StartWatch, Supervisor, lock, own_binary};
-use crate::push::StdinSink;
+use super::{
+    Control, Input, Launcher, Process, Running, StartWatch, Supervisor, lock, own_binary,
+    stdin_sink,
+};
 use crate::services::agents::accounts::lifecycle::LoginKey;
 use crate::services::agents::claude::{advisor_off, advisor_supported, effort_supported};
 use crate::services::agents::workers::code_of;
@@ -403,6 +405,7 @@ impl Supervisor {
             session: Arc::new(session),
             stderr: StderrTail::read(stderr),
             open_turns: Arc::clone(&open_turns),
+            receipts: Arc::default(),
             park_ended: Arc::clone(&park_ended),
             confined: starts_apart(row.role),
         };
@@ -573,10 +576,9 @@ impl Supervisor {
         if let Some(turn) = turn {
             let _ = input.send(Input::Turn(turn));
         }
-        let sink_input = input.clone();
-        let sink: StdinSink =
-            Arc::new(move |text: &str| sink_input.send(Input::Turn(text.to_owned())).is_ok());
-        self.inner.push.register_stdin(&row.agent, sink);
+        self.inner
+            .push
+            .register_stdin(&row.agent, stdin_sink(input.clone()));
         tokio::spawn(self.clone().feed(
             stdin,
             inputs,
@@ -746,6 +748,10 @@ impl Supervisor {
         mut fresh: Option<String>,
     ) {
         while let Some(input) = inputs.recv().await {
+            let (input, receipt) = match input {
+                Input::Notice(text, receipt) => (Input::Turn(text), Some(receipt)),
+                input => (input, None),
+            };
             let (line, turn) = match input {
                 Input::Control(control) if process.runtime == Runtime::Omp => {
                     (omp::control(control), None)
@@ -776,6 +782,8 @@ impl Supervisor {
                     };
                     (line, Some(noted))
                 }
+                // Each notice is a turn by now.
+                Input::Notice(..) => continue,
                 Input::Close => break,
             };
             let Ok(line) = line else { continue };
@@ -783,6 +791,7 @@ impl Supervisor {
                 break;
             }
             if let Some(noted) = turn {
+                lock(&process.receipts).push_back(receipt);
                 process.open_turns.fetch_add(1, Ordering::SeqCst);
                 self.turn_written(&process);
                 let marked = self

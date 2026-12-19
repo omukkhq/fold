@@ -212,8 +212,51 @@ async fn a_daemon_start_runs_the_supervised_main_with_its_role_and_the_main_tag(
     let facts = agents.assignment(&main).await.unwrap().unwrap();
     assert_eq!(
         fold_core::assignment::render(&facts, 2000),
-        "The project, from fold records:\nOpen milestones: none.",
-        "what waits for a person comes from get_needs_you, never from a count of the summary"
+        "The project, from fold records:\nOpen milestones: none.\nGoals that wait for a person's decision: none.\nPlans that wait for a decision: none.",
+        "what else waits for a person comes from get_needs_you, never from a count of the summary"
+    );
+    use fold_core::tasks::goals::{CriterionDraft, GoalDraft, MilestoneDraft, ProofKind};
+    let ana = fold_core::Actor::human(fold_core::HumanName::parse("ana").unwrap());
+    let draft = GoalDraft {
+        outcome: "Recover offline edits".into(),
+        rationale: String::new(),
+        constraints: vec![],
+        exclusions: vec![],
+        criteria: vec![CriterionDraft {
+            key: "recovery".into(),
+            required: true,
+            proof: ProofKind::Human,
+            expect: "A person can see the edits after restart".into(),
+            target: "offline queue".into(),
+        }],
+        milestones: vec![MilestoneDraft {
+            key: "storage".into(),
+            outcome: "Store edits locally".into(),
+            criteria: vec![],
+            needs: vec![],
+        }],
+        delegation: None,
+    };
+    let goal = harness
+        .handle
+        .tasks
+        .draft_goal(&ana, None, 0, "draft", &draft)
+        .await
+        .unwrap()
+        .summary
+        .goal;
+    harness
+        .handle
+        .tasks
+        .submit_goal(&ana, goal, 1, "submit")
+        .await
+        .unwrap();
+    let facts = agents.assignment(&main).await.unwrap().unwrap();
+    assert!(
+        fold_core::assignment::render(&facts, 2000).contains(&format!(
+            "\nGoals that wait for a person's decision (1): {goal} v1\n"
+        )),
+        "a submitted goal version waits for a person's decision"
     );
 }
 
