@@ -2065,6 +2065,7 @@ describe("goal tabs", () => {
         reason: null,
         request: null,
         revision: null,
+        transfer: null,
       },
       {
         kind: "approved",
@@ -2077,6 +2078,7 @@ describe("goal tabs", () => {
         reason: null,
         request: null,
         revision: null,
+        transfer: null,
       },
     ],
     next: 2,
@@ -2102,6 +2104,7 @@ describe("goal tabs", () => {
         reason: null,
         request: null,
         revision: null,
+        transfer: null,
       },
     ],
     next: null,

@@ -62,10 +62,14 @@ function text(entry: GoalHistoryEntry): string {
       return entry.criterion
         ? `Regression of ${entry.criterion} reported`
         : "Regression reported";
+    case "task_transferred":
+      return entry.transfer
+        ? `${entry.transfer.task} moved from ${entry.transfer.from} to ${entry.transfer.to}`
+        : "A task was moved to another milestone";
   }
 }
 
-/** One line for each entry of a goal's history, each linked to the exact version, plan, revision or request it names, never to the latest one. */
+/** One line for each entry of a goal's history, each linked to the exact version, plan, revision, request, moved task or milestone it names, never to the latest one. */
 export function historyLines(
   slug: string,
   goal: string,
@@ -83,6 +87,14 @@ export function historyLines(
         label: `${entry.plan.name} v${String(entry.plan.version)}`,
         href: planReviewPath(slug, entry.plan.name, entry.plan.version),
       });
+    }
+    if (entry.transfer) {
+      const { task, from, to } = entry.transfer;
+      links.push(
+        { label: task, href: idHref(slug, "task", task) },
+        { label: from, href: idHref(slug, "milestone", from) },
+        { label: to, href: idHref(slug, "milestone", to) },
+      );
     }
     if (entry.revision) {
       links.push({

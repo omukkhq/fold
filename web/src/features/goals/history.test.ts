@@ -18,6 +18,7 @@ function entry(
     reason: null,
     request: null,
     revision: null,
+    transfer: null,
     ...fields,
   };
 }
@@ -36,8 +37,27 @@ describe("historyLines", () => {
     ["regression", "Regression reported"],
     ["plan_published", "A plan was published"],
     ["plan_returned", "A plan was returned for changes"],
+    ["task_transferred", "A task was moved to another milestone"],
   ] as const)("names a %s entry", (kind, text) => {
     expect(lineOf(entry(kind))?.text).toBe(text);
+  });
+
+  it("names a person's move of a task with its milestones and reason, and links the task and both milestones", () => {
+    const line = lineOf(
+      entry("task_transferred", {
+        reason: "The cache belongs to the sync work.",
+        transfer: { task: "T-2", from: "MS-1", to: "MS-2" },
+      }),
+    );
+    expect(line?.text).toBe("T-2 moved from MS-1 to MS-2");
+    expect(line?.actor).toBe("human:ana");
+    expect(line?.reason).toBe("The cache belongs to the sync work.");
+    expect(line?.links).toEqual([
+      { label: "G-7 v2", href: "/p/demo/goals/G-7?version=2" },
+      { label: "T-2", href: "/p/demo/t/T-2" },
+      { label: "MS-1", href: "/p/demo/milestones/MS-1" },
+      { label: "MS-2", href: "/p/demo/milestones/MS-2" },
+    ]);
   });
 
   it("links every entry to the exact goal version it belongs to", () => {
