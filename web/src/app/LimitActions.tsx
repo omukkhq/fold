@@ -1,12 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, Repeat, RotateCcw } from "lucide-react";
+import { ChevronDown, Repeat } from "lucide-react";
 import { sessionQuery, workersQuery } from "@/api/queries";
 import type { AccountProvider } from "@/api/workers";
 import {
   projectAccount,
   providerName,
-  retryTargets,
-  switchSummary,
 } from "../features/settings/accountModel";
 import { Button } from "@/components/button/Button";
 import { Menu } from "@/components/overlay/Menu";
@@ -14,11 +12,12 @@ import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import { projectPath } from "@/routes/paths";
 import {
-  useAccountRetry,
+  useAccountRetryPending,
   useAccountSelection,
 } from "../features/settings/useAccountSelection";
 import { ErrorNote } from "../features/workers/parts";
 import { HrefLink } from "./HrefLink";
+import { SwitchProgress } from "./SwitchProgress";
 import {
   limitCounts,
   SWITCH_ACCOUNT,
@@ -60,18 +59,11 @@ export function LimitActions({
     provider,
     selected,
   );
-  const retry = useAccountRetry(slug, provider, selected);
   const named = !session.isError && (session.data?.human ?? null) !== null;
   const items = named ? switchItems(accounts, view) : null;
   const counts = limitCounts(workers.data, provider, waiting);
-  const change = view?.switch ?? null;
-  const progress =
-    change !== null && change.result !== "applied" && view
-      ? switchSummary(view)
-      : null;
-  const failed = view && named ? retryTargets(view) : [];
-  const busy =
-    reconnecting || refreshing || pending !== undefined || retry.pending;
+  const retrying = useAccountRetryPending(slug, provider);
+  const busy = reconnecting || refreshing || retrying || pending !== undefined;
   return (
     <div
       className={cn("flex max-w-full flex-col items-start gap-6", className)}
@@ -86,7 +78,7 @@ export function LimitActions({
             trigger={
               <Button
                 variant="quiet"
-                disabled={reconnecting || refreshing || retry.pending}
+                disabled={reconnecting || refreshing || retrying}
                 pending={pending !== undefined}
                 pendingLabel={switchPendingLabel(pending ?? "")}
                 icon={<Repeat aria-hidden="true" size={16} />}
@@ -112,20 +104,6 @@ export function LimitActions({
             }))}
           />
         )}
-        {failed.length === 0 ? null : (
-          <Button
-            size="sm"
-            icon={<RotateCcw aria-hidden="true" size={14} />}
-            disabled={busy}
-            pending={retry.pending}
-            pendingLabel="Retrying the failed agents…"
-            onClick={() => {
-              retry.retry(failed);
-            }}
-          >
-            Retry failed
-          </Button>
-        )}
         <HrefLink
           href={`${projectPath(slug, "settings")}#accounts`}
           onClick={onNavigate}
@@ -137,11 +115,13 @@ export function LimitActions({
           Manage logins
         </HrefLink>
       </div>
-      {progress === null ? null : (
-        <p role="status" className="text-13 wrap-anywhere text-text">
-          {progress}
-        </p>
-      )}
+      <SwitchProgress
+        slug={slug}
+        provider={provider}
+        view={view}
+        named={named}
+        disabled={busy}
+      />
       {wait === undefined ? null : (
         <p className="text-13 wrap-anywhere text-text-2">
           {waitText(selected, wait.reset, wait.login)}
@@ -158,7 +138,6 @@ export function LimitActions({
               : "A switch affects only this provider’s managed agents. A new session may be needed. Check launches in Agents."}
       </p>
       {failure === null ? null : <ErrorNote failure={failure} />}
-      {retry.failure === null ? null : <ErrorNote failure={retry.failure} />}
     </div>
   );
 }

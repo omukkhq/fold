@@ -308,6 +308,12 @@ export function switchSummary(view: ProviderAccount): string | null {
   return `${resultNames[change.result]} · ${parts.join(" · ")}`;
 }
 
+/** The progress of the provider's latest selection while it is pending, partly applied or failed; null without one or once it is applied. */
+export function switchProgress(view: ProviderAccount): string | null {
+  if (!view.switch || view.switch.result === "applied") return null;
+  return switchSummary(view);
+}
+
 /** The agents a retry starts again: only those that failed after the selection. */
 export function retryTargets(view: ProviderAccount): string[] {
   return (view.switch?.agents ?? [])
@@ -360,7 +366,11 @@ export interface LoginBadge {
 }
 
 /** The state of a login: gold where a person must act, such as a login fold has not verified or agents waiting on it, red when fold makes no call with it. */
-export function loginBadges(login: ChoiceLogin, waiting = 0): LoginBadge[] {
+export function loginBadges(
+  login: ChoiceLogin,
+  waiting = 0,
+  signIn = false,
+): LoginBadge[] {
   const badges: LoginBadge[] = [
     login.status.verified_at === null
       ? { text: "Not verified", tone: "warn" }
@@ -371,8 +381,12 @@ export function loginBadges(login: ChoiceLogin, waiting = 0): LoginBadge[] {
   } else if (login.status.state === "disabled") {
     badges.push({ text: "Disabled", tone: "bad" });
   }
+  // Gold only when a person must sign in; fold retries a usage-limit wait by itself.
   if (waiting > 0) {
-    badges.push({ text: `Waiting · ${String(waiting)}`, tone: "warn" });
+    badges.push({
+      text: `Waiting · ${String(waiting)}`,
+      tone: signIn ? "warn" : "neutral",
+    });
   }
   return badges;
 }
@@ -382,6 +396,8 @@ export interface LoginUse {
   running: string[];
   /** Agents whose turn waits for the login or for its usage limit. */
   waiting: string[];
+  /** Some of `waiting` wait for a working login, which a person must sign in again for. */
+  signIn: boolean;
 }
 
 /** The agents whose latest launch of `runtime` on the provider ran on `account`: the login a turn ran on, never the project's current selection. */
@@ -391,7 +407,7 @@ export function loginUse(
   account: string,
   runtime: WorkerRuntime,
 ): LoginUse {
-  const use: LoginUse = { running: [], waiting: [] };
+  const use: LoginUse = { running: [], waiting: [], signIn: false };
   for (const worker of list.workers) {
     const route = worker.route;
     if (
@@ -403,6 +419,7 @@ export function loginUse(
       continue;
     if (worker.waits_for === "login" || worker.waits_for === "usage_limit") {
       use.waiting.push(worker.name);
+      if (worker.waits_for === "login") use.signIn = true;
     } else if (route.running) {
       use.running.push(worker.name);
     }

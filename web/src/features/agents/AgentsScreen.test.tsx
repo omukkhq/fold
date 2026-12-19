@@ -1410,4 +1410,64 @@ describe("AgentsScreen", () => {
     );
     expect(searches.at(-1)).toEqual({ tab: "cost" });
   });
+  it("keeps a partial switch and its Retry failed in Agents after the waits end, retrying only the failed agents", async () => {
+    let answer: () => void = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const view = {
+      ...providerAccount("anthropic", "work-b", ["work-a", "work-b"]),
+      switch: {
+        previous: "work-a",
+        by: "human:ana",
+        selected_at: 1_760_000_000_000,
+        result: "partially_applied" as const,
+        agents: [
+          { name: "web-lead", outcome: "applied" as const, reason: null },
+          { name: "web-worker", outcome: "failed" as const, reason: "spawn" },
+        ],
+      },
+    };
+    const list = workerList({
+      ...team,
+      providers: [view],
+      workers: [
+        workerProcess("web-lead"),
+        workerProcess("web-worker", {
+          role: "task_worker",
+          state: "failed",
+          failed_reason: "spawn",
+        }),
+      ],
+    });
+    const calls = stubFetch({
+      ...routes({ [`GET ${BASE}/workers`]: { body: list } }),
+      [`POST ${BASE}/account/retry`]: async () => {
+        await answered;
+        return { body: view };
+      },
+    });
+    await setup([], list);
+    expect(
+      screen.getByText("Partially applied · 1 of 2 moved to work-b · 1 failed"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Switch account" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Retry failed" }));
+    expect(
+      await screen.findByRole("button", {
+        name: "Retrying the failed agents…",
+      }),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        calls.find((call) => call.path.endsWith("/account/retry"))?.body,
+      ).toEqual({
+        provider: "anthropic",
+        expected_account: "work-b",
+        agents: ["web-worker"],
+      });
+    });
+    answer();
+    await screen.findByRole("button", { name: "Retry failed" });
+  });
 });

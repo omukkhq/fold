@@ -84,11 +84,13 @@ function LoginList({
                   ? ` · ${String(use.running.length)} running`
                   : ""}
               </span>
-              {loginBadges(row.login, use.waiting.length).map((badge) => (
-                <Chip key={badge.text} tone={badge.tone}>
-                  {badge.text}
-                </Chip>
-              ))}
+              {loginBadges(row.login, use.waiting.length, use.signIn).map(
+                (badge) => (
+                  <Chip key={badge.text} tone={badge.tone}>
+                    {badge.text}
+                  </Chip>
+                ),
+              )}
               {canVerify(row.login) ? (
                 <Button
                   size="sm"

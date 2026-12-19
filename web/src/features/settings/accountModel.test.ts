@@ -24,6 +24,7 @@ import {
   selectedVsRunning,
   shownValue,
   switchBackTarget,
+  switchProgress,
   switchSummary,
   verifyBody,
   verifyLabel,
@@ -284,6 +285,9 @@ describe("accountModel", () => {
         "Partially applied · 1 of 3 moved to work-b · 1 at the next safe boundary · 1 failed",
       );
       expect(retryTargets(partial)).toEqual(["review-1"]);
+      expect(switchProgress(partial)).toBe(switchSummary(partial));
+      expect(switchProgress(moved("applied", []))).toBeNull();
+      expect(switchProgress(view())).toBeNull();
       expect(partial.switch?.agents.map(outcomeLine)).toEqual([
         "@review-1: Failed (spawn)",
         "@web-lead: Moved",
@@ -366,7 +370,11 @@ describe("the lifecycle of a login", () => {
     expect(loginBadges(verified, 2)).toEqual([
       { text: "Verified", tone: "ok" },
       { text: "Draining", tone: "warn" },
-      { text: "Waiting · 2", tone: "warn" },
+      { text: "Waiting · 2", tone: "neutral" },
+    ]);
+    expect(loginBadges(login(), 1, true)).toEqual([
+      { text: "Not verified", tone: "warn" },
+      { text: "Waiting · 1", tone: "warn" },
     ]);
     expect(canVerify(disabled)).toBe(false);
     expect(canVerify(verified)).toBe(true);
@@ -487,14 +495,17 @@ describe("login use", () => {
     expect(loginUse(list, "anthropic", "work-a", "claude")).toEqual({
       running: ["web-1", "web-2", "web-6"],
       waiting: ["web-4"],
+      signIn: false,
     });
     expect(loginUse(list, "anthropic", "work-a", "omp")).toEqual({
       running: [],
       waiting: [],
+      signIn: false,
     });
     expect(loginUse(list, "openai-codex", "gpt-1", "omp")).toEqual({
       running: [],
       waiting: ["review-1"],
+      signIn: true,
     });
   });
 

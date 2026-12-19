@@ -8,6 +8,7 @@ import {
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import type { TeamFilter } from "./search";
+import { isFilteredTeam } from "./team";
 
 const ALL = "";
 
@@ -31,10 +32,7 @@ export function TeamFilters({
     filter.account === undefined || accounts.includes(filter.account)
       ? accounts
       : [...accounts, filter.account];
-  const filtered =
-    filter.account !== undefined ||
-    filter.waiting !== undefined ||
-    filter.agent !== undefined;
+  const filtered = isFilteredTeam(filter);
   return (
     <div
       role="group"

@@ -69,6 +69,21 @@ export function useAccountSelection(
   return { ...status, reconnecting, select: write.mutate };
 }
 
+/** Whether a retry of the provider's failed agents is under way, from any place that started it. */
+export function useAccountRetryPending(
+  slug: string,
+  provider: AccountProvider,
+): boolean {
+  return (
+    useMutationState({
+      filters: {
+        mutationKey: ["account-retry", slug, provider],
+        status: "pending",
+      },
+    }).length > 0
+  );
+}
+
 /** A retry of the agents that failed on the provider's selection; it stays pending until the daemon answers and the list is read again. */
 export function useAccountRetry(
   slug: string,

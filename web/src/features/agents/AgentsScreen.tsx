@@ -19,6 +19,7 @@ import {
 } from "@/app/limitActionsModel";
 import { HrefLink } from "@/app/HrefLink";
 import { LimitActions } from "@/app/LimitActions";
+import { SwitchProgress } from "@/app/SwitchProgress";
 import { projectPath } from "@/routes/paths";
 import { Button } from "@/components/button/Button";
 import { TAB_BY_STATE, TAB_LIST } from "@/components/overlay/tabStyles";
@@ -107,12 +108,15 @@ function ProviderSwitch({
   list,
   view,
   now,
+  named,
   refreshing,
 }: {
   slug: string;
   list: WorkerList;
   view: ProviderAccount;
   now: number;
+  /** Only a named human retries the failed agents of a switch. */
+  named: boolean;
   refreshing: boolean;
 }) {
   const status = useAccountStatus(slug, view.provider);
@@ -132,7 +136,18 @@ function ProviderSwitch({
       />
     );
   }
-  return status.failure ? <ErrorNote failure={status.failure} /> : null;
+  return (
+    <>
+      <SwitchProgress
+        slug={slug}
+        provider={view.provider}
+        view={view}
+        named={named}
+        disabled={refreshing || status.pending !== undefined}
+      />
+      {status.failure ? <ErrorNote failure={status.failure} /> : null}
+    </>
+  );
 }
 
 export function AgentsScreen({
@@ -367,6 +382,7 @@ export function AgentsScreen({
                 list={workers}
                 view={view}
                 now={now}
+                named={human !== null}
                 refreshing={stale || list.isFetching}
               />
             ))}
