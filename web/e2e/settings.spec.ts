@@ -71,9 +71,9 @@ test("the Cost tab shows what the workers cost and an empty Experiments section,
   await expect(
     panel.getByRole("region", { name: "Usage breakdown" }),
   ).toContainText("not invoices");
-  await expect(panel.getByRole("region", { name: "By role" })).toContainText(
-    "Task workers",
-  );
+  await expect(
+    panel.getByRole("region", { name: "By role", exact: true }),
+  ).toContainText("Task workers");
   // The seed starts no experiment, so the section shows its empty state and the command that starts one.
   const experiments = panel.getByRole("region", {
     name: "Experiments",
