@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Offline acceptance decisions: python3 -I scripts/mixed_review_test.py."""
 
+import contextlib
+import io
 import json
 import os
+import stat
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
@@ -197,6 +202,37 @@ class Decisions(unittest.TestCase):
                 'providers': [{'provider': 'anthropic', 'account': 'default', 'accounts': ['default']}],
                 'workers': [reviewer]}
         self.assertIn('reviewer', trial.workers(view, args, 'T-3', 'P-8'))
+
+    def test_the_evidence_names_the_fld_claude_code_and_omp_of_the_run(self):
+        class Api:
+            def __init__(self, environment):
+                self.environment = environment
+
+            def request(self, path, body=None):
+                assert path == '/worker-environment' and body is None, path
+                return self.environment
+
+        with tempfile.TemporaryDirectory() as folder:
+            omp = Path(folder) / 'omp'
+            omp.write_text('#!/bin/sh\nprintf "omp/19.8.2\\n"\n')
+            omp.chmod(stat.S_IRWXU)
+            args = SimpleNamespace(omp=omp)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                trial.tools(Api({'version': '2.1.360', 'launch_version': '2.1.352'}), args, {'version': '0.13.0'})
+            line = json.loads(out.getvalue())
+            self.assertEqual({k: v for k, v in line.items() if k != 'at_ms'},
+                             {'event': 'tools', 'fld': '0.13.0', 'claude_code': '2.1.360',
+                              'claude_code_launch': '2.1.352', 'omp': '19.8.2'})
+            with contextlib.redirect_stdout(io.StringIO()):
+                trial.tools(Api({'version': None, 'launch_version': None}), args, {'version': '0.13.0'})
+            for environment, daemon in [({'version': '/home/ana/claude', 'launch_version': None}, {'version': '0.13.0'}),
+                                        ({'version': None, 'launch_version': None}, {'version': '0.13.0-dev'})]:
+                with self.subTest(environment=environment, daemon=daemon), self.assertRaises(trial.Stop):
+                    trial.tools(Api(environment), args, daemon)
+        for output in [b'omp/19.8.2', b'omp/19.8.2-beta\n', b'19.8.2\n', b'omp/19.8.2\nextra\n']:
+            with self.subTest(output=output), self.assertRaises(trial.Stop):
+                trial.omp_version(output)
 
 
 if __name__ == '__main__':

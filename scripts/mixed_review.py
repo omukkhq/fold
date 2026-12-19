@@ -211,6 +211,35 @@ def config(args):
     return text
 
 
+RELEASE = r'[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}'
+
+
+def omp_version(output):
+    """The release that `omp --version` printed, in the one form the reviewer adapter accepts."""
+    found = re.fullmatch(rb'omp/(' + RELEASE.encode() + rb')\n', output)
+    require(found is not None, 'invalid_omp_version')
+    return found.group(1).decode()
+
+
+def release(value, reason):
+    """A version the daemon reported; null where it knows none, such as a claude that did not answer."""
+    require(value is None or (type(value) is str and re.fullmatch(RELEASE, value)), reason)
+    return value
+
+
+def tools(api, args, daemon):
+    """Record the fld, Claude Code and omp of the run. The worker environment is a host route, so read it before the project prefix."""
+    environment = api.request('/worker-environment')
+    omp = subprocess.run([args.omp.resolve(strict=True), '--version'], check=True, timeout=15,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         env={'PATH': os.defpath, 'HOME': os.environ.get('HOME', '/nonexistent')})
+    # The launch version is the Claude Code the daemon's workers run; the installed one can be newer until fld restart.
+    event('tools', fld=release(daemon['version'], 'invalid_fld_version'),
+          claude_code=release(environment['version'], 'invalid_claude_version'),
+          claude_code_launch=release(environment['launch_version'], 'invalid_claude_version'),
+          omp=omp_version(omp.stdout))
+
+
 def provision(api, args):
     settings = config(args)
     data = os.environ.get('XDG_DATA_HOME', '')
@@ -218,6 +247,7 @@ def provision(api, args):
     daemon = api.request('/daemon')
     require(daemon['dev_launcher'] is True and daemon['pid'] == api.pid
             and args.fld.samefile(f'/proc/{api.pid}/exe'), 'dev_seed_daemon_required')
+    tools(api, args, daemon)
     require(api.request('/projects?include_removed=true')['projects'] == [], 'nonempty_daemon')
     root = args.directory.absolute()
     require(not root.resolve().is_relative_to(Path(data).resolve() / 'fold'), 'project_in_host_data')
@@ -373,6 +403,7 @@ def interrupted_review(api, args):
     daemon = api.request('/daemon')
     require(daemon['dev_launcher'] is True and daemon['pid'] == api.pid
             and args.fld.samefile(f'/proc/{api.pid}/exe'), 'dev_seed_daemon_required')
+    tools(api, args, daemon)
     project, = api.request('/projects?include_removed=true')['projects']
     root = args.directory.resolve(strict=True)
     require(project['available'] and project['root'] == str(root)
@@ -518,6 +549,8 @@ def main():
     parser.add_argument('directory', type=Path)
     parser.add_argument('--fld', type=Path, required=True)
     parser.add_argument('--socket', type=Path, required=True)
+    parser.add_argument('--omp', type=Path, required=True,
+                        help='The omp executable on the PATH of the daemon\'s workers, whose version the evidence records')
     parser.add_argument('--claude-account', required=True,
                         help="The project's Anthropic account; default is Claude Code's own login for the author")
     parser.add_argument('--reviewer-account', required=True,
