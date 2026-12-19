@@ -15,7 +15,10 @@ const terms: Delegation = {
 const none = { todo: 0, in_progress: 0, review: 0, done: 0, blocked: 0 };
 
 function delegation(
-  usage: NonNullable<GoalProgress["delegation"]>["usage"],
+  usage: Omit<
+    NonNullable<GoalProgress["delegation"]>["usage"],
+    "spend_micro_usd"
+  >,
 ): NonNullable<GoalProgress["delegation"]> {
   return {
     state: {
@@ -29,7 +32,7 @@ function delegation(
       revoke_reason: null,
     },
     terms,
-    usage,
+    usage: { ...usage, spend_micro_usd: 0 },
   };
 }
 
