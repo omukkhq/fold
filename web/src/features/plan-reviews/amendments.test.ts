@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   escalationText,
+  exposureLines,
   kindLabel,
   operationText,
   routeChip,
@@ -187,5 +188,44 @@ describe("escalationText", () => {
     expect(
       escalationText({ reason: "new_rule", operation: null, task: null }),
     ).toBe("new rule");
+  });
+});
+
+describe("exposureLines", () => {
+  it("names each provider, payer, spending and external resource a revision brings in", () => {
+    expect(
+      exposureLines({
+        providers: ["openai-codex"],
+        payers: ["work"],
+        spend_micro_usd: 2_500_000,
+        external_resources: ["hosted queue", "bucket"],
+      }),
+    ).toEqual([
+      "Providers: openai-codex",
+      "Payers: work",
+      "Spending: $2.50",
+      "External resources: hosted queue, bucket",
+    ]);
+    expect(
+      exposureLines({
+        providers: [],
+        payers: [],
+        spend_micro_usd: null,
+        external_resources: [],
+      }),
+    ).toEqual([]);
+  });
+
+  it("explains a boundary escalation", () => {
+    expect(
+      escalationText({
+        reason: "provider_not_permitted",
+        operation: null,
+        task: null,
+      }),
+    ).toBe("The change names a provider the delegation does not list");
+    expect(
+      escalationText({ reason: "spend_ceiling", operation: null, task: null }),
+    ).toBe("The declared spending goes past the delegation's spending ceiling");
   });
 });

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_delegation_payers (goal_id, version, payer) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "a0d01376c6055233f84f23627ce095c7fcc9f40614c55361c2e0181ef19aca46"
+}

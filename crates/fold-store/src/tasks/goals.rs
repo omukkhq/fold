@@ -10,9 +10,15 @@ use crate::error::StoreError;
 use crate::store::WriteTx;
 
 mod delegation;
+mod history;
+mod obligations;
 mod review;
 pub use delegation::{
     DelegationRecord, DelegationState, Grant, Revocation, delegation, grant, revoke,
+};
+pub use history::{HistoryKind, HistoryPlan, HistoryRow, history};
+pub use obligations::{
+    ObligationCause, ObligationRow, Responsible, obligations, open_obligation, record_wakes, woken,
 };
 pub use review::{
     GoalCommand, GoalReview, active_version, decide, receipt, record_receipt, submit,

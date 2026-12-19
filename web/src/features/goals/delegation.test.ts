@@ -9,9 +9,11 @@ import {
   delegationChanges,
   delegationFields,
   delegationTerms,
+  dollars,
   expiryInput,
   expiryMillis,
   grantBody,
+  microDollars,
   termLines,
 } from "./delegation";
 import { changedParts, fieldsOf, submission } from "./draft";
@@ -158,6 +160,46 @@ describe("delegation fields", () => {
   });
 });
 
+describe("delegation boundaries", () => {
+  const bounded: Delegation = {
+    ...terms,
+    providers: ["openai-codex"],
+    payers: ["work"],
+    max_spend_micro_usd: 25_500_000,
+    external_resources: ["hosted queue"],
+  };
+
+  it("round-trips the providers, payers, spending ceiling and external resources", () => {
+    const fields = delegationFields(bounded);
+    expect(fields).toMatchObject({
+      providers: "openai-codex",
+      payers: "work",
+      spendCeiling: "25.50",
+      externalResources: "hosted queue",
+    });
+    expect(delegationTerms(fields)).toEqual(bounded);
+    const lines = Object.fromEntries(
+      termLines(bounded, time).map((l) => [l.name, l.value]),
+    );
+    expect(lines).toMatchObject({
+      Providers: "openai-codex",
+      Payers: "work",
+      "Spending ceiling": "$25.50",
+      "External resources": "hosted queue",
+    });
+  });
+
+  it("reads a dollar amount and sends one that is no amount as 0", () => {
+    expect(microDollars("")).toBeNull();
+    expect(microDollars(" $1.5 ")).toBe(1_500_000);
+    expect(microDollars("-2")).toBe(0);
+    expect(microDollars("ten")).toBe(0);
+    expect(dollars(1_234_567)).toBe("1.23");
+    const fields = { ...delegationFields(terms), spendCeiling: "ten" };
+    expect(delegationTerms(fields)?.max_spend_micro_usd).toBe(0);
+  });
+});
+
 describe("delegation terms", () => {
   it("lists every term with readable names", () => {
     const lines = termLines({ ...terms, expires_at: 9 }, time);
@@ -171,6 +213,10 @@ describe("delegation terms", () => {
       "Main approves proposals": "Not allowed",
       Limits: "5 tasks per revision · 2 revisions · 1 retries per failure",
       Expires: "t9",
+      Providers: "none",
+      Payers: "none",
+      "Spending ceiling": "None: any spending needs a person",
+      "External resources": "none",
     });
     const bare = termLines(
       {

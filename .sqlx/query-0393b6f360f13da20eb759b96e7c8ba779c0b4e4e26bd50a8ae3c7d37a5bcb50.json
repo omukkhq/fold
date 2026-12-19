@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_wakes (goal_id, version, subject, message_number, created_at)\n             VALUES ((SELECT id FROM goals WHERE number = ?), ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "0393b6f360f13da20eb759b96e7c8ba779c0b4e4e26bd50a8ae3c7d37a5bcb50"
+}

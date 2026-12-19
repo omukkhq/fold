@@ -1,0 +1,325 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.name, c.version, c.summary, c.author, c.created_at, c.source_draft,\n                      g.number AS \"goal?: i64\", c.goal_version, m.number AS \"milestone?: i64\",\n                      c.expected_plan_revision, c.command, c.review_all AS \"review_all!: bool\",\n                      c.request_key, c.thread, c.supplied_thread AS \"supplied_thread!: bool\",\n                      c.kind, c.reason AS candidate_reason,\n                      (SELECT json_group_array(criterion_key) FROM (\n                          SELECT criterion_key FROM plan_candidate_criteria\n                          WHERE name = c.name AND version = c.version ORDER BY criterion_key\n                      )) AS \"criteria!: String\",\n                      (SELECT json_group_array(json_array(op, task_number, needs_number, new_key,\n                                                          criterion_key, evidence_number, flow_task_number))\n                       FROM (SELECT * FROM plan_operations WHERE name = c.name AND version = c.version ORDER BY position)\n                      ) AS \"operations!: String\",\n                      (SELECT json_group_array(json_array(kind, value)) FROM (\n                          SELECT kind, value FROM plan_candidate_exposure\n                          WHERE name = c.name AND version = c.version ORDER BY kind, value\n                      )) AS \"exposure!: String\",\n                      (SELECT spend_micro_usd FROM plan_candidate_spend\n                       WHERE name = c.name AND version = c.version) AS \"spend?: i64\",\n                      d.action AS \"action?: String\", d.actor AS \"actor?: String\",\n                      d.created_at AS \"decided_at?: i64\", d.reason AS \"reason?: String\",\n                      d.delegation_digest AS \"delegation_digest?: String\",\n                      CASE WHEN d.action IN ('approve_and_publish', 'terminal_consent', 'delegated') THEN (\n                          SELECT json_group_array(json_array(t.key, ? || t.task_number))\n                          FROM (SELECT key, task_number FROM plan_candidate_tasks\n                                WHERE name = c.name AND version = c.version ORDER BY position) t\n                      ) END AS \"tasks?: String\",\n                      (SELECT MAX(version) FROM plan_candidates WHERE name = c.name) AS \"latest_version!: i64\"\n               FROM plan_candidates c\n               LEFT JOIN goals g ON g.id = c.goal_id\n               LEFT JOIN milestones m ON m.goal_id = c.goal_id AND m.key = c.milestone_key\n               LEFT JOIN plan_decisions d ON d.name = c.name AND d.version = c.version WHERE c.name = ? AND c.version = COALESCE(?, (SELECT MAX(version) FROM plan_candidates WHERE name = c.name))",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "summary",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "summary"
+          }
+        }
+      },
+      {
+        "name": "author",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "author"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "source_draft",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "source_draft"
+          }
+        }
+      },
+      {
+        "name": "goal?: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "goal_version",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "goal_version"
+          }
+        }
+      },
+      {
+        "name": "milestone?: i64",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "expected_plan_revision",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "expected_plan_revision"
+          }
+        }
+      },
+      {
+        "name": "command",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "command"
+          }
+        }
+      },
+      {
+        "name": "review_all!: bool",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "review_all"
+          }
+        }
+      },
+      {
+        "name": "request_key",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "request_key"
+          }
+        }
+      },
+      {
+        "name": "thread",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "thread"
+          }
+        }
+      },
+      {
+        "name": "supplied_thread!: bool",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "supplied_thread"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "candidate_reason",
+        "ordinal": 16,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_candidates",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "criteria!: String",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "operations!: String",
+        "ordinal": 18,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "exposure!: String",
+        "ordinal": 19,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "spend?: i64",
+        "ordinal": 20,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_candidate_spend",
+            "name": "spend_micro_usd"
+          }
+        }
+      },
+      {
+        "name": "action?: String",
+        "ordinal": 21,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_decisions",
+            "name": "action"
+          }
+        }
+      },
+      {
+        "name": "actor?: String",
+        "ordinal": 22,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_decisions",
+            "name": "actor"
+          }
+        }
+      },
+      {
+        "name": "decided_at?: i64",
+        "ordinal": 23,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_decisions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "reason?: String",
+        "ordinal": 24,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_decisions",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "delegation_digest?: String",
+        "ordinal": 25,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_decisions",
+            "name": "delegation_digest"
+          }
+        }
+      },
+      {
+        "name": "tasks?: String",
+        "ordinal": 26,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "latest_version!: i64",
+        "ordinal": 27,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "eac2bb6330c7aeabbcb3036ed7698e939b45d20dd9dd3605d07013a80fb65762"
+}

@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use fold_core::policy::{self, MainMode, PlanRoute, RouteInput, Starter};
 use fold_core::tasks::PlannedTask;
 use fold_core::tasks::amendments::{
-    CandidateKind, ChangeFacts, DelegationUsage, Escalation, Failure, FailureFacts, Operation,
-    SubjectFacts, covered,
+    CandidateKind, ChangeFacts, DelegationUsage, Escalation, Exposure, Failure, FailureFacts,
+    Operation, SubjectFacts, covered,
 };
 use fold_core::tasks::delegation::{Delegation, DelegationStanding, standing};
 use fold_core::{
@@ -26,6 +26,7 @@ pub(super) struct Change<'a> {
     pub models: &'a BTreeMap<String, String>,
     pub operations: &'a [Operation],
     pub criteria: &'a [String],
+    pub exposure: &'a Exposure,
 }
 
 fn area_of(labels: &[LabelName], areas: &[(AreaName, LabelName)]) -> Option<AreaName> {
@@ -184,6 +185,7 @@ pub(super) async fn facts(
         criteria: change.criteria.to_vec(),
         milestone_criteria,
         failures,
+        exposure: change.exposure.clone(),
     })
 }
 
@@ -215,6 +217,7 @@ pub(super) async fn terms(
     let record = goals::delegation(conn, scope.goal, scope.goal_version).await?;
     let (revisions, retries) =
         candidates::delegation_usage(conn, scope.goal, scope.goal_version).await?;
+    let spend = candidates::delegated_spend(conn, scope.goal, scope.goal_version).await?;
     let standing = standing(
         record.is_some(),
         record.as_ref().is_some_and(|r| r.grant.is_some()),
@@ -236,6 +239,7 @@ pub(super) async fn terms(
         usage: DelegationUsage {
             revisions,
             retries: retries.into_iter().collect(),
+            spend_micro_usd: spend,
         },
     })
 }

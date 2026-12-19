@@ -1,14 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fold_core::events::types;
 use fold_core::tasks::evidence::{self, Latest, Progress, Stage, Verdict, WorkRow};
 use fold_core::tasks::goals::{ProofKind, check_request_key};
 use fold_core::{
-    Actor, AddressedAs, CheckRunId, EventActor, FoldError, GoalId, MessageBody, NewEvent,
-    Recipient, RequestId, RevisionId, Target, TaskId, Timestamp, WorkerName, codes, policy,
+    Actor, AddressedAs, CheckRunId, EventActor, FoldError, GoalId, MessageBody, MessageId,
+    MilestoneId, NewEvent, Recipient, RequestId, RevisionId, Target, TaskId, Timestamp, WorkerName,
+    codes, policy,
 };
 use fold_store::tasks::evidence::{self as store, EvidenceRow, OutcomeRow};
-use fold_store::tasks::goals::{self as saved, GoalVersion};
+use fold_store::tasks::goals::{self as saved, GoalVersion, ObligationCause, Responsible};
 use fold_store::tasks::requests;
 use fold_store::{SqliteConnection, StoreError, WriteTx};
 use serde_json::json;
@@ -21,7 +22,8 @@ use crate::services::messages::send_from_fold_in_tx;
 mod views;
 pub use views::{
     CriterionProgress, DelegationProgress, DelegationUsageView, GoalEvidenceView, GoalMilestone,
-    GoalMilestones, GoalProgress, MilestoneProgress, RetryUsageView, WorkCountsView,
+    GoalMilestones, GoalProgress, MilestoneProgress, ObligationView, RetryUsageView,
+    WorkCountsView,
 };
 
 #[derive(Debug)]
@@ -65,6 +67,17 @@ pub(super) struct Assessment {
 }
 
 impl TaskService {
+    /// At a daemon start, tells main once of each state of an approved goal that needs it and that no earlier message told it of, such as a milestone that became ready to plan while no main agent existed. A state main was told of before the stop is not told again. Returns the number of goals whose state woke main.
+    pub async fn rebuild_goal_wakes(&self) -> Result<usize, TaskError> {
+        let mut events = EventBuffer::new();
+        let woke = self
+            .store
+            .write(async |tx| rebuild_wakes(tx, &mut events, self.clock.now()).await)
+            .await?;
+        self.bus.publish(events);
+        Ok(woke)
+    }
+
     pub async fn goal_progress(
         &self,
         goal: GoalId,
@@ -504,21 +517,192 @@ pub(super) async fn settle_changed(
     now: Timestamp,
 ) -> Result<(), TaskError> {
     for (goal, version) in store::affected(tx.conn(), tasks).await? {
-        settle_goal(tx, buffer, goal, version, now).await?;
+        settle_goal(tx, buffer, goal, version, None, now).await?;
     }
     Ok(())
 }
 
+/// Settles one goal version after a change of its work. `published` names the milestone whose plan was just published, which opens the obligations of the criteria it serves.
 pub(super) async fn settle_goal(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     goal: GoalId,
     version: u32,
+    published: Option<MilestoneId>,
     now: Timestamp,
 ) -> Result<(), TaskError> {
     let subject = goals::load(tx.conn(), goal, Some(version)).await?;
     let status = assessment(tx.conn(), &subject).await?;
+    open_obligations(tx, &subject, &status.progress, published, now).await?;
     settle(tx, buffer, &subject, &status, now).await
+}
+
+/// Opens the verification obligation of each criterion that a just published plan serves or whose proof is due. An obligation that is open already stays as it is.
+async fn open_obligations(
+    tx: &mut WriteTx,
+    subject: &GoalVersion,
+    progress: &Progress,
+    published: Option<MilestoneId>,
+    now: Timestamp,
+) -> Result<(), TaskError> {
+    let (goal, version) = (subject.summary.goal, subject.summary.version);
+    if subject.summary.review.active_version != Some(version) {
+        return Ok(());
+    }
+    for criterion in &subject.draft.criteria {
+        let state = &progress.criteria[&criterion.key];
+        let cause = match published {
+            Some(milestone) if state.owners.contains(&milestone) => {
+                ObligationCause::PlanPublished(milestone)
+            }
+            _ if state.ready => ObligationCause::ProofDue,
+            _ => continue,
+        };
+        let responsible = match criterion.proof {
+            ProofKind::Human => Responsible::Human,
+            ProofKind::Check | ProofKind::Flow => Responsible::Main,
+        };
+        saved::open_obligation(
+            tx,
+            goal,
+            version,
+            &criterion.key,
+            responsible,
+            &criterion.target,
+            cause,
+            now,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Each required check or flow criterion of the version whose proof is due, with the review snapshot of its current scope and latest evidence.
+fn due_proofs(subject: &GoalVersion, status: &Assessment) -> Vec<(String, String)> {
+    let (goal, version) = (subject.summary.goal, subject.summary.version);
+    subject
+        .draft
+        .criteria
+        .iter()
+        .filter(|c| c.required && c.proof != ProofKind::Human)
+        .filter_map(|c| {
+            let state = &status.progress.criteria[&c.key];
+            if !state.ready || state.state == Verdict::Passed {
+                return None;
+            }
+            let number = status
+                .history
+                .iter()
+                .rev()
+                .find(|r| r.key == c.key)
+                .map_or(0, |r| r.number);
+            Some((
+                c.key.clone(),
+                snapshot(goal, version, &c.key, &state.scope, number),
+            ))
+        })
+        .collect()
+}
+
+/// The states of an active goal version that main owes an action for: each milestone that needs a plan, and each required check or flow criterion whose proof is due. Each is named by its milestone or by the criterion's review snapshot, so a daemon start finds the names the live path wrote.
+fn owed(subject: &GoalVersion, status: &Assessment) -> BTreeSet<String> {
+    let version = subject.summary.version;
+    if subject.summary.review.active_version != Some(version) || status.progress.achieved {
+        return BTreeSet::new();
+    }
+    let mut subjects: BTreeSet<String> = status
+        .progress
+        .milestones
+        .iter()
+        .filter(|(_, milestone)| milestone.stage == Stage::NeedsPlan)
+        .map(|(id, _)| format!("needs_plan:{id}"))
+        .collect();
+    subjects.extend(
+        due_proofs(subject, status)
+            .into_iter()
+            .map(|(_, snapshot)| format!("verify:{snapshot}")),
+    );
+    subjects
+}
+
+/// Tells every main agent of the states in `subjects` that it was not told of yet, in one message, and records them with it. With no main agent nothing is recorded, so the next settle or daemon start tells the main agent that exists then.
+async fn wake_main(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    subject: &GoalVersion,
+    status: &Assessment,
+    subjects: BTreeSet<String>,
+    now: Timestamp,
+) -> Result<bool, TaskError> {
+    let (goal, version) = (subject.summary.goal, subject.summary.version);
+    let told = saved::woken(tx.conn(), goal, version).await?;
+    let fresh: BTreeSet<String> = subjects.difference(&told).cloned().collect();
+    if fresh.is_empty() {
+        return Ok(false);
+    }
+    let recipients: Vec<_> = main_agents(tx.conn())
+        .await?
+        .iter()
+        .map(|name| Recipient {
+            target: Target::Worker(WorkerName::main(name)),
+            addressed_as: AddressedAs::Agent,
+        })
+        .collect();
+    if recipients.is_empty() {
+        return Ok(false);
+    }
+    let next = views::next(subject, &status.progress);
+    let body = MessageBody::parse(format!(
+        "Progress on #{goal} v{version}. {next} Read get_goal_progress before acting."
+    ))?;
+    let message = send_from_fold_in_tx(tx, buffer, recipients, (None, None), &body, now)
+        .await
+        .map_err(FoldError::from)?;
+    saved::record_wakes(tx, goal, version, &fresh, message.id, now).await?;
+    Ok(true)
+}
+
+/// Records the states main owes an action for as told by `message`, which the caller already sent to main, so neither a later settle nor a daemon start tells main of them again.
+pub(super) async fn told_main(
+    tx: &mut WriteTx,
+    goal: GoalId,
+    version: u32,
+    message: MessageId,
+    now: Timestamp,
+) -> Result<(), TaskError> {
+    let subject = goals::load(tx.conn(), goal, Some(version)).await?;
+    let status = assessment(tx.conn(), &subject).await?;
+    let told = saved::woken(tx.conn(), goal, version).await?;
+    let fresh: BTreeSet<String> = owed(&subject, &status).difference(&told).cloned().collect();
+    saved::record_wakes(tx, goal, version, &fresh, message, now).await?;
+    Ok(())
+}
+
+/// Rebuilds the wakes main is owed from the stored state of every approved goal, as a daemon start does: a state main was told of stays told, and each other state that needs main reaches it once. Returns the number of goals whose state woke main.
+pub(super) async fn rebuild_wakes(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    now: Timestamp,
+) -> Result<usize, TaskError> {
+    let mut woke = 0;
+    let mut after = None;
+    loop {
+        let page = saved::list(tx.conn(), after, GOAL_PAGE).await?;
+        for summary in &page.goals {
+            let Some(active) = summary.review.active_version else {
+                continue;
+            };
+            let subject = goals::load(tx.conn(), summary.goal, Some(active)).await?;
+            let status = assessment(tx.conn(), &subject).await?;
+            let subjects = owed(&subject, &status);
+            woke += usize::from(wake_main(tx, buffer, &subject, &status, subjects, now).await?);
+        }
+        match page.next {
+            Some(next) => after = Some(next),
+            None => break,
+        }
+    }
+    Ok(woke)
 }
 
 async fn settle(
@@ -529,7 +713,7 @@ async fn settle(
     now: Timestamp,
 ) -> Result<(), TaskError> {
     let (goal, version) = (subject.summary.goal, subject.summary.version);
-    let mut advanced = false;
+    let mut subjects = owed(subject, status);
     for (&id, milestone) in &status.progress.milestones {
         if milestone.stage == Stage::Verified
             && store::verified(tx, goal, version, id, &milestone.scope, now).await?
@@ -537,7 +721,7 @@ async fn settle(
             let event = NewEvent::new(types::MILESTONE_VERIFIED, EventActor::fold())?
                 .data(json!({"goal":goal,"version":version,"milestone":id}))?;
             buffer.append(tx, &event, now).await?;
-            advanced = true;
+            subjects.insert(format!("verified:{id}:{}", milestone.scope));
         }
     }
     if status.progress.achieved && status.outcome.is_none() {
@@ -557,50 +741,17 @@ async fn settle(
             .revision(revision)
             .data(json!({"goal":goal,"version":version}))?;
         buffer.append(tx, &event, now).await?;
-        advanced = true;
+        subjects.insert("achieved".to_owned());
     }
     let mut due = false;
-    for c in subject
-        .draft
-        .criteria
-        .iter()
-        .filter(|c| c.required && c.proof != ProofKind::Human)
-    {
-        let state = &status.progress.criteria[&c.key];
-        if state.ready && state.state != Verdict::Passed {
-            let number = status
-                .history
-                .iter()
-                .rev()
-                .find(|r| r.key == c.key)
-                .map_or(0, |r| r.number);
-            let key = snapshot(goal, version, &c.key, &state.scope, number);
-            due |= store::notify(tx, goal, version, &c.key, &key, now).await?;
-        }
+    for (key, snapshot) in due_proofs(subject, status) {
+        due |= store::notify(tx, goal, version, &key, &snapshot, now).await?;
     }
     if due {
         let event = NewEvent::new(types::GOAL_VERIFICATION_NEEDED, EventActor::fold())?
             .data(json!({"goal":goal,"version":version}))?;
         buffer.append(tx, &event, now).await?;
     }
-    if advanced || due {
-        let recipients: Vec<_> = main_agents(tx.conn())
-            .await?
-            .iter()
-            .map(|name| Recipient {
-                target: Target::Worker(WorkerName::main(name)),
-                addressed_as: AddressedAs::Agent,
-            })
-            .collect();
-        if !recipients.is_empty() {
-            let next = views::next(subject, &status.progress);
-            let body = MessageBody::parse(format!(
-                "Progress on #{goal} v{version}. {next} Read get_goal_progress before acting."
-            ))?;
-            send_from_fold_in_tx(tx, buffer, recipients, (None, None), &body, now)
-                .await
-                .map_err(FoldError::from)?;
-        }
-    }
+    wake_main(tx, buffer, subject, status, subjects, now).await?;
     Ok(())
 }

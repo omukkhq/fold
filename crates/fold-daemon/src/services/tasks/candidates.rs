@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use fold_core::events::types;
 use fold_core::policy::{MainMode, PlanRoute, Starter, with_actor_hint};
 use fold_core::roles::{Role, check_model};
-use fold_core::tasks::amendments::{CandidateKind, Escalation, Operation, check_amendment};
+use fold_core::tasks::amendments::{
+    CandidateKind, Escalation, Exposure, Operation, check_amendment,
+};
 use fold_core::tasks::goals::check_request_key;
 use fold_core::tasks::{PlanRef, PlannedTask, check_draft_plan, check_task_plan};
 use fold_core::{
@@ -46,6 +48,8 @@ pub struct PlanOptions {
     pub criteria: Vec<String>,
     /// The named changes of an amendment; empty for a plan.
     pub operations: Vec<Operation>,
+    /// The providers, payers, spending and external resources the revision brings in, besides the providers of its tasks' models.
+    pub exposure: Exposure,
 }
 
 /// A narrow change of a milestone's published work: the operations, the new tasks they name by key, and why.
@@ -60,6 +64,7 @@ pub struct ReplanInput {
     pub operations: Vec<Operation>,
     pub tasks: Vec<PlannedTask>,
     pub models: BTreeMap<String, String>,
+    pub exposure: Exposure,
     pub thread: Option<MessageId>,
     pub dry_run: bool,
     pub approval: Option<String>,
@@ -111,11 +116,14 @@ fn check_change(options: &PlanOptions) -> Result<(), FoldError> {
     if options.kind != CandidateKind::Plan && options.reason.is_none() {
         return Err(invalid("give the reason for the change"));
     }
+    options.exposure.check()?;
     if options.scope.is_none()
-        && (options.kind != CandidateKind::Plan || !options.criteria.is_empty())
+        && (options.kind != CandidateKind::Plan
+            || !options.criteria.is_empty()
+            || !options.exposure.is_empty())
     {
         return Err(invalid(
-            "give the milestone scope; only milestone work changes published work or serves criteria",
+            "give the milestone scope; only milestone work changes published work, serves criteria or declares exposure",
         ));
     }
     Ok(())
@@ -304,6 +312,7 @@ impl TaskService {
             models: &models,
             operations: &candidate.operations,
             criteria: &candidate.criteria,
+            exposure: &candidate.exposure,
         };
         let facts = route::facts(&mut tx, &change, &areas).await?;
         let terms = route::terms(&mut tx, scope, self.clock.now()).await?;
@@ -347,6 +356,26 @@ impl TaskService {
         let plans = store::milestone_plans(&mut tx, milestone).await?;
         tx.commit().await.map_err(StoreError::from)?;
         Ok((revision, plans))
+    }
+
+    /// The published revisions of a milestone in revision order, and its current revision.
+    pub async fn milestone_replans(
+        &self,
+        milestone: MilestoneId,
+    ) -> Result<(u32, Vec<PlanCandidate>), TaskError> {
+        let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
+        if tasks::goals::milestone_goal(&mut tx, milestone)
+            .await?
+            .is_none()
+        {
+            return Err(FoldError::new(codes::NOT_FOUND, "milestone not found")
+                .with_hint("choose a milestone from the goal outline")
+                .into());
+        }
+        let revision = store::revision(&mut tx, milestone).await?;
+        let revisions = store::milestone_revisions(&mut tx, milestone).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        Ok((revision, revisions))
     }
 
     pub async fn prepare_plan(
@@ -423,6 +452,7 @@ impl TaskService {
                 let change = route::Change {
                     kind: options.kind, scope, plan: &plan, models: &models,
                     operations: &options.operations, criteria: &options.criteria,
+                    exposure: &options.exposure,
                 };
                 let facts = route::facts(tx.conn(), &change, &areas).await?;
                 let terms = route::terms(tx.conn(), scope, now).await?;
@@ -493,12 +523,14 @@ impl TaskService {
                 }
             }
             let version = base.checked_add(1).ok_or_else(|| invalid("choose a new plan name"))?;
+            let exposure = options.exposure.with_models(models.values());
             let mut candidate = PlanCandidate {
                 name: options.name.clone(), version, latest_version: version, summary: options.summary.clone(),
                 author: author.to_string(), created_at: now, source_draft, scope: options.scope,
                 command, review_all, request_key: options.request_key.clone(), thread: options.thread,
                 supplied_thread: options.thread.is_some(), kind: options.kind, reason: options.reason.clone(),
-                criteria: options.criteria.clone(), operations: options.operations.clone(), decision: None,
+                criteria: options.criteria.clone(), operations: options.operations.clone(), exposure,
+                decision: None,
             };
             let notify = supervised && matches!(outcome, Outcome::Stage);
             notices::stage(tx, &mut buffer, &mut candidate, &context.humans, notify).await?;
@@ -549,6 +581,7 @@ impl TaskService {
             reason: Some(input.reason),
             criteria: input.criteria,
             operations: input.operations,
+            exposure: input.exposure,
         };
         self.prepare_plan(
             actor,
@@ -628,6 +661,7 @@ impl TaskService {
                             models: &models,
                             operations: &candidate.operations,
                             criteria: &candidate.criteria,
+                            exposure: &candidate.exposure,
                         };
                         let facts = route::facts(tx.conn(), &change, &areas).await?;
                         if let Some(problem) = check_amendment(&facts).into_iter().next() {
@@ -778,12 +812,15 @@ fn replay(
             previous.source_draft.is_none() && incoming == command
         }
     };
+    let (_, frozen_models) = self::command(&previous, None)?;
+    let same_exposure = previous.exposure == options.exposure.with_models(frozen_models.values());
     let same_consent = previous.decision.as_ref().is_none_or(|d| {
         d.action != "terminal_consent"
             || (d.reason == options.approval
                 && (previous.source_draft.is_none() || options.draft_digest.is_some()))
     });
     if !same_source
+        || !same_exposure
         || !same_consent
         || previous.kind != options.kind
         || previous.reason != options.reason
@@ -928,8 +965,15 @@ async fn record_decision(
     {
         let event = NewEvent::new(types::MILESTONE_PLAN_PUBLISHED,by)?.data(json!({"plan":candidate.name,"version":candidate.version,"milestone":scope.milestone,"goal":scope.goal,"goal_version":scope.goal_version,"revision":u64::from(scope.expected_plan_revision)+1,"kind":candidate.kind.as_str(),"route":route}))?;
         buffer.append(tx, &event, decision.at).await?;
-        super::evidence::settle_goal(tx, buffer, scope.goal, scope.goal_version, decision.at)
-            .await?;
+        super::evidence::settle_goal(
+            tx,
+            buffer,
+            scope.goal,
+            scope.goal_version,
+            Some(scope.milestone),
+            decision.at,
+        )
+        .await?;
     }
     Ok(())
 }

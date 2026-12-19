@@ -430,7 +430,11 @@ fn delegation() -> Value {
         "human_review_areas": ["main"],
         "allow_main_approves": false,
         "limits": {"max_tasks_per_revision": 8, "max_revisions": 4, "max_retries": 2},
-        "expires_at": 4_102_444_800_000_i64
+        "expires_at": 4_102_444_800_000_i64,
+        "providers": ["openai-codex"],
+        "payers": ["work"],
+        "max_spend_micro_usd": 5_000_000,
+        "external_resources": ["hosted queue"]
     })
 }
 
@@ -643,7 +647,7 @@ async fn a_bounded_version_is_approved_with_or_without_its_delegation_and_a_pers
     assert_eq!(progress["delegation"]["terms"], delegation());
     assert_eq!(
         progress["delegation"]["usage"],
-        json!({"revisions": 0, "retries": []})
+        json!({"revisions": 0, "retries": [], "spend_micro_usd": 0})
     );
     let (_, progress) = h
         .http(Method::GET, &format!("{GOALS}/G-2/progress"), None, "ana")

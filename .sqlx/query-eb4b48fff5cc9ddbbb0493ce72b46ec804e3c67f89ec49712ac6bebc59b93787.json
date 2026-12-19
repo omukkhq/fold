@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT 'area' AS \"set!: String\", area AS \"value!: String\" FROM goal_delegation_areas WHERE goal_id = ?1 AND version = ?2\n           UNION ALL SELECT 'kind', kind FROM goal_delegation_kinds WHERE goal_id = ?1 AND version = ?2\n           UNION ALL SELECT 'model', model FROM goal_delegation_models WHERE goal_id = ?1 AND version = ?2\n           UNION ALL SELECT 'review', area FROM goal_delegation_review_areas WHERE goal_id = ?1 AND version = ?2\n           UNION ALL SELECT 'provider', provider FROM goal_delegation_providers WHERE goal_id = ?1 AND version = ?2\n           UNION ALL SELECT 'payer', payer FROM goal_delegation_payers WHERE goal_id = ?1 AND version = ?2\n           UNION ALL SELECT 'resource', resource FROM goal_delegation_resources WHERE goal_id = ?1 AND version = ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "set!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "value!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_delegation_areas",
+            "name": "area"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "eb4b48fff5cc9ddbbb0493ce72b46ec804e3c67f89ec49712ac6bebc59b93787"
+}

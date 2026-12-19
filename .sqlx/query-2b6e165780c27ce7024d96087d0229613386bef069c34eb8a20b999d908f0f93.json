@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO verification_obligations\n             (goal_id, version, criterion_key, responsible, target, cause, milestone_number, created_at)\n         VALUES ((SELECT id FROM goals WHERE number = ?), ?, ?, ?, ?, ?, ?, ?)\n         ON CONFLICT (goal_id, version, criterion_key) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "2b6e165780c27ce7024d96087d0229613386bef069c34eb8a20b999d908f0f93"
+}

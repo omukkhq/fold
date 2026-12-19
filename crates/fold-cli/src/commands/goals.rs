@@ -13,6 +13,10 @@ use fold_core::tasks::goals::{
 use fold_core::{
     CheckRunId, FoldError, GoalId, MilestoneId, RequestId, RevisionId, TaskId, Timestamp, codes,
 };
+use fold_daemon::http::candidates::{
+    GoalHistoryEntry, GoalHistoryKind, GoalHistoryView, MilestoneReplansView, PlanDecisionAction,
+    PlanKindView, PlanOperationView, PlanRouteView, ReplanView,
+};
 use fold_daemon::services::tasks::{GoalEvidenceView, GoalProgress};
 use hyper::Method;
 use serde::de::DeserializeOwned;
@@ -92,6 +96,17 @@ enum GoalCommand {
     },
     /// Link a check or flow, attest personally, report a regression or invalidate a link
     Evidence(EvidenceArgs),
+    /// List the goal's versions, decisions, delegation grants and withdrawals, milestone revisions, achievements and regressions in time order
+    History {
+        /// The goal, such as G-1
+        goal: GoalId,
+        /// Continue after this many entries, as the previous page names
+        #[arg(long, value_name = "N")]
+        after: Option<u32>,
+        /// Number of entries per page, capped at 500
+        #[arg(long, value_name = "N", default_value = "100")]
+        limit: NonZeroU32,
+    },
     /// List the latest version and review status of each goal in goal number order
     List {
         /// Continue after this goal, such as G-25
@@ -260,6 +275,11 @@ pub struct MilestoneArgs {
 enum MilestoneCommand {
     /// Show a milestone and its criteria in the latest goal version that included it
     Show {
+        /// The milestone to read, such as MS-1
+        milestone: MilestoneId,
+    },
+    /// List the published revisions of a milestone with their kind, route, reason, operations and decider
+    Replans {
         /// The milestone to read, such as MS-1
         milestone: MilestoneId,
     },
@@ -444,6 +464,22 @@ impl GoalArgs {
                 out,
                 progress_lines,
             ),
+            GoalCommand::History { goal, after, limit } => {
+                let action = match after {
+                    Some(after) => format!("goals/{goal}/history?after={after}&limit={limit}"),
+                    None => format!("goals/{goal}/history?limit={limit}"),
+                };
+                self.options
+                    .request(&action, None, out, |page: GoalHistoryView| {
+                        let mut lines = history_lines(&page)?;
+                        if let Some(next) = page.next {
+                            lines.push(self.options.with_paths(format!(
+                                "more: fld goal history {goal} --after {next} --limit {limit}"
+                            )));
+                        }
+                        Ok(lines)
+                    })
+            }
             GoalCommand::List { after, limit } => {
                 let action = match after {
                     Some(after) => format!("goals?after={after}&limit={limit}"),
@@ -574,7 +610,17 @@ impl MilestoneArgs {
     }
 
     pub(crate) fn run(&self, out: &mut impl Write) -> Result<(), RemoteError> {
-        let MilestoneCommand::Show { milestone } = self.command;
+        let milestone = match self.command {
+            MilestoneCommand::Show { milestone } => milestone,
+            MilestoneCommand::Replans { milestone } => {
+                return self.options.request(
+                    &format!("milestones/{milestone}/replans"),
+                    None,
+                    out,
+                    |view: MilestoneReplansView| Ok(replan_lines(&view)),
+                );
+            }
+        };
         self.options.request(
             &format!("milestones/{milestone}"),
             None,
@@ -651,6 +697,22 @@ fn progress_lines(progress: GoalProgress) -> Result<Vec<String>, RemoteError> {
         ));
     }
     goal.detail(format_args!("next: {}", escape_control(&progress.next)));
+    for obligation in &progress.obligations {
+        let mut line = format!(
+            "obligation {} · {} · {} by {}",
+            escape_control(&obligation.criterion),
+            escape_control(&obligation.status),
+            escape_control(&obligation.cause),
+            escape_control(&obligation.responsible),
+        );
+        if let Some(milestone) = &obligation.milestone {
+            let _ = write!(line, " · {}", escape_control(milestone));
+        }
+        if let Some(number) = obligation.evidence {
+            let _ = write!(line, " · evidence #{number}");
+        }
+        goal.detail(line);
+    }
     let mut items = vec![goal];
     for milestone in progress.milestones {
         let mut item = Item::new(format!(
@@ -857,6 +919,18 @@ fn delegation_details(item: &mut Item, terms: &Delegation, state: &DelegationSta
     if let Some(at) = terms.expires_at {
         item.deeper(format_args!("expires {}", output::local_time(at)));
     }
+    item.deeper(format_args!(
+        "providers: {} · payers: {}",
+        list(&mut terms.providers.iter().map(String::as_str)),
+        list(&mut terms.payers.iter().map(String::as_str))
+    ));
+    item.deeper(format_args!(
+        "spending ceiling: {} · external resources: {}",
+        terms
+            .max_spend_micro_usd
+            .map_or_else(|| "none".to_owned(), dollars),
+        list(&mut terms.external_resources.iter().map(String::as_str))
+    ));
     if let (Some(actor), Some(at)) = (&state.granted_by, state.granted_at) {
         item.deeper(format_args!(
             "granted by {} · {}",
@@ -872,6 +946,15 @@ fn delegation_details(item: &mut Item, terms: &Delegation, state: &DelegationSta
             escape_control(state.revoke_reason.as_deref().unwrap_or_default())
         ));
     }
+}
+
+/// Micro-dollars as dollars and cents, rounded down.
+fn dollars(micro_usd: u64) -> String {
+    format!(
+        "${}.{:02}",
+        micro_usd / 1_000_000,
+        micro_usd % 1_000_000 / 10_000
+    )
 }
 
 impl GoalVersion {
@@ -955,5 +1038,167 @@ fn goal_lines(version: GoalVersion) -> Result<Vec<String>, RemoteError> {
     for outline in &draft.milestones {
         items.push(version.milestone(outline)?);
     }
+    Ok(output::items(items))
+}
+
+fn route_name(route: PlanRouteView) -> &'static str {
+    match route {
+        PlanRouteView::Delegated => "delegated",
+        PlanRouteView::Human => "human",
+        PlanRouteView::Terminal => "terminal",
+    }
+}
+
+fn operation_text(operation: &PlanOperationView) -> String {
+    match operation {
+        PlanOperationView::Split { task, into } => {
+            format!("split {task} into {}", escape_control(&into.join(", ")))
+        }
+        PlanOperationView::Order { task, after } => format!("order {task} after {after}"),
+        PlanOperationView::AddPrerequisite { task, needs } => {
+            format!("{task} needs {}", escape_control(needs))
+        }
+        PlanOperationView::Retry {
+            task,
+            criterion,
+            evidence,
+            feature,
+        } => match (criterion, evidence, feature) {
+            (Some(key), Some(number), _) => format!(
+                "retry {} #{number} with {}",
+                escape_control(key),
+                escape_control(task)
+            ),
+            (_, _, Some(feature)) => {
+                format!("retry the flow of {feature} with {}", escape_control(task))
+            }
+            _ => format!("retry with {}", escape_control(task)),
+        },
+        PlanOperationView::Adopt { task } => format!("adopt {task}"),
+    }
+}
+
+fn replan_item(replan: &ReplanView) -> Item {
+    let plan = &replan.plan;
+    let mut item = Item::new(format!(
+        "revision {}  {} v{} · {} · {}",
+        replan.revision,
+        escape_control(&plan.name),
+        plan.version,
+        match plan.kind {
+            PlanKindView::Plan => "plan",
+            PlanKindView::Amendment => "amendment",
+            PlanKindView::Adoption => "adoption",
+        },
+        route_name(plan.route),
+    ));
+    if let Some(decision) = &plan.decision {
+        let by = match decision.action {
+            PlanDecisionAction::Delegated => "published by",
+            PlanDecisionAction::TerminalConsent => "published with the user's words by",
+            PlanDecisionAction::ApproveAndPublish => "approved by",
+            PlanDecisionAction::RequestChanges => "returned by",
+        };
+        item.detail(format_args!(
+            "{by} {} · {}",
+            output::person(&escape_control(&decision.actor)),
+            output::local_time(decision.at)
+        ));
+    }
+    item.detail(escape_control(&plan.summary));
+    if let Some(reason) = &plan.reason {
+        item.detail(format_args!("reason: {}", escape_control(reason)));
+    }
+    for operation in &plan.operations {
+        item.deeper(operation_text(operation));
+    }
+    if let Some(decision) = &plan.decision
+        && !decision.tasks.is_empty()
+    {
+        let tasks: Vec<String> = decision.tasks.iter().map(|t| t.id.to_string()).collect();
+        item.deeper(format_args!("tasks: {}", tasks.join(", ")));
+    }
+    item
+}
+
+fn replan_lines(view: &MilestoneReplansView) -> Vec<String> {
+    if view.replans.is_empty() {
+        return vec![format!("{} has no published revision", view.milestone)];
+    }
+    let mut lines = vec![format!("{}  revision {}", view.milestone, view.revision)];
+    lines.extend(output::items(
+        view.replans.iter().map(replan_item).collect(),
+    ));
+    lines
+}
+
+fn history_entry(entry: &GoalHistoryEntry) -> Result<Item, RemoteError> {
+    let at = Timestamp::from_millis(entry.at)
+        .map(output::local_time)
+        .map_err(|_| RemoteError::Answer)?;
+    let what = match entry.kind {
+        GoalHistoryKind::Version => format!("v{} saved", entry.version),
+        GoalHistoryKind::Submitted => format!("v{} submitted", entry.version),
+        GoalHistoryKind::Approved => format!("v{} approved", entry.version),
+        GoalHistoryKind::Returned => format!("v{} returned", entry.version),
+        GoalHistoryKind::DelegationGranted => format!("v{} delegation granted", entry.version),
+        GoalHistoryKind::DelegationRevoked => format!("v{} delegation withdrawn", entry.version),
+        GoalHistoryKind::PlanPublished | GoalHistoryKind::PlanReturned => {
+            let plan = entry.plan.as_ref().ok_or(RemoteError::Answer)?;
+            match (entry.kind, plan.revision, plan.route) {
+                (GoalHistoryKind::PlanPublished, Some(revision), Some(route)) => format!(
+                    "{} revision {revision} published ({}) · {} v{}",
+                    plan.milestone,
+                    route_name(route),
+                    escape_control(&plan.name),
+                    plan.version
+                ),
+                _ => format!(
+                    "{} change returned · {} v{}",
+                    plan.milestone,
+                    escape_control(&plan.name),
+                    plan.version
+                ),
+            }
+        }
+        GoalHistoryKind::Achieved => match entry.revision {
+            Some(revision) => format!("v{} achieved at {revision}", entry.version),
+            None => format!("v{} achieved", entry.version),
+        },
+        GoalHistoryKind::Regression => format!(
+            "v{} regression of {}{}",
+            entry.version,
+            escape_control(entry.criterion.as_deref().unwrap_or_default()),
+            entry
+                .request
+                .map(|request| format!(" · {request}"))
+                .unwrap_or_default()
+        ),
+    };
+    let mut item = Item::new(format!("{at}  {what}"));
+    if let Some(actor) = &entry.actor {
+        item.detail(format_args!(
+            "by {}",
+            output::person(&escape_control(actor))
+        ));
+    }
+    if let Some(reason) = &entry.reason {
+        item.detail(format_args!("reason: {}", escape_control(reason)));
+    }
+    if let Some(digest) = &entry.digest {
+        item.detail(format_args!("digest {}", escape_control(digest)));
+    }
+    Ok(item)
+}
+
+fn history_lines(page: &GoalHistoryView) -> Result<Vec<String>, RemoteError> {
+    if page.entries.is_empty() {
+        return Ok(vec![format!("{} has no history on this page", page.goal)]);
+    }
+    let items = page
+        .entries
+        .iter()
+        .map(history_entry)
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(output::items(items))
 }

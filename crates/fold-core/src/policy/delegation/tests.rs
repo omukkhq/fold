@@ -497,3 +497,45 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_boundary_names_who_may_authorize_it_for_each_actor() {
+    use crate::tasks::amendments::Exposure;
+    let mut case = Case::granted();
+    case.change.exposure = Exposure {
+        providers: ["together".to_owned()].into_iter().collect(),
+        ..Exposure::default()
+    };
+    let PlanRoute::Human { escalations } = case.route().unwrap() else {
+        panic!("a new provider is staged for a person");
+    };
+    assert_eq!(
+        escalations.iter().map(|e| e.reason).collect::<Vec<_>>(),
+        vec![EscalationReason::ProviderNotPermitted]
+    );
+    case.mode = MainMode::Personal;
+    assert_eq!(case.refused().code(), codes::DELEGATION_EXCEEDED);
+    case.words = true;
+    assert_eq!(case.route(), Ok(PlanRoute::Terminal));
+    for reason in EscalationReason::ALL
+        .into_iter()
+        .filter(|r| r.is_boundary())
+    {
+        assert!(
+            escalation_hint(&Starter::Human, MainMode::Supervised, reason)
+                .contains("only if you may authorize")
+        );
+        assert_eq!(
+            escalation_hint(&Starter::ReviewLead, MainMode::Supervised, reason),
+            "call send_message to ask the main agent to prepare the change"
+        );
+    }
+    assert!(
+        escalation_hint(
+            &Starter::MainAgent,
+            MainMode::Supervised,
+            EscalationReason::ProviderNotPermitted
+        )
+        .contains("a fallback model never stands in for it")
+    );
+}

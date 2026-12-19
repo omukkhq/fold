@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use fold_core::tasks::delegation::{DelegatedOp, Delegation, Limits};
+use fold_core::tasks::delegation::{DelegatedOp, Delegation, DigestEncoding, Limits};
 use fold_core::{GoalId, Timestamp};
 use sqlx::SqliteConnection;
 
@@ -46,7 +46,9 @@ pub(super) async fn insert_terms(
     version: u32,
     terms: &Delegation,
 ) -> Result<(), StoreError> {
-    let digest = terms.digest(goal, version);
+    let encoding = DigestEncoding::CURRENT;
+    let digest = terms.digest_in(goal, version, encoding);
+    let encoding = encoding as i64;
     let version = i64::from(version);
     let op = |op: DelegatedOp| terms.permits(op);
     let (publish, split, order, prerequisite, retry) = (
@@ -58,14 +60,19 @@ pub(super) async fn insert_terms(
     );
     let limits = terms.limits;
     let expires_at = terms.expires_at.map(Timestamp::as_millis);
+    let spend = terms
+        .max_spend_micro_usd
+        .map(i64::try_from)
+        .transpose()
+        .map_err(|_| StoreError::Invalid("spending ceiling out of range"))?;
     sqlx::query!(
         "INSERT INTO goal_delegations
              (goal_id, version, digest, encoding, op_publish, op_split, op_order, op_add_prerequisite, op_retry,
-              allow_main_approves, max_tasks_per_revision, max_revisions, max_retries, expires_at)
-         VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        goal_id, version, digest, publish, split, order, prerequisite, retry,
+              allow_main_approves, max_tasks_per_revision, max_revisions, max_retries, expires_at, max_spend_micro_usd)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        goal_id, version, digest, encoding, publish, split, order, prerequisite, retry,
         terms.allow_main_approves, limits.max_tasks_per_revision, limits.max_revisions,
-        limits.max_retries, expires_at
+        limits.max_retries, expires_at, spend
     )
     .execute(tx.conn())
     .await?;
@@ -109,6 +116,36 @@ pub(super) async fn insert_terms(
         .execute(tx.conn())
         .await?;
     }
+    for provider in &terms.providers {
+        sqlx::query!(
+            "INSERT INTO goal_delegation_providers (goal_id, version, provider) VALUES (?, ?, ?)",
+            goal_id,
+            version,
+            provider
+        )
+        .execute(tx.conn())
+        .await?;
+    }
+    for payer in &terms.payers {
+        sqlx::query!(
+            "INSERT INTO goal_delegation_payers (goal_id, version, payer) VALUES (?, ?, ?)",
+            goal_id,
+            version,
+            payer
+        )
+        .execute(tx.conn())
+        .await?;
+    }
+    for resource in &terms.external_resources {
+        sqlx::query!(
+            "INSERT INTO goal_delegation_resources (goal_id, version, resource) VALUES (?, ?, ?)",
+            goal_id,
+            version,
+            resource
+        )
+        .execute(tx.conn())
+        .await?;
+    }
     Ok(())
 }
 
@@ -122,7 +159,7 @@ pub(super) async fn read_terms(
         r#"SELECT digest, op_publish AS "op_publish: bool", op_split AS "op_split: bool",
                   op_order AS "op_order: bool", op_add_prerequisite AS "op_add_prerequisite: bool",
                   op_retry AS "op_retry: bool", allow_main_approves AS "allow_main_approves: bool",
-                  max_tasks_per_revision, max_revisions, max_retries, expires_at
+                  max_tasks_per_revision, max_revisions, max_retries, expires_at, max_spend_micro_usd
            FROM goal_delegations WHERE goal_id = ? AND version = ?"#,
         goal_id,
         version
@@ -146,7 +183,10 @@ pub(super) async fn read_terms(
         r#"SELECT 'area' AS "set!: String", area AS "value!: String" FROM goal_delegation_areas WHERE goal_id = ?1 AND version = ?2
            UNION ALL SELECT 'kind', kind FROM goal_delegation_kinds WHERE goal_id = ?1 AND version = ?2
            UNION ALL SELECT 'model', model FROM goal_delegation_models WHERE goal_id = ?1 AND version = ?2
-           UNION ALL SELECT 'review', area FROM goal_delegation_review_areas WHERE goal_id = ?1 AND version = ?2"#,
+           UNION ALL SELECT 'review', area FROM goal_delegation_review_areas WHERE goal_id = ?1 AND version = ?2
+           UNION ALL SELECT 'provider', provider FROM goal_delegation_providers WHERE goal_id = ?1 AND version = ?2
+           UNION ALL SELECT 'payer', payer FROM goal_delegation_payers WHERE goal_id = ?1 AND version = ?2
+           UNION ALL SELECT 'resource', resource FROM goal_delegation_resources WHERE goal_id = ?1 AND version = ?2"#,
         goal_id,
         version
     )
@@ -156,12 +196,18 @@ pub(super) async fn read_terms(
     let mut kinds = BTreeSet::new();
     let mut models = BTreeSet::new();
     let mut human_review_areas = BTreeSet::new();
+    let mut providers = BTreeSet::new();
+    let mut payers = BTreeSet::new();
+    let mut external_resources = BTreeSet::new();
     for item in sets {
         let set = match item.set.as_str() {
             "area" => &mut areas,
             "kind" => &mut kinds,
             "model" => &mut models,
-            _ => &mut human_review_areas,
+            "review" => &mut human_review_areas,
+            "provider" => &mut providers,
+            "payer" => &mut payers,
+            _ => &mut external_resources,
         };
         set.insert(item.value);
     }
@@ -181,6 +227,14 @@ pub(super) async fn read_terms(
             max_retries: count(row.max_retries, "goal_delegations.max_retries")?,
         },
         expires_at: optional_time(row.expires_at, "goal_delegations.expires_at")?,
+        providers,
+        payers,
+        max_spend_micro_usd: row
+            .max_spend_micro_usd
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| StoreError::Corrupt("goal_delegations.max_spend_micro_usd"))?,
+        external_resources,
     };
     Ok(Some((terms, row.digest)))
 }

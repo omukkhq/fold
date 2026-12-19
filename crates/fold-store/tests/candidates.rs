@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use fold_core::tasks::amendments::CandidateKind;
+use fold_core::tasks::amendments::{CandidateKind, Exposure};
 use fold_core::{GoalId, MessageId, MilestoneId, ProjectPaths, TaskId, Timestamp};
 use fold_store::tasks::candidates::{self, MilestoneScope, PlanCandidate, PlanDecision};
 use fold_store::tasks::plans;
@@ -32,6 +32,7 @@ fn plan(name: &str, version: u32) -> PlanCandidate {
         reason: None,
         criteria: Vec::new(),
         operations: Vec::new(),
+        exposure: Exposure::default(),
         decision: None,
         latest_version: version,
     }

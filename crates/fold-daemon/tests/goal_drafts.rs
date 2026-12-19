@@ -228,6 +228,10 @@ async fn proposed_delegation_terms_name_areas_of_the_project_and_a_future_expiry
             max_retries: 1,
         },
         expires_at: None,
+        providers: Default::default(),
+        payers: Default::default(),
+        max_spend_micro_usd: None,
+        external_resources: Default::default(),
     });
     let refusal = |result: Result<_, TaskError>| match result {
         Err(TaskError::Fold(error)) => error.details().unwrap()["reason"].clone(),

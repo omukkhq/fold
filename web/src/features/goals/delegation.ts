@@ -41,6 +41,11 @@ export interface DelegationFields {
   expires: string;
   /** The saved expiry to the millisecond, kept while `expires` still shows it, so a revision that leaves it alone keeps the terms and their digest. */
   savedExpiry: number | null;
+  providers: string;
+  payers: string;
+  /** Dollars as the person typed them; empty for no spending ceiling. */
+  spendCeiling: string;
+  externalResources: string;
 }
 
 function list(text: string): string[] {
@@ -86,7 +91,29 @@ export function delegationFields(terms?: Delegation | null): DelegationFields {
         ? ""
         : expiryInput(terms.expires_at),
     savedExpiry: terms?.expires_at ?? null,
+    providers: terms?.providers?.join(", ") ?? "",
+    payers: terms?.payers?.join(", ") ?? "",
+    spendCeiling:
+      terms?.max_spend_micro_usd === undefined ||
+      terms.max_spend_micro_usd === null
+        ? ""
+        : dollars(terms.max_spend_micro_usd),
+    externalResources: terms?.external_resources?.join(", ") ?? "",
   };
+}
+
+/** Micro-dollars as a dollar amount with cents, without the sign. */
+export function dollars(microUsd: number): string {
+  return (microUsd / 1_000_000).toFixed(2);
+}
+
+/** A dollar amount as micro-dollars; null for an empty field, and 0, which the daemon refuses with the field's name, for text that is no amount. */
+export function microDollars(text: string): number | null {
+  if (!text.trim()) return null;
+  const value = Number(text.trim().replace(/^\$/, ""));
+  return Number.isFinite(value) && value > 0
+    ? Math.round(value * 1_000_000)
+    : 0;
 }
 
 /** The terms of a draft, or null for a goal planned plan by plan. The daemon checks the ranges and the area names; a limit that is not a whole number is sent as 0, which the daemon refuses with the field's name. */
@@ -101,6 +128,7 @@ export function delegationTerms(fields: DelegationFields): Delegation | null {
     fields.expires === expiryInput(fields.savedExpiry)
       ? fields.savedExpiry
       : expiryMillis(fields.expires);
+  const spend = microDollars(fields.spendCeiling);
   return {
     operations: OPERATIONS.map((op) => op.value).filter((op) =>
       fields.operations.includes(op),
@@ -118,7 +146,19 @@ export function delegationTerms(fields: DelegationFields): Delegation | null {
       max_retries: number(fields.maxRetries),
     },
     ...(expires === null ? {} : { expires_at: expires }),
+    ...nonEmpty("providers", list(fields.providers)),
+    ...nonEmpty("payers", list(fields.payers)),
+    ...(spend === null ? {} : { max_spend_micro_usd: spend }),
+    ...nonEmpty("external_resources", list(fields.externalResources)),
   };
+}
+
+/** A boundary list goes out only when it names something, as the daemon reads a missing list as empty. */
+function nonEmpty<K extends string>(
+  key: K,
+  items: string[],
+): Partial<Record<K, string[]>> {
+  return items.length ? ({ [key]: items } as Record<K, string[]>) : {};
 }
 
 function names(items?: string[]): string {
@@ -165,6 +205,17 @@ export function termLines(
           ? "Never"
           : formatTime(terms.expires_at),
     },
+    { name: "Providers", value: names(terms.providers) },
+    { name: "Payers", value: names(terms.payers) },
+    {
+      name: "Spending ceiling",
+      value:
+        terms.max_spend_micro_usd === undefined ||
+        terms.max_spend_micro_usd === null
+          ? "None: any spending needs a person"
+          : `$${dollars(terms.max_spend_micro_usd)}`,
+    },
+    { name: "External resources", value: names(terms.external_resources) },
   ];
 }
 

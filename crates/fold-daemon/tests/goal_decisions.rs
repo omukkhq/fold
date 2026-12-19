@@ -466,6 +466,10 @@ fn bounded(expires_at: Option<fold_core::Timestamp>) -> GoalDraft {
                 max_retries: 1,
             },
             expires_at,
+            providers: Default::default(),
+            payers: Default::default(),
+            max_spend_micro_usd: None,
+            external_resources: Default::default(),
         }),
         ..draft()
     }

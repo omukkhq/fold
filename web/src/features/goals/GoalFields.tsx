@@ -409,6 +409,29 @@ function DelegationTerms() {
             hint="Leave empty to end it only by a withdrawal or a newer approved version."
             {...register("delegation.expires")}
           />
+          <div className="grid gap-12 sm:grid-cols-2">
+            <TextField
+              label="Providers"
+              hint="Provider names as omp gives them, separated by commas. A change that names any other provider goes to a person."
+              {...register("delegation.providers")}
+            />
+            <TextField
+              label="Payers"
+              hint="Account names, separated by commas. Any other payer goes to a person."
+              {...register("delegation.payers")}
+            />
+            <TextField
+              label="Spending ceiling in dollars"
+              inputMode="decimal"
+              hint="For all delegated changes together. Leave empty so that any spending needs a person."
+              {...register("delegation.spendCeiling")}
+            />
+            <TextField
+              label="External resources"
+              hint="Separated by commas, such as a hosted service. Any other goes to a person."
+              {...register("delegation.externalResources")}
+            />
+          </div>
         </div>
       )}
     </section>

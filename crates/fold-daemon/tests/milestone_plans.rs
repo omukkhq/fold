@@ -603,6 +603,7 @@ async fn a_change_that_waits_for_the_writer_past_the_expiry_waits_for_a_person()
             after: "T-1".parse().unwrap(),
         }],
         tasks: Vec::new(),
+        exposure: Default::default(),
         models: BTreeMap::new(),
         thread: None,
         dry_run: false,

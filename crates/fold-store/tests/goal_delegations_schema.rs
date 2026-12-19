@@ -21,7 +21,7 @@ const GOAL: &str =
 
 fn terms_row(version: u32, expires_at: &str) -> String {
     format!(
-        "INSERT INTO goal_delegations VALUES (1, {version}, '{HEX}', 1, 1, 1, 0, 0, 1, 0, 5, 3, 2, {expires_at});"
+        "INSERT INTO goal_delegations VALUES (1, {version}, '{HEX}', 1, 1, 1, 0, 0, 1, 0, 5, 3, 2, {expires_at}, NULL);"
     )
 }
 
@@ -107,6 +107,75 @@ async fn terms_and_their_sets_are_sealed_with_the_version() {
     }
 }
 
+fn second_terms_row(version: u32, spend: &str) -> String {
+    format!(
+        "INSERT INTO goal_delegations VALUES (1, {version}, '{HEX}', 2, 1, 1, 0, 0, 1, 0, 5, 3, 2, NULL, {spend});"
+    )
+}
+
+#[tokio::test]
+async fn boundaries_are_sealed_with_the_version_and_need_the_second_encoding() {
+    let (_dir, store) = store_with_goal().await;
+    let sets = [
+        ("goal_delegation_providers", "'openai-codex'", "'together'"),
+        ("goal_delegation_payers", "'work'", "'home'"),
+        ("goal_delegation_resources", "'hosted queue'", "'bucket'"),
+    ];
+    for (table, value, _) in sets {
+        refused(
+            &store,
+            &format!(
+                "{}INSERT INTO {table} VALUES (1, 1, {value});{}",
+                terms_row(1, "NULL"),
+                version_row(1)
+            ),
+            &format!("{table}_sealed"),
+        )
+        .await;
+    }
+    refused(
+        &store,
+        &format!(
+            "{}{}",
+            terms_row(1, "NULL").replace(", NULL);", ", 5);"),
+            version_row(1)
+        ),
+        "goal_delegations_spend_encoding",
+    )
+    .await;
+    refused(
+        &store,
+        &format!("{}{}", second_terms_row(1, "0"), version_row(1)),
+        "goal_delegations_spend_range",
+    )
+    .await;
+    refused(
+        &store,
+        &format!(
+            "{}INSERT INTO goal_delegation_providers VALUES (1, 1, 'Open AI');{}",
+            second_terms_row(1, "NULL"),
+            version_row(1)
+        ),
+        "goal_delegation_providers_name",
+    )
+    .await;
+    let mut before = second_terms_row(1, "1000000");
+    for (table, value, _) in sets {
+        before.push_str(&format!("INSERT INTO {table} VALUES (1, 1, {value});"));
+    }
+    before.push_str(&version_row(1));
+    attempt(&store, &before).await.unwrap();
+    for (table, _, later) in sets {
+        refused(
+            &store,
+            &format!("INSERT INTO {table} VALUES (1, 1, {later});"),
+            &format!("{table}_sealed"),
+        )
+        .await;
+        assert_append_only(&store, table).await;
+    }
+}
+
 #[tokio::test]
 async fn terms_need_a_version_an_operation_and_valid_values() {
     let (_dir, store) = store_with_goal().await;
@@ -114,7 +183,7 @@ async fn terms_need_a_version_an_operation_and_valid_values() {
     refused(
         &store,
         &format!(
-            "INSERT INTO goal_delegations VALUES (1, 1, '{HEX}', 1, 0, 0, 0, 0, 0, 0, 5, 3, 2, NULL);{}",
+            "INSERT INTO goal_delegations VALUES (1, 1, '{HEX}', 1, 0, 0, 0, 0, 0, 0, 5, 3, 2, NULL, NULL);{}",
             version_row(1)
         ),
         "goal_delegations_some_operation",
@@ -163,7 +232,7 @@ async fn terms_need_a_version_an_operation_and_valid_values() {
     refused(
         &store,
         &format!(
-            "INSERT INTO goal_delegations VALUES (1, 1, '{HEX}', 1, 1, 0, 0, 0, 0, 0, 101, 3, 2, NULL);{}",
+            "INSERT INTO goal_delegations VALUES (1, 1, '{HEX}', 1, 1, 0, 0, 0, 0, 0, 101, 3, 2, NULL, NULL);{}",
             version_row(1)
         ),
         "goal_delegations_task_limit",
@@ -300,6 +369,10 @@ fn bounded() -> GoalDraft {
                 max_retries: 0,
             },
             expires_at: Some(Timestamp::from_millis(5_000).unwrap()),
+            providers: ["openai-codex".to_owned()].into_iter().collect(),
+            payers: ["work".to_owned()].into_iter().collect(),
+            max_spend_micro_usd: Some(25_000_000),
+            external_resources: ["hosted queue".to_owned()].into_iter().collect(),
         }),
     }
 }
@@ -428,4 +501,56 @@ async fn the_store_writes_reads_grants_and_withdraws_a_delegation() {
     );
     let kinds: BTreeSet<String> = record.terms.kinds;
     assert_eq!(kinds.len(), 2);
+}
+
+/// A delegation written before the boundaries existed keeps the first digest encoding, its digest and its grant, and reads back with no boundary.
+#[tokio::test]
+async fn an_older_delegation_keeps_its_encoding_digest_and_grant() {
+    use fold_core::tasks::delegation::DigestEncoding;
+    let dir = tempfile::tempdir().unwrap();
+    let paths = fold_core::ProjectPaths::new(dir.path().join("project"));
+    let mut conn = crate::common::before_migration(&paths, "goal boundaries and obligations").await;
+    let mut terms = bounded().delegation.unwrap();
+    terms.providers.clear();
+    terms.payers.clear();
+    terms.max_spend_micro_usd = None;
+    terms.external_resources.clear();
+    let goal = GoalId::from_number(11).unwrap();
+    let digest = terms.digest_in(goal, 1, DigestEncoding::V1);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN;
+         {GOAL}
+         INSERT INTO goal_delegations VALUES (1, 1, '{digest}', 1, 1, 0, 0, 0, 1, 1, 7, 4, 0, 5000);
+         INSERT INTO goal_delegation_areas VALUES (1, 1, 'backend'), (1, 1, 'frontend');
+         INSERT INTO goal_delegation_kinds VALUES (1, 1, 'proposal'), (1, 1, 'human');
+         INSERT INTO goal_delegation_models VALUES (1, 1, 'opus');
+         INSERT INTO goal_delegation_review_areas VALUES (1, 1, 'frontend');
+         {}
+         {}
+         {}
+         COMMIT;",
+        version_row(1),
+        approve(1),
+        grant_row(1, &digest, 3),
+    )))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::Connection::close(conn).await.unwrap();
+
+    let store = Store::open_project(&paths).await.unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    let record = goals::delegation(&mut conn, goal, 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.terms, terms);
+    assert_eq!(record.digest, digest);
+    assert_ne!(record.digest, terms.digest(goal, 1));
+    assert_eq!(record.grant.unwrap().digest, digest);
+    let encoding: i64 = sqlx::query_scalar("SELECT encoding FROM goal_delegations")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(encoding, 1);
 }

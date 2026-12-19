@@ -282,7 +282,20 @@ pub fn escalation_hint(
             R::ParentNotPermitted => main_hint!(
                 "a new task goes under an existing task only as a child of the split source or the failed feature"
             ),
+            R::ProviderNotPermitted => main_hint!(
+                "the delegation does not list this provider, and a fallback model never stands in for it"
+            ),
+            R::PayerNotPermitted => main_hint!("the delegation does not list this payer"),
+            R::SpendCeiling => {
+                main_hint!("the declared spending goes past the delegation's spending ceiling")
+            }
+            R::ExternalResourceNotPermitted => {
+                main_hint!("the delegation does not list this external resource")
+            }
         },
+        Starter::Human if reason.is_boundary() => {
+            "approve the exact change only if you may authorize this provider, payer, spending or external resource; otherwise request changes"
+        }
         Starter::Human => {
             "approve the exact change or request changes; the delegation does not cover it"
         }

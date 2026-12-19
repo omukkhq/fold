@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(SUM(s.spend_micro_usd), 0) AS \"spend!: i64\" FROM plan_decisions d\n           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version\n           JOIN plan_candidate_spend s ON s.name = d.name AND s.version = d.version\n           JOIN goals g ON g.id = c.goal_id\n           WHERE d.action = 'delegated' AND g.number = ? AND c.goal_version = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "spend!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "daceaeb458a7bf38a00ed3a0227c950a4c9a295059b637053b81e690d46e9bb2"
+}

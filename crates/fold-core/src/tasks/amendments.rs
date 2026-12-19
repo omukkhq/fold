@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
 
-use super::delegation::{DelegatedOp, Delegation};
+use super::delegation::{DelegatedOp, Delegation, is_payer, is_resource, is_spend};
 use super::{PlanRef, PlannedTask, TaskKind};
 use crate::{AreaName, FoldError, MilestoneId, TaskId, codes};
 
@@ -128,6 +128,70 @@ pub struct FailureFacts {
     pub work: Option<TaskId>,
 }
 
+/// What a revision declares it brings in beyond the project's work itself: the providers, payers, spending and external resources a person authorizes. A provider is also named by each new task whose model has the omp form `provider/id`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Exposure {
+    pub providers: BTreeSet<String>,
+    pub payers: BTreeSet<String>,
+    pub spend_micro_usd: Option<u64>,
+    pub external_resources: BTreeSet<String>,
+}
+
+impl Exposure {
+    pub fn is_empty(&self) -> bool {
+        self.providers.is_empty()
+            && self.payers.is_empty()
+            && self.spend_micro_usd.is_none()
+            && self.external_resources.is_empty()
+    }
+
+    /// The declared exposure with the provider of each model the change names.
+    pub fn with_models<'a>(&self, models: impl IntoIterator<Item = &'a String>) -> Self {
+        let mut all = self.clone();
+        all.providers.extend(
+            models
+                .into_iter()
+                .filter_map(|model| crate::config::omp_provider(model))
+                .map(str::to_owned),
+        );
+        all
+    }
+
+    /// The form of each name and amount, the same rules as the delegation terms.
+    pub fn check(&self) -> Result<(), FoldError> {
+        let refuse = |field: &'static str, hint: &'static str| {
+            FoldError::new(codes::INVALID_REQUEST, format!("invalid {field}"))
+                .with_details([("field", json!(field)), ("reason", json!("invalid"))])
+                .with_hint(hint)
+        };
+        if !self.providers.iter().all(|p| crate::config::is_provider(p)) {
+            return Err(refuse(
+                "exposure.providers",
+                "name each provider as omp does, such as openai-codex",
+            ));
+        }
+        if !self.payers.iter().all(|p| is_payer(p)) {
+            return Err(refuse(
+                "exposure.payers",
+                "name each payer by its fold account name, such as work",
+            ));
+        }
+        if self.spend_micro_usd.is_some_and(|spend| !is_spend(spend)) {
+            return Err(refuse(
+                "exposure.spend_micro_usd",
+                "declare 1 to 10^15 micro-dollars of spending, or leave it out",
+            ));
+        }
+        if !self.external_resources.iter().all(|r| is_resource(r)) {
+            return Err(refuse(
+                "exposure.external_resources",
+                "name each external resource with 1 to 128 bytes of text",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Everything a revision is checked against, read in one transaction. `plan` and `areas_of_new` are parallel: the area each new task's labels put it in.
 #[derive(Clone, Debug)]
 pub struct ChangeFacts {
@@ -143,6 +207,8 @@ pub struct ChangeFacts {
     pub criteria: Vec<String>,
     pub milestone_criteria: BTreeSet<String>,
     pub failures: BTreeMap<Failure, FailureFacts>,
+    /// What the change declares it brings in; the providers of `models` count too.
+    pub exposure: Exposure,
 }
 
 /// The delegated revisions and retries a goal version has used so far.
@@ -150,6 +216,8 @@ pub struct ChangeFacts {
 pub struct DelegationUsage {
     pub revisions: u32,
     pub retries: BTreeMap<RetrySubject, u32>,
+    /// The spending the delegated revisions of the goal version declared together, in micro-dollars.
+    pub spend_micro_usd: u64,
 }
 
 super::define_names!(
@@ -171,8 +239,29 @@ super::define_names!(
         StandalonePlan = "standalone_plan",
         Unclassified = "unclassified",
         ParentNotPermitted = "parent_not_permitted",
+        /// The change names a provider the terms do not list.
+        ProviderNotPermitted = "provider_not_permitted",
+        /// The change names a payer the terms do not list.
+        PayerNotPermitted = "payer_not_permitted",
+        /// The change's declared spending goes past the terms' ceiling, or the terms have none.
+        SpendCeiling = "spend_ceiling",
+        /// The change names an external resource the terms do not list.
+        ExternalResourceNotPermitted = "external_resource_not_permitted",
     }
 );
+
+impl EscalationReason {
+    /// A boundary of who pays and what the work reaches outside the project, which a person who may authorize it decides.
+    pub fn is_boundary(self) -> bool {
+        matches!(
+            self,
+            Self::ProviderNotPermitted
+                | Self::PayerNotPermitted
+                | Self::SpendCeiling
+                | Self::ExternalResourceNotPermitted
+        )
+    }
+}
 
 /// One reason a change escalates. `operation` is the 1-based position of the operation at fault and `task` the command key of the new task at fault; both are `None` for the change as a whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -629,6 +718,30 @@ pub fn covered(d: &Delegation, change: &ChangeFacts, usage: &DelegationUsage) ->
     }
     if change.kind == CandidateKind::Adoption && change.operations.is_empty() {
         out.push(Escalation::whole(R::OperationNotPermitted));
+    }
+    out.extend(boundaries(d, change, usage));
+    out
+}
+
+/// The boundaries a delegation never stretches: a provider, payer or external resource the terms do not list, or spending past the ceiling. Model fallback never stands in for a provider the terms leave out, so each model's provider counts as named.
+fn boundaries(d: &Delegation, change: &ChangeFacts, usage: &DelegationUsage) -> Vec<Escalation> {
+    use EscalationReason as R;
+    let exposure = change.exposure.with_models(change.models.values());
+    let mut out = Vec::new();
+    if !exposure.providers.is_subset(&d.providers) {
+        out.push(Escalation::whole(R::ProviderNotPermitted));
+    }
+    if !exposure.payers.is_subset(&d.payers) {
+        out.push(Escalation::whole(R::PayerNotPermitted));
+    }
+    if let Some(spend) = exposure.spend_micro_usd {
+        let total = usage.spend_micro_usd.saturating_add(spend);
+        if d.max_spend_micro_usd.is_none_or(|ceiling| total > ceiling) {
+            out.push(Escalation::whole(R::SpendCeiling));
+        }
+    }
+    if !exposure.external_resources.is_subset(&d.external_resources) {
+        out.push(Escalation::whole(R::ExternalResourceNotPermitted));
     }
     out
 }

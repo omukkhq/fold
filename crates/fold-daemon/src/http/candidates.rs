@@ -1,10 +1,13 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use fold_core::tasks::PlanRef;
-use fold_core::tasks::amendments::{CandidateKind, Escalation, Failure, Operation};
+use fold_core::tasks::amendments::{CandidateKind, Escalation, Exposure, Failure, Operation};
 use fold_core::tasks::goals::Object;
-use fold_core::{FoldError, GoalId, MessageId, MilestoneId, TaskId, Timestamp, codes};
+use fold_core::{
+    FoldError, GoalId, MessageId, MilestoneId, RequestId, RevisionId, TaskId, Timestamp, codes,
+};
 use fold_store::tasks::candidates::{MilestoneScope, PlanCandidate, PlanDecision};
+use fold_store::tasks::goals::{HistoryKind, HistoryRow};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
@@ -23,6 +26,9 @@ pub(super) fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(get_plan_candidate))
         .routes(routes!(decide_plan))
         .routes(routes!(list_milestone_plans))
+        .routes(routes!(list_milestone_replans))
+        .routes(routes!(get_milestone_replan))
+        .routes(routes!(get_goal_history))
 }
 
 /// The exact goal and milestone plan revision this candidate was prepared against.
@@ -293,6 +299,30 @@ pub struct PlanCandidateSummary {
     pub operations: Vec<PlanOperationView>,
     /// How the revision reached or reaches the board: an undecided or returned revision is a person's.
     pub route: PlanRouteView,
+    /// What the revision brings in beyond the project's own work.
+    pub exposure: ExposureView,
+}
+
+/// The providers, payers, spending and external resources a revision brings in. A provider is declared, or named by a task's model in the omp form provider/id. A delegation never covers one its terms do not list.
+#[derive(Debug, Default, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+pub struct ExposureView {
+    pub providers: Vec<String>,
+    pub payers: Vec<String>,
+    /// In micro-dollars.
+    #[schema(required = true)]
+    pub spend_micro_usd: Option<u64>,
+    pub external_resources: Vec<String>,
+}
+
+impl From<&Exposure> for ExposureView {
+    fn from(exposure: &Exposure) -> Self {
+        Self {
+            providers: exposure.providers.iter().cloned().collect(),
+            payers: exposure.payers.iter().cloned().collect(),
+            spend_micro_usd: exposure.spend_micro_usd,
+            external_resources: exposure.external_resources.iter().cloned().collect(),
+        }
+    }
 }
 
 impl TryFrom<PlanCandidate> for PlanCandidateSummary {
@@ -315,6 +345,7 @@ impl TryFrom<PlanCandidate> for PlanCandidateSummary {
             reason: candidate.reason,
             criteria: candidate.criteria,
             operations: candidate.operations.iter().map(Into::into).collect(),
+            exposure: (&candidate.exposure).into(),
             decision: candidate.decision.map(TryInto::try_into).transpose()?,
         })
     }
@@ -578,4 +609,304 @@ async fn list_milestone_plans(
         revision,
         plans: summaries(plans)?,
     }))
+}
+
+/// One published revision of a milestone: the change that made it, who decided it and how it reached the board.
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct ReplanView {
+    /// The milestone's revision this publication made, from 1.
+    pub revision: u32,
+    /// The change with its kind, reason, operations, route and decision.
+    pub plan: PlanCandidateSummary,
+}
+
+impl TryFrom<PlanCandidate> for ReplanView {
+    type Error = FoldError;
+
+    fn try_from(candidate: PlanCandidate) -> Result<Self, Self::Error> {
+        let revision = candidate
+            .scope
+            .map(|scope| scope.expected_plan_revision + 1)
+            .ok_or_else(|| FoldError::new(codes::INTERNAL_ERROR, "a revision without scope"))?;
+        Ok(Self {
+            revision,
+            plan: candidate.try_into()?,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct MilestoneReplansView {
+    #[schema(value_type = String, example = "MS-2")]
+    pub milestone: MilestoneId,
+    /// The current published revision; zero until the first publication.
+    pub revision: u32,
+    /// Every published revision in order.
+    pub replans: Vec<ReplanView>,
+}
+
+impl MilestoneReplansView {
+    pub fn new(
+        milestone: MilestoneId,
+        revision: u32,
+        revisions: Vec<PlanCandidate>,
+    ) -> Result<Self, FoldError> {
+        Ok(Self {
+            milestone,
+            revision,
+            replans: revisions
+                .into_iter()
+                .map(ReplanView::try_from)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+}
+
+/// The published revisions of a milestone in order, each with its kind, route, reason, operations and decider.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/milestones/{id}/replans",
+    operation_id = "list_milestone_replans",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The milestone id, such as MS-1"),
+    ),
+    responses(
+        (status = 200, description = "The milestone's published revisions", body = MilestoneReplansView),
+        (status = 400, description = "`invalid_id`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found`: no such milestone; `project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn list_milestone_replans(
+    Project(project): Project,
+    Path((_slug, milestone)): Path<(String, String)>,
+) -> Result<Json<MilestoneReplansView>, ApiError> {
+    let milestone = id(&milestone)?;
+    let (revision, revisions) = project.tasks.milestone_replans(milestone).await?;
+    Ok(Json(MilestoneReplansView::new(
+        milestone, revision, revisions,
+    )?))
+}
+
+/// One published revision of a milestone.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/milestones/{id}/replans/{revision}",
+    operation_id = "get_milestone_replan",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("id" = String, Path, description = "The milestone id, such as MS-1"),
+        ("revision" = u32, Path, description = "The published revision, from 1"),
+    ),
+    responses(
+        (status = 200, description = "The revision", body = ReplanView),
+        (status = 400, description = "`invalid_id` or `invalid_request`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found`: no such milestone or revision; `project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn get_milestone_replan(
+    Project(project): Project,
+    Path((_slug, milestone, revision)): Path<(String, String, String)>,
+) -> Result<Json<ReplanView>, ApiError> {
+    let revision = exact_version(&revision)?;
+    let (_, revisions) = project.tasks.milestone_replans(id(&milestone)?).await?;
+    let found = revisions
+        .into_iter()
+        .find(|plan| {
+            plan.scope
+                .is_some_and(|scope| scope.expected_plan_revision + 1 == revision)
+        })
+        .ok_or_else(|| {
+            FoldError::new(codes::NOT_FOUND, "no such published revision")
+                .with_hint("list the milestone's revisions and choose one of them")
+        })?;
+    Ok(Json(found.try_into()?))
+}
+
+/// What one entry of a goal's history records.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalHistoryKind {
+    /// A version was saved.
+    Version,
+    Submitted,
+    Approved,
+    Returned,
+    DelegationGranted,
+    DelegationRevoked,
+    /// A milestone revision was published.
+    PlanPublished,
+    /// A person returned a staged milestone revision.
+    PlanReturned,
+    Achieved,
+    Regression,
+}
+
+impl From<HistoryKind> for GoalHistoryKind {
+    fn from(kind: HistoryKind) -> Self {
+        match kind {
+            HistoryKind::Version => Self::Version,
+            HistoryKind::Submitted => Self::Submitted,
+            HistoryKind::Approved => Self::Approved,
+            HistoryKind::Returned => Self::Returned,
+            HistoryKind::DelegationGranted => Self::DelegationGranted,
+            HistoryKind::DelegationRevoked => Self::DelegationRevoked,
+            HistoryKind::PlanPublished => Self::PlanPublished,
+            HistoryKind::PlanReturned => Self::PlanReturned,
+            HistoryKind::Achieved => Self::Achieved,
+            HistoryKind::Regression => Self::Regression,
+        }
+    }
+}
+
+/// A milestone revision as a goal's history names it.
+#[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+pub struct GoalHistoryPlan {
+    #[schema(value_type = String, example = "MS-2")]
+    pub milestone: MilestoneId,
+    pub name: String,
+    pub version: u32,
+    /// The milestone revision the publication made; null for a return.
+    #[schema(required = true)]
+    pub revision: Option<u32>,
+    pub kind: PlanKindView,
+    /// How it reached the board; null for a return.
+    #[schema(required = true)]
+    pub route: Option<PlanRouteView>,
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+pub struct GoalHistoryEntry {
+    /// UTC milliseconds.
+    pub at: i64,
+    pub kind: GoalHistoryKind,
+    /// The goal version the entry belongs to.
+    pub version: u32,
+    /// Who acted; null for what fold recorded itself, such as an achievement.
+    #[schema(required = true)]
+    pub actor: Option<String>,
+    /// The reason of a return, a withdrawal or a milestone revision.
+    #[schema(required = true)]
+    pub reason: Option<String>,
+    #[schema(required = true)]
+    pub plan: Option<GoalHistoryPlan>,
+    /// The digest of the terms a grant or a delegated revision names.
+    #[schema(required = true)]
+    pub digest: Option<String>,
+    /// The revision an achievement or a regression names, such as r12.
+    #[schema(value_type = Option<String>, required = true)]
+    pub revision: Option<RevisionId>,
+    /// The criterion a regression names.
+    #[schema(required = true)]
+    pub criterion: Option<String>,
+    /// The corrective request a regression links, such as RQ-3.
+    #[schema(value_type = Option<String>, required = true)]
+    pub request: Option<RequestId>,
+}
+
+impl TryFrom<HistoryRow> for GoalHistoryEntry {
+    type Error = FoldError;
+
+    fn try_from(row: HistoryRow) -> Result<Self, Self::Error> {
+        let plan = match row.plan {
+            Some(plan) => Some(GoalHistoryPlan {
+                milestone: plan.milestone,
+                name: plan.name,
+                version: plan.version,
+                revision: plan.revision,
+                kind: CandidateKind::parse(&plan.kind)
+                    .ok_or_else(|| FoldError::new(codes::INTERNAL_ERROR, "unknown plan kind"))?
+                    .into(),
+                route: match route_of(&plan.action) {
+                    Some("delegated") => Some(PlanRouteView::Delegated),
+                    Some("terminal") => Some(PlanRouteView::Terminal),
+                    Some(_) => Some(PlanRouteView::Human),
+                    None => None,
+                },
+            }),
+            None => None,
+        };
+        Ok(Self {
+            at: row.at.as_millis(),
+            kind: row.kind.into(),
+            version: row.version,
+            actor: row.actor,
+            reason: row.reason,
+            plan,
+            digest: row.digest,
+            revision: row.revision,
+            criterion: row.criterion,
+            request: row.request,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, ToSchema)]
+pub struct GoalHistoryView {
+    #[schema(value_type = String, example = "G-1")]
+    pub goal: GoalId,
+    /// In time order; entries of one time in the order of their kinds.
+    pub entries: Vec<GoalHistoryEntry>,
+    /// Pass as after for the next page. Null on the last page.
+    #[schema(required = true)]
+    pub next: Option<u32>,
+}
+
+impl GoalHistoryView {
+    pub fn new(goal: GoalId, rows: Vec<HistoryRow>, next: Option<u32>) -> Result<Self, FoldError> {
+        Ok(Self {
+            goal,
+            entries: rows
+                .into_iter()
+                .map(GoalHistoryEntry::try_from)
+                .collect::<Result<_, _>>()?,
+            next,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(deny_unknown_fields)]
+#[into_params(parameter_in = Query)]
+struct GoalHistoryParams {
+    /// Continue after this many entries: the next of the previous page.
+    after: Option<u32>,
+    /// Page size. Defaults to 100; values over 500 are capped at 500.
+    #[param(minimum = 1, default = 100)]
+    limit: Option<u32>,
+}
+
+/// A goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements and regressions.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/goals/{goal}/history",
+    operation_id = "get_goal_history",
+    params(
+        ("slug" = String, Path, description = "The project slug"),
+        ("goal" = String, Path, description = "The goal id, such as G-1"),
+        GoalHistoryParams,
+    ),
+    responses(
+        (status = 200, description = "One page of the goal's history", body = GoalHistoryView),
+        (status = 400, description = "`invalid_id` or `invalid_request`", body = ErrorEnvelope),
+        (status = 404, description = "`not_found`: no such goal; `project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn get_goal_history(
+    Project(project): Project,
+    Path((_slug, goal)): Path<(String, String)>,
+    ApiQuery(params): ApiQuery<GoalHistoryParams>,
+) -> Result<Json<GoalHistoryView>, ApiError> {
+    let goal = id(&goal)?;
+    let (rows, next) = project
+        .tasks
+        .goal_history(goal, params.after, params.limit)
+        .await?;
+    Ok(Json(GoalHistoryView::new(goal, rows, next)?))
 }

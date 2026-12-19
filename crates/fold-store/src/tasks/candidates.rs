@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use fold_core::tasks::PlanRef;
-use fold_core::tasks::amendments::{CandidateKind, Failure, Operation, RetrySubject};
+use fold_core::tasks::amendments::{CandidateKind, Exposure, Failure, Operation, RetrySubject};
 use fold_core::{GoalId, MessageId, MilestoneId, TaskId, Timestamp};
 use sqlx::SqliteConnection;
 
@@ -45,6 +45,8 @@ pub struct PlanCandidate {
     /// The criteria of the goal version the revision serves, in key order.
     pub criteria: Vec<String>,
     pub operations: Vec<Operation>,
+    /// What the revision brings in, sealed with it: the declared providers, payers, spending and external resources, and the provider of each model its tasks name.
+    pub exposure: Exposure,
     pub decision: Option<PlanDecision>,
     pub latest_version: u32,
 }
@@ -81,6 +83,8 @@ struct RawCandidate {
     candidate_reason: Option<String>,
     criteria: String,
     operations: String,
+    exposure: String,
+    spend: Option<i64>,
     action: Option<String>,
     actor: Option<String>,
     decided_at: Option<i64>,
@@ -109,6 +113,12 @@ macro_rules! select_candidates {
                                                           criterion_key, evidence_number, flow_task_number))
                        FROM (SELECT * FROM plan_operations WHERE name = c.name AND version = c.version ORDER BY position)
                       ) AS "operations!: String",
+                      (SELECT json_group_array(json_array(kind, value)) FROM (
+                          SELECT kind, value FROM plan_candidate_exposure
+                          WHERE name = c.name AND version = c.version ORDER BY kind, value
+                      )) AS "exposure!: String",
+                      (SELECT spend_micro_usd FROM plan_candidate_spend
+                       WHERE name = c.name AND version = c.version) AS "spend?: i64",
                       d.action AS "action?: String", d.actor AS "actor?: String",
                       d.created_at AS "decided_at?: i64", d.reason AS "reason?: String",
                       d.delegation_digest AS "delegation_digest?: String",
@@ -187,9 +197,33 @@ fn candidate(row: RawCandidate) -> Result<PlanCandidate, StoreError> {
         reason: row.candidate_reason,
         criteria,
         operations: read_operations(&row.operations)?,
+        exposure: read_exposure(&row.exposure, row.spend)?,
         decision,
         latest_version: count(row.latest_version, "plan_candidates.version")?,
     })
+}
+
+fn read_exposure(json: &str, spend: Option<i64>) -> Result<Exposure, StoreError> {
+    let corrupt = || StoreError::Corrupt("plan_candidate_exposure");
+    let rows: Vec<(String, String)> = serde_json::from_str(json).map_err(|_| corrupt())?;
+    let mut exposure = Exposure {
+        spend_micro_usd: spend
+            .map(|spend| {
+                u64::try_from(spend).map_err(|_| StoreError::Corrupt("plan_candidate_spend"))
+            })
+            .transpose()?,
+        ..Exposure::default()
+    };
+    for (kind, value) in rows {
+        let set = match kind.as_str() {
+            "provider" => &mut exposure.providers,
+            "payer" => &mut exposure.payers,
+            "external_resource" => &mut exposure.external_resources,
+            _ => return Err(corrupt()),
+        };
+        set.insert(value);
+    }
+    Ok(exposure)
 }
 
 /// One `plan_operations` row as the candidate read aggregates it.
@@ -416,6 +450,25 @@ pub async fn milestone_plans(
     .collect()
 }
 
+/// The published revisions of a milestone in revision order, each with the candidate that made it.
+pub async fn milestone_revisions(
+    conn: &mut SqliteConnection,
+    milestone: MilestoneId,
+) -> Result<Vec<PlanCandidate>, StoreError> {
+    let number = milestone.to_db();
+    select_candidates!(
+        "WHERE EXISTS (SELECT 1 FROM plan_decisions x
+                       WHERE x.name = c.name AND x.version = c.version AND x.milestone_number = ?)
+         ORDER BY d.expected_plan_revision",
+        number
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(candidate)
+    .collect()
+}
+
 pub async fn pending_draft(conn: &mut SqliteConnection, draft: &str) -> Result<bool, StoreError> {
     Ok(sqlx::query_scalar!(
         r#"SELECT EXISTS(
@@ -567,6 +620,36 @@ pub async fn insert(tx: &mut WriteTx, candidate: &PlanCandidate) -> Result<(), S
         .execute(tx.conn())
         .await?;
     }
+    let exposure = &candidate.exposure;
+    for (kind, values) in [
+        ("provider", &exposure.providers),
+        ("payer", &exposure.payers),
+        ("external_resource", &exposure.external_resources),
+    ] {
+        for value in values {
+            sqlx::query!(
+                "INSERT INTO plan_candidate_exposure (name, version, kind, value) VALUES (?, ?, ?, ?)",
+                candidate.name,
+                version,
+                kind,
+                value
+            )
+            .execute(tx.conn())
+            .await?;
+        }
+    }
+    if let Some(spend) = exposure.spend_micro_usd {
+        let spend =
+            i64::try_from(spend).map_err(|_| StoreError::Invalid("spending out of range"))?;
+        sqlx::query!(
+            "INSERT INTO plan_candidate_spend (name, version, spend_micro_usd) VALUES (?, ?, ?)",
+            candidate.name,
+            version,
+            spend
+        )
+        .execute(tx.conn())
+        .await?;
+    }
     let kind = candidate.kind.as_str();
     sqlx::query!(
         "INSERT INTO plan_candidates
@@ -665,6 +748,28 @@ pub async fn delegation_usage(
     })
     .collect::<Result<_, StoreError>>()?;
     Ok((count(revisions, "plan_decisions")?, retries))
+}
+
+/// The spending the delegated revisions of one goal version declared together, in micro-dollars.
+pub async fn delegated_spend(
+    conn: &mut SqliteConnection,
+    goal: GoalId,
+    version: u32,
+) -> Result<u64, StoreError> {
+    let number = goal.to_db();
+    let version = i64::from(version);
+    let spend = sqlx::query_scalar!(
+        r#"SELECT COALESCE(SUM(s.spend_micro_usd), 0) AS "spend!: i64" FROM plan_decisions d
+           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version
+           JOIN plan_candidate_spend s ON s.name = d.name AND s.version = d.version
+           JOIN goals g ON g.id = c.goal_id
+           WHERE d.action = 'delegated' AND g.number = ? AND c.goal_version = ?"#,
+        number,
+        version
+    )
+    .fetch_one(conn)
+    .await?;
+    u64::try_from(spend).map_err(|_| StoreError::Corrupt("plan_candidate_spend"))
 }
 
 /// What the store says about a task an amendment names, beside its task row, labels and edges.

@@ -2,8 +2,8 @@ use fold_core::events::types;
 use fold_core::tasks::delegation::DelegationStanding;
 use fold_core::tasks::goals::{GoalDecision, GoalDecisionAction, GoalDraft, check_request_key};
 use fold_core::{
-    Actor, AddressedAs, FoldError, GoalId, MessageBody, MilestoneId, NewEvent, Recipient, Target,
-    Timestamp, WorkerName, codes, policy,
+    Actor, AddressedAs, FoldError, GoalId, MessageBody, MessageId, MilestoneId, NewEvent,
+    Recipient, Target, Timestamp, WorkerName, codes, policy,
 };
 use fold_store::tasks::goals::{self, GoalCommand, GoalPage, GoalVersion, NewVersion};
 use fold_store::{SqliteConnection, StoreError, WriteTx};
@@ -284,7 +284,13 @@ impl TaskService {
                                 .await?;
                         }
                         let text = decision_text(goal, version, action, saved.draft.delegation.is_some());
-                        tell_main_text(tx, &mut events, text, now).await?;
+                        let told = tell_main_text(tx, &mut events, text, now).await?;
+                        // The approval asks main for the next plan, so it is the planning wake of each milestone that needs one.
+                        if let Some(message) = told
+                            && action.decision() == GoalDecision::Approve
+                        {
+                            super::evidence::told_main(tx, goal, version, message, now).await?;
+                        }
                     }
                 }
                 Ok(saved)
@@ -342,6 +348,29 @@ impl TaskService {
     }
 }
 
+impl TaskService {
+    /// One page of a goal's history in time order, and the offset of the next page.
+    pub async fn goal_history(
+        &self,
+        goal: GoalId,
+        after: Option<u32>,
+        limit: Option<u32>,
+    ) -> Result<(Vec<goals::HistoryRow>, Option<u32>), TaskError> {
+        let limit = crate::services::page_limit(limit, 500)?.unwrap_or(100);
+        let offset = after.unwrap_or(0);
+        let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
+        if goals::latest_version(&mut tx, goal).await?.is_none() {
+            return Err(missing(goal).into());
+        }
+        let mut rows = goals::history(&mut tx, goal, offset, limit + 1).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        let more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        let next = more.then(|| offset.saturating_add(limit));
+        Ok((rows, next))
+    }
+}
+
 fn digest_of(version: &GoalVersion) -> Option<&str> {
     version
         .delegation
@@ -377,16 +406,16 @@ fn decision_text(goal: GoalId, version: u32, action: &GoalDecisionAction, terms:
     }
 }
 
-/// Tells every main agent of a human's goal decision through its Fold inbox, which wakes a supervised main that does not run.
+/// Tells every main agent of a human's goal decision through its Fold inbox, which wakes a supervised main that does not run. Returns the message, `None` when no main agent exists.
 async fn tell_main_text(
     tx: &mut WriteTx,
     events: &mut EventBuffer,
     message: String,
     now: Timestamp,
-) -> Result<(), TaskError> {
+) -> Result<Option<MessageId>, TaskError> {
     let main = main_agents(tx.conn()).await?;
     if main.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let recipients = main
         .iter()
@@ -396,10 +425,10 @@ async fn tell_main_text(
         })
         .collect();
     let body = MessageBody::parse(message)?;
-    send_from_fold_in_tx(tx, events, recipients, (None, None), &body, now)
+    let sent = send_from_fold_in_tx(tx, events, recipients, (None, None), &body, now)
         .await
         .map_err(|error| TaskError::Fold(FoldError::from(error)))?;
-    Ok(())
+    Ok(Some(sent.id))
 }
 
 /// Recheck after inserting a goal approval, before its transaction can commit.

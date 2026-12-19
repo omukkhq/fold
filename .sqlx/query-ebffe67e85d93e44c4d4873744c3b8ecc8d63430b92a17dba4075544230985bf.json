@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_candidate_exposure (name, version, kind, value) VALUES (?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "ebffe67e85d93e44c4d4873744c3b8ecc8d63430b92a17dba4075544230985bf"
+}

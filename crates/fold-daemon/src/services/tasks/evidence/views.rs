@@ -6,6 +6,7 @@ use fold_core::tasks::delegation::Delegation;
 use fold_core::tasks::evidence::{Progress, Stage, Verdict, WorkCounts};
 use fold_core::tasks::goals::ProofKind;
 use fold_store::SqliteConnection;
+use fold_store::tasks::goals::ObligationCause;
 use fold_store::tasks::{candidates, evidence as store, goals::GoalVersion};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -32,6 +33,29 @@ pub struct GoalProgress {
     /// The delegation this version proposes, where it stands and how much of it main has used; null when the version is planned plan by plan.
     #[schema(required = true)]
     pub delegation: Option<DelegationProgress>,
+    /// The verification jobs of this version in criterion key order: who establishes each criterion's proof, where, and whether evidence satisfies it now.
+    pub obligations: Vec<ObligationView>,
+}
+
+/// A durable verification job of one criterion. Only an evidence record satisfies it: its status follows the criterion's latest evidence, and no actor sets it.
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ObligationView {
+    pub criterion: String,
+    /// Who establishes the proof: `main` links a check run or a flow test; `human` is a person's attestation.
+    pub responsible: String,
+    /// Where to establish the proof, from the criterion.
+    pub target: String,
+    /// `plan_published` when a published plan of `milestone` serves the criterion; `proof_due` when its work became ready for proof.
+    pub cause: String,
+    /// The milestone whose plan opened the obligation, such as MS-2.
+    #[schema(required = true)]
+    pub milestone: Option<String>,
+    /// `open`, `satisfied` while the criterion's latest evidence passes, or `withdrawn` once a newer goal version is approved.
+    pub status: String,
+    /// The number of the criterion's latest evidence: the one that satisfies the obligation, or the latest that did not.
+    #[schema(required = true)]
+    pub evidence: Option<u32>,
+    pub created_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -49,6 +73,8 @@ pub struct DelegationUsageView {
     pub revisions: u32,
     /// Delegated retries of each failure that has any.
     pub retries: Vec<RetryUsageView>,
+    /// The spending the delegated revisions declared together, in micro-dollars, to compare with `max_spend_micro_usd`.
+    pub spend_micro_usd: u64,
 }
 
 /// Exactly one of `criterion` and `feature` names the failure.
@@ -211,6 +237,14 @@ pub(super) async fn present(
     now: Timestamp,
 ) -> Result<GoalProgress, TaskError> {
     let delegation = delegation(conn, &subject, now).await?;
+    let stored =
+        fold_store::tasks::goals::obligations(conn, subject.summary.goal, subject.summary.version)
+            .await?;
+    let superseded = subject
+        .summary
+        .review
+        .active_version
+        .is_some_and(|active| active > subject.summary.version);
     let Assessment {
         progress,
         outcome,
@@ -255,6 +289,40 @@ pub(super) async fn present(
     } else {
         next(&subject, &progress)
     };
+    let obligations = stored
+        .into_iter()
+        .map(|row| {
+            let passed = progress
+                .criteria
+                .get(&row.criterion)
+                .is_some_and(|state| state.state == Verdict::Passed);
+            let evidence = by_key
+                .get(&row.criterion)
+                .and_then(|history| history.first())
+                .map(|latest| latest.number);
+            let status = if superseded {
+                "withdrawn"
+            } else if passed {
+                "satisfied"
+            } else {
+                "open"
+            };
+            let (cause, milestone) = match row.cause {
+                ObligationCause::PlanPublished(id) => ("plan_published", Some(id.to_string())),
+                ObligationCause::ProofDue => ("proof_due", None),
+            };
+            ObligationView {
+                criterion: row.criterion,
+                responsible: row.responsible.as_str().to_owned(),
+                target: row.target,
+                cause: cause.to_owned(),
+                milestone,
+                status: status.to_owned(),
+                evidence,
+                created_at: row.created_at.as_millis(),
+            }
+        })
+        .collect();
     let mut required = 0;
     let mut verified = 0;
     let mut regressed = false;
@@ -333,6 +401,7 @@ pub(super) async fn present(
         milestones,
         next,
         delegation,
+        obligations,
     })
 }
 
@@ -349,6 +418,8 @@ async fn delegation(
     };
     let (revisions, retries) =
         candidates::delegation_usage(conn, subject.summary.goal, subject.summary.version).await?;
+    let spend_micro_usd =
+        candidates::delegated_spend(conn, subject.summary.goal, subject.summary.version).await?;
     let retries = retries
         .into_iter()
         .map(|(failure, count)| {
@@ -366,7 +437,11 @@ async fn delegation(
     Ok(Some(DelegationProgress {
         state,
         terms,
-        usage: DelegationUsageView { revisions, retries },
+        usage: DelegationUsageView {
+            revisions,
+            retries,
+            spend_micro_usd,
+        },
     }))
 }
 

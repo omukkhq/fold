@@ -10,6 +10,25 @@ use crate::{AreaName, FoldError, GoalId, Timestamp, codes};
 /// The longest model name a delegation lists, in bytes, as a worker route stores it.
 pub const MAX_MODEL_BYTES: usize = 128;
 
+/// The longest name of an external resource a delegation or a change lists, in bytes.
+pub const MAX_RESOURCE_BYTES: usize = 128;
+
+/// The largest spending amount a delegation or a change names: one billion dollars in micro-dollars, which SQLite holds exactly.
+pub const MAX_SPEND_MICRO_USD: u64 = 1_000_000_000_000_000;
+
+/// How a digest names its terms. A stored digest keeps the encoding it was written with, so a grant of an older version still names exactly the terms its person read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DigestEncoding {
+    /// The terms without providers, payers, spending ceiling and external resources.
+    V1 = 1,
+    V2 = 2,
+}
+
+impl DigestEncoding {
+    /// The encoding of every new goal version.
+    pub const CURRENT: Self = Self::V2;
+}
+
 super::define_names!(
     /// A change main may make under a delegation without a person's decision on the exact plan.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -66,6 +85,18 @@ pub struct Delegation {
     pub limits: Limits,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
+    /// The providers whose models a delegated change may name, as omp names them. A change that names any other provider goes to a person.
+    #[serde(default)]
+    pub providers: BTreeSet<String>,
+    /// The accounts a delegated change may name as payer. A change that names any other payer goes to a person.
+    #[serde(default)]
+    pub payers: BTreeSet<String>,
+    /// The most spending, in micro-dollars, that the delegated changes of this goal version may declare together. Without a ceiling, a change that declares any spending goes to a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_spend_micro_usd: Option<u64>,
+    /// The external resources, such as a hosted service, a delegated change may name. A change that names any other goes to a person.
+    #[serde(default)]
+    pub external_resources: BTreeSet<String>,
 }
 
 fn object<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<T, D::Error> {
@@ -123,6 +154,43 @@ impl Delegation {
                 "delegation.models",
                 "invalid_model",
                 "name each model with 1 to 128 bytes of text",
+            ));
+        }
+        if let Some(provider) = self
+            .providers
+            .iter()
+            .find(|p| !crate::config::is_provider(p))
+        {
+            return Err(invalid(
+                "delegation.providers",
+                "invalid_provider",
+                "name each provider as omp does, such as openai-codex",
+            )
+            .with_detail("provider", json!(provider)));
+        }
+        if let Some(payer) = self.payers.iter().find(|p| !is_payer(p)) {
+            return Err(invalid(
+                "delegation.payers",
+                "invalid_payer",
+                "name each payer by its fold account name, such as work",
+            )
+            .with_detail("payer", json!(payer)));
+        }
+        if self.external_resources.iter().any(|r| !is_resource(r)) {
+            return Err(invalid(
+                "delegation.external_resources",
+                "invalid_resource",
+                "name each external resource with 1 to 128 bytes of text",
+            ));
+        }
+        if self
+            .max_spend_micro_usd
+            .is_some_and(|spend| !is_spend(spend))
+        {
+            return Err(invalid(
+                "delegation.max_spend_micro_usd",
+                "out_of_range",
+                "give a spending ceiling of 1 to 10^15 micro-dollars, or leave it out",
             ));
         }
         let limits = &self.limits;
@@ -189,9 +257,17 @@ impl Delegation {
         self.operations.contains(&op)
     }
 
-    /// Names the exact terms of one goal version. Every field is written with its length or count first, in one fixed order, so no two sets of terms share an encoding and a change to the serde form cannot change a digest.
+    /// Names the exact terms of a new goal version, in [`DigestEncoding::CURRENT`].
     pub fn digest(&self, goal: GoalId, version: u32) -> String {
-        let mut hash = blake3::Hasher::new_derive_key("fold goal delegation v1");
+        self.digest_in(goal, version, DigestEncoding::CURRENT)
+    }
+
+    /// Names the exact terms of one goal version. Every field is written with its length or count first, in one fixed order, so no two sets of terms share an encoding and a change to the serde form cannot change a digest. V1 has no field for the boundaries that V2 adds, so only terms without them have a V1 digest that names them.
+    pub fn digest_in(&self, goal: GoalId, version: u32, encoding: DigestEncoding) -> String {
+        let mut hash = blake3::Hasher::new_derive_key(match encoding {
+            DigestEncoding::V1 => "fold goal delegation v1",
+            DigestEncoding::V2 => "fold goal delegation v2",
+        });
         hash.update(&goal.number().to_le_bytes());
         hash.update(&version.to_le_bytes());
         let strings = |hash: &mut blake3::Hasher, items: &mut dyn Iterator<Item = &str>| {
@@ -218,8 +294,43 @@ impl Delegation {
             None => hash.update(&[0]),
             Some(at) => hash.update(&[1]).update(&at.as_millis().to_le_bytes()),
         };
+        if encoding == DigestEncoding::V2 {
+            strings(&mut hash, &mut self.providers.iter().map(String::as_str));
+            strings(&mut hash, &mut self.payers.iter().map(String::as_str));
+            match self.max_spend_micro_usd {
+                None => hash.update(&[0]),
+                Some(spend) => hash.update(&[1]).update(&spend.to_le_bytes()),
+            };
+            strings(
+                &mut hash,
+                &mut self.external_resources.iter().map(String::as_str),
+            );
+        }
         hash.finalize().to_hex().to_string()
     }
+
+    /// Whether the terms use any boundary that only [`DigestEncoding::V2`] names.
+    pub fn has_boundaries(&self) -> bool {
+        !self.providers.is_empty()
+            || !self.payers.is_empty()
+            || self.max_spend_micro_usd.is_some()
+            || !self.external_resources.is_empty()
+    }
+}
+
+/// A payer is a fold account, named in its canonical form.
+pub fn is_payer(text: &str) -> bool {
+    crate::agents::accounts::AccountName::parse(text).is_ok_and(|name| name.as_str() == text)
+}
+
+pub fn is_resource(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= MAX_RESOURCE_BYTES
+        && !text.chars().any(char::is_control)
+}
+
+pub fn is_spend(micro_usd: u64) -> bool {
+    (1..=MAX_SPEND_MICRO_USD).contains(&micro_usd)
 }
 
 super::define_names!(
@@ -300,6 +411,20 @@ mod tests {
                 max_retries: 2,
             },
             expires_at: None,
+            providers: BTreeSet::new(),
+            payers: BTreeSet::new(),
+            max_spend_micro_usd: None,
+            external_resources: BTreeSet::new(),
+        }
+    }
+
+    fn bounded() -> Delegation {
+        Delegation {
+            providers: ["openai-codex".to_owned()].into_iter().collect(),
+            payers: ["work".to_owned()].into_iter().collect(),
+            max_spend_micro_usd: Some(5_000_000),
+            external_resources: ["hosted queue".to_owned()].into_iter().collect(),
+            ..terms()
         }
     }
 
@@ -310,10 +435,44 @@ mod tests {
     #[test]
     fn the_digest_is_pinned_for_fixed_terms() {
         assert_eq!(
-            terms().digest(goal(7), 1),
+            terms().digest_in(goal(7), 1, DigestEncoding::V1),
             "fb7fa75db9cb1e739dde2901f55c6c80bc52599352d08fa99f99ace7c543b669",
+            "a change of the first encoding changes every digest granted before the boundaries"
+        );
+        assert_eq!(
+            bounded().digest(goal(7), 1),
+            "b822a32c334349a7ee5770bfee28bf6896dc266cc4837131284937a97908a1c6",
             "a change of the encoding changes every granted digest"
         );
+    }
+
+    #[test]
+    fn the_second_encoding_names_each_boundary() {
+        let base = bounded();
+        let digest = base.digest(goal(7), 1);
+        assert_ne!(digest, base.digest_in(goal(7), 1, DigestEncoding::V1));
+        assert_ne!(
+            terms().digest(goal(7), 1),
+            terms().digest_in(goal(7), 1, DigestEncoding::V1)
+        );
+        for change in [
+            |d: &mut Delegation| d.providers.clear(),
+            |d: &mut Delegation| d.payers.clear(),
+            |d: &mut Delegation| d.max_spend_micro_usd = Some(5_000_001),
+            |d: &mut Delegation| d.max_spend_micro_usd = None,
+            |d: &mut Delegation| d.external_resources.clear(),
+        ] {
+            let mut changed = base.clone();
+            change(&mut changed);
+            assert_ne!(digest, changed.digest(goal(7), 1));
+        }
+        // A provider moved into the payers must not keep the encoding.
+        let mut moved = base.clone();
+        moved.providers.clear();
+        moved.payers.insert("openai-codex".to_owned());
+        assert_ne!(digest, moved.digest(goal(7), 1));
+        assert!(base.has_boundaries());
+        assert!(!terms().has_boundaries());
     }
 
     #[test]
@@ -387,6 +546,25 @@ mod tests {
         let mut d = terms();
         d.models.insert("m".repeat(MAX_MODEL_BYTES + 1));
         assert_eq!(reason(d), "invalid_model");
+        assert_eq!(bounded().check_terms(), Ok(()));
+        let mut d = bounded();
+        d.providers.insert("Open AI".to_owned());
+        assert_eq!(reason(d), "invalid_provider");
+        let mut d = bounded();
+        d.payers.insert("Work Account".to_owned());
+        assert_eq!(reason(d), "invalid_payer");
+        let mut d = bounded();
+        d.external_resources.insert("bucket\n".to_owned());
+        assert_eq!(reason(d), "invalid_resource");
+        let mut d = bounded();
+        d.external_resources
+            .insert("r".repeat(MAX_RESOURCE_BYTES + 1));
+        assert_eq!(reason(d), "invalid_resource");
+        for spend in [0, MAX_SPEND_MICRO_USD + 1] {
+            let mut d = bounded();
+            d.max_spend_micro_usd = Some(spend);
+            assert_eq!(reason(d), "out_of_range");
+        }
         for change in [
             |l: &mut Limits| l.max_tasks_per_revision = 0,
             |l: &mut Limits| l.max_tasks_per_revision = 101,
@@ -474,21 +652,33 @@ mod tests {
             any::<bool>(),
             (1u32..=100, 1u32..=1000, 0u32..=20),
             prop::option::of(0i64..1_000_000),
+            (
+                prop::collection::btree_set("[a-z][a-z0-9-]{0,6}", 0..3),
+                prop::collection::btree_set("[a-z][a-z0-9_]{0,6}", 0..3),
+                prop::option::of(1u64..=MAX_SPEND_MICRO_USD),
+                prop::collection::btree_set("[a-z][a-z0-9 ]{0,8}", 0..3),
+            ),
         )
             .prop_map(
-                |(operations, areas, kinds, models, approves, limits, expires)| Delegation {
-                    operations,
-                    human_review_areas: areas.iter().take(1).cloned().collect(),
-                    areas,
-                    kinds: kinds.into_iter().map(str::to_owned).collect(),
-                    models,
-                    allow_main_approves: approves,
-                    limits: Limits {
-                        max_tasks_per_revision: limits.0,
-                        max_revisions: limits.1,
-                        max_retries: limits.2,
-                    },
-                    expires_at: expires.map(ts),
+                |(operations, areas, kinds, models, approves, limits, expires, bounds)| {
+                    Delegation {
+                        operations,
+                        human_review_areas: areas.iter().take(1).cloned().collect(),
+                        areas,
+                        kinds: kinds.into_iter().map(str::to_owned).collect(),
+                        models,
+                        allow_main_approves: approves,
+                        limits: Limits {
+                            max_tasks_per_revision: limits.0,
+                            max_revisions: limits.1,
+                            max_retries: limits.2,
+                        },
+                        expires_at: expires.map(ts),
+                        providers: bounds.0,
+                        payers: bounds.1,
+                        max_spend_micro_usd: bounds.2,
+                        external_resources: bounds.3,
+                    }
                 },
             )
     }

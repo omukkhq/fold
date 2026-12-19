@@ -17,6 +17,7 @@ import {
   LABEL,
   type EvidenceChoice,
 } from "./EvidenceDialog";
+import { obligationOf, obligationText } from "./obligations";
 import { GoalLoadState } from "./presentation";
 import { workLine } from "./progress";
 
@@ -212,6 +213,7 @@ export function CriterionProof({
   const [inspect, setInspect] = useState(false);
   const [choice, setChoice] = useState<EvidenceChoice>();
   const latest = row.history[0];
+  const obligation = obligationOf(progress, item.key);
   const current = active && progress.active;
   const inspectLabel = inspect ? "Hide proof" : "Inspect proof";
   function action(kind: EvidenceChoice["kind"]) {
@@ -248,6 +250,7 @@ export function CriterionProof({
           </>
         )}
         {current && !row.ready && <span>Waiting for required work.</span>}
+        {obligation && <span>{obligationText(obligation)}</span>}
       </div>
       <div className="flex flex-wrap gap-6">
         {latest && (

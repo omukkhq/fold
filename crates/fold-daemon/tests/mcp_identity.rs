@@ -364,6 +364,7 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "get_task_plan",
             "get_plan_candidate",
             "propose_replan",
+            "get_replan",
             "discard_task_plan",
             "update_task",
             "delete_task",

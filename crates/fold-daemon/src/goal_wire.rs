@@ -56,6 +56,18 @@ pub(crate) struct DelegationBody {
     /// UTC milliseconds after which the delegation ends. Left out, it ends only when a person withdraws it or approves a newer goal version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     expires_at: Option<i64>,
+    /// The providers, as omp names them, whose models a delegated change may name. A change that names any other provider, also through a task's model, goes to a person; a fallback model never stands in for one.
+    #[serde(default)]
+    providers: Vec<String>,
+    /// The fold accounts a delegated change may name as payer. Any other payer goes to a person.
+    #[serde(default)]
+    payers: Vec<String>,
+    /// The most spending, in micro-dollars, the delegated changes of this version may declare together. Left out, a change that declares spending goes to a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_spend_micro_usd: Option<u64>,
+    /// The external resources, such as a hosted service, a delegated change may name. Any other goes to a person.
+    #[serde(default)]
+    external_resources: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema, ToSchema)]

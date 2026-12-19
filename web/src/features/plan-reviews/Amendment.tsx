@@ -4,6 +4,7 @@ import { IdLink } from "@/components/id/IdLink";
 import { idHref } from "@/routes/paths";
 import {
   escalationText,
+  exposureLines,
   kindLabel,
   operationText,
   routeChip,
@@ -23,6 +24,7 @@ export function Amendment({
   const { summary, escalations } = plan;
   const route = routeChip(summary);
   const splits = splitMappings(summary);
+  const exposure = exposureLines(summary.exposure);
   if (!route && summary.kind === "plan") return null;
   return (
     <section
@@ -48,6 +50,13 @@ export function Amendment({
             <li key={index}>{operationText(operation)}</li>
           ))}
         </ol>
+      ) : null}
+      {exposure.length > 0 ? (
+        <ul aria-label="Brings in" className="flex flex-col gap-4">
+          {exposure.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
       ) : null}
       {splits.map(({ source, children }) => (
         <div key={source} className="flex flex-col gap-4">

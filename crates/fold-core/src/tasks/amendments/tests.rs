@@ -81,6 +81,7 @@ pub(crate) fn change(
         criteria: vec!["C1".to_owned()],
         milestone_criteria: ["C1".to_owned()].into_iter().collect(),
         failures: BTreeMap::new(),
+        exposure: Exposure::default(),
     }
 }
 
@@ -110,6 +111,10 @@ pub(crate) fn wide_terms() -> Delegation {
             max_retries: 1,
         },
         expires_at: None,
+        providers: BTreeSet::new(),
+        payers: BTreeSet::new(),
+        max_spend_micro_usd: None,
+        external_resources: BTreeSet::new(),
     }
 }
 
@@ -583,14 +588,14 @@ fn each_way_beyond_the_terms_escalates() {
     check(&small, &split_of_one(), &usage, vec![R::TaskLimit]);
     let used = DelegationUsage {
         revisions: 5,
-        retries: BTreeMap::new(),
+        ..DelegationUsage::default()
     };
     check(&terms, &split_of_one(), &used, vec![R::RevisionLimit]);
     let retried = DelegationUsage {
-        revisions: 0,
         retries: [(RetrySubject::Criterion("C1".to_owned()), 1)]
             .into_iter()
             .collect(),
+        ..DelegationUsage::default()
     };
     check(
         &terms,
@@ -765,4 +770,96 @@ proptest! {
         let found = check_amendment(&c);
         prop_assert!(found.iter().any(|e| e.code() == codes::AMENDMENT_TARGET_STARTED));
     }
+}
+
+#[test]
+fn a_new_provider_payer_spend_or_external_resource_always_escalates() {
+    use EscalationReason as R;
+    let usage = DelegationUsage::default();
+    let reasons = |terms: &Delegation, change: &ChangeFacts, usage: &DelegationUsage| {
+        covered(terms, change, usage)
+            .into_iter()
+            .map(|e| e.reason)
+            .collect::<Vec<_>>()
+    };
+    let terms = wide_terms();
+    // A model in the omp form names its provider, even when the model itself is listed.
+    let mut model = split_of_one();
+    model
+        .models
+        .insert("a".to_owned(), "openai-codex/gpt-5".to_owned());
+    let mut listed = terms.clone();
+    listed.models.insert("openai-codex/gpt-5".to_owned());
+    assert_eq!(
+        reasons(&listed, &model, &usage),
+        vec![R::ProviderNotPermitted]
+    );
+    listed.providers.insert("openai-codex".to_owned());
+    assert_eq!(reasons(&listed, &model, &usage), vec![]);
+    // A Claude Code alias names no provider of its own: the role's provider runs it.
+    let mut alias = split_of_one();
+    alias.models.insert("a".to_owned(), "sonnet".to_owned());
+    let mut sonnet = terms.clone();
+    sonnet.models.insert("sonnet".to_owned());
+    assert_eq!(reasons(&sonnet, &alias, &usage), vec![]);
+    let mut declared = split_of_one();
+    declared.exposure = Exposure {
+        providers: ["together".to_owned()].into_iter().collect(),
+        payers: ["work".to_owned()].into_iter().collect(),
+        spend_micro_usd: Some(2_000_000),
+        external_resources: ["hosted queue".to_owned()].into_iter().collect(),
+    };
+    assert_eq!(
+        reasons(&terms, &declared, &usage),
+        vec![
+            R::ProviderNotPermitted,
+            R::PayerNotPermitted,
+            R::SpendCeiling,
+            R::ExternalResourceNotPermitted,
+        ]
+    );
+    let mut bounded = terms.clone();
+    bounded.providers.insert("together".to_owned());
+    bounded.payers.insert("work".to_owned());
+    bounded.max_spend_micro_usd = Some(3_000_000);
+    bounded.external_resources.insert("hosted queue".to_owned());
+    assert_eq!(reasons(&bounded, &declared, &usage), vec![]);
+    // The ceiling counts what earlier delegated revisions declared.
+    let spent = DelegationUsage {
+        spend_micro_usd: 1_000_001,
+        ..DelegationUsage::default()
+    };
+    assert_eq!(reasons(&bounded, &declared, &spent), vec![R::SpendCeiling]);
+    let exact = DelegationUsage {
+        spend_micro_usd: 1_000_000,
+        ..DelegationUsage::default()
+    };
+    assert_eq!(reasons(&bounded, &declared, &exact), vec![]);
+    assert!(R::ALL.iter().filter(|r| r.is_boundary()).count() == 4);
+}
+
+#[test]
+fn an_exposure_checks_each_name_and_amount() {
+    let good = Exposure {
+        providers: ["openai-codex".to_owned()].into_iter().collect(),
+        payers: ["work".to_owned()].into_iter().collect(),
+        spend_micro_usd: Some(1),
+        external_resources: ["bucket".to_owned()].into_iter().collect(),
+    };
+    assert_eq!(good.check(), Ok(()));
+    assert!(Exposure::default().is_empty());
+    assert!(!good.is_empty());
+    let field = |e: Exposure| e.check().unwrap_err().details().unwrap()["field"].clone();
+    let mut bad = good.clone();
+    bad.providers.insert("Open AI".to_owned());
+    assert_eq!(field(bad), "exposure.providers");
+    let mut bad = good.clone();
+    bad.payers.insert("Work".to_owned());
+    assert_eq!(field(bad), "exposure.payers");
+    let mut bad = good.clone();
+    bad.spend_micro_usd = Some(0);
+    assert_eq!(field(bad), "exposure.spend_micro_usd");
+    let mut bad = good.clone();
+    bad.external_resources.insert(" ".to_owned());
+    assert_eq!(field(bad), "exposure.external_resources");
 }

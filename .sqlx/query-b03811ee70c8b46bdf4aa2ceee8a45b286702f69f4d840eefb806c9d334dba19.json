@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_delegations\n             (goal_id, version, digest, encoding, op_publish, op_split, op_order, op_add_prerequisite, op_retry,\n              allow_main_approves, max_tasks_per_revision, max_revisions, max_retries, expires_at, max_spend_micro_usd)\n         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 15
+    },
+    "nullable": []
+  },
+  "hash": "b03811ee70c8b46bdf4aa2ceee8a45b286702f69f4d840eefb806c9d334dba19"
+}

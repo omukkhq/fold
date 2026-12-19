@@ -1084,15 +1084,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/projects/{slug}/goals/{goal}/milestones": {
+    "/api/v1/projects/{slug}/goals/{goal}/history": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** The milestones of one goal version with their stage, published plan revision and work counts. */
-        get: operations["list_goal_milestones"];
+        /** A goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements and regressions. */
+        get: operations["get_goal_history"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1332,6 +1332,40 @@ export interface paths {
         };
         /** The published revision and latest versions of plans for this milestone. */
         get: operations["list_milestone_plans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/milestones/{id}/replans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The published revisions of a milestone in order, each with its kind, route, reason, operations and decider. */
+        get: operations["list_milestone_replans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/milestones/{id}/replans/{revision}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One published revision of a milestone. */
+        get: operations["get_milestone_replan"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3282,7 +3316,7 @@ export interface components {
         AttentionKind: "question" | "human_review" | "stalled" | "stale_claim";
         /** @description The total split by owner: `owned`, `shared` and `unattributed` add up to the total's cost, tokens and turns. Their worker counts overlap. */
         AttributionView: {
-            /** @description By goal, goal version and milestone, the owner recorded with each turn when it ended: its task's receipt, or for a task split off a published task, the receipt of the nearest published task above it. */
+            /** @description By goal, goal version and milestone, the owner recorded when each turn started. */
             owned: components["schemas"]["OwnedCost"][];
             /** @description Leads, the supervised main and batches: work for no single task, never split across the tasks it touched. */
             shared: components["schemas"]["CostAmount"];
@@ -4387,16 +4421,27 @@ export interface components {
              * @description UTC milliseconds after which the delegation ends. Left out, it ends only when a person withdraws it or approves a newer goal version.
              */
             expires_at?: number | null;
+            /** @description The external resources, such as a hosted service, a delegated change may name. Any other goes to a person. */
+            external_resources?: string[];
             /** @description Areas, also listed in `areas`, whose delegated tasks must carry the human review mark. */
             human_review_areas?: string[];
             /** @description The task kinds main may create. */
             kinds: components["schemas"]["DelegatedKindBody"][];
             /** @description The task, revision and retry limits of the delegation. */
             limits: components["schemas"]["DelegationLimitsBody"];
+            /**
+             * Format: int64
+             * @description The most spending, in micro-dollars, the delegated changes of this version may declare together. Left out, a change that declares spending goes to a person.
+             */
+            max_spend_micro_usd?: number | null;
             /** @description The models a delegated task may name. Empty or left out, no delegated task names a model. */
             models?: string[];
             /** @description The changes main may make under the delegation: `publish` the first plan of a milestone, `split` an unstarted task, `order` two unstarted tasks, `add_prerequisite` to an unstarted task, or `retry` a failed criterion or flow test. At least one. */
             operations: components["schemas"]["DelegatedOpBody"][];
+            /** @description The fold accounts a delegated change may name as payer. Any other payer goes to a person. */
+            payers?: string[];
+            /** @description The providers, as omp names them, whose models a delegated change may name. A change that names any other provider, also through a task's model, goes to a person; a fallback model never stands in for one. */
+            providers?: string[];
         };
         DelegationLimitsBody: {
             /**
@@ -4434,6 +4479,11 @@ export interface components {
              * @description Revisions main published under the delegation.
              */
             revisions: number;
+            /**
+             * Format: int64
+             * @description The spending the delegated revisions declared together, in micro-dollars, to compare with `max_spend_micro_usd`.
+             */
+            spend_micro_usd: number;
         };
         /** @description The state of the terms in `draft.delegation`: the digest a person grants, the grant and the withdrawal. `standing` is `granted` only while the version is the active approved version, the grant is not withdrawn and the terms have not expired. */
         DelegationView: {
@@ -4889,6 +4939,17 @@ export interface components {
          * @enum {string}
          */
         ExperimentVariable: "advisor" | "effort" | "cache_ttl" | "assignment_summary" | "prompt";
+        /** @description The providers, payers, spending and external resources a revision brings in. A provider is declared, or named by a task's model in the omp form provider/id. A delegation never covers one its terms do not list. */
+        ExposureView: {
+            external_resources: string[];
+            payers: string[];
+            providers: string[];
+            /**
+             * Format: int64
+             * @description In micro-dollars.
+             */
+            spend_micro_usd: number | null;
+        };
         /** @description A human's feedback on a task, message in a request's clarification thread, or reply to a message. */
         FeedbackRequest: {
             /** @description Plain text with some visible character. In message text `#` names a fold item and `@` names a file; the daemon parses nothing. */
@@ -5404,34 +5465,62 @@ export interface components {
             task: string | null;
             used_for_achievement: boolean;
         };
-        GoalMilestone: {
-            /** @description The keys of the criteria this milestone serves. */
-            criteria: string[];
-            id: string;
-            key: string;
-            /** @description The required criteria of this milestone without a current pass. */
-            missing: string[];
-            /** @description The public ids of the milestones it needs. */
-            needs: string[];
-            outcome: string;
+        GoalHistoryEntry: {
+            /** @description Who acted; null for what fold recorded itself, such as an achievement. */
+            actor: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at: number;
+            /** @description The criterion a regression names. */
+            criterion: string | null;
+            /** @description The digest of the terms a grant or a delegated revision names. */
+            digest: string | null;
+            kind: components["schemas"]["GoalHistoryKind"];
+            plan: components["schemas"]["GoalHistoryPlan"] | null;
+            /** @description The reason of a return, a withdrawal or a milestone revision. */
+            reason: string | null;
+            /** @description The corrective request a regression links, such as RQ-3. */
+            request: string | null;
+            /** @description The revision an achievement or a regression names, such as r12. */
+            revision: string | null;
             /**
              * Format: int32
-             * @description The milestone's published plan revision: 0 before its first plan, one higher with each published plan or change.
+             * @description The goal version the entry belongs to.
              */
-            plan_revision: number;
-            /** @description The stage, as `state` in the goal's progress. */
-            state: string;
-            tasks: string[];
-            work: components["schemas"]["WorkCountsView"];
+            version: number;
         };
-        /** @description The milestones of one goal version in the order of the draft. */
-        GoalMilestones: {
-            /** @description Whether this version is the active approved one; only its milestones take plans and proof. */
-            active: boolean;
-            goal: string;
-            milestones: components["schemas"]["GoalMilestone"][];
+        /**
+         * @description What one entry of a goal's history records.
+         * @enum {string}
+         */
+        GoalHistoryKind: "version" | "submitted" | "approved" | "returned" | "delegation_granted" | "delegation_revoked" | "plan_published" | "plan_returned" | "achieved" | "regression";
+        /** @description A milestone revision as a goal's history names it. */
+        GoalHistoryPlan: {
+            kind: components["schemas"]["PlanKindView"];
+            /** @example MS-2 */
+            milestone: string;
+            name: string;
+            /**
+             * Format: int32
+             * @description The milestone revision the publication made; null for a return.
+             */
+            revision: number | null;
+            route: components["schemas"]["PlanRouteView"] | null;
             /** Format: int32 */
             version: number;
+        };
+        GoalHistoryView: {
+            /** @description In time order; entries of one time in the order of their kinds. */
+            entries: components["schemas"]["GoalHistoryEntry"][];
+            /** @example G-1 */
+            goal: string;
+            /**
+             * Format: int32
+             * @description Pass as after for the next page. Null on the last page.
+             */
+            next: number | null;
         };
         GoalPageView: {
             goals: components["schemas"]["GoalSummaryView"][];
@@ -5464,6 +5553,8 @@ export interface components {
             health: string;
             milestones: components["schemas"]["MilestoneProgress"][];
             next: string;
+            /** @description The verification jobs of this version in criterion key order: who establishes each criterion's proof, where, and whether evidence satisfies it now. */
+            obligations: components["schemas"]["ObligationView"][];
             required: number;
             verified: number;
             /** Format: int32 */
@@ -6351,7 +6442,17 @@ export interface components {
             missing: string[];
             state: string;
             tasks: string[];
-            work: components["schemas"]["WorkCountsView"];
+        };
+        MilestoneReplansView: {
+            /** @example MS-2 */
+            milestone: string;
+            /** @description Every published revision in order. */
+            replans: components["schemas"]["ReplanView"][];
+            /**
+             * Format: int32
+             * @description The current published revision; zero until the first publication.
+             */
+            revision: number;
         };
         ModelCost: {
             /** Format: int64 */
@@ -6755,6 +6856,27 @@ export interface components {
          * @enum {string}
          */
         NotifyTargetState: "on" | "off" | "gone" | "failing";
+        /** @description A durable verification job of one criterion. Only an evidence record satisfies it: its status follows the criterion's latest evidence, and no actor sets it. */
+        ObligationView: {
+            /** @description `plan_published` when a published plan of `milestone` serves the criterion; `proof_due` when its work became ready for proof. */
+            cause: string;
+            /** Format: int64 */
+            created_at: number;
+            criterion: string;
+            /**
+             * Format: int32
+             * @description The number of the criterion's latest evidence: the one that satisfies the obligation, or the latest that did not.
+             */
+            evidence: number | null;
+            /** @description The milestone whose plan opened the obligation, such as MS-2. */
+            milestone: string | null;
+            /** @description Who establishes the proof: `main` links a check run or a flow test; `human` is a person's attestation. */
+            responsible: string;
+            /** @description `open`, `satisfied` while the criterion's latest evidence passes, or `withdrawn` once a newer goal version is approved. */
+            status: string;
+            /** @description Where to establish the proof, from the criterion. */
+            target: string;
+        };
         /** @description One chat model omp lists for a login on the host. */
         OmpModelEntry: {
             /** @description The efforts omp runs the model at, lowest first; an omp role's effort must be one of them. */
@@ -6854,6 +6976,8 @@ export interface components {
             /** @description The keys of the goal version's criteria the revision serves. */
             criteria: string[];
             decision: components["schemas"]["PlanDecisionView"] | null;
+            /** @description What the revision brings in beyond the project's own work. */
+            exposure: components["schemas"]["ExposureView"];
             kind: components["schemas"]["PlanKindView"];
             /**
              * Format: int32
@@ -7808,6 +7932,16 @@ export interface components {
         ReopenedAsk: {
             /** @example m-31 */
             reopened: string;
+        };
+        /** @description One published revision of a milestone: the change that made it, who decided it and how it reached the board. */
+        ReplanView: {
+            /** @description The change with its kind, reason, operations, route and decision. */
+            plan: components["schemas"]["PlanCandidateSummary"];
+            /**
+             * Format: int32
+             * @description The milestone's revision this publication made, from 1.
+             */
+            revision: number;
         };
         /**
          * @description How a lead check answered a report.
@@ -9848,19 +9982,6 @@ export interface components {
         };
         /** @enum {string} */
         WatchModeView: "watching" | "degraded";
-        /** @description The milestone's own tasks by board column, from their cached status: a count of work beside the criteria, never a share of the outcome. Archived tasks are left out, and `blocked` counts the Backlog column, the unstarted tasks that wait for an unfinished prerequisite; a started task that waits for a new prerequisite stays in its own column, as on the board. */
-        WorkCountsView: {
-            /** Format: int32 */
-            blocked: number;
-            /** Format: int32 */
-            done: number;
-            /** Format: int32 */
-            in_progress: number;
-            /** Format: int32 */
-            review: number;
-            /** Format: int32 */
-            todo: number;
-        };
         /** @description One worker's turns in the range. A stopped, failed or restarted worker keeps its turns. */
         WorkerCost: {
             /** @description Null for the review lead and reviewers. */
@@ -16052,11 +16173,13 @@ export interface operations {
             };
         };
     };
-    list_goal_milestones: {
+    get_goal_history: {
         parameters: {
             query?: {
-                /** @description A positive draft version. Omit for the latest. */
-                version?: number;
+                /** @description Continue after this many entries: the next of the previous page. */
+                after?: number;
+                /** @description Page size. Defaults to 100; values over 500 are capped at 500. */
+                limit?: number;
             };
             header?: never;
             path: {
@@ -16069,13 +16192,13 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The version's milestones in draft order */
+            /** @description One page of the goal's history */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GoalMilestones"];
+                    "application/json": components["schemas"]["GoalHistoryView"];
                 };
             };
             /** @description `invalid_id` or `invalid_request` */
@@ -16105,7 +16228,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `not_found`: no such goal or version; `project_not_found` */
+            /** @description `not_found`: no such goal; `project_not_found` */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -17398,6 +17521,166 @@ export interface operations {
                 };
             };
             /** @description `not_found`: no such milestone; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_milestone_replans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The milestone id, such as MS-1 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The milestone's published revisions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MilestoneReplansView"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such milestone; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_milestone_replan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The milestone id, such as MS-1 */
+                id: string;
+                /** @description The published revision, from 1 */
+                revision: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplanView"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such milestone or revision; `project_not_found` */
             404: {
                 headers: {
                     [name: string]: unknown;

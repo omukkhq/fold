@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 130] = [
+const FOLD_TOOLS: [&str; 131] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -120,6 +120,7 @@ const FOLD_TOOLS: [&str; 130] = [
     "link_goal_evidence",
     "get_plan_candidate",
     "propose_replan",
+    "get_replan",
     "get_goal",
     "list_goals",
     "get_milestone",
@@ -225,7 +226,7 @@ const FOLD_TOOLS: [&str; 130] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 0] = [];
+const PENDING_TOOLS: [&str; 1] = ["get_replan"];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 248] = [
@@ -2281,7 +2282,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 62] = [
+const REFERENCE_NAMES: [&str; 65] = [
     "in_progress",
     "turns_without_cost",
     "owned_micro_usd",
@@ -2344,6 +2345,9 @@ const REFERENCE_NAMES: [&str; 62] = [
     "not_moved",
     "main_revision",
     "can_reopen",
+    "max_spend_micro_usd",
+    "external_resources",
+    "spend_micro_usd",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.

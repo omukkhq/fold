@@ -52,6 +52,7 @@ pub const PUBLISH_TASK_PLAN: &str = "publish_task_plan";
 pub const GET_TASK_PLAN: &str = "get_task_plan";
 pub const GET_PLAN_CANDIDATE: &str = "get_plan_candidate";
 pub const PROPOSE_REPLAN: &str = "propose_replan";
+pub const GET_REPLAN: &str = "get_replan";
 pub const DISCARD_TASK_PLAN: &str = "discard_task_plan";
 pub const UPDATE_TASK: &str = "update_task";
 pub const DELETE_TASK: &str = "delete_task";
@@ -542,6 +543,11 @@ pub fn tools() -> Vec<Tool> {
             schema_for_type::<candidates::ProposeReplanInput>(),
         ),
         Tool::new(
+            GET_REPLAN,
+            "Read how a goal's plans changed. With milestone, its published revisions in order, each with kind (plan, amendment or adoption), route (delegated, human or terminal), reason, operations, exposure and the decision with its actor; with revision too, only that one. With goal, the goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements and regressions; pass next as after for another page.",
+            schema_for_type::<candidates::GetReplanInput>(),
+        ),
+        Tool::new(
             DISCARD_TASK_PLAN,
             "Delete a draft plan with all its tasks, which frees its name. A published plan stays.",
             schema_for_type::<DiscardTaskPlanInput>(),
@@ -894,6 +900,7 @@ async fn run(
         GET_TASK_PLAN => get_task_plan(server, actor, arguments).await?,
         GET_PLAN_CANDIDATE => candidates::get(&server.tasks, actor, arguments).await?,
         PROPOSE_REPLAN => candidates::propose(server, actor, arguments).await?,
+        GET_REPLAN => candidates::get_replan(&server.tasks, arguments).await?,
         DISCARD_TASK_PLAN => discard_task_plan(server, actor, arguments).await?,
         UPDATE_TASK => update_task(server, actor, arguments).await?,
         DELETE_TASK => delete_task(server, actor, arguments).await?,

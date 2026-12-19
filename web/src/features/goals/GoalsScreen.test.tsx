@@ -158,6 +158,7 @@ const progress: GoalProgress = {
   verified: 0,
   next: "Verify restart on the phone.",
   delegation: null,
+  obligations: [],
   criteria: [
     {
       key: "restart",
@@ -928,6 +929,12 @@ describe("goal review", () => {
       criteria: [],
       operations: [],
       route: "human",
+      exposure: {
+        providers: [],
+        payers: [],
+        spend_micro_usd: null,
+        external_resources: [],
+      },
       scope: {
         goal: "G-7",
         goal_version: 1,
@@ -1389,6 +1396,18 @@ describe("goal verification", () => {
         state: "regressed",
         history: [regression, entry],
       })),
+      obligations: [
+        {
+          criterion: "restart",
+          responsible: "human",
+          target: "Tablet",
+          cause: "plan_published",
+          milestone: "MS-2",
+          status: "open",
+          evidence: 2,
+          created_at: 1700000010000,
+        },
+      ],
     };
     const calls = stubFetch({
       ...shellRoutes(["demo"]),
@@ -1415,6 +1434,13 @@ describe("goal verification", () => {
       }),
     ).toBeNull();
     await userEvent.click(screen.getByRole("link", { name: "G-7 v1" }));
+    expect(
+      await within(
+        await screen.findByRole("group", { name: "Proof status for restart" }),
+      ).findByText(
+        "Verification job: Open · a person attests · opened by the plan of MS-2 · evidence #2 · target: Tablet",
+      ),
+    ).toBeTruthy();
     await click("Inspect proof for restart");
     const history = within(
       screen.getByRole("list", { name: "Proof for restart" }),

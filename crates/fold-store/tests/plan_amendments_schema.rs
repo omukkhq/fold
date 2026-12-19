@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use fold_core::tasks::PlanRef;
-use fold_core::tasks::amendments::{CandidateKind, Failure, Operation, RetrySubject};
+use fold_core::tasks::amendments::{CandidateKind, Exposure, Failure, Operation, RetrySubject};
 use fold_core::{GoalId, MilestoneId, TaskId, Timestamp};
 use fold_store::tasks::candidates::{self, MilestoneScope, PlanCandidate, PlanDecision};
 use fold_store::testing::{assert_append_only, execute};
@@ -22,7 +22,7 @@ const BASE: &str = "
     INSERT INTO goal_criteria VALUES (1, 1, 'C1', 1, 1, 'flow', 'Retains edits', ''), (1, 1, 'C2', 2, 0, 'human', 'Looks right', '');
     INSERT INTO milestone_versions VALUES (1, 1, 'cache', 1, 'Save'), (1, 1, 'sync', 2, 'Reconnect');
     INSERT INTO milestone_criteria VALUES (1, 1, 'cache', 1, 'C1');
-    INSERT INTO goal_delegations VALUES (1, 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1, 1, 0, 1, 1, 0, 2, 3, 1, 1000);
+    INSERT INTO goal_delegations VALUES (1, 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1, 1, 0, 1, 1, 0, 2, 3, 1, 1000, NULL);
     INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key)
         VALUES (1, 1, 'Offline', '', 'human:ana', 0, 'draft');
     INSERT INTO goal_submissions VALUES (1, 1, 'main', 1);
@@ -769,6 +769,7 @@ fn amendment_candidate() -> PlanCandidate {
         kind: CandidateKind::Amendment,
         reason: Some("C1 failed".into()),
         criteria: vec!["C1".into(), "C2".into()],
+        exposure: Exposure::default(),
         operations: vec![
             Operation::Split {
                 task: t(1),
@@ -992,6 +993,12 @@ async fn the_rebuild_keeps_every_historical_row_and_rule() {
         "trigger plan_decisions_retry_limit",
         "trigger plan_operations_sealed",
         "trigger worker_turns_owner_via",
+        // The later migration of what a revision brings in.
+        "table plan_candidate_exposure",
+        "table plan_candidate_spend",
+        "trigger plan_candidate_exposure_sealed",
+        "trigger plan_candidate_spend_sealed",
+        "trigger plan_decisions_delegated_boundaries",
     ];
     let mut expected: Vec<String> = before
         .iter()
@@ -1112,4 +1119,70 @@ async fn objects(conn: &mut sqlx::SqliteConnection) -> Vec<String> {
     .fetch_all(conn)
     .await
     .unwrap()
+}
+
+/// The base terms name no provider, payer or external resource and, written in the first encoding, no spending ceiling: a delegated publication that brings in any of them is refused, while a person may still publish it.
+#[tokio::test]
+async fn a_delegated_publication_never_crosses_a_boundary_the_terms_leave_out() {
+    let (_dir, store) = base().await;
+    let publish = |name: &str, exposure: &str| {
+        format!(
+            "{exposure}{}{}{}",
+            candidate(name, 1, "plan", &["x"], 0),
+            mapping(name, 1, &[("x", 1)]),
+            delegated(name, 0, 10),
+        )
+    };
+    for (name, exposure) in [
+        (
+            "provider",
+            "INSERT INTO plan_candidate_exposure VALUES ('provider', 1, 'provider', 'together');",
+        ),
+        (
+            "payer",
+            "INSERT INTO plan_candidate_exposure VALUES ('payer', 1, 'payer', 'work');",
+        ),
+        (
+            "resource",
+            "INSERT INTO plan_candidate_exposure VALUES ('resource', 1, 'external_resource', 'bucket');",
+        ),
+        (
+            "spend",
+            "INSERT INTO plan_candidate_spend VALUES ('spend', 1, 1);",
+        ),
+    ] {
+        refused(
+            &store,
+            &publish(name, exposure),
+            "plan_decisions_delegated_boundaries",
+        )
+        .await;
+    }
+    attempt(
+        &store,
+        &format!(
+            "INSERT INTO plan_candidate_exposure VALUES ('provider', 1, 'provider', 'together');{}{}{}",
+            candidate("provider", 1, "plan", &["x"], 0),
+            mapping("provider", 1, &[("x", 1)]),
+            approved("provider", 1, 0),
+        ),
+    )
+    .await
+    .unwrap();
+    refused(
+        &store,
+        "INSERT INTO plan_candidate_exposure VALUES ('provider', 1, 'payer', 'work');",
+        "plan_candidate_exposure_sealed",
+    )
+    .await;
+    assert_append_only(&store, "plan_candidate_exposure").await;
+    let mut conn = store.read().acquire().await.unwrap();
+    let read = candidates::get(&mut conn, "provider", None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        read.exposure.providers,
+        ["together".to_owned()].into_iter().collect()
+    );
 }

@@ -47,6 +47,12 @@ const summary: PlanSummary = {
   criteria: [],
   operations: [],
   route: "human",
+  exposure: {
+    providers: [],
+    payers: [],
+    spend_micro_usd: null,
+    external_resources: [],
+  },
 };
 const task: PlanCandidate["tasks"][number] = {
   key: "store",

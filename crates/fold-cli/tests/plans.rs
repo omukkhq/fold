@@ -9,9 +9,10 @@ use fold_core::tasks::amendments::{CandidateKind, Operation};
 use fold_core::tasks::goals::{GoalDecisionAction, GoalDraft};
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedTask};
 use fold_core::{
-    Actor, AgentActor, AgentName, GoalId, HumanName, ManualClock, Role, Tag, TaskDescription,
-    TaskId, TaskKind, TaskTitle, WorkerName,
+    Actor, AgentActor, AgentName, GoalId, HumanName, ManualClock, MilestoneId, Role, Tag,
+    TaskDescription, TaskId, TaskKind, TaskTitle, WorkerName,
 };
+use fold_daemon::http::candidates::{GoalHistoryView, MilestoneReplansView};
 use fold_daemon::services::agents::Launcher;
 use fold_daemon::services::projects::DEFAULT_SESSION_LIFETIME;
 use fold_daemon::services::tasks::{PlanOptions, PlanSource, ReplanInput};
@@ -113,6 +114,7 @@ async fn with_plans(host: &Host) -> RunningDaemon {
                     reason: None,
                     criteria: Vec::new(),
                     operations: Vec::new(),
+                    exposure: Default::default(),
                 },
                 Some(&daemon.state().registry),
             )
@@ -277,6 +279,7 @@ fn milestone_options(name: &str, revision: u32) -> PlanOptions {
         approval: None,
         kind: CandidateKind::Plan,
         reason: None,
+        exposure: Default::default(),
         criteria: Vec::new(),
         operations: Vec::new(),
     }
@@ -363,6 +366,7 @@ async fn showing_a_delegated_split_names_its_route_and_operations() {
                 }],
                 tasks: vec![frontend_task("disk", Some(store))],
                 models: BTreeMap::new(),
+                exposure: Default::default(),
                 thread: None,
                 dry_run: false,
                 approval: None,
@@ -389,5 +393,66 @@ async fn showing_a_delegated_split_names_its_route_and_operations() {
     }
     assert!(!show.contains("beyond the delegation"), "{show}");
     assert!(!show.contains("@ana"), "{show}");
+
+    // The CLI reads the milestone's revisions and the goal's history as HTTP and MCP serve them.
+    let milestone: MilestoneId = "MS-1".parse().unwrap();
+    let (revision, revisions) = project.tasks.milestone_replans(milestone).await.unwrap();
+    let served =
+        serde_json::to_value(MilestoneReplansView::new(milestone, revision, revisions).unwrap())
+            .unwrap();
+    let read: Value =
+        serde_json::from_str(&success(&host, &["milestone", "replans", "MS-1", "--json"]).await)
+            .unwrap();
+    assert_eq!(read, served);
+    let replans = success(&host, &["milestone", "replans", "MS-1"]).await;
+    for text in [
+        "MS-1  revision 2",
+        "revision 1  offline v1 · plan · delegated",
+        "revision 2  split v1 · amendment · delegated",
+        "published by @main",
+        "reason: The store has two parts.",
+        "split T-1 into disk",
+        "tasks: T-2",
+    ] {
+        assert!(replans.contains(text), "{text}: {replans}");
+    }
+    let (rows, next) = project.tasks.goal_history(goal, None, None).await.unwrap();
+    let served = serde_json::to_value(GoalHistoryView::new(goal, rows, next).unwrap()).unwrap();
+    let read: Value =
+        serde_json::from_str(&success(&host, &["goal", "history", "G-1", "--json"]).await).unwrap();
+    assert_eq!(read, served);
+    let kinds: Vec<&str> = read["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "version",
+            "submitted",
+            "approved",
+            "delegation_granted",
+            "plan_published",
+            "plan_published"
+        ]
+    );
+    let history = success(&host, &["goal", "history", "G-1"]).await;
+    for text in [
+        "v1 saved",
+        "v1 approved",
+        "v1 delegation granted",
+        "by @ana",
+        "MS-1 revision 1 published (delegated) · offline v1",
+        "MS-1 revision 2 published (delegated) · split v1",
+    ] {
+        assert!(history.contains(text), "{text}: {history}");
+    }
+    let page = success(&host, &["goal", "history", "G-1", "--limit", "2"]).await;
+    assert!(
+        page.contains("more: fld goal history G-1 --after 2 --limit 2"),
+        "{page}"
+    );
     daemon.shutdown().await;
 }

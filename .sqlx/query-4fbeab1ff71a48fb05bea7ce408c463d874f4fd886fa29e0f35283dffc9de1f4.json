@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT digest, op_publish AS \"op_publish: bool\", op_split AS \"op_split: bool\",\n                  op_order AS \"op_order: bool\", op_add_prerequisite AS \"op_add_prerequisite: bool\",\n                  op_retry AS \"op_retry: bool\", allow_main_approves AS \"allow_main_approves: bool\",\n                  max_tasks_per_revision, max_revisions, max_retries, expires_at\n           FROM goal_delegations WHERE goal_id = ? AND version = ?",
+  "query": "SELECT digest, op_publish AS \"op_publish: bool\", op_split AS \"op_split: bool\",\n                  op_order AS \"op_order: bool\", op_add_prerequisite AS \"op_add_prerequisite: bool\",\n                  op_retry AS \"op_retry: bool\", allow_main_approves AS \"allow_main_approves: bool\",\n                  max_tasks_per_revision, max_revisions, max_retries, expires_at, max_spend_micro_usd\n           FROM goal_delegations WHERE goal_id = ? AND version = ?",
   "describe": {
     "columns": [
       {
@@ -123,6 +123,17 @@
             "name": "expires_at"
           }
         }
+      },
+      {
+        "name": "max_spend_micro_usd",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_delegations",
+            "name": "max_spend_micro_usd"
+          }
+        }
       }
     ],
     "parameters": {
@@ -139,8 +150,9 @@
       false,
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "194eef0dcad11a14efdd1270a4e373fe19ba74685eacd0de7a637b819b2f98c7"
+  "hash": "4fbeab1ff71a48fb05bea7ce408c463d874f4fd886fa29e0f35283dffc9de1f4"
 }

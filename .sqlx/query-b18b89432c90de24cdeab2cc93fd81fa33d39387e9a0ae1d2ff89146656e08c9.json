@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.criterion_key, o.responsible, o.target, o.cause, m.number AS \"milestone?: i64\", o.created_at\n           FROM verification_obligations o\n           JOIN goals g ON g.id = o.goal_id\n           LEFT JOIN milestones m ON m.number = o.milestone_number\n           WHERE g.number = ? AND o.version = ?\n           ORDER BY o.criterion_key",
+  "describe": {
+    "columns": [
+      {
+        "name": "criterion_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "verification_obligations",
+            "name": "criterion_key"
+          }
+        }
+      },
+      {
+        "name": "responsible",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "verification_obligations",
+            "name": "responsible"
+          }
+        }
+      },
+      {
+        "name": "target",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "verification_obligations",
+            "name": "target"
+          }
+        }
+      },
+      {
+        "name": "cause",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "verification_obligations",
+            "name": "cause"
+          }
+        }
+      },
+      {
+        "name": "milestone?: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "verification_obligations",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "b18b89432c90de24cdeab2cc93fd81fa33d39387e9a0ae1d2ff89146656e08c9"
+}

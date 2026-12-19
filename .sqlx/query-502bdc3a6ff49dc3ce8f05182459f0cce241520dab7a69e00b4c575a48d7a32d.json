@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_candidate_spend (name, version, spend_micro_usd) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "502bdc3a6ff49dc3ce8f05182459f0cce241520dab7a69e00b4c575a48d7a32d"
+}

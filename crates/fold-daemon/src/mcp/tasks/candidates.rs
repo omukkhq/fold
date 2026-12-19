@@ -1,6 +1,6 @@
 use fold_core::policy::PlanRoute;
 use fold_core::tasks::PlanRef;
-use fold_core::tasks::amendments::{CandidateKind, Failure, Operation};
+use fold_core::tasks::amendments::{CandidateKind, Exposure, Failure, Operation};
 use fold_core::{Actor, FoldError, MilestoneId, codes};
 use fold_store::tasks::candidates::MilestoneScope;
 use rmcp::model::JsonObject;
@@ -13,8 +13,8 @@ use super::{
     planned_tasks,
 };
 use crate::http::candidates::{
-    EscalationView, PlanCandidatePage, PlanCandidateSummary, PlanCandidateView, PlanDecisionAction,
-    PlanKindView,
+    EscalationView, GoalHistoryView, MilestoneReplansView, PlanCandidatePage, PlanCandidateSummary,
+    PlanCandidateView, PlanDecisionAction, PlanKindView,
 };
 use crate::mcp::error::from_task;
 use crate::mcp::{FoldServer, parse};
@@ -52,6 +52,39 @@ pub struct CandidateInput {
     /// Milestone work only: the keys of the goal version's criteria this plan serves, such as ["sync"]. A criterion outside the milestone goes to a person under a delegation.
     #[serde(default)]
     pub criteria: Vec<String>,
+    /// Milestone work only: what the plan brings in beyond the project's own work. Leave it out when it brings in nothing.
+    #[serde(default)]
+    pub exposure: Option<ExposureInput>,
+}
+
+/// A provider, payer, spending or external resource a delegation does not list always goes to a person; a fallback model never stands in for a provider. A task's model in the omp form provider/id names its provider without being listed here.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct ExposureInput {
+    /// Providers, as omp names them, such as openai-codex.
+    #[serde(default)]
+    pub providers: Vec<String>,
+    /// Fold accounts that pay for the work, by name.
+    #[serde(default)]
+    pub payers: Vec<String>,
+    /// The spending the change needs, in micro-dollars (1000000 is one dollar).
+    #[serde(default)]
+    pub spend_micro_usd: Option<u64>,
+    /// External resources the change reaches, such as a hosted queue.
+    #[serde(default)]
+    pub external_resources: Vec<String>,
+}
+
+impl ExposureInput {
+    pub(super) fn exposure(self) -> Exposure {
+        Exposure {
+            providers: self.providers.into_iter().collect(),
+            payers: self.payers.into_iter().collect(),
+            spend_micro_usd: self.spend_micro_usd,
+            external_resources: self.external_resources.into_iter().collect(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -127,6 +160,7 @@ impl CandidateInput {
             reason: self.reason,
             criteria: self.criteria,
             operations: Vec::new(),
+            exposure: self.exposure.unwrap_or_default().exposure(),
         })
     }
 }
@@ -472,6 +506,9 @@ pub(super) struct ProposeReplanInput {
     dry_run: bool,
     /// Personal main only: the user's words approving this exact change, for a change the delegation does not cover.
     approval: Option<String>,
+    /// What the change brings in beyond the project's own work. Leave it out when it brings in nothing.
+    #[serde(default)]
+    exposure: Option<ExposureInput>,
 }
 
 pub(super) async fn propose(
@@ -513,6 +550,7 @@ pub(super) async fn propose(
         operations,
         tasks,
         models,
+        exposure: input.exposure.unwrap_or_default().exposure(),
         thread,
         dry_run: input.dry_run,
         approval: input.approval,
@@ -523,4 +561,64 @@ pub(super) async fn propose(
         .await
         .map_err(candidate_error)?;
     answer(None, preview)
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub(super) struct GetReplanInput {
+    /// A milestone such as MS-2: its published revisions in order, each with kind, route, reason, operations and decider. Give milestone or goal, not both.
+    milestone: Option<String>,
+    /// With milestone only: one published revision, from 1. Leave out for all of them.
+    #[serde(default, deserialize_with = "crate::mcp::args::optional_version")]
+    revision: Option<u32>,
+    /// A goal such as G-1: its history in time order, with versions, decisions, delegation grants and withdrawals, milestone revisions, achievements and regressions.
+    goal: Option<String>,
+    /// With goal only: continue after this many entries, the next of the previous page.
+    after: Option<u32>,
+    /// With goal only: page size, up to 500. Defaults to 100.
+    limit: Option<u32>,
+}
+
+pub(super) async fn get_replan(
+    tasks: &TaskService,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let input: GetReplanInput = parse(arguments)?;
+    match (input.milestone, input.goal) {
+        (Some(milestone), None) if input.after.is_none() && input.limit.is_none() => {
+            let milestone = milestone_id(&milestone)?;
+            let (revision, revisions) = tasks
+                .milestone_replans(milestone)
+                .await
+                .map_err(candidate_error)?;
+            let view = MilestoneReplansView::new(milestone, revision, revisions)?;
+            match input.revision {
+                None => Ok(json!(view)),
+                Some(wanted) => view
+                    .replans
+                    .into_iter()
+                    .find(|replan| replan.revision == wanted)
+                    .map(|replan| json!(replan))
+                    .ok_or_else(|| {
+                        FoldError::new(codes::NOT_FOUND, "no such published revision")
+                            .with_hint("call get_replan with milestone alone to list its revisions")
+                    }),
+            }
+        }
+        (None, Some(goal)) if input.revision.is_none() => {
+            let goal = id(&goal)
+                .map_err(|error| error.with_hint("call list_goals for a goal id such as G-1"))?;
+            let (rows, next) = tasks
+                .goal_history(goal, input.after, input.limit)
+                .await
+                .map_err(from_task)?;
+            Ok(json!(GoalHistoryView::new(goal, rows, next)?))
+        }
+        _ => Err(
+            FoldError::new(codes::INVALID_REQUEST, "incompatible replan selectors").with_hint(
+                "give milestone with optional revision, or goal with optional after and limit",
+            ),
+        ),
+    }
 }

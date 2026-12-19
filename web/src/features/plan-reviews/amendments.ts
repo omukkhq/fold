@@ -118,7 +118,30 @@ const REASONS: Record<string, string> = {
   unclassified: "A new task is not named by an operation",
   parent_not_permitted:
     "A new task goes under an existing task that no split or retry names",
+  provider_not_permitted:
+    "The change names a provider the delegation does not list",
+  payer_not_permitted: "The change names a payer the delegation does not list",
+  spend_ceiling:
+    "The declared spending goes past the delegation's spending ceiling",
+  external_resource_not_permitted:
+    "The change names an external resource the delegation does not list",
 };
+
+/** What a revision brings in beyond the project's own work, one line for each kind it names; empty when it brings in nothing. */
+export function exposureLines(exposure: Summary["exposure"]): string[] {
+  const lines: string[] = [];
+  if (exposure.providers.length)
+    lines.push(`Providers: ${exposure.providers.join(", ")}`);
+  if (exposure.payers.length)
+    lines.push(`Payers: ${exposure.payers.join(", ")}`);
+  if (exposure.spend_micro_usd !== null)
+    lines.push(
+      `Spending: $${(exposure.spend_micro_usd / 1_000_000).toFixed(2)}`,
+    );
+  if (exposure.external_resources.length)
+    lines.push(`External resources: ${exposure.external_resources.join(", ")}`);
+  return lines;
+}
 
 /** Why a person decides a staged revision, with the operation or new task at fault. */
 export function escalationText(escalation: Escalation): string {
