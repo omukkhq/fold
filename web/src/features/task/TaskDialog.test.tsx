@@ -2299,8 +2299,9 @@ describe("a task without a proposal", () => {
     // The kind of work and the report note wait in the card's detail panel.
     expect(within(card).queryByText(REPORT)).toBeNull();
     act(() => {
-      title.focus();
+      within(card).getByRole("button", { name: "T-7 details" }).focus();
     });
+    await userEvent.keyboard("{Enter}");
     expect(await within(card).findByText(REPORT)).toBeTruthy();
     expect(within(card).getByText("no proposal")).toBeTruthy();
   }, 15_000);

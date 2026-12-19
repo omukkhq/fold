@@ -75,17 +75,35 @@ test("a board card opens with the keyboard alone, and Back returns to the board"
   await expect(page).toHaveURL(new RegExp(`/p/${fold.demo}/board$`));
 });
 
-test.fixme("Tab moves on past the details panel of a card that waits for a person's answer", async ({
+test("Tab moves past a card that waits for a person's answer, and its details panel opens from its button and gives the focus back", async ({
   signIn,
   fold,
 }) => {
-  // Tab from the card "Limit requests per client" reaches Mark answered in its details panel, and every further Tab keeps the focus on that button.
   const page = await signIn();
   await page.goto(`/p/${fold.demo}/board`);
-  const done = page
-    .getByRole("region", { name: "Done" })
-    .getByRole("link", { name: "Create the database schema" });
-  await tabTo(page, done, 80);
+  const card = page.locator('[data-task="T-8"]');
+  const title = card.getByRole("link", { name: "Limit requests per client" });
+  const details = card.getByRole("button", { name: "T-8 details" });
+  const panel = page.getByRole("dialog", { name: "T-8 details" });
+  await expect(card.getByText("Question for you")).toBeVisible();
+
+  await tabTo(page, title);
+  await page.keyboard.press("Tab");
+  await expect(details).toBeFocused();
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Tab");
+  expect(
+    await card.evaluate((node) => node.contains(document.activeElement)),
+  ).toBe(false);
+  await expect(panel).toHaveCount(0);
+
+  await details.focus();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`/p/${fold.demo}/t/T-1$`));
+  await expect(panel).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: "Mark answered" }),
+  ).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(details).toBeFocused();
 });

@@ -1,7 +1,12 @@
 import * as RadixPopover from "@radix-ui/react-popover";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
-import { CornerDownLeft, GitMerge, GitPullRequest } from "lucide-react";
+import {
+  CornerDownLeft,
+  GitMerge,
+  GitPullRequest,
+  PanelRightOpen,
+} from "lucide-react";
 import {
   Fragment,
   useEffect,
@@ -16,6 +21,7 @@ import { HrefLink } from "@/app/HrefLink";
 import { IdText } from "@/components/text/IdText";
 import { Markdown } from "@/components/text/Markdown";
 import { Chip } from "@/components/badge/Chip";
+import { IconButton } from "@/components/button/Button";
 import { Card } from "@/components/card/Card";
 import { Id } from "@/components/id/Id";
 import { Label } from "@/components/label/Label";
@@ -164,7 +170,7 @@ function StallNote({
   );
 }
 
-/** The facts a card leaves out, shown on hover or keyboard focus. Mark answered and, for a stalled worker, Restart worker are its buttons. */
+/** The facts a card leaves out, shown on hover or from the card's details button. Mark answered and, for a stalled worker, Restart worker are its buttons. */
 function CardPanel({
   slug,
   card,
@@ -298,9 +304,10 @@ function usePeek(): [boolean, HoverPeek] {
 }
 
 /**
- * One read-only card: the title, one line of facts and its chips. The title is the only control on the card: a
- * link stretched over it, so a keyboard user opens the task with Enter and nothing can be dragged or moved. The rest
- * shows in a panel on hover or keyboard focus; `peek` is off on a phone, which has no hover.
+ * One read-only card: the title, one line of facts and its chips. The title is a link stretched over the card, so a
+ * keyboard user opens the task with Enter and nothing can be dragged or moved. The rest shows in a panel on hover, or
+ * from the details button, which only a keyboard user sees, beside the title; the panel then takes the focus and gives
+ * it back to the button when it closes. `peek` is off on a phone, which has no hover.
  */
 export function BoardCard({
   slug,
@@ -367,20 +374,12 @@ export function BoardCard({
           onPointerLeave={() => {
             if (withPeek) peek.pointerLeave();
           }}
-          onPointerDown={(event) => {
-            // The panel is inside the card in the DOM, and a press there has its own rule.
+          onFocus={(event) => {
+            // The panel is inside the card in the DOM; the focus a press there brings keeps it open.
             const inPanel =
               event.target instanceof Element &&
               event.target.closest("[data-peek-panel]") !== null;
-            if (withPeek && !inPanel) peek.cardPress();
-          }}
-          onFocus={(event) => {
-            if (!withPeek) return;
-            setBoundary(panelBoundary(event.currentTarget));
-            peek.focusIn();
-          }}
-          onBlur={(event) => {
-            if (withPeek) peek.focusOut(inside(event.relatedTarget));
+            if (withPeek && !inPanel) peek.focusCard();
           }}
         >
           <HrefLink
@@ -391,6 +390,26 @@ export function BoardCard({
           >
             {card.title}
           </HrefLink>
+          {withPeek ? (
+            <RadixPopover.Trigger
+              asChild
+              onClick={(event) => {
+                // The hover rules decide what the button does, as they decide every other open and close.
+                event.preventDefault();
+                setBoundary(panelBoundary(event.currentTarget));
+                peek.toggle();
+              }}
+            >
+              <IconButton
+                aria-label={`${card.task} details`}
+                variant="quiet"
+                size="sm"
+                className="pointer-events-none absolute top-8 right-8 opacity-0 focus-visible:pointer-events-auto focus-visible:opacity-100"
+              >
+                <PanelRightOpen aria-hidden="true" size={14} />
+              </IconButton>
+            </RadixPopover.Trigger>
+          ) : null}
           <MetaLine card={card} />
           {card.goal ? (
             <p id={ownershipId} className="text-13 text-text-2 tabular-nums">
@@ -412,7 +431,7 @@ export function BoardCard({
             </Chip>
           ))}
           {shown ? (
-            // Not in a portal: the panel follows the title in the DOM, so Tab reaches Mark answered.
+            // Not in a portal: the panel is inside the card in the DOM, so the pointer that moves onto it has not left the card.
             <RadixPopover.Content
               side="right"
               align="start"
@@ -421,10 +440,10 @@ export function BoardCard({
               collisionBoundary={boundary}
               sticky="always"
               onOpenAutoFocus={(event) => {
-                event.preventDefault();
+                if (!peek.chosen()) event.preventDefault();
               }}
               onCloseAutoFocus={(event) => {
-                event.preventDefault();
+                if (!peek.chosen()) event.preventDefault();
               }}
               onFocusOutside={(event) => {
                 if (inside(event.target)) event.preventDefault();

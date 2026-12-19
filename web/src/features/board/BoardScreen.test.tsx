@@ -251,11 +251,19 @@ const cardOf = (task: string): HTMLElement => {
   return card;
 };
 
-/** Focuses the card's title, which opens its detail panel at once. */
+/** The details button of the card whose title is `title`. */
+function detailsButton(title: string): HTMLElement {
+  const card = screen.getByRole("link", { name: title }).closest("[data-task]");
+  if (!(card instanceof HTMLElement)) throw new Error(`no card ${title}`);
+  return within(card).getByRole("button", { name: /details$/ });
+}
+
+/** Opens the card's detail panel from its details button, as a keyboard user does. */
 async function openPanel(title: string): Promise<HTMLElement> {
   act(() => {
-    screen.getByRole("link", { name: title }).focus();
+    detailsButton(title).focus();
   });
+  await userEvent.keyboard("{Enter}");
   return (await screen.findByText("Click or press Enter to open the task"))
     .parentElement as HTMLElement;
 }
@@ -517,11 +525,17 @@ describe("BoardScreen", () => {
       expect(link.getAttribute("draggable")).toBe("false");
     }
     for (const name of ["Backlog", "To do", "In progress", "Review", "Done"]) {
-      // Mark answered closes a question for you; it moves no card.
+      // A card's details button opens its panel, and Mark answered closes a question for you; neither moves a card.
       const buttons = within(column(name))
         .queryAllByRole("button")
-        .map((button) => button.textContent);
-      expect(buttons.filter((text) => text !== "Mark answered")).toEqual([]);
+        .map(
+          (button) => button.getAttribute("aria-label") ?? button.textContent,
+        );
+      expect(
+        buttons.filter(
+          (text) => text !== "Mark answered" && !/^T-\d+ details$/.test(text),
+        ),
+      ).toEqual([]);
       expect(within(column(name)).queryAllByRole("menu")).toHaveLength(0);
     }
   });
@@ -538,13 +552,17 @@ describe("BoardScreen", () => {
     expect(
       within(review).queryByRole("button", { name: "Mark answered" }),
     ).toBeNull();
-    // Mark answered is the panel's one button, and Tab reaches it from the card's title.
+    // Mark answered is the panel's one button, and the panel that the details button opens gives it the focus.
     screen.getByRole("link", { name: "Review the gate" }).focus();
     await userEvent.tab();
-    const button = within(review).getByRole("button", {
+    expect(document.activeElement).toBe(detailsButton("Review the gate"));
+    await userEvent.keyboard("{Enter}");
+    const button = await within(review).findByRole("button", {
       name: "Mark answered",
     });
-    expect(document.activeElement).toBe(button);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(button);
+    });
     await userEvent.click(button);
     expect(within(review).getByText("Marking…")).toBeTruthy();
     await waitFor(() => {
@@ -553,6 +571,76 @@ describe("BoardScreen", () => {
     expect(
       daemon.made("POST /api/v1/projects/demo/asks/answered")[0]?.body,
     ).toEqual({ task: "T-3" });
+  });
+
+  it("moves Tab from card to card, opens the details panel only from its button, and gives the focus back when it closes", async () => {
+    setup();
+    const review = await screen.findByRole("region", { name: "Review" });
+    const title = screen.getByRole("link", { name: "Review the gate" });
+    const details = detailsButton("Review the gate");
+    const hint = () =>
+      screen.queryByText("Click or press Enter to open the task");
+
+    act(() => {
+      title.focus();
+    });
+    await userEvent.tab();
+    expect(document.activeElement).toBe(details);
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.tab();
+    // The next stop is past the card, here the head of the Done column.
+    expect(cardOf("T-3").contains(document.activeElement)).toBe(false);
+    expect(
+      within(column("Done")).getByRole("heading", { name: "Done" })
+        .parentElement,
+    ).toBe(document.activeElement);
+    expect(hint()).toBeNull();
+
+    act(() => {
+      details.focus();
+    });
+    await userEvent.keyboard("{Enter}");
+    const panel = await screen.findByRole("dialog", { name: "T-3 details" });
+    expect(details.getAttribute("aria-expanded")).toBe("true");
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        within(panel).getByRole("button", { name: "Mark answered" }),
+      );
+    });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(hint()).toBeNull();
+    });
+    expect(document.activeElement).toBe(details);
+
+    // A panel under the pointer leaves the focus where it is, when it opens and when it closes.
+    const search = screen.getByRole("searchbox", { name: "Search tasks" });
+    act(() => {
+      search.focus();
+    });
+    const card = cardOf("T-3");
+    await userEvent.hover(within(review).getByText("Review the gate"));
+    await screen.findByRole("dialog", { name: "T-3 details" });
+    expect(document.activeElement).toBe(search);
+    await userEvent.unhover(card);
+    await waitFor(() => {
+      expect(hint()).toBeNull();
+    });
+    expect(document.activeElement).toBe(search);
+  });
+
+  it("lets Tab move past a card whose panel opened under the pointer", async () => {
+    setup();
+    const review = await screen.findByRole("region", { name: "Review" });
+    await userEvent.hover(within(review).getByText("Review the gate"));
+    await screen.findByRole("dialog", { name: "T-3 details" });
+    act(() => {
+      screen.getByRole("link", { name: "Review the gate" }).focus();
+    });
+    await userEvent.tab();
+    expect(document.activeElement).toBe(detailsButton("Review the gate"));
+    await userEvent.tab();
+    expect(cardOf("T-3").contains(document.activeElement)).toBe(false);
   });
 
   it("opens a card from the keyboard", async () => {
@@ -1200,13 +1288,14 @@ describe("BoardScreen", () => {
         within(switcher).getByRole("tab", { name: "Done 5" }),
       );
       expect(tasksIn("Done")).toEqual(["T-9", "T-10", "T-8"]);
-      // A phone has no hover: focus opens no panel.
+      // A phone has no hover: a card has no details button, and focus opens no panel.
       act(() => {
         screen.getByRole("link", { name: "Newest" }).focus();
       });
       expect(
         screen.queryByText("Click or press Enter to open the task"),
       ).toBeNull();
+      expect(screen.queryByRole("button", { name: /details$/ })).toBeNull();
 
       expect(screen.queryByRole("button", { name: "Blocked only" })).toBeNull();
       await userEvent.click(
