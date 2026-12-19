@@ -47,6 +47,7 @@ mod waits;
 mod watches;
 
 pub use attention::{AttentionItem, AttentionKind, PersonAction, attention, stalled_tasks};
+pub(crate) use candidates::require_goal_model;
 pub use candidates::{
     FrozenStep, FrozenTask, PlanOptions, PlanPreview, PlanSource, ReplanInput, route_of,
 };
@@ -458,7 +459,18 @@ impl TaskService {
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         self.store
-            .write(async |tx| update_in_tx(tx, &mut buffer, actor, id, &patch, now).await)
+            .write(async |tx| {
+                if let Some(Some(model)) = &patch.model {
+                    let starter = crate::services::agents::starter_of(tx, actor).await?;
+                    let mode = if self.supervised_in(tx.conn(), actor).await? {
+                        policy::MainMode::Supervised
+                    } else {
+                        policy::MainMode::Personal
+                    };
+                    require_goal_model(tx.conn(), &starter, mode, id, model, now).await?;
+                }
+                update_in_tx(tx, &mut buffer, actor, id, &patch, now).await
+            })
             .await?;
         self.bus.publish(buffer);
         self.get(id).await

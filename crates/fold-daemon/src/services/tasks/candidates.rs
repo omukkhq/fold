@@ -203,6 +203,43 @@ impl TaskService {
     }
 }
 
+/// Refuses `starter` naming `model` for `task` when the model's omp provider would reach an active goal's work beyond its granted delegation (`policy::can_set_goal_model`). A model without an omp provider, and a task no active goal holds, pass.
+pub(crate) async fn require_goal_model(
+    conn: &mut SqliteConnection,
+    starter: &Starter,
+    mode: MainMode,
+    task: fold_core::TaskId,
+    model: &str,
+    now: Timestamp,
+) -> Result<(), TaskError> {
+    let Some(provider) = fold_core::config::omp_provider(model) else {
+        return Ok(());
+    };
+    let Some((goal, version)) = store::active_goal_of(conn, task).await? else {
+        return Ok(());
+    };
+    let record = fold_store::tasks::goals::delegation(conn, goal, version).await?;
+    let permitted = record.is_some_and(|record| {
+        let standing = fold_core::tasks::delegation::standing(
+            true,
+            record.grant.is_some(),
+            record.revocation.is_some(),
+            record.terms.expires_at,
+            version,
+            Some(version),
+            now,
+        );
+        standing == fold_core::tasks::delegation::DelegationStanding::Granted
+            && record.terms.providers.contains(provider)
+    });
+    policy::can_set_goal_model(starter, mode, permitted).map_err(|denied| {
+        TaskError::from(FoldError::from(denied).with_details([
+            ("task", json!(task.to_string())),
+            ("provider", json!(provider)),
+        ]))
+    })
+}
+
 pub(super) async fn require_unfrozen(tx: &mut WriteTx, name: &str) -> Result<(), TaskError> {
     if store::pending_draft(tx.conn(), name).await? {
         return Err(FoldError::new(

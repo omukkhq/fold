@@ -25,7 +25,8 @@ mod workers;
 pub use batches::{can_change_batch, can_change_plan, can_plan_reviews, can_review_batch};
 pub use delegation::{
     MainMode, PlanRoute, RouteInput, amendment_hint, can_change_goal_work, can_decide_adoption,
-    can_grant_delegation, can_revoke_delegation, escalation_hint, plan_route, with_actor_hint,
+    can_grant_delegation, can_revoke_delegation, can_set_goal_model, escalation_hint, plan_route,
+    with_actor_hint,
 };
 pub use experiments::can_run_experiments;
 pub use human_review::{

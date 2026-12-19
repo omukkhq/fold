@@ -4,8 +4,9 @@ use std::path::Path;
 
 use clap::{Args, Subcommand};
 use fold_daemon::http::candidates::{
-    EscalationView, PlanCandidatePage, PlanCandidateSummary, PlanCandidateView, PlanDecisionAction,
-    PlanKindView, PlanOperationView, PlanReviewAction, PlanRouteView, PlanScopeView,
+    EscalationView, ExposureView, PlanCandidatePage, PlanCandidateSummary, PlanCandidateView,
+    PlanDecisionAction, PlanKindView, PlanOperationView, PlanReviewAction, PlanRouteView,
+    PlanScopeView,
 };
 use fold_daemon::services::tasks::{FrozenTask, MAX_PLAN_NAME_CHARS};
 use serde_json::json;
@@ -220,6 +221,9 @@ fn plan_lines(view: PlanCandidateView) -> Result<Vec<String>, RemoteError> {
             operation_line(operation)
         ));
     }
+    if let Some(exposure) = exposure_line(&plan.exposure) {
+        item.detail(exposure);
+    }
     for escalation in &view.escalations {
         item.detail(format_args!(
             "beyond the delegation: {}",
@@ -307,6 +311,24 @@ fn operation_line(operation: &PlanOperationView) -> String {
         }
         PlanOperationView::Adopt { task } => format!("adopt {task}"),
     }
+}
+
+/// What a revision brings in beyond the project's own work, which a person who decides it must be able to authorize; `None` when it brings in nothing.
+pub(super) fn exposure_line(exposure: &ExposureView) -> Option<String> {
+    let mut parts = Vec::new();
+    for (name, values) in [
+        ("providers", &exposure.providers),
+        ("payers", &exposure.payers),
+        ("external resources", &exposure.external_resources),
+    ] {
+        if !values.is_empty() {
+            parts.push(format!("{name} {}", escape_control(&values.join(", "))));
+        }
+    }
+    if let Some(spend) = exposure.spend_micro_usd {
+        parts.push(format!("spending {}", super::goals::dollars(spend)));
+    }
+    (!parts.is_empty()).then(|| format!("brings in: {}", parts.join(" · ")))
 }
 
 fn escalation_line(escalation: &EscalationView) -> String {

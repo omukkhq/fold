@@ -11,10 +11,10 @@ use crate::delegation_support::{
 };
 use crate::workers_support::FakeClaude;
 
-/// The terms of [`terms`] with two models, one provider, one payer, a $3 spending ceiling and one external resource.
+/// The terms of [`terms`] with one model, its provider, one payer, a $3 spending ceiling and one external resource.
 fn bounded_terms() -> Value {
     let mut terms = terms();
-    terms["models"] = json!(["openai-codex/gpt-5", "together/llama-4"]);
+    terms["models"] = json!(["openai-codex/gpt-5"]);
     terms["providers"] = json!(["openai-codex"]);
     terms["payers"] = json!(["work"]);
     terms["max_spend_micro_usd"] = json!(3_000_000);
@@ -70,7 +70,22 @@ async fn a_new_provider_payer_spend_or_resource_waits_for_a_person() {
     );
     first_plan(&h).await;
 
-    // A listed model of a provider the terms leave out still names that provider.
+    // Terms that list a model without its provider would escalate every task that names the model, so a draft is refused.
+    let mut contradiction = bounded_terms();
+    contradiction["models"] = json!(["openai-codex/gpt-5", "together/llama-4"]);
+    let refused = h
+        .refused(
+            MAIN,
+            "draft_goal",
+            json!({"goal": "G-1", "request_key": "contradiction", "expected_goal_version": 1, "draft": outline(contradiction)}),
+        )
+        .await;
+    assert_eq!(
+        refused["details"]["reason"], "provider_not_listed",
+        "{refused}"
+    );
+
+    // A model of a provider the terms leave out names that provider as well as the model.
     let provider = h
         .call(
             MAIN,
@@ -79,9 +94,12 @@ async fn a_new_provider_payer_spend_or_resource_waits_for_a_person() {
         )
         .await;
     assert_eq!(provider["state"], "awaiting_approval", "{provider}");
-    assert_eq!(reasons(&provider), ["provider_not_permitted"]);
+    assert_eq!(
+        reasons(&provider),
+        ["model_not_permitted", "provider_not_permitted"]
+    );
     assert!(
-        provider["escalations"][0]["hint"]
+        provider["escalations"][1]["hint"]
             .as_str()
             .unwrap()
             .contains("a fallback model never stands in for it"),
@@ -93,7 +111,7 @@ async fn a_new_provider_payer_spend_or_resource_waits_for_a_person() {
         json!({"providers": ["together"], "payers": [], "spend_micro_usd": null, "external_resources": []})
     );
     assert_eq!(
-        staged["escalations"][0]["reason"], "provider_not_permitted",
+        staged["escalations"][1]["reason"], "provider_not_permitted",
         "{staged}"
     );
     let before = graph(&h, MAIN).await;
@@ -262,6 +280,20 @@ async fn replans_read_the_same_on_mcp_and_http(h: &Harness) {
         ]
     );
     assert_eq!(http["next"], Value::Null);
+    // A revision's entry gives the reason of its change, not the fit or the decision of its route.
+    let reasons: Vec<&Value> = http["entries"].as_array().unwrap()[4..]
+        .iter()
+        .map(|entry| &entry["reason"])
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            &Value::Null,
+            &json!("The milestone needs provider."),
+            &json!("The milestone needs spend."),
+            &json!("The milestone needs listed."),
+        ]
+    );
     let page = h
         .call(
             MAIN,
@@ -295,4 +327,65 @@ async fn replans_read_the_same_on_mcp_and_http(h: &Harness) {
         .await;
     assert_eq!(lead["code"], candidates["code"], "{lead}");
     assert_eq!(lead["code"], "main_agent_required", "{lead}");
+}
+
+/// A provider reaches goal work only through the terms or a person: supervised main that sets a task's model, or an area lead that starts the task's worker with a model, of a provider the granted terms leave out is refused with a step of its own, and a person may set it.
+#[tokio::test]
+async fn a_model_of_an_unlisted_provider_reaches_goal_work_only_through_a_person() {
+    let fake = FakeClaude::new("result");
+    let h = supervised_with_areas(&fake).await;
+    submit(&h, MAIN, 1, outline(bounded_terms())).await;
+    approve_and_grant(&h, 1).await;
+    first_plan(&h).await;
+
+    let main = h
+        .refused(
+            MAIN,
+            "update_task",
+            json!({"id": "T-1", "model": "together/llama-4"}),
+        )
+        .await;
+    assert_eq!(main["code"], "delegation_exceeded", "{main}");
+    assert_eq!(main["details"]["provider"], "together", "{main}");
+    assert!(
+        main["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("ask a person to set this model"),
+        "{main}"
+    );
+    let lead = h
+        .refused(
+            "frontend",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"], "model": "together/llama-4", "queue": false}),
+        )
+        .await;
+    assert_eq!(lead["code"], "delegation_exceeded", "{lead}");
+    assert!(
+        lead["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("leave out model"),
+        "{lead}"
+    );
+
+    // A listed provider, and a model without a provider, stay main's to set.
+    for model in ["openai-codex/gpt-5", "sonnet"] {
+        h.call(MAIN, "update_task", json!({"id": "T-1", "model": model}))
+            .await;
+    }
+    // A person decides any provider.
+    let (status, body) = h
+        .http(
+            Method::PATCH,
+            &format!("{BASE}/tasks/T-2"),
+            Some(&json!({"model": "together/llama-4"})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let task = h.call(MAIN, "get_task", json!({"id": "T-2"})).await;
+    assert_eq!(task["model"], "together/llama-4", "{task}");
+    assert_consistent(&h.project).await;
 }

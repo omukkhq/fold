@@ -233,6 +233,35 @@ pub fn can_change_goal_work(
     }
 }
 
+/// A model in the omp form `provider/id` brings its provider into the work. On a task of an active goal an agent names one only when the goal's granted delegation lists the provider (`permitted`), as a delegated plan does; a person decides any other, and the user's personal main carries the user's words. Without this, a task update or a worker start would bring in a provider that no person authorized.
+pub fn can_set_goal_model(
+    starter: &Starter,
+    mode: MainMode,
+    permitted: bool,
+) -> Result<(), PolicyDenied> {
+    let hint = match (starter, mode) {
+        _ if permitted => return Ok(()),
+        (Starter::Human | Starter::System, _) | (Starter::MainAgent, MainMode::Personal) => {
+            return Ok(());
+        }
+        (Starter::MainAgent, MainMode::Supervised) => {
+            "ask a person to set this model on the task, or name a model whose provider the delegation lists"
+        }
+        (Starter::AreaLead(_), _) => {
+            "leave out model so the task's own model runs, or call send_message to ask the main agent to have a person set the model"
+        }
+        (Starter::ReviewLead | Starter::Unsupervised, _) => {
+            "call send_message to ask the main agent to have a person set the model"
+        }
+        (Starter::ShortLived, _) => super::workers::THROUGH_YOUR_LEAD,
+    };
+    Err(PolicyDenied {
+        code: codes::DELEGATION_EXCEEDED,
+        message: "the goal's delegation does not list the provider of this model",
+        hint,
+    })
+}
+
 /// The step for a change the delegation does not cover: for supervised main a person decides the staged change, for personal main the user's words approve it, and for a person the decision is theirs.
 pub fn escalation_hint(
     starter: &Starter,

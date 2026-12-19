@@ -538,6 +538,36 @@ pub async fn owned_by_active_goal(
     .await?)
 }
 
+/// The goal and active version whose published milestone work holds `task`, while that version is not achieved: the goal [`owned_by_active_goal`] finds.
+pub async fn active_goal_of(
+    conn: &mut SqliteConnection,
+    task: TaskId,
+) -> Result<Option<(GoalId, u32)>, StoreError> {
+    let number = task.to_db();
+    let row = sqlx::query!(
+        r#"SELECT g.number AS "goal!: i64", a.version AS "version!: i64"
+           FROM plan_candidate_tasks p
+           JOIN plan_decisions d ON d.name = p.name AND d.version = p.version AND d.milestone_number IS NOT NULL
+           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version
+           JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a
+             ON a.goal_id = c.goal_id
+           JOIN goals g ON g.id = a.goal_id
+           WHERE p.task_number = ?
+             AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = a.goal_id AND o.version = a.version)
+           LIMIT 1"#,
+        number
+    )
+    .fetch_optional(conn)
+    .await?;
+    row.map(|row| {
+        Ok((
+            GoalId::try_from_db(row.goal).ok_or(StoreError::Corrupt("goals.number"))?,
+            count(row.version, "goal_decisions.version")?,
+        ))
+    })
+    .transpose()
+}
+
 /// Only the tasks on a sealed milestone receipt belong to it, not their prerequisites.
 pub(super) async fn board_owners(
     conn: &mut SqliteConnection,

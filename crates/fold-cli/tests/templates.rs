@@ -2282,7 +2282,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 65] = [
+const REFERENCE_NAMES: [&str; 66] = [
     "in_progress",
     "turns_without_cost",
     "owned_micro_usd",
@@ -2301,6 +2301,7 @@ const REFERENCE_NAMES: [&str; 65] = [
     "expires_at",
     "unknown_area",
     "in_the_past",
+    "provider_not_listed",
     "draft_digest",
     "dry_run",
     "expected_plan_revision",

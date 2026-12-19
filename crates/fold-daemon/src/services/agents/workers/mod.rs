@@ -11,8 +11,8 @@ use fold_core::roles::{
 use fold_core::tasks::areas::{check_led_area, check_new_area};
 use fold_core::{
     Actor, AgentName, AreaName, FoldError, LabelName, MessageId, NewEvent, ProjectConfig,
-    ProposalId, ReviewBatchId, ReviewPlanId, Role, TaskId, WorkerName, WorkerState, WorkspaceId,
-    codes,
+    ProposalId, ReviewBatchId, ReviewPlanId, Role, TaskId, Timestamp, WorkerName, WorkerState,
+    WorkspaceId, codes,
 };
 use fold_store::agents::routes::{self, Route};
 use fold_store::agents::{
@@ -629,7 +629,7 @@ impl AgentService {
                 .acquire()
                 .await
                 .map_err(StoreError::from)?;
-            let checked = check_start(&mut conn, actor, &request).await?;
+            let checked = check_start(&mut conn, actor, &request, self.clock.now()).await?;
             (checked.role, checked.area)
         };
         let config = load_config(supervisor.paths()).await?;
@@ -705,7 +705,7 @@ impl AgentService {
                     area_row,
                     task_models,
                     ..
-                } = check_start(tx.conn(), actor, &request).await?;
+                } = check_start(tx.conn(), actor, &request, now).await?;
                 refuse_while_paused(tx).await?;
                 let requested = request.model.as_deref();
                 match role {
@@ -1153,6 +1153,7 @@ pub(super) async fn check_start(
     conn: &mut SqliteConnection,
     actor: &Actor,
     request: &StartWorker,
+    now: Timestamp,
 ) -> Result<StartChecks, AgentError> {
     let role = request.role.ok_or_else(|| {
         invalid(
@@ -1203,6 +1204,20 @@ pub(super) async fn check_start(
         }
         if task_models_differ(task_models.iter().map(|(_, model)| model.as_deref())) {
             return Err(models_differ(&task_models).into());
+        }
+        // Only an area lead starts a task worker, and the start's model runs before the task's own.
+        if let Some(model) = &request.model {
+            for task in &request.tasks {
+                crate::services::tasks::require_goal_model(
+                    &mut *conn,
+                    &starter,
+                    policy::MainMode::Supervised,
+                    *task,
+                    model,
+                    now,
+                )
+                .await?;
+            }
         }
         if let Some(task) = outside_area(&label, &facts) {
             return Err(FoldError::new(

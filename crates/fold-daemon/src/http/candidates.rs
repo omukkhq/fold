@@ -789,7 +789,7 @@ pub struct GoalHistoryEntry {
     /// Who acted; null for what fold recorded itself, such as an achievement.
     #[schema(required = true)]
     pub actor: Option<String>,
-    /// The reason of a return, a withdrawal or a milestone revision.
+    /// The reason of a return or a withdrawal, or the reason a milestone revision gives for its change; the decision of the revision, with its own reason, is in its replans entry.
     #[schema(required = true)]
     pub reason: Option<String>,
     #[schema(required = true)]

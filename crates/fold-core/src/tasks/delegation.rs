@@ -168,6 +168,17 @@ impl Delegation {
             )
             .with_detail("provider", json!(provider)));
         }
+        // A listed model whose provider the terms leave out would escalate every task that names it, so the person lists both or neither.
+        if let Some(model) = self.models.iter().find(|model| {
+            crate::config::omp_provider(model).is_some_and(|p| !self.providers.contains(p))
+        }) {
+            return Err(invalid(
+                "delegation.models",
+                "provider_not_listed",
+                "add the provider of each omp model, the part before the slash, to providers, or take the model off models",
+            )
+            .with_detail("model", json!(model)));
+        }
         if let Some(payer) = self.payers.iter().find(|p| !is_payer(p)) {
             return Err(invalid(
                 "delegation.payers",
@@ -550,6 +561,13 @@ mod tests {
         let mut d = bounded();
         d.providers.insert("Open AI".to_owned());
         assert_eq!(reason(d), "invalid_provider");
+        let mut d = bounded();
+        d.models.insert("openai-codex/gpt-5.5".to_owned());
+        assert_eq!(d.check_terms(), Ok(()), "its provider is listed");
+        d.models.insert("together/kimi-k2".to_owned());
+        let error = d.check_terms().unwrap_err();
+        assert_eq!(error.details().unwrap()["reason"], "provider_not_listed");
+        assert_eq!(error.details().unwrap()["model"], "together/kimi-k2");
         let mut d = bounded();
         d.payers.insert("Work Account".to_owned());
         assert_eq!(reason(d), "invalid_payer");

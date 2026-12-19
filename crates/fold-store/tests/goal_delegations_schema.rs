@@ -528,6 +528,7 @@ async fn an_older_delegation_keeps_its_encoding_digest_and_grant() {
          {}
          {}
          {}
+         INSERT INTO goal_delegation_revocations VALUES (1, 1, 'human:bea', 'too wide', 4);
          COMMIT;",
         version_row(1),
         approve(1),
@@ -536,6 +537,13 @@ async fn an_older_delegation_keeps_its_encoding_digest_and_grant() {
     .execute(&mut conn)
     .await
     .unwrap();
+    // Every index and trigger that names the rebuilt table, its own included, comes back as it was.
+    let naming = "SELECT type, name, tbl_name, sql FROM sqlite_master
+                  WHERE name <> 'goal_delegations' AND (tbl_name = 'goal_delegations' OR sql LIKE '%goal_delegations %')
+                  ORDER BY type, name";
+    let before: Vec<(String, String, String, Option<String>)> =
+        sqlx::query_as(naming).fetch_all(&mut conn).await.unwrap();
+    assert!(before.len() >= 9, "{before:?}");
     sqlx::Connection::close(conn).await.unwrap();
 
     let store = Store::open_project(&paths).await.unwrap();
@@ -553,4 +561,21 @@ async fn an_older_delegation_keeps_its_encoding_digest_and_grant() {
         .await
         .unwrap();
     assert_eq!(encoding, 1);
+    assert_eq!(
+        record.revocation.map(|r| r.revoked_by),
+        Some("human:bea".to_owned())
+    );
+    let after: Vec<(String, String, String, Option<String>)> =
+        sqlx::query_as(naming).fetch_all(&mut *conn).await.unwrap();
+    let kept: Vec<_> = after
+        .into_iter()
+        .filter(|(_, name, ..)| before.iter().any(|(_, old, ..)| old == name))
+        .collect();
+    assert_eq!(kept, before);
+    let violations: Vec<(String,)> =
+        sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert!(violations.is_empty(), "{violations:?}");
 }

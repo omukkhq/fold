@@ -5,7 +5,7 @@ use std::process::Output;
 use std::sync::Arc;
 
 use fold_core::policy::PlanRoute;
-use fold_core::tasks::amendments::{CandidateKind, Operation};
+use fold_core::tasks::amendments::{CandidateKind, Exposure, Operation};
 use fold_core::tasks::goals::{GoalDecisionAction, GoalDraft};
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedTask};
 use fold_core::{
@@ -300,7 +300,8 @@ async fn showing_a_delegated_split_names_its_route_and_operations() {
         "delegation": {
             "operations": ["publish", "split"], "areas": ["frontend-work"], "kinds": ["proposal"],
             "human_review_areas": [], "allow_main_approves": false,
-            "limits": {"max_tasks_per_revision": 4, "max_revisions": 10, "max_retries": 1}
+            "limits": {"max_tasks_per_revision": 4, "max_revisions": 10, "max_retries": 1},
+            "payers": ["work"], "max_spend_micro_usd": 5_000_000, "external_resources": ["hosted queue"]
         }
     }))
     .unwrap();
@@ -366,7 +367,12 @@ async fn showing_a_delegated_split_names_its_route_and_operations() {
                 }],
                 tasks: vec![frontend_task("disk", Some(store))],
                 models: BTreeMap::new(),
-                exposure: Default::default(),
+                exposure: Exposure {
+                    payers: ["work".to_owned()].into(),
+                    spend_micro_usd: Some(2_500_000),
+                    external_resources: ["hosted queue".to_owned()].into(),
+                    ..Exposure::default()
+                },
                 thread: None,
                 dry_run: false,
                 approval: None,
@@ -385,6 +391,7 @@ async fn showing_a_delegated_split_names_its_route_and_operations() {
         "why: The store has two parts.",
         "serves: saved",
         "1. split T-1 into disk",
+        "brings in: payers work · external resources hosted queue · spending $2.50",
         "published under the delegation by @main",
         "reason: The delegation of G-1 v1 covers an amendment of MS-1 (split).",
         "disk → T-2",
@@ -411,6 +418,7 @@ async fn showing_a_delegated_split_names_its_route_and_operations() {
         "revision 2  split v1 · amendment · delegated",
         "published by @main",
         "reason: The store has two parts.",
+        "brings in: payers work · external resources hosted queue · spending $2.50",
         "split T-1 into disk",
         "tasks: T-2",
     ] {

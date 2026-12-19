@@ -5479,7 +5479,7 @@ export interface components {
             digest: string | null;
             kind: components["schemas"]["GoalHistoryKind"];
             plan: components["schemas"]["GoalHistoryPlan"] | null;
-            /** @description The reason of a return, a withdrawal or a milestone revision. */
+            /** @description The reason of a return or a withdrawal, or the reason a milestone revision gives for its change; the decision of the revision, with its own reason, is in its replans entry. */
             reason: string | null;
             /** @description The corrective request a regression links, such as RQ-3. */
             request: string | null;

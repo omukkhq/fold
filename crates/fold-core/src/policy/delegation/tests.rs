@@ -521,14 +521,30 @@ fn a_boundary_names_who_may_authorize_it_for_each_actor() {
         .into_iter()
         .filter(|r| r.is_boundary())
     {
-        assert!(
-            escalation_hint(&Starter::Human, MainMode::Supervised, reason)
-                .contains("only if you may authorize")
-        );
-        assert_eq!(
-            escalation_hint(&Starter::ReviewLead, MainMode::Supervised, reason),
-            "call send_message to ask the main agent to prepare the change"
-        );
+        for starter in all_starters() {
+            for mode in [MainMode::Supervised, MainMode::Personal] {
+                let hint = escalation_hint(&starter, mode, reason);
+                let expected: &[&str] = match (&starter, mode) {
+                    (Starter::Human, _) => &["only if you may authorize"],
+                    (Starter::MainAgent, MainMode::Supervised) => {
+                        &["the delegation", "a person decides the staged change"]
+                    }
+                    (Starter::MainAgent, MainMode::Personal) => {
+                        &["the delegation", "pass their words as approval"]
+                    }
+                    (Starter::Unsupervised, _) => &["ask the main agent"],
+                    (Starter::AreaLead(_) | Starter::ReviewLead, _) => &["call send_message"],
+                    (Starter::ShortLived, _) => &[super::super::workers::THROUGH_YOUR_LEAD],
+                    (Starter::System, _) => &["a person decides"],
+                };
+                for part in expected {
+                    assert!(
+                        hint.contains(part),
+                        "{starter:?} {mode:?} {reason:?}: {hint}"
+                    );
+                }
+            }
+        }
     }
     assert!(
         escalation_hint(
@@ -538,4 +554,36 @@ fn a_boundary_names_who_may_authorize_it_for_each_actor() {
         )
         .contains("a fallback model never stands in for it")
     );
+}
+
+#[test]
+fn a_goal_model_of_an_unlisted_provider_names_a_step_for_each_actor() {
+    for starter in all_starters() {
+        for mode in [MainMode::Supervised, MainMode::Personal] {
+            assert_eq!(
+                can_set_goal_model(&starter, mode, true),
+                Ok(()),
+                "{starter:?}"
+            );
+            let result = can_set_goal_model(&starter, mode, false);
+            let hint = match (&starter, mode) {
+                (Starter::Human | Starter::System, _)
+                | (Starter::MainAgent, MainMode::Personal) => {
+                    assert_eq!(result, Ok(()), "{starter:?} {mode:?}");
+                    continue;
+                }
+                (Starter::MainAgent, MainMode::Supervised) => "ask a person to set this model",
+                (Starter::AreaLead(_), _) => "leave out model",
+                (Starter::ReviewLead | Starter::Unsupervised, _) => "call send_message",
+                (Starter::ShortLived, _) => super::super::workers::THROUGH_YOUR_LEAD,
+            };
+            let denied = result.unwrap_err();
+            assert_eq!(denied.code, codes::DELEGATION_EXCEEDED);
+            assert!(
+                denied.hint.starts_with(hint),
+                "{starter:?} {mode:?}: {}",
+                denied.hint
+            );
+        }
+    }
 }

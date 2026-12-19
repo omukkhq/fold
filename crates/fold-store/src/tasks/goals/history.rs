@@ -73,7 +73,7 @@ pub struct HistoryRow {
     pub kind: HistoryKind,
     pub version: u32,
     pub actor: Option<String>,
-    /// The reason of a return, a withdrawal or a revision.
+    /// The reason of a return or a withdrawal, or the reason the change of a revision gives.
     pub reason: Option<String>,
     pub plan: Option<HistoryPlan>,
     /// The digest a grant names.
@@ -119,7 +119,7 @@ pub async fn history(
                FROM goal_delegation_revocations r JOIN g ON g.id = r.goal_id
                UNION ALL
                SELECT d.created_at, 6, CASE d.action WHEN 'request_changes' THEN 'plan_returned' ELSE 'plan_published' END,
-                      c.goal_version, d.actor, COALESCE(d.reason, c.reason), m.number, c.name, c.version,
+                      c.goal_version, d.actor, CASE d.action WHEN 'request_changes' THEN d.reason ELSE c.reason END, m.number, c.name, c.version,
                       CASE WHEN d.milestone_number IS NULL THEN NULL ELSE d.expected_plan_revision + 1 END,
                       c.kind, d.action, d.delegation_digest, NULL, NULL, NULL, COALESCE(d.expected_plan_revision, -1)
                FROM plan_decisions d

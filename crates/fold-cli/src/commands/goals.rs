@@ -950,7 +950,7 @@ fn delegation_details(item: &mut Item, terms: &Delegation, state: &DelegationSta
 }
 
 /// Micro-dollars as dollars and cents, rounded down.
-fn dollars(micro_usd: u64) -> String {
+pub(super) fn dollars(micro_usd: u64) -> String {
     format!(
         "${}.{:02}",
         micro_usd / 1_000_000,
@@ -1109,6 +1109,9 @@ fn replan_item(replan: &ReplanView) -> Item {
     item.detail(escape_control(&plan.summary));
     if let Some(reason) = &plan.reason {
         item.detail(format_args!("reason: {}", escape_control(reason)));
+    }
+    if let Some(exposure) = super::plans::exposure_line(&plan.exposure) {
+        item.detail(exposure);
     }
     for operation in &plan.operations {
         item.deeper(operation_text(operation));

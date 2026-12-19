@@ -1114,7 +1114,14 @@ impl AgentService {
             return Ok(Assessed::Drops(reason));
         }
         if run == QueuedRun::Start {
-            match check_start(&mut conn, &actor, &queued_request(row, name.clone())).await {
+            match check_start(
+                &mut conn,
+                &actor,
+                &queued_request(row, name.clone()),
+                self.clock.now(),
+            )
+            .await
+            {
                 Ok(_) => {}
                 Err(AgentError::Fold(error)) => return Ok(Assessed::Refused(error)),
                 Err(other) => return Err(other),
