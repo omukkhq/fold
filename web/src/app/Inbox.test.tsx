@@ -140,7 +140,9 @@ describe("Inbox, Needs you", () => {
   it("shows no gold count while nothing waits, and opens on the card moves", async () => {
     const { client } = await renderInbox([], "tanim", "quiet");
     await vi.waitFor(() => {
-      expect(client.getQueryData(keys.needsYou("quiet"))).toEqual([]);
+      expect(client.getQueryData(keys.needsYou("quiet"))).toEqual({
+        items: [],
+      });
     });
     const button = screen.getByRole("button", { name: "Inbox" });
     expect(button.textContent).toBe("Inbox");
@@ -154,6 +156,26 @@ describe("Inbox, Needs you", () => {
       within(inbox).getByRole("tab", { name: "Needs you" }),
     );
     expect(within(inbox).getByText("Nothing waits for you.")).toBeTruthy();
+  });
+
+  it("names who answers what waits under the items", async () => {
+    const since = Date.now() - 2 * 60 * 60_000;
+    await renderInbox([], "tanim", "demo", {
+      "GET /api/v1/projects/demo/needs-you": {
+        body: {
+          items: [{ ...permission, since }],
+          people: [{ human: null, items: 1, new: 1, oldest: since }],
+        },
+      },
+    });
+    await screen.findByRole("button", { name: "Inbox, 1 waits for you" });
+    const inbox = await openInbox();
+    await userEvent.click(
+      within(inbox).getByRole("tab", { name: /Needs you/ }),
+    );
+    expect(
+      within(inbox).getByText("Waiting by person: anyone 1, 1 new, oldest 2 h"),
+    ).toBeTruthy();
   });
 
   it("counts the items for this human and opens each item's screen", async () => {
@@ -347,9 +369,11 @@ describe("Inbox, Needs you", () => {
       "fold started the setup of main r1 again",
     );
     act(() => {
-      client.setQueryData(keys.needsYou("demo"), [
-        { ...failed, since: failed.since + 1, log: "error: no database" },
-      ]);
+      client.setQueryData(keys.needsYou("demo"), {
+        items: [
+          { ...failed, since: failed.since + 1, log: "error: no database" },
+        ],
+      });
     });
     await vi.waitFor(() => {
       expect(project.textContent).toContain("error: no database");

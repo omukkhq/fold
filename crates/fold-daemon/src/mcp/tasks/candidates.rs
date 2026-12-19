@@ -8,7 +8,10 @@ use rmcp::schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{PlannedTaskInput, id, plan_preview, plan_registry, planned_models, planned_tasks};
+use super::{
+    PROPOSE_REPLAN, PlannedTaskInput, id, plan_preview, plan_registry, planned_models,
+    planned_tasks,
+};
 use crate::http::candidates::{
     EscalationView, PlanCandidatePage, PlanCandidateSummary, PlanCandidateView, PlanDecisionAction,
     PlanKindView,
@@ -478,7 +481,7 @@ pub(super) async fn propose(
 ) -> Result<Value, FoldError> {
     let input: ProposeReplanInput = parse(arguments)?;
     let models = planned_models(&input.tasks, false)?;
-    let tasks = planned_tasks(input.tasks)?;
+    let tasks = planned_tasks(input.tasks, PROPOSE_REPLAN)?;
     let scope = MilestoneScope {
         goal: id(&input.goal)
             .map_err(|error| error.with_hint("call list_goals for a goal id such as G-1"))?,

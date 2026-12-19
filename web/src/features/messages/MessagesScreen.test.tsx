@@ -47,12 +47,11 @@ async function setup(
     items: threads,
     more,
   });
-  queryClient.setQueryData(
-    keys.needsYou("demo"),
-    threads
+  queryClient.setQueryData(keys.needsYou("demo"), {
+    items: threads
       .filter((t) => t.awaiting_human)
       .map((t) => needsItem({ kind: "question", message: t.id })),
-  );
+  });
   const root = createRootRoute();
   const index = createRoute({
     getParentRoute: () => root,

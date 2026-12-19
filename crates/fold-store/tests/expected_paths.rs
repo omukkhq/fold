@@ -196,7 +196,7 @@ async fn the_overlap_facts_read_live_work_and_the_stored_history() {
         })
         .await
         .unwrap();
-    let facts = overlap_facts(store.read()).await.unwrap();
+    let facts = overlap_facts(store.read(), 500).await.unwrap();
     let live: Vec<TaskId> = facts.live.iter().map(|a| a.task).collect();
     assert_eq!(live, [task(1), task(2)], "T-3's claim is released");
     let first = &facts.live[0];
@@ -249,4 +249,75 @@ async fn the_overlap_facts_read_live_work_and_the_stored_history() {
         Timestamp::from_millis(1000).unwrap()
     );
     assert_eq!(history.conflict_only_versions[&proposal(1)], 1);
+}
+
+#[tokio::test]
+async fn a_conflict_path_that_is_no_utf8_is_left_out_and_hides_nothing() {
+    let (_dir, store) = seeded().await;
+    exec(
+        &store,
+        "INSERT INTO workspace_conflicts (workspace_id, path, kind) VALUES (1, X'776562FF2E7473', 'both_modified_text'), (1, CAST('web/a.ts' AS BLOB), 'add_add')",
+    )
+    .await
+    .unwrap();
+    let facts = overlap_facts(store.read(), 500).await.unwrap();
+    assert_eq!(
+        facts.live[0].recorded,
+        ["web/a.ts", "web/c.ts"],
+        "a path both changed and conflicted is named once"
+    );
+}
+
+#[tokio::test]
+async fn the_history_reads_only_the_newest_proposals() {
+    let (_dir, store) = seeded().await;
+    let newest = overlap_facts(store.read(), 1).await.unwrap().history;
+    assert_eq!(
+        newest.touches.keys().copied().collect::<Vec<_>>(),
+        [proposal(2)],
+        "P-1 is past a window of one"
+    );
+    assert!(
+        newest
+            .conflicts
+            .iter()
+            .all(|event| event.proposal == proposal(2))
+    );
+    assert_eq!(newest.conflicts.len(), 2);
+    assert_eq!(newest.landings.len(), 1);
+    assert!(newest.conflict_only_versions.is_empty());
+    assert_eq!(
+        overlap_facts(store.read(), 1).await.unwrap().live.len(),
+        2,
+        "live work has no window"
+    );
+}
+
+#[tokio::test]
+async fn a_report_that_is_no_json_gives_no_conflict_and_hides_nothing() {
+    let (_dir, store) = seeded().await;
+    exec(
+        &store,
+        "INSERT INTO integrations (number, kind, proposal_id, version_id, result, report, actor, created_at) VALUES
+            (6, 'proposal', 1, 1, 'conflicted', 'not json', 'fold', 670),
+            (7, 'proposal', 1, 1, 'conflicted', '{\"files\": {\"path\": \"x\"}}', 'fold', 680),
+            (8, 'proposal', 1, 1, 'conflicted', '{\"files\": [\"web/x.ts\", {\"path\": 3}, {\"path\": \"web/y.ts\"}]}', 'fold', 690)",
+    )
+    .await
+    .unwrap();
+    let history = overlap_facts(store.read(), 500).await.unwrap().history;
+    let paths: Vec<Vec<String>> = history
+        .conflicts
+        .iter()
+        .map(|event| event.paths.clone())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            vec!["web/a.ts".to_owned()],
+            vec!["web/a.ts".to_owned()],
+            vec!["web/old.ts".to_owned()],
+            vec!["web/y.ts".to_owned()],
+        ]
+    );
 }

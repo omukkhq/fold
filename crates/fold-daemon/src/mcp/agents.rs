@@ -1067,8 +1067,9 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     {
         object.insert("thread".into(), json!(thread.to_string()));
     }
-    if item.later_asks > 0 {
-        object.insert("later_asks".into(), json!(item.later_asks));
+    if !item.later_asks.is_empty() {
+        let later: Vec<String> = item.later_asks.iter().map(ToString::to_string).collect();
+        object.insert("later_asks".into(), json!(later));
     }
     match (&item.human, item.humans.as_slice()) {
         (Some(human), _) => {

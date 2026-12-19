@@ -88,7 +88,7 @@ export function HeaderPanels({ slug, now }: { slug: string; now: number }) {
     git: git.data,
     needsYou: needsYou.data,
     stash: stash.isError || (stash.data?.entries.length ?? 0) > 0,
-    conflicts: hasConflicts(conflicts.data),
+    conflicts: conflicts.isError || hasConflicts(conflicts.data),
   });
   return (
     <div className="flex flex-wrap items-center gap-6">

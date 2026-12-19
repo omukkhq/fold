@@ -4059,6 +4059,8 @@ export interface components {
         CreateTaskBody: {
             /** @description Markdown; empty when left out. */
             description?: string | null;
+            /** @description Files or folders the task is expected to change, relative to the project root, such as `web/src/board.ts`; a folder covers what is inside it. At most 20. A task worker start warns of an overlap with live work on them; they never block work. */
+            expected_paths?: string[];
             kind?: components["schemas"]["TaskKind"] | null;
             /** @description Names of existing labels; at most one of them is the label of an area. */
             labels?: string[];
@@ -6206,8 +6208,8 @@ export interface components {
             humans: string[];
             integration_reason?: components["schemas"]["IntegrationBlockedReason"] | null;
             kind: components["schemas"]["NeedsYouItemKind"];
-            /** @description The later open asks of a `question`'s agent in the same thread to the same people, which the same reply answers; absent when there are none. */
-            later_asks?: number;
+            /** @description The later open asks of a `question`'s agent in the same thread to the same people that a human's reply in the thread ends with this one, such as `m-44`, in number order; absent when there are none. They are no items of their own, but each is still an open ask of its thread. Only asks without choices or a question set fold: an answer to this ask, or its closure, ends only it, and the next ask then shows as its own item. */
+            later_asks?: string[];
             limit: components["schemas"]["UsageLimitKind"] | null;
             /**
              * @description The end of the setup's log of a `setup_preflight_failed`, or of the cleanup's log of a `cleanup_failed`, at most 30 lines; absent for every other kind.
@@ -6769,7 +6771,7 @@ export interface components {
          * @enum {string}
          */
         ProjectAttentionKind: "uncommitted_changes" | "head_moved";
-        /** @description Which proposals and workspaces touch the same paths, from stored ids and paths only. It never blocks, orders or locks work. */
+        /** @description Which proposals and workspaces touch the same paths, from stored ids and paths only. The history counts read the newest 500 proposals; `live` reads every task with an implementation claim. It never blocks, orders or locks work. */
         ProjectConflictReport: {
             /**
              * Format: int64
@@ -22105,7 +22107,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskView"];
                 };
             };
-            /** @description `invalid_request` (also with `details.reason` `two_areas`), `invalid_id`, `invalid_name`, `invalid_task_title` or `invalid_label_name` */
+            /** @description `invalid_request` (also with `details.reason` `two_areas`, or `details.field` `expected_paths` for more than 20), `invalid_id`, `invalid_name`, `invalid_task_title`, `invalid_label_name` or `invalid_path` (`details.reason` `expected_path`: an expected path that is not relative) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -22362,7 +22364,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskView"];
                 };
             };
-            /** @description `invalid_request` (also with `details.reason` `two_areas`), `invalid_id`, `invalid_name`, `invalid_task_title` or `invalid_label_name` */
+            /** @description `invalid_request` (also with `details.reason` `two_areas`, or `details.field` `expected_paths` for more than 20), `invalid_id`, `invalid_name`, `invalid_task_title`, `invalid_label_name` or `invalid_path` (`details.reason` `expected_path`: an expected path that is not relative) */
             400: {
                 headers: {
                     [name: string]: unknown;

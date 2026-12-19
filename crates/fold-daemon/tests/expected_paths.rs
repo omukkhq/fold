@@ -89,6 +89,12 @@ async fn a_path_outside_the_project_or_too_many_paths_create_nothing() {
             .await;
         assert_eq!(error["code"], "invalid_path", "{bad:?}: {error}");
         assert_eq!(error["details"]["reason"], "expected_path");
+        assert!(
+            error["hint"].as_str().unwrap().starts_with(
+                "call create_task again with each expected path relative to the project root"
+            ),
+            "{error}"
+        );
     }
     let many: Vec<String> = (0..21).map(|n| format!("p{n}")).collect();
     let error = harness
@@ -100,6 +106,13 @@ async fn a_path_outside_the_project_or_too_many_paths_create_nothing() {
         .await;
     assert_eq!(error["code"], "invalid_request", "{error}");
     assert_eq!(error["details"]["field"], "expected_paths");
+    assert!(
+        error["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("call create_task_plan again with at most 20 expected paths"),
+        "{error}"
+    );
     let graph = harness.call(MAIN, "get_task_graph", json!({})).await;
     assert_eq!(graph["tasks"], json!([]), "{graph}");
 }
@@ -146,6 +159,34 @@ async fn a_human_reads_and_changes_expected_paths_and_reads_the_conflict_report(
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(refused["error"]["code"], "invalid_path");
+    assert!(
+        refused["error"]["details"]["hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("send the request again with each expected path"),
+        "a human gets the step it can take too: {refused}"
+    );
+
+    let (status, created) = harness
+        .http(
+            Method::POST,
+            "/api/v1/projects/demo/tasks",
+            Some(&json!({"title": "Chart", "expected_paths": ["web/chart/", "docs"]})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["expected_paths"], json!(["web/chart", "docs"]));
+    let (status, refused) = harness
+        .http(
+            Method::POST,
+            "/api/v1/projects/demo/tasks",
+            Some(&json!({"title": "Bad", "expected_paths": ["../up"]})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"]["details"]["reason"], "expected_path");
 
     let (status, report) = harness
         .http(Method::GET, "/api/v1/projects/demo/conflicts", None, HUMAN)
@@ -178,7 +219,7 @@ async fn a_repeated_ask_in_its_thread_is_one_item_for_its_person() {
             json!({"to": [format!("human:{HUMAN}")], "body": "Which colour for the chart?", "asks_human": true}),
         )
         .await;
-    harness
+    let second = harness
         .send_with(
             "backend",
             json!({"to": [format!("human:{HUMAN}")], "body": "Still waiting: which colour?", "asks_human": true, "reply_to": first}),
@@ -197,7 +238,7 @@ async fn a_repeated_ask_in_its_thread_is_one_item_for_its_person() {
         .iter()
         .find(|item| item["id"] == first.as_str())
         .unwrap();
-    assert_eq!(colour["later_asks"], 1, "{colour}");
+    assert_eq!(colour["later_asks"], json!([second]), "{colour}");
     assert_eq!(colour["for"], json!([HUMAN]));
     assert_eq!(
         listed["people"],
@@ -212,6 +253,123 @@ async fn a_repeated_ask_in_its_thread_is_one_item_for_its_person() {
         .await;
     assert_eq!(status, StatusCode::OK, "{web}");
     assert_eq!(web["items"].as_array().unwrap().len(), 2);
+    let item = web["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["message"] == first.as_str())
+        .unwrap();
+    assert_eq!(item["later_asks"], json!([second]), "{item}");
     assert_eq!(web["people"][0]["human"], HUMAN);
     assert_eq!(web["people"][1]["human"], Value::Null);
+}
+
+async fn needs_you_asks(harness: &Harness) -> Vec<(String, usize)> {
+    let listed = harness.call(MAIN, "get_needs_you", json!({})).await;
+    listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "question")
+        .map(|item| {
+            (
+                item["id"].as_str().unwrap().to_owned(),
+                item["later_asks"].as_array().map_or(0, Vec::len),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_ask_that_waits_for_its_own_answer_is_never_folded_into_an_earlier_one() {
+    let harness = main_harness().await;
+    let to = json!([format!("human:{HUMAN}")]);
+    let first = harness
+        .send_with(
+            "backend",
+            json!({"to": to, "body": "Which colour for the chart?", "asks_human": true}),
+        )
+        .await;
+    let set = harness
+        .send_with(
+            "backend",
+            json!({"to": to, "body": "Two more.", "reply_to": first, "questions": [
+                {"text": "Which font?", "choices": ["Inter", "Plex"]},
+                {"text": "Which size?"},
+            ]}),
+        )
+        .await;
+    let choice = harness
+        .send_with(
+            "backend",
+            json!({"to": to, "body": "Dark mode too?", "reply_to": first, "choices": ["Yes", "No"]}),
+        )
+        .await;
+    assert_eq!(
+        needs_you_asks(&harness).await,
+        [(first.clone(), 0), (set.clone(), 0), (choice.clone(), 0)],
+        "a set and an ask with choices each wait for their own answer"
+    );
+    let (status, reply) = harness
+        .http(
+            Method::POST,
+            "/api/v1/projects/demo/feedback",
+            Some(&json!({"body": "Blue.", "reply_to": first})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{reply}");
+    assert_eq!(
+        needs_you_asks(&harness).await,
+        [(set, 0)],
+        "a plain reply ends the plain ask and the ask with choices, not the set"
+    );
+}
+
+#[tokio::test]
+async fn a_plain_reply_ends_every_folded_ask_and_an_answer_to_the_first_leaves_the_next() {
+    let harness = main_harness().await;
+    let to = json!([format!("human:{HUMAN}")]);
+    let ask = |body: &'static str, reply_to: Option<&str>| {
+        let mut arguments = json!({"to": to, "body": body, "asks_human": true});
+        if let Some(parent) = reply_to {
+            arguments["reply_to"] = json!(parent);
+        }
+        arguments
+    };
+    let first = harness
+        .send_with("backend", ask("Which colour?", None))
+        .await;
+    let second = harness
+        .send_with("backend", ask("Still waiting: which colour?", Some(&first)))
+        .await;
+    assert_eq!(needs_you_asks(&harness).await, [(first.clone(), 1)]);
+    let (status, answered) = harness
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/demo/asks/{first}/answer"),
+            Some(&json!({"answers": ["Blue"]})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{answered}");
+    assert_eq!(
+        needs_you_asks(&harness).await,
+        [(second.clone(), 0)],
+        "an answer to the first ask ends only it, and the next shows as its own item"
+    );
+    harness
+        .send_with("backend", ask("And the border?", Some(&first)))
+        .await;
+    assert_eq!(needs_you_asks(&harness).await, [(second.clone(), 1)]);
+    let (status, reply) = harness
+        .http(
+            Method::POST,
+            "/api/v1/projects/demo/feedback",
+            Some(&json!({"body": "Blue, no border.", "reply_to": second})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{reply}");
+    assert_eq!(needs_you_asks(&harness).await, []);
 }

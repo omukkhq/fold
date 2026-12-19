@@ -1,0 +1,40 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH recent AS (SELECT id, number FROM proposals ORDER BY number DESC LIMIT ?)\n           SELECT r.number AS \"proposal!: i64\", MIN(i.created_at) AS \"integrated!: i64\",\n                  COALESCE((SELECT MAX(c.acquired_at) FROM claims c\n                            WHERE c.task_id = p.task_id AND c.kind = 'implementation'\n                              AND c.acquired_at <= p.created_at), p.created_at) AS \"started!: i64\"\n           FROM recent r\n           JOIN proposals p ON p.id = r.id\n           JOIN integrations i ON i.proposal_id = p.id\n           WHERE i.kind = 'proposal' AND i.result = 'succeeded'\n           GROUP BY p.id\n           ORDER BY r.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "proposal!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "integrated!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "started!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "f19619bb12fb43fde60d389163fb74f8d125b0d1162c416fd67ba56a68d6ea03"
+}

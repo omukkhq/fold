@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.number AS \"task!: i64\", k.path\n           FROM workspace_conflicts k\n           JOIN workspaces w ON w.id = k.workspace_id\n           JOIN tasks t ON t.id = w.task_id\n           JOIN claims c ON c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL\n           WHERE w.kind = 'task' AND w.state IN ('active', 'missing')\n           ORDER BY 1, 2",
+  "describe": {
+    "columns": [
+      {
+        "name": "task!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "path",
+        "ordinal": 1,
+        "type_info": "Blob",
+        "origin": {
+          "Table": {
+            "table": "workspace_conflicts",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "720b9a2e2907bf2cf0a16879a5116ec93052c6c908cc0e89b629cd287b16a2fd"
+}

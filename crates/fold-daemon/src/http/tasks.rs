@@ -1327,6 +1327,9 @@ pub struct CreateTaskBody {
     /// The Claude Code model of the task's task worker, such as `opus`: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model.
     #[serde(default)]
     pub model: Option<String>,
+    /// Files or folders the task is expected to change, relative to the project root, such as `web/src/board.ts`; a folder covers what is inside it. At most 20. A task worker start warns of an overlap with live work on them; they never block work.
+    #[serde(default)]
+    pub expected_paths: Vec<String>,
 }
 
 /// The note a send-back gives the task worker of the task.
@@ -1564,7 +1567,7 @@ pub async fn list_tasks(project: Project) -> Result<Json<TaskList>, ApiError> {
     request_body = CreateTaskBody,
     responses(
         (status = 201, description = "The created task", body = TaskView),
-        (status = 400, description = "`invalid_request` (also with `details.reason` `two_areas`), `invalid_id`, `invalid_name`, `invalid_task_title` or `invalid_label_name`", body = ErrorEnvelope),
+        (status = 400, description = "`invalid_request` (also with `details.reason` `two_areas`, or `details.field` `expected_paths` for more than 20), `invalid_id`, `invalid_name`, `invalid_task_title`, `invalid_label_name` or `invalid_path` (`details.reason` `expected_path`: an expected path that is not relative)", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`task_not_found`, `label_not_found` or `project_not_found`", body = ErrorEnvelope),
         (status = 409, description = "`dependency_cycle` or `task_closed`", body = ErrorEnvelope),
@@ -1590,14 +1593,20 @@ pub async fn create_task(
     let parent = body.parent.as_deref().map(id).transpose()?;
     let tasks = &project.0.tasks;
     let kind = body.kind.map_or(fold_core::TaskKind::Proposal, Into::into);
+    let expected_paths = fold(fold_core::tasks::overlap::expected_paths(
+        &body.expected_paths,
+    ))?;
     let created = tasks
-        .create_task_of_kind(
+        .create_task_with(
             &human.actor(),
             create,
             service::CreatedAs::plain(kind),
             &needs,
             parent,
-            body.model.as_deref(),
+            service::NewTaskOptions {
+                model: body.model.as_deref(),
+                expected_paths: &expected_paths,
+            },
         )
         .await?;
     let view = read_task(&project, created.id, Some(&human)).await?;
@@ -1710,7 +1719,7 @@ pub async fn task_readers(
     request_body = UpdateTaskBody,
     responses(
         (status = 200, description = "The updated task", body = TaskView),
-        (status = 400, description = "`invalid_request` (also with `details.reason` `two_areas`), `invalid_id`, `invalid_name`, `invalid_task_title` or `invalid_label_name`", body = ErrorEnvelope),
+        (status = 400, description = "`invalid_request` (also with `details.reason` `two_areas`, or `details.field` `expected_paths` for more than 20), `invalid_id`, `invalid_name`, `invalid_task_title`, `invalid_label_name` or `invalid_path` (`details.reason` `expected_path`: an expected path that is not relative)", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`task_not_found`, `label_not_found` or `project_not_found`", body = ErrorEnvelope),
         (status = 409, description = "`task_closed`: the task is archived", body = ErrorEnvelope),

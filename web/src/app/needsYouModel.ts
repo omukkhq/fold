@@ -2,6 +2,7 @@ import type {
   AccountProvider,
   NeedsYouItem,
   NeedsYouKind,
+  NeedsYouPerson,
 } from "@/api/workers";
 import { taskPath } from "@/features/board/card";
 import { providerName } from "@/features/settings/accountModel";
@@ -19,7 +20,7 @@ import { codeData, codeParts } from "@/format/codeText";
 import { idHref, projectPath, withQuery } from "@/routes/paths";
 import { activityText } from "@/live/workerActivity";
 import { limitWords } from "@/live/turnWaits";
-import { formatAsOfMinute } from "@/format/time";
+import { formatAge, formatAsOfMinute } from "@/format/time";
 
 /** A line of the list: a person who asks, or an item chip, then the words and the screen it opens, if any. */
 export interface NeedsYouLine {
@@ -226,13 +227,37 @@ function changedBy(agents: readonly string[]): {
     : { person: null, subject: `${codeData(agentsText(agents))} ` };
 }
 
-/** `asks 3 questions` for a set of several, else `asks about Chart library` with the question's header, else what kind of answer it wants. */
+/** `asks 3 questions` for a set of several, else `asks about Chart library` with the question's header, else what kind of answer it wants; then how many later asks of the same agent in the thread the same reply ends. */
 export function questionText(
-  item: Pick<NeedsYouItem, "header" | "choices" | "questions">,
+  item: Pick<NeedsYouItem, "header" | "choices" | "questions" | "later_asks">,
 ): string {
-  if (item.questions > 1) return `asks ${String(item.questions)} questions`;
-  if (item.header !== null) return `asks about ${codeData(item.header)}`;
-  return item.choices.length > 0 ? "asks you to choose" : "asks a question";
+  const asks =
+    item.questions > 1
+      ? `asks ${String(item.questions)} questions`
+      : item.header !== null
+        ? `asks about ${codeData(item.header)}`
+        : item.choices.length > 0
+          ? "asks you to choose"
+          : "asks a question";
+  const later = item.later_asks?.length ?? 0;
+  if (later === 0) return asks;
+  return `${asks}, and asked again ${later === 1 ? "once" : `${String(later)} times`} in its thread`;
+}
+
+/** `ana 2, 1 new, oldest 3 d · anyone 1, oldest 5 min`: who answers what waits, named people first; null when nothing waits. */
+export function peopleText(
+  people: readonly NeedsYouPerson[],
+  now: number,
+): string | null {
+  if (people.length === 0) return null;
+  return people
+    .map((person) => {
+      const parts = [`${person.human ?? "anyone"} ${String(person.items)}`];
+      if (person.new > 0) parts.push(`${String(person.new)} new`);
+      parts.push(`oldest ${formatAge(now, person.oldest)}`);
+      return parts.join(", ");
+    })
+    .join(" · ");
 }
 
 /** Why fold could not run an integration, in the words of the line. */

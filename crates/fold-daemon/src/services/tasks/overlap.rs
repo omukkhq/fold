@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
 use fold_core::TaskId;
-use fold_core::tasks::overlap::{ConflictReport, OverlapWarning, conflict_report, overlap_warning};
+use fold_core::tasks::overlap::{
+    ConflictReport, HISTORY_PROPOSALS, OverlapWarning, conflict_report, overlap_warning,
+};
 use fold_store::{StoreError, tasks};
 
 use super::{TaskError, TaskService};
@@ -29,7 +31,7 @@ impl TaskService {
         if expected.is_empty() {
             return Ok(Vec::new());
         }
-        let mut facts = tasks::overlap_facts(self.store.read()).await?;
+        let mut facts = tasks::overlap_facts(self.store.read(), HISTORY_PROPOSALS).await?;
         facts
             .live
             .retain(|assignment| !assigned.contains(&assignment.task));
@@ -39,9 +41,9 @@ impl TaskService {
             .collect())
     }
 
-    /// The project's read-only conflict report: conflicted integrations by file against how often each file changed, the versions that only resolved a conflict, the wait from claim to integration, and the live assignments that touch the same paths now. Stored rows only; no file content.
+    /// The project's read-only conflict report over the newest [`HISTORY_PROPOSALS`] proposals: conflicted integrations by file against how often each file changed, the versions that only resolved a conflict, the wait from claim to integration, and the live assignments that touch the same paths now. Stored rows only; no file content.
     pub async fn conflict_report(&self) -> Result<ConflictReport, TaskError> {
-        let facts = tasks::overlap_facts(self.store.read()).await?;
+        let facts = tasks::overlap_facts(self.store.read(), HISTORY_PROPOSALS).await?;
         Ok(conflict_report(&facts.history, &facts.live))
     }
 }

@@ -205,8 +205,8 @@ describe("connectProject", () => {
     );
     await vi.advanceTimersByTimeAsync(0);
     // Read while the stream is down, when a `needs_you_changed` frame would be lost.
-    client.setQueryData(keys.needsYou("demo"), []);
-    client.setQueryData(keys.needsYou("other"), []);
+    client.setQueryData(keys.needsYou("demo"), { items: [] });
+    client.setQueryData(keys.needsYou("other"), { items: [] });
     handle.retry();
     await vi.advanceTimersByTimeAsync(0);
     expect(connection).toBe(2);

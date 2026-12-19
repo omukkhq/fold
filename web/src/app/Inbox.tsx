@@ -30,7 +30,11 @@ import {
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { pendingPlansQuery } from "@/api/planCandidates";
-import { needsYouQuery, sessionQuery } from "@/api/queries";
+import {
+  needsYouPeopleQuery,
+  needsYouQuery,
+  sessionQuery,
+} from "@/api/queries";
 import type { NeedsYouKind } from "@/api/workers";
 import { Count } from "@/components/badge/Chip";
 import { PlanRows } from "@/features/plan-reviews/PlanRows";
@@ -78,6 +82,7 @@ import {
   wrapsWhole,
   itemsFor,
   needsYouGroups,
+  peopleText,
   type FilesSummary,
   type NeedsYouLine,
 } from "./needsYouModel";
@@ -375,6 +380,10 @@ export function Inbox({ slug }: { slug: string }) {
   const agentChange = useAgentChangeChoices(slug);
   const items = itemsFor(needs.data ?? [], session.data?.human ?? null);
   const groups = needsYouGroups(slug, items, now);
+  const people = peopleText(
+    useQuery(needsYouPeopleQuery(slug)).data ?? [],
+    now,
+  );
   const pending = plans.data?.length ?? 0;
   const count = items.length + pending;
   const note = listNote(listState(needs), groups.length, {
@@ -600,6 +609,11 @@ export function Inbox({ slug }: { slug: string }) {
                     </ul>
                   </section>
                 ))
+              )}
+              {people === null || groups.length === 0 ? null : (
+                <p className="px-10 pt-12 text-13 text-text-2">
+                  Waiting by person: {people}
+                </p>
               )}
             </RadixTabs.Content>
             <RadixTabs.Content

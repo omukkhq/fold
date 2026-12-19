@@ -139,6 +139,6 @@ describe("questions", () => {
   it("lists what needs a human", async () => {
     const item = needsItem();
     stubFetch({ [`GET ${BASE}/needs-you`]: { body: { items: [item] } } });
-    expect(await listNeedsYou("demo")).toEqual([item]);
+    expect(await listNeedsYou("demo")).toEqual({ items: [item] });
   });
 });

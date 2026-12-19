@@ -66,25 +66,14 @@ pub struct OverlapFacts {
     pub history: PathHistory,
 }
 
-/// Reads the [`OverlapFacts`] of the project: the live assignments with their expected paths, the changed files of their open proposal's newest version and the conflicts of their live workspace; and of every proposal the files its versions changed, its conflicted integrations with the files their reports name, its integration with the start of the claim it was made under, and its versions that only resolved a conflict. Paths and ids only; no content.
-pub async fn overlap_facts(pool: &SqlitePool) -> Result<OverlapFacts, StoreError> {
+/// Reads the [`OverlapFacts`] of the project: the live assignments with their expected paths, the changed files of their open proposal's newest version and the conflicts of their live workspace; and of the newest `window` proposals the files their versions changed, their conflicted integrations with the files their reports name, their integration with the start of the claim it was made under, and their versions that only resolved a conflict. The window keeps the read bounded as the history grows. Paths and ids only; no content.
+pub async fn overlap_facts(pool: &SqlitePool, window: usize) -> Result<OverlapFacts, StoreError> {
+    let window = i64::try_from(window).unwrap_or(i64::MAX);
     let mut tx = pool.begin().await?;
     let live = live_assignments(&mut tx).await?;
-    let history = path_history(&mut tx).await?;
+    let history = path_history(&mut tx, window).await?;
     tx.commit().await?;
     Ok(OverlapFacts { live, history })
-}
-
-/// The `path` of each file of a stored conflict report, the only part the overlap reads, so a report of an older shape still reads.
-fn report_paths(report: &str) -> Result<Vec<String>, StoreError> {
-    let report: serde_json::Value =
-        serde_json::from_str(report).map_err(|_| StoreError::Corrupt("integrations.report"))?;
-    Ok(report["files"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|file| file["path"].as_str().map(str::to_owned))
-        .collect())
 }
 
 fn task_id(number: i64) -> Result<TaskId, StoreError> {
@@ -151,8 +140,12 @@ async fn live_assignments(conn: &mut SqliteConnection) -> Result<Vec<LiveAssignm
              AND v.version = (SELECT MAX(version) FROM proposal_versions WHERE proposal_id = p.id)
            JOIN proposal_intent_files f ON f.version_id = v.id
            WHERE p.state = 'open'
-           UNION
-           SELECT t.number AS "task!: i64", CAST(k.path AS TEXT) AS path
+           ORDER BY 1, 2"#
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let conflicted = sqlx::query!(
+        r#"SELECT t.number AS "task!: i64", k.path
            FROM workspace_conflicts k
            JOIN workspaces w ON w.id = k.workspace_id
            JOIN tasks t ON t.id = w.task_id
@@ -176,16 +169,33 @@ async fn live_assignments(conn: &mut SqliteConnection) -> Result<Vec<LiveAssignm
             live[*position].recorded.push(row.path);
         }
     }
+    // A conflict path is the tree's bytes; one that is no UTF-8 matches no expected path, so it is left out.
+    for row in conflicted {
+        if let (Some(position), Ok(path)) =
+            (index.get(&task_id(row.task)?), String::from_utf8(row.path))
+        {
+            let paths = &mut live[*position].recorded;
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    for assignment in &mut live {
+        assignment.recorded.sort();
+    }
     Ok(live)
 }
 
-async fn path_history(conn: &mut SqliteConnection) -> Result<PathHistory, StoreError> {
+/// The history of the newest `window` proposals. SQLite reads only the `path` of each file of a stored conflict report, so neither its hunks nor a report of another shape reach the daemon, and a report that is no JSON gives no paths.
+async fn path_history(conn: &mut SqliteConnection, window: i64) -> Result<PathHistory, StoreError> {
     let mut history = PathHistory::default();
     let touches = sqlx::query!(
-        r#"SELECT DISTINCT p.number AS "proposal!: i64", f.path
-           FROM proposal_intent_files f
-           JOIN proposal_versions v ON v.id = f.version_id
-           JOIN proposals p ON p.id = v.proposal_id"#
+        r#"WITH recent AS (SELECT id, number FROM proposals ORDER BY number DESC LIMIT ?)
+           SELECT DISTINCT r.number AS "proposal!: i64", f.path
+           FROM recent r
+           JOIN proposal_versions v ON v.proposal_id = r.id
+           JOIN proposal_intent_files f ON f.version_id = v.id"#,
+        window
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -197,34 +207,49 @@ async fn path_history(conn: &mut SqliteConnection) -> Result<PathHistory, StoreE
             .insert(row.path);
     }
     let conflicts = sqlx::query!(
-        r#"SELECT p.number AS "proposal!: i64", i.created_at, i.report
-           FROM integrations i JOIN proposals p ON p.id = i.proposal_id
+        r#"WITH recent AS (SELECT id, number FROM proposals ORDER BY number DESC LIMIT ?)
+           SELECT r.number AS "proposal!: i64", i.id AS "integration!: i64", i.created_at AS "at!: i64",
+                  CASE WHEN f.type = 'object' THEN
+                    CASE WHEN json_type(f.value, '$.path') = 'text' THEN json_extract(f.value, '$.path') END
+                  END AS "path: String"
+           FROM recent r
+           JOIN integrations i ON i.proposal_id = r.id
+           JOIN json_each(CASE WHEN json_valid(i.report) THEN i.report ELSE '{}' END, '$.files') f
            WHERE i.kind = 'proposal' AND i.result = 'conflicted'
-           ORDER BY i.id"#
+           ORDER BY i.id, f.key"#,
+        window
     )
     .fetch_all(&mut *conn)
     .await?;
+    let mut last: Option<i64> = None;
     for row in conflicts {
-        let paths = report_paths(&row.report)?;
-        // A lane refresh is recorded as a conflict without a file; no merge conflicted.
-        if paths.is_empty() {
-            continue;
+        // A lane refresh is recorded as a conflict without a file; no merge conflicted, so it gives no row here.
+        let Some(path) = row.path else { continue };
+        if last != Some(row.integration) {
+            last = Some(row.integration);
+            history.conflicts.push(ConflictEvent {
+                proposal: proposal_id(row.proposal)?,
+                at: time(row.at, "integrations.created_at")?,
+                paths: Vec::new(),
+            });
         }
-        history.conflicts.push(ConflictEvent {
-            proposal: proposal_id(row.proposal)?,
-            at: time(row.created_at, "integrations.created_at")?,
-            paths,
-        });
+        if let Some(event) = history.conflicts.last_mut() {
+            event.paths.push(path);
+        }
     }
     let landings = sqlx::query!(
-        r#"SELECT p.number AS "proposal!: i64", MIN(i.created_at) AS "integrated!: i64",
+        r#"WITH recent AS (SELECT id, number FROM proposals ORDER BY number DESC LIMIT ?)
+           SELECT r.number AS "proposal!: i64", MIN(i.created_at) AS "integrated!: i64",
                   COALESCE((SELECT MAX(c.acquired_at) FROM claims c
                             WHERE c.task_id = p.task_id AND c.kind = 'implementation'
                               AND c.acquired_at <= p.created_at), p.created_at) AS "started!: i64"
-           FROM integrations i JOIN proposals p ON p.id = i.proposal_id
+           FROM recent r
+           JOIN proposals p ON p.id = r.id
+           JOIN integrations i ON i.proposal_id = p.id
            WHERE i.kind = 'proposal' AND i.result = 'succeeded'
            GROUP BY p.id
-           ORDER BY p.number"#
+           ORDER BY r.number"#,
+        window
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -236,10 +261,12 @@ async fn path_history(conn: &mut SqliteConnection) -> Result<PathHistory, StoreE
         });
     }
     let conflict_only = sqlx::query!(
-        r#"SELECT p.number AS "proposal!: i64", COUNT(*) AS "versions!: i64"
-           FROM proposal_versions v JOIN proposals p ON p.id = v.proposal_id
+        r#"WITH recent AS (SELECT id, number FROM proposals ORDER BY number DESC LIMIT ?)
+           SELECT r.number AS "proposal!: i64", COUNT(*) AS "versions!: i64"
+           FROM recent r JOIN proposal_versions v ON v.proposal_id = r.id
            WHERE v.conflict_only = 1
-           GROUP BY p.id"#
+           GROUP BY r.id"#,
+        window
     )
     .fetch_all(&mut *conn)
     .await?;

@@ -7,7 +7,9 @@ use fold_core::container::FlowTestState;
 use fold_core::policy::UserWords;
 use fold_core::roles::check_model;
 use fold_core::tasks::decisions::DecisionLine;
-use fold_core::tasks::overlap::{ConflictReport, LiveSide, OverlapWarning, expected_paths};
+use fold_core::tasks::overlap::{
+    ConflictReport, ExpectedPath, LiveSide, OverlapWarning, expected_paths_again,
+};
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask};
 use fold_core::{
     Actor, AreaName, ChecklistItemId, ChecklistName, FoldError, HumanName, IdParseError,
@@ -506,7 +508,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_CONFLICT_REPORT,
-            "Read the project's conflict report, from stored ids and paths only: conflicts (conflicted integrations), proposals (those that conflicted) out of touched (those with recorded changed files), paths (the most conflicted files with conflicts, proposals, touched and clean, the proposals that changed the file without a conflict), conflict_only_versions (versions that only moved a reviewed change onto a newer main), wait_ms (the median time from claim to integration) and live (pairs of tasks with an implementation claim whose expected paths, newest proposal version or workspace conflicts touch the same paths, with their proposal and workspace). It never blocks, orders or locks work: use it to plan independent tasks.",
+            "Read the project's conflict report, from stored ids and paths only; the history counts read the newest 500 proposals: conflicts (conflicted integrations), proposals (those that conflicted) out of touched (those with recorded changed files), paths (the most conflicted files with conflicts, proposals, touched and clean, the proposals that changed the file without a conflict), conflict_only_versions (versions that only moved a reviewed change onto a newer main), wait_ms (the median time from claim to integration) and live (pairs of tasks with an implementation claim whose expected paths, newest proposal version or workspace conflicts touch the same paths, with their proposal and workspace). It never blocks, orders or locks work: use it to plan independent tasks.",
             schema_for_type::<GetConflictReportInput>(),
         ),
         Tool::new(
@@ -1040,6 +1042,11 @@ pub(crate) fn conflict_report_json(report: &ConflictReport) -> Value {
     value
 }
 
+/// The expected paths of the input of `tool`, whose refusal hint names the tool to call again.
+fn tool_expected_paths(values: &[String], tool: &str) -> Result<Vec<ExpectedPath>, FoldError> {
+    expected_paths_again(values, &format!("call {tool} again"))
+}
+
 /// The overlap warnings of a start as `start_worker` answers them: a scheduling preference, never a refusal.
 pub(crate) fn overlap_json(warnings: &[OverlapWarning]) -> Value {
     let warnings: Vec<Value> = warnings
@@ -1210,7 +1217,7 @@ async fn create_task(
             hold: None,
             checklist: Vec::new(),
             main_approves: false,
-            expected_paths: expected_paths(&input.expected_paths)?,
+            expected_paths: tool_expected_paths(&input.expected_paths, CREATE_TASK)?,
         };
         return candidates::prepare(
             server,
@@ -1221,7 +1228,7 @@ async fn create_task(
         .await;
     }
     let needs = task_ids(&input.needs)?;
-    let paths = expected_paths(&input.expected_paths)?;
+    let paths = tool_expected_paths(&input.expected_paths, CREATE_TASK)?;
     let view = tasks
         .create_task_with(
             actor,
@@ -1254,7 +1261,7 @@ async fn create_task_plan(
             .with_hint("add parts without candidate, then call publish_task_plan with candidate for the entire draft"));
     }
     let models = planned_models(&input.tasks, input.draft.is_some())?;
-    let plan = planned_tasks(input.tasks)?;
+    let plan = planned_tasks(input.tasks, CREATE_TASK_PLAN)?;
     if let Some(draft) = input.draft {
         let part = server
             .tasks
@@ -1328,7 +1335,8 @@ fn planned_models(
     Ok(models)
 }
 
-fn planned_tasks(tasks: Vec<PlannedTaskInput>) -> Result<Vec<PlannedTask>, FoldError> {
+/// The planned tasks of the input of `tool`, whose name a refusal hint gives.
+fn planned_tasks(tasks: Vec<PlannedTaskInput>, tool: &str) -> Result<Vec<PlannedTask>, FoldError> {
     tasks
         .into_iter()
         .map(|task| {
@@ -1373,7 +1381,7 @@ fn planned_tasks(tasks: Vec<PlannedTaskInput>) -> Result<Vec<PlannedTask>, FoldE
                     .collect(),
                 main_approves: task.main_approves,
                 feature: task.feature,
-                expected_paths: expected_paths(&task.expected_paths)?,
+                expected_paths: tool_expected_paths(&task.expected_paths, tool)?,
             })
         })
         .collect()
@@ -1535,7 +1543,7 @@ async fn update_task(
         expected_paths: input
             .expected_paths
             .as_deref()
-            .map(expected_paths)
+            .map(|paths| tool_expected_paths(paths, UPDATE_TASK))
             .transpose()?,
     };
     let view = tasks

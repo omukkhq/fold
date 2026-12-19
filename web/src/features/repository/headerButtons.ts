@@ -22,7 +22,7 @@ export interface HeaderInput {
   needsYou: readonly NeedsYouItem[] | undefined;
   /** The stash holds an entry, or its read failed. */
   stash: boolean;
-  /** The conflict report names a conflicted file or live tasks that touch the same paths. */
+  /** The conflict report names a conflicted file or live tasks that touch the same paths, or its read failed. */
   conflicts: boolean;
 }
 
@@ -44,7 +44,7 @@ export function folderNeedsPerson(
   return folderWaits(repository) || folderActions(needsYou ?? []) !== null;
 }
 
-/** The buttons with something to show: the folder once main has a head, the shared paths when the note has lines or failed, Git once its read arrived, the stash while it holds an entry or failed, and the conflict report while it names something. A button never opens an empty panel. */
+/** The buttons with something to show: the folder once main has a head, the shared paths when the note has lines or failed, Git once its read arrived, the stash while it holds an entry or failed, and the conflict report while it names something or failed. A button never opens an empty panel. */
 export function headerButtons(input: HeaderInput): HeaderButton[] {
   const buttons: HeaderButton[] = [];
   if (input.repository?.head != null) {

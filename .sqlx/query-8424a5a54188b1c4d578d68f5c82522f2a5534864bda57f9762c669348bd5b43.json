@@ -1,0 +1,57 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH recent AS (SELECT id, number FROM proposals ORDER BY number DESC LIMIT ?)\n           SELECT r.number AS \"proposal!: i64\", i.id AS \"integration!: i64\", i.created_at AS \"at!: i64\",\n                  CASE WHEN f.type = 'object' THEN\n                    CASE WHEN json_type(f.value, '$.path') = 'text' THEN json_extract(f.value, '$.path') END\n                  END AS \"path: String\"\n           FROM recent r\n           JOIN integrations i ON i.proposal_id = r.id\n           JOIN json_each(CASE WHEN json_valid(i.report) THEN i.report ELSE '{}' END, '$.files') f\n           WHERE i.kind = 'proposal' AND i.result = 'conflicted'\n           ORDER BY i.id, f.key",
+  "describe": {
+    "columns": [
+      {
+        "name": "proposal!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "integration!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "integrations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "at!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "integrations",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "path: String",
+        "ordinal": 3,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "8424a5a54188b1c4d578d68f5c82522f2a5534864bda57f9762c669348bd5b43"
+}

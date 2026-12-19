@@ -236,13 +236,13 @@ pub fn for_the_main_agent(items: Vec<NeedsYouItem>) -> Vec<NeedsYouItem> {
     kept
 }
 
-/// Folds each `Question` into the oldest open ask of the same agent in the same thread to the same people, counting it in that item's `later_asks`: a human's reply in the thread answers them all, so a repeated ask, such as a reminder, waits as the first one and gets no notice of its own. The oldest ask stays the item, so the age shows how long the people have waited. Every other item stays as it is, in its place.
+/// Folds each plain `Question` ([`NeedsYouItem::reply_ends`]) into the oldest open plain ask of the same agent in the same thread to the same people, naming it in that item's `later_asks`: a human's message in the thread that answers no ask ends them all, so a repeated ask, such as a reminder, waits as the first one and gets no notice of its own. An answer to the first ask, or its closure, ends only it, and the next ask then shows as the item. An ask with choices takes its own answer through them, and a question set or a worker's `AskUserQuestion` waits for its own answer, so each stays its own item. The oldest ask stays the item, so the age shows how long the people have waited. Every other item stays as it is, in its place.
 pub fn without_repeated_asks(items: Vec<NeedsYouItem>) -> Vec<NeedsYouItem> {
     let mut kept: Vec<NeedsYouItem> = Vec::with_capacity(items.len());
     let mut first: HashMap<(MessageId, AgentName, Vec<HumanName>), usize> = HashMap::new();
     for item in items {
         let key = match (&item.kind, item.message, &item.agent) {
-            (NeedsYouKind::Question, Some((_, thread)), Some(agent)) => {
+            (NeedsYouKind::Question, Some((_, thread)), Some(agent)) if item.reply_ends => {
                 Some((thread, agent.clone(), item.humans.clone()))
             }
             _ => None,
@@ -255,11 +255,16 @@ pub fn without_repeated_asks(items: Vec<NeedsYouItem>) -> Vec<NeedsYouItem> {
             Some(&index) => {
                 let earlier = &mut kept[index];
                 if (item.since, item.message) < (earlier.since, earlier.message) {
-                    let later = earlier.later_asks + 1;
+                    let mut later = std::mem::take(&mut earlier.later_asks);
+                    later.extend(earlier.message.map(|(message, _)| message));
                     *earlier = item;
+                    later.sort();
                     earlier.later_asks = later;
                 } else {
-                    earlier.later_asks += 1;
+                    earlier
+                        .later_asks
+                        .extend(item.message.map(|(message, _)| message));
+                    earlier.later_asks.sort();
                 }
             }
             None => {
@@ -447,8 +452,10 @@ pub struct NeedsYouItem {
     pub blocked: Option<BlockedReason>,
     /// The current version of the proposal of a `HumanReview` changes `fold-checks.toml` against its base.
     pub changes_checks_file: bool,
-    /// The later open asks of a `Question`'s agent in the same thread to the same people, which the same reply answers: the item stands for them, so a repeated ask is no new Needs you item, notice or footer count. The board's question mark and the Messages count still read each ask.
-    pub later_asks: usize,
+    /// The later open plain asks of a plain `Question`'s agent in the same thread to the same people, which the same reply ends, in number order: the item stands for them, so a repeated ask is no new Needs you item, notice or footer count. The board's question mark and the Messages count still read each ask.
+    pub later_asks: Vec<MessageId>,
+    /// A `Question` that any human's message in its thread ends: it has no choices, no question set and is no worker's `AskUserQuestion`. Only such asks fold into one item.
+    pub reply_ends: bool,
 }
 
 impl NeedsYouItem {
@@ -510,7 +517,8 @@ impl NeedsYouItem {
             run: None,
             blocked: None,
             changes_checks_file: false,
-            later_asks: 0,
+            later_asks: Vec::new(),
+            reply_ends: false,
         }
     }
 
@@ -753,6 +761,8 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         item.humans = asked_humans(&row.recipients);
         item.questions = crate::services::messages::row_questions(&row).len();
         item.first_line = Some(fold_core::messages::first_line(&row.body));
+        item.reply_ends =
+            row.questions.is_empty() && row.choices.is_empty() && !row.worker_question;
         item.choices = row.choices;
         item.header = row.header;
         items.push(item);
@@ -1294,6 +1304,7 @@ mod tests {
             .iter()
             .map(|name| HumanName::parse(name).unwrap())
             .collect();
+        item.reply_ends = true;
         item
     }
 
@@ -1303,7 +1314,7 @@ mod tests {
             .map(|item| {
                 (
                     item.message.map_or(0, |(message, _)| message.number()),
-                    item.later_asks,
+                    item.later_asks.len(),
                 )
             })
             .collect()
@@ -1329,6 +1340,23 @@ mod tests {
         );
         assert_eq!(kept[0].since, at(10));
         assert_eq!(kept[1].kind, NeedsYouKind::Hold);
+    }
+
+    #[test]
+    fn an_ask_that_waits_for_its_own_answer_stays_its_own_item() {
+        let mut set = ask(20, 7, 5, "web-worker", &[]);
+        set.reply_ends = false;
+        set.questions = 2;
+        let kept = without_repeated_asks(vec![
+            ask(10, 5, 5, "web-worker", &[]),
+            set,
+            ask(30, 9, 5, "web-worker", &[]),
+        ]);
+        assert_eq!(messages(&kept), [(5, 1), (7, 0)]);
+        let mut first = ask(10, 5, 5, "web-worker", &[]);
+        first.reply_ends = false;
+        let kept = without_repeated_asks(vec![first, ask(30, 9, 5, "web-worker", &[])]);
+        assert_eq!(messages(&kept), [(5, 0), (9, 0)]);
     }
 
     #[test]

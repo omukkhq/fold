@@ -19,13 +19,24 @@ pub const REPORT_PAIRS: usize = 50;
 /// The most paths one overlap names.
 pub const OVERLAP_PATHS: usize = 10;
 
+/// The newest proposals whose history the overlap warning and the conflict report read, so a read stays bounded as a project's history grows.
+pub const HISTORY_PROPOSALS: usize = 500;
+
 /// A file or folder that a task is expected to change, relative to the project root: a planning input that a start compares with the live assignments. A folder covers every path inside it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExpectedPath(String);
 
+/// The step of a refused expected path for a client that sent it in a request; an agent's tool names itself instead through [`expected_paths_again`].
+pub const SEND_AGAIN: &str = "send the request again";
+
 impl ExpectedPath {
     /// A path of `/`-separated names, without a leading `/`, an empty name, `.`, `..`, a backslash or a control character, of at most [`MAX_EXPECTED_PATH_BYTES`] bytes. One trailing `/` is dropped, so `crates/fold-core/` names the folder `crates/fold-core`.
     pub fn parse(value: &str) -> Result<Self, FoldError> {
+        Self::parse_again(value, SEND_AGAIN)
+    }
+
+    /// [`ExpectedPath::parse`] whose refusal hint starts with the step `again`, such as `call update_task again`.
+    pub fn parse_again(value: &str, again: &str) -> Result<Self, FoldError> {
         let trimmed = value.strip_suffix('/').unwrap_or(value);
         let valid = !trimmed.is_empty()
             && trimmed.len() <= MAX_EXPECTED_PATH_BYTES
@@ -39,7 +50,7 @@ impl ExpectedPath {
         } else {
             Err(FoldError::new(codes::INVALID_PATH, "an expected path is not a relative path")
                 .with_details([("reason", json!("expected_path"))])
-                .with_hint(format!("call create_task, create_task_plan or update_task again with each of expected_paths relative to the project root, such as crates/fold-core/src/tasks or web/src/board.ts: names separated by /, without a leading /, . or .., at most {MAX_EXPECTED_PATH_BYTES} bytes")))
+                .with_hint(format!("{again} with each expected path relative to the project root, such as crates/fold-core/src/tasks or web/src/board.ts: names separated by /, without a leading /, . or .., at most {MAX_EXPECTED_PATH_BYTES} bytes")))
         }
     }
 
@@ -50,9 +61,17 @@ impl ExpectedPath {
 
 /// The expected paths of one task from its planning input, in the given order with repeats dropped. More than [`MAX_EXPECTED_PATHS`] different paths is `invalid_request`.
 pub fn expected_paths(values: &[String]) -> Result<Vec<ExpectedPath>, FoldError> {
+    expected_paths_again(values, SEND_AGAIN)
+}
+
+/// [`expected_paths`] whose refusal hints start with the step `again`.
+pub fn expected_paths_again(
+    values: &[String],
+    again: &str,
+) -> Result<Vec<ExpectedPath>, FoldError> {
     let mut paths: Vec<ExpectedPath> = Vec::new();
     for value in values {
-        let path = ExpectedPath::parse(value)?;
+        let path = ExpectedPath::parse_again(value, again)?;
         if !paths.contains(&path) {
             paths.push(path);
         }
@@ -60,7 +79,7 @@ pub fn expected_paths(values: &[String]) -> Result<Vec<ExpectedPath>, FoldError>
     if paths.len() > MAX_EXPECTED_PATHS {
         return Err(FoldError::new(codes::INVALID_REQUEST, "a task has too many expected paths")
             .with_details([("field", json!("expected_paths")), ("limit", json!(MAX_EXPECTED_PATHS))])
-            .with_hint(format!("call create_task, create_task_plan or update_task again with at most {MAX_EXPECTED_PATHS} expected_paths; name a folder for a module instead of each file")));
+            .with_hint(format!("{again} with at most {MAX_EXPECTED_PATHS} expected paths; name a folder for a module instead of each file")));
     }
     Ok(paths)
 }
@@ -495,6 +514,33 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_names_the_step_of_its_caller() {
+        let error = ExpectedPath::parse("/etc").unwrap_err();
+        assert!(
+            error
+                .hint()
+                .unwrap()
+                .starts_with("send the request again with each expected path")
+        );
+        let error =
+            expected_paths_again(&strings(&["../x"]), "call update_task again").unwrap_err();
+        assert!(
+            error
+                .hint()
+                .unwrap()
+                .starts_with("call update_task again with each expected path")
+        );
+        let many: Vec<String> = (0..=MAX_EXPECTED_PATHS).map(|n| format!("p{n}")).collect();
+        let error = expected_paths_again(&many, "call create_task_plan again").unwrap_err();
+        assert!(
+            error
+                .hint()
+                .unwrap()
+                .starts_with("call create_task_plan again with at most 20 expected paths")
+        );
+    }
+
+    #[test]
     fn a_task_takes_a_bounded_list_without_repeats() {
         let paths = expected_paths(&strings(&["web/", "web", "crates"])).unwrap();
         let names: Vec<&str> = paths.iter().map(ExpectedPath::as_str).collect();
@@ -710,6 +756,14 @@ mod tests {
         assert_eq!(pair.second.workspace, Some("ws-4".parse().unwrap()));
         assert_eq!(pair.paths, [("web/a.ts".to_owned(), "web".to_owned())]);
         assert_eq!(report.wait_ms, None);
+    }
+
+    #[test]
+    fn the_history_window_is_the_one_the_docs_name() {
+        assert_eq!(
+            HISTORY_PROPOSALS, 500,
+            "get_conflict_report, GET /conflicts and fld conflicts name 500"
+        );
     }
 
     #[test]

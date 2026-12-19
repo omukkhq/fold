@@ -14,6 +14,7 @@ import {
   reviewsWaitingFor,
   filesSummary,
   pathsText,
+  peopleText,
   questionText,
   titleText,
   type NeedsYouGroup,
@@ -311,6 +312,31 @@ describe("needsYouGroups", () => {
     expect(questionText({ header: null, choices: [], questions: 1 })).toBe(
       "asks a question",
     );
+  });
+
+  it("says how often the agent asked again in the thread", () => {
+    const plain = { header: null, choices: [], questions: 1 };
+    expect(questionText({ ...plain, later_asks: [] })).toBe("asks a question");
+    expect(questionText({ ...plain, later_asks: ["m-9"] })).toBe(
+      "asks a question, and asked again once in its thread",
+    );
+    expect(
+      questionText({ ...plain, later_asks: ["m-9", "m-11", "m-12"] }),
+    ).toBe("asks a question, and asked again 3 times in its thread");
+  });
+
+  it("names who answers what waits, named people first", () => {
+    const now = 10 * 60 * 60_000;
+    expect(peopleText([], now)).toBeNull();
+    expect(
+      peopleText(
+        [
+          { human: "ana", items: 2, new: 1, oldest: now - 3 * 60 * 60_000 },
+          { human: null, items: 1, new: 0, oldest: now - 5 * 60_000 },
+        ],
+        now,
+      ),
+    ).toBe("ana 2, 1 new, oldest 3 h · anyone 1, oldest 5 min");
   });
 
   it("counts the questions of a set of several", () => {

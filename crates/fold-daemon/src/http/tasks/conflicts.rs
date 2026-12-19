@@ -13,7 +13,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new().routes(routes!(conflict_report))
 }
 
-/// Which proposals and workspaces touch the same paths, from stored ids and paths only. It never blocks, orders or locks work.
+/// Which proposals and workspaces touch the same paths, from stored ids and paths only. The history counts read the newest 500 proposals; `live` reads every task with an implementation claim. It never blocks, orders or locks work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct ProjectConflictReport {
     /// Conflicted integrations, the early test-merges of the integration queue included.

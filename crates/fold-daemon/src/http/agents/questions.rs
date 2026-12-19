@@ -399,14 +399,10 @@ pub struct NeedsYouEntry {
     /// The current version of the proposal of a `human_review` changes `fold-checks.toml` against its base, whether or not the task had a human review mark before. Always sent; false for every other kind.
     #[schema(required = false)]
     pub changes_checks_file: bool,
-    /// The later open asks of a `question`'s agent in the same thread to the same people, which the same reply answers; absent when there are none.
-    #[serde(skip_serializing_if = "is_zero")]
+    /// The later open asks of a `question`'s agent in the same thread to the same people that a human's reply in the thread ends with this one, such as `m-44`, in number order; absent when there are none. They are no items of their own, but each is still an open ask of its thread. Only asks without choices or a question set fold: an answer to this ask, or its closure, ends only it, and the next ask then shows as its own item.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(required = false)]
-    pub later_asks: usize,
-}
-
-fn is_zero(value: &usize) -> bool {
-    *value == 0
+    pub later_asks: Vec<String>,
 }
 
 impl From<NeedsYouItem> for NeedsYouEntry {
@@ -494,7 +490,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             run: item.run.map(|run| run.to_string()),
             integration_reason: item.blocked.map(IntegrationBlockedReason::from),
             changes_checks_file: item.changes_checks_file,
-            later_asks: item.later_asks,
+            later_asks: item.later_asks.iter().map(ToString::to_string).collect(),
         }
     }
 }

@@ -19,6 +19,8 @@ export type QuestionAnswer = Schemas["QuestionAnswer"];
 export type Behavior = Schemas["Behavior"];
 export type NeedsYouItem = Schemas["NeedsYouEntry"];
 export type NeedsYouKind = Schemas["NeedsYouItemKind"];
+export type NeedsYouList = Schemas["NeedsYouList"];
+export type NeedsYouPerson = Schemas["NeedsYouPerson"];
 export type WorkerOutput = Schemas["WorkerOutput"];
 export type ProjectAccount = Schemas["ProjectAccountEntry"];
 export type ProviderAccount = Schemas["ProviderAccountsEntry"];
@@ -177,18 +179,17 @@ export function answerWorkerQuestion(
   );
 }
 
-/** Every item that waits for a human, oldest first. */
+/** Every item that waits for a human, oldest first, with the items grouped by the person who answers them. */
 export async function listNeedsYou(
   slug: string,
   signal?: AbortSignal,
-): Promise<NeedsYouItem[]> {
-  const { items } = await unwrap(
+): Promise<NeedsYouList> {
+  return unwrap(
     api.GET("/api/v1/projects/{slug}/needs-you", {
       signal,
       params: { path: { slug } },
     }),
   );
-  return items;
 }
 
 /** A named human runs the `[setup]` of main's `fold-checks.toml` again in the background; it answers with the revision the setup runs on. Rejects with `setup_preflight_running` or `invalid_request` with reason `no_setup`. */

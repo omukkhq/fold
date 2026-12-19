@@ -312,11 +312,22 @@ export const workerQuestionsQuery = (slug: string) =>
     staleTime: Infinity,
   });
 
+/** The items of Needs you; `needsYouPeopleQuery` reads the same answer. */
 export const needsYouQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.needsYou(slug),
     queryFn: ({ signal }) => listNeedsYou(slug, signal),
     staleTime: Infinity,
+    select: (list) => list.items,
+  });
+
+/** The items of Needs you by the person who answers them, from the same read as `needsYouQuery`. */
+export const needsYouPeopleQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.needsYou(slug),
+    queryFn: ({ signal }) => listNeedsYou(slug, signal),
+    staleTime: Infinity,
+    select: (list) => list.people ?? [],
   });
 
 export const reviewBatchesQuery = (slug: string) =>
