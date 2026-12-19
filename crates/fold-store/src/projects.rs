@@ -691,7 +691,7 @@ pub struct MainSessionProcess {
     pub started: String,
 }
 
-/// Records `process`, replacing an older row of the same pid, and deletes the rows of `ended`. A row of `ended` goes only while it still holds the start time it was read with: another handshake may have recorded a new process that took the pid since.
+/// Records `process`, replacing an older row of the same pid, and deletes the rows of `ended`. A row of `ended` goes only while it still holds the start time it was read with: another registration may have recorded a new process that took the pid since.
 pub async fn record_main_session_process(
     tx: &mut WriteTx,
     process: &MainSessionProcess,

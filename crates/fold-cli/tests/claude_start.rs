@@ -1038,6 +1038,56 @@ async fn fld_claude_notes_that_a_person_uses_the_project() {
 }
 
 #[tokio::test]
+async fn a_command_in_the_session_that_fld_claude_became_never_decides_as_the_person() {
+    let host = Host::new().await;
+    claude_user::add(&user_files(&host)).unwrap();
+    let bin = host.dir.path().join("deciding-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let program = bin.join("claude");
+    // `fld claude` replaces itself with this `claude`, which keeps its pid, and the command it runs stands for one in the session's Bash.
+    let script = format!(
+        "#!/bin/sh\n'{}' token create ana\nprintf 'status %s\\n' \"$?\"\n",
+        env!("CARGO_BIN_EXE_fld")
+    );
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let output = host
+        .fold(&["claude"], &host.root)
+        .env("PATH", path)
+        .env("FOLD_HUMAN", "ana")
+        .output()
+        .await
+        .unwrap();
+    let guard = DaemonGuard(daemons(&host.default_socket()));
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(
+        text(&output.stdout).ends_with("status 1\n"),
+        "{}",
+        text(&output.stdout)
+    );
+    let stderr = text(&output.stderr);
+    assert!(stderr.contains("main_session_peer_refused"), "{stderr}");
+
+    let terminal = host
+        .fold(&["token", "create", "ana"], &host.root)
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        terminal.status.success(),
+        "the terminal that ran fld claude still decides: {}",
+        text(&terminal.stderr)
+    );
+    guard.stop().await;
+}
+
+#[tokio::test]
 async fn fld_claude_refuses_a_second_main_agent_where_fold_runs_the_supervised_one() {
     let host = Host::new().await;
     let config = ProjectPaths::new(&host.root).config();

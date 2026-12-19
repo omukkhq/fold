@@ -173,7 +173,7 @@ impl Host {
             .unwrap();
     }
 
-    /// Records the test process as the Claude Code process of a personal main session, as the handshake of its adapter does.
+    /// Records the test process as the Claude Code process of a personal main session, as `fld claude` does just before it becomes `claude`.
     async fn become_a_main_session(&self) {
         let pid = std::process::id();
         let process = MainSessionProcess {

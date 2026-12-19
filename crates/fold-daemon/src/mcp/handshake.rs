@@ -369,23 +369,6 @@ async fn open(state: &AppState, line: &[u8], peer: SocketPeer) -> Result<Opened,
             return Err(from_agent(error));
         }
     };
-    // Only the kernel's pid: a pid that the line claims could name the user's own terminal.
-    if main.is_some()
-        && let Some(adapter) = peer.pid
-    {
-        match peers::register_main_session(&state.registry, state.clock.now(), adapter).await {
-            Ok(Some(_)) => {}
-            Ok(None) => tracing::warn!(
-                project = handle.slug,
-                pid = adapter,
-                "found no Claude Code process above a main session's adapter"
-            ),
-            Err(error) => {
-                let _ = agents.end_session(&session).await;
-                return Err(from_agent(error));
-            }
-        }
-    }
     Ok(Opened {
         agents,
         events,

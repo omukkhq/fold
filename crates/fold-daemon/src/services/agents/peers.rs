@@ -65,16 +65,17 @@ pub fn check_peer(chain: &[u32]) -> Option<PeerWorker> {
     })
 }
 
-/// Records the parent of `adapter`, the kernel's peer pid of the `fld mcp` adapter of a personal main session, as that session's Claude Code process in the host registry, with its start time, which tells it from a later process with the same pid: `fld claude` replaces itself with `claude`, which starts `fld mcp` itself, as it starts its Bash commands and hooks. The row outlives a daemon restart and stays while that process runs, also after its adapter's connection ended, as when a newer main session took the window over; the rows of processes that ended go at the next record. Returns the recorded pid, `None` when the adapter or its parent is gone or the parent is init.
+/// Records `pid`, the kernel's peer pid of `fld claude` or `fld new`, as the Claude Code process of a personal main session in the host registry, with its start time, which tells it from a later process with the same pid. The launcher registers itself just before it replaces itself with `claude`, which keeps the pid and the start time, so the row names the Claude Code process and every process it starts, such as its `fld mcp` adapter, its Bash commands and its hooks. A connection with the `main` tag records nothing, because a seed or a test client connects as main from the person's own terminal. The row outlives a daemon restart and stays while that process runs, also after a newer main session took the window over; the rows of processes that ended go at the next record. Returns `None` when the process is gone or is init.
 pub async fn register_main_session(
     registry: &Store,
     now: Timestamp,
-    adapter: u32,
+    pid: u32,
 ) -> Result<Option<u32>, AgentError> {
+    if pid <= 1 {
+        return Ok(None);
+    }
     let recorded = projects::main_session_processes(registry.read()).await?;
     let found = tokio::task::spawn_blocking(move || {
-        let chain = process_chain(adapter)?;
-        let pid = *chain.get(1)?;
         let started = process_start(pid)?;
         let ended: Vec<MainSessionProcess> = recorded
             .into_iter()

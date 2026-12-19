@@ -748,6 +748,14 @@ impl FakeMainSession {
         ().serve((read, write)).await.unwrap()
     }
 
+    /// The registration that `fld claude` sends just before it replaces itself with `claude`, from the process that stands for it.
+    async fn register(&self, host: &Host) -> (u16, String) {
+        let peer = SocketPeer {
+            pid: Some(self.claude),
+        };
+        peer_http(host, peer, MAIN_SESSION, "ana", String::new()).await
+    }
+
     async fn stop(mut self) {
         for pid in [self.adapter, self.bash] {
             let _ = std::process::Command::new("kill")
@@ -757,6 +765,9 @@ impl FakeMainSession {
         self.shell.kill().await.unwrap();
     }
 }
+
+#[cfg(test)]
+const MAIN_SESSION: &str = "/api/v1/hooks/main-session";
 
 #[cfg(test)]
 async fn call_tool(client: &RunningService<RoleClient, ()>, tool: &str, arguments: Value) -> Value {
@@ -769,6 +780,57 @@ async fn call_tool(client: &RunningService<RoleClient, ()>, tool: &str, argument
         .unwrap();
     assert_ne!(result.is_error, Some(true), "{tool}: {result:?}");
     serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap()
+}
+
+#[tokio::test]
+async fn the_launcher_records_its_own_kernel_pid_as_the_main_session() {
+    let host = Host::start().await;
+    let (status, code) = socket_http(&host, "POST", "/api/v1/sign-in-links", "ana", "").await;
+    assert_eq!(
+        (status, code.as_str()),
+        (201, ""),
+        "the user's terminal makes a link"
+    );
+    let (status, code) = socket_http(&host, "POST", MAIN_SESSION, "ana", "").await;
+    assert_eq!((status, code.as_str()), (200, ""));
+    let recorded =
+        fold_store::projects::main_session_processes(host.daemon.state().registry.read())
+            .await
+            .unwrap();
+    assert_eq!(
+        recorded
+            .iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>(),
+        [std::process::id()],
+        "the process that `exec` turns into claude"
+    );
+    let (status, code) = socket_http(&host, "POST", "/api/v1/sign-in-links", "ana", "").await;
+    assert_eq!((status, code.as_str()), (403, "main_session_peer_refused"));
+    host.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_worker_or_a_check_records_no_main_session() {
+    let host = Host::start().await;
+    let worker = FakeWorker::spawn().await;
+    host.record_worker("web-worker", worker.worker).await;
+    let bash = SocketPeer {
+        pid: Some(worker.descendant),
+    };
+    let (status, code) = peer_http(&host, bash, MAIN_SESSION, "ana", String::new()).await;
+    assert_eq!((status, code.as_str()), (403, "worker_peer_refused"));
+    let check = RunningCheck::start(None).await;
+    let (status, code) = peer_http(&host, check.peer(), MAIN_SESSION, "ana", String::new()).await;
+    assert_eq!((status, code.as_str()), (403, "worker_peer_refused"));
+    let recorded =
+        fold_store::projects::main_session_processes(host.daemon.state().registry.read())
+            .await
+            .unwrap();
+    assert!(recorded.is_empty());
+    check.stop().await;
+    worker.stop().await;
+    host.daemon.shutdown().await;
 }
 
 #[tokio::test]
@@ -818,15 +880,30 @@ async fn a_personal_main_sessions_process_tree_never_decides_as_a_human() {
             body.to_string()
         }
     };
+    let registry = host.daemon.state().registry.clone();
+    let client = main.connect(&host).await;
+    let recorded = fold_store::projects::main_session_processes(registry.read())
+        .await
+        .unwrap();
+    assert!(
+        recorded.is_empty(),
+        "a connection with the main tag records nothing, as a seed's does"
+    );
     let (status, code) =
         peer_http(&host, bash, &decisions[0].0, "ana", body(&decisions[0].1)).await;
     assert_eq!(
         (status, code.as_str()),
         (404, "not_found"),
-        "no main session has connected yet"
+        "no launcher has recorded the session yet"
     );
 
-    let client = main.connect(&host).await;
+    assert_eq!(main.register(&host).await, (200, String::new()));
+    let (status, code) = peer_http(&host, bash, MAIN_SESSION, "ana", String::new()).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (403, "main_session_peer_refused"),
+        "a command in the session's Bash records no other session"
+    );
     for (path, decision) in &decisions {
         let (status, code) = peer_http(&host, bash, path, "ana", body(decision)).await;
         assert_eq!(

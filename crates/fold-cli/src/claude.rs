@@ -153,7 +153,7 @@ pub fn run_new(args: &NewArgs, dirs: &Dirs) -> Result<(), ClaudeError> {
     }
 }
 
-/// Starts the daemon when it is not running, then replaces this process with the user's own `claude`, an interactive session in the project root that is the main agent. `FOLD_AGENT` and `--name` give the session its agent name and its messaging socket, and `FOLD_AGENT_TAGS` makes `fld mcp` register it with the `main` tag. The main agent prompt is appended to the session's system prompt on every start and resume, because a system prompt flag holds only for the `claude` run that gets it. fold chooses the id of every new session and records it, so that [`Session::Continue`] resumes the session `fld` started and never one the user started without it, which `claude --continue` could pick. It offers once to add fold to the user's Claude Code configuration, and a session of a user without that setup gets fold's server, permission and hooks as flags; every session gets the main agent's own hooks, which move the session record at each prompt, repeat the reload note until the session loads its skill and give a compaction the newest hand-off note, by `--settings` unless the user's own arguments pass one; it writes no project settings, and only the files of fold's skills that differ from this binary's. Before it takes over a live main session, it asks that session for its hand-off note and waits for the daemon's answer. Before it resumes a session, it warns for each live process that still has that session open. It returns only when it could not start `claude`.
+/// Starts the daemon when it is not running, then replaces this process with the user's own `claude`, an interactive session in the project root that is the main agent. `FOLD_AGENT` and `--name` give the session its agent name and its messaging socket, and `FOLD_AGENT_TAGS` makes `fld mcp` register it with the `main` tag. The main agent prompt is appended to the session's system prompt on every start and resume, because a system prompt flag holds only for the `claude` run that gets it. fold chooses the id of every new session and records it, so that [`Session::Continue`] resumes the session `fld` started and never one the user started without it, which `claude --continue` could pick. It offers once to add fold to the user's Claude Code configuration, and a session of a user without that setup gets fold's server, permission and hooks as flags; every session gets the main agent's own hooks, which move the session record at each prompt, repeat the reload note until the session loads its skill and give a compaction the newest hand-off note, by `--settings` unless the user's own arguments pass one; it writes no project settings, and only the files of fold's skills that differ from this binary's. Before it takes over a live main session, it asks that session for its hand-off note and waits for the daemon's answer. Before it resumes a session, it warns for each live process that still has that session open. Its last request records its own process with the daemon as a personal main session; `claude` keeps that pid, so no command that the session runs decides as the person. It returns only when it could not start `claude`.
 pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeError> {
     let agent = AgentName::parse(&args.name).map_err(FoldError::from)?;
     let host = host_paths(dirs)?;
@@ -203,8 +203,8 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
                 &format!("project {slug} is back in fold"),
             );
         }
-        if let Some(human) = human {
-            let client = DaemonClient::new(config, Some(human));
+        if let Some(human) = human.clone() {
+            let client = DaemonClient::new(config.clone(), Some(human));
             let path = format!("/api/v1/projects/{slug}/agents");
             let agents = client.request(Method::GET, &path, None).await?;
             main_is_free(&agents, &agent)?;
@@ -334,7 +334,35 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
     } else {
         claude.env_remove(claude_files::KEEP_OTHERS_ENV);
     }
+    // The last request of this process: from here on the daemon refuses its human decisions, as it refuses those of every process the session starts.
+    let runtime = serve::current_thread_runtime().map_err(ClaudeError::Runtime)?;
+    runtime.block_on(register_main_session(&DaemonClient::new(config, human)))?;
+    drop(runtime);
     Err(ClaudeError::Exec(claude.exec()))
+}
+
+/// The daemon route that records this process as the Claude Code process of a personal main session.
+const MAIN_SESSION_PATH: &str = "/api/v1/hooks/main-session";
+
+/// Records this process, which `exec` turns into `claude` with the same pid and start time, as a personal main session, so that no command in the session's Bash decides as the person. A daemon that cannot record it stops the start, as every other refusal before `claude` starts does: a main session that the daemon does not know would let its Bash decide for the person.
+async fn register_main_session(client: &DaemonClient) -> Result<(), ClaudeError> {
+    let response = client
+        .request(Method::POST, MAIN_SESSION_PATH, None)
+        .await?;
+    main_session_recorded(&response)
+}
+
+/// The daemon's answer to [`MAIN_SESSION_PATH`]. A daemon that started from an older `fld` does not have the route.
+fn main_session_recorded(response: &Response) -> Result<(), ClaudeError> {
+    if response.status == 404 {
+        return Err(ClaudeError::Refused {
+            code: codes::NOT_FOUND.to_owned(),
+            message: "the running daemon is older than this fld and cannot record the main session"
+                .to_owned(),
+            hint: Some("run `fld restart`, then start the main session again".to_owned()),
+        });
+    }
+    accepted(response)
 }
 
 /// A second settings source, plugin, MCP server or explicit resume can bypass the selected login or open a worker's session.

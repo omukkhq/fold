@@ -89,6 +89,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hooks/main-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Records the process that sends it, `fld claude` or `fld new` just before it replaces itself with `claude`, as the Claude Code process of a personal main session. From then on, while that process runs, also across a daemon restart, a request from it or from any process it starts names a human only for a read and never decides as one, so the main agent's Bash cannot approve, delegate or sign in for the person. The pid is the kernel's peer pid, never one the request states. Socket only, and refused from the tree of a worker, a check or a main session that is already recorded. */
+        post: operations["hook_main_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hooks/session-start": {
         parameters: {
             query?: never;
@@ -5821,6 +5838,13 @@ export interface components {
             /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the window's inbox socket. Claude Code names it after its process, so it tells two windows of one resumed session apart. */
             socket: string;
         };
+        MainSessionRecorded: {
+            /**
+             * Format: int32
+             * @description The recorded pid: the kernel's peer pid of the request, which the Claude Code process that replaces the launcher keeps.
+             */
+            pid: number;
+        };
         /** @enum {string} */
         MainState: "unavailable" | "saved" | "running" | "queued" | "paused" | "stopped" | "failed";
         /** @description The project's controller, not an assurance that any particular turn was answered. */
@@ -10065,6 +10089,62 @@ export interface operations {
             };
             /** @description The project failed to open */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The process is recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainSessionRecorded"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: the request comes from the process tree of a personal main session; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error, or the daemon could not read the process that sent the request */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
