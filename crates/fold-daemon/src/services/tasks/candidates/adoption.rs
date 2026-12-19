@@ -365,9 +365,19 @@ impl TaskService {
                     delegation_digest: None,
                 };
                 candidate.decision = Some(seal(tx, &mut buffer, &candidate, decision).await?);
+                #[cfg(feature = "failpoints")]
+                fail::fail_point!("adoption_in_transaction", |_| Err(crate::services::fired(
+                    "adoption_in_transaction"
+                )
+                .into()));
                 Ok(candidate)
             })
             .await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("adoption_after_commit", |_| Err(crate::services::fired(
+            "adoption_after_commit"
+        )
+        .into()));
         self.bus.publish(buffer);
         Ok(adopted)
     }

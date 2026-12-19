@@ -293,6 +293,8 @@ mod own_work_starts;
 #[cfg(feature = "failpoints")]
 mod own_work_starts_failpoints;
 mod pending_review_fixes;
+#[cfg(feature = "failpoints")]
+mod plan_failpoints;
 mod plan_keys;
 mod presence_events;
 mod project_folder;

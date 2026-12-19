@@ -49,13 +49,18 @@ pub struct Sse {
 impl Sse {
     /// Opens the stream; panics unless the daemon answers 200 with an event stream.
     pub async fn open(state: &AppState, last_event_id: Option<&str>) -> Self {
+        Self::open_as(state, "ana", last_event_id).await
+    }
+
+    /// [`Sse::open`] in a web session of `human`.
+    pub async fn open_as(state: &AppState, human: &str, last_event_id: Option<&str>) -> Self {
         let mut request = Request::builder()
             .uri(format!("/api/v1/projects/{SLUG}/events"))
             .header("accept", "text/event-stream");
         if let Some(id) = last_event_id {
             request = request.header("last-event-id", id);
         }
-        let response = crate::common::signed_in_router(state, "ana")
+        let response = crate::common::signed_in_router(state, human)
             .await
             .oneshot(request.body(Body::empty()).unwrap())
             .await
@@ -102,6 +107,18 @@ impl Sse {
                 self.last_frames()
             )
         })
+    }
+
+    /// Whether the stream ends within `limit` of wall-clock time; the chunks before the end, keep-alives among them, are dropped. It reads the wall clock, so it also works while tokio's time is paused.
+    pub async fn ends_within(&mut self, limit: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        while std::time::Instant::now() < deadline {
+            match self.body.frame().await {
+                None | Some(Err(_)) => return true,
+                Some(Ok(_)) => {}
+            }
+        }
+        false
     }
 
     fn last_frames(&self) -> String {

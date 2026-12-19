@@ -599,8 +599,16 @@ impl TaskService {
             let mut saved = PlanPreview::saved(candidate, count);
             saved.route = route;
             saved.escalations = escalations;
+            #[cfg(feature = "failpoints")]
+            fail::fail_point!("plan_prepare_in_transaction", |_| Err(
+                crate::services::fired("plan_prepare_in_transaction").into()
+            ));
             Ok(saved)
         }).await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("plan_prepare_after_commit", |_| Err(
+            crate::services::fired("plan_prepare_after_commit").into()
+        ));
         self.bus.publish(buffer);
         Ok(preview)
     }
@@ -760,9 +768,18 @@ impl TaskService {
                 };
                 notices::decided(tx, &mut buffer, &candidate, &decision).await?;
                 candidate.decision = Some(decision);
+                #[cfg(feature = "failpoints")]
+                fail::fail_point!("plan_decide_in_transaction", |_| Err(
+                    crate::services::fired("plan_decide_in_transaction").into()
+                ));
                 Ok(candidate)
             })
             .await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("plan_decide_after_commit", |_| Err(crate::services::fired(
+            "plan_decide_after_commit"
+        )
+        .into()));
         self.bus.publish(buffer);
         Ok(result)
     }
