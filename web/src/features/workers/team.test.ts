@@ -12,6 +12,10 @@ import {
   workerProcess,
 } from "@/test/workers";
 import {
+  accountCell,
+  filterTeam,
+  isFilteredTeam,
+  teamAccounts,
   actorAgent,
   areaLabel,
   areaNote,
@@ -1111,5 +1115,81 @@ describe("teamGroups", () => {
     );
     expect(askingRow(groups, questions, "pq-3")?.name).toBe("web-lead");
     expect(askingRow(groups, questions, "pq-9")).toBeNull();
+  });
+});
+
+describe("team account column and filters", () => {
+  const route = (account: string, running = true) => ({
+    account,
+    native: false,
+    running,
+    runtime: "claude" as const,
+  });
+  const workers = [
+    workerProcess("web-lead", { route: route("work-b") }),
+    workerProcess("web-1", {
+      role: "task_worker",
+      route: route("work-a", false),
+      waits_for: "usage_limit",
+      state: "idle",
+    }),
+    workerProcess("web-2", { role: "task_worker", route: route("work-a") }),
+    workerProcess("web-3", {
+      role: "task_worker",
+      parked: { by: "web-lead", since: 1, wait_for: "my go" },
+      state: "stopped",
+    }),
+  ];
+  const groups = () =>
+    teamGroups(
+      input({
+        workers: workerList({
+          workers,
+          providers: [
+            providerAccount("anthropic", "work-b", ["work-a", "work-b"]),
+          ],
+        }),
+        questions: [permissionQuestion({ worker: "web-2" })],
+      }),
+    );
+
+  it("names the account of the latest launch beside a different selection", () => {
+    const rows = groups()[0]?.rows ?? [];
+    expect(rows.map((row) => row.account)).toEqual([
+      { name: "work-b", running: true, selected: null },
+      { name: "work-a", running: false, selected: "work-b" },
+      { name: "work-a", running: true, selected: "work-b" },
+      null,
+    ]);
+    expect(rows.map((row) => row.waiting)).toEqual([false, true, true, true]);
+    expect(accountCell(rows[0]?.account ?? null)).toEqual({
+      name: "work-b",
+      note: null,
+    });
+    expect(accountCell(rows[1]?.account ?? null)).toEqual({
+      name: "work-a",
+      note: "last launch · selected work-b",
+    });
+    expect(accountCell(null)).toEqual({ name: "-", note: null });
+    expect(teamAccounts(groups())).toEqual(["work-a", "work-b"]);
+  });
+
+  it("keeps only the rows a filter matches, and leaves out a group without one", () => {
+    const all = groups();
+    expect(isFilteredTeam({})).toBe(false);
+    expect(filterTeam(all, {})).toEqual(all);
+    const names = (filter: Parameters<typeof filterTeam>[1]) =>
+      filterTeam(all, filter).flatMap((group) =>
+        group.rows.map((row) => row.name),
+      );
+    expect(names({ account: "work-a" })).toEqual(["web-1", "web-2"]);
+    expect(names({ waiting: true })).toEqual(["web-1", "web-2", "web-3"]);
+    expect(names({ waiting: true, account: "work-a" })).toEqual([
+      "web-1",
+      "web-2",
+    ]);
+    expect(names({ agent: "web-3" })).toEqual(["web-3"]);
+    expect(isFilteredTeam({ agent: "web-3" })).toBe(true);
+    expect(filterTeam(all, { account: "nobody" })).toEqual([]);
   });
 });

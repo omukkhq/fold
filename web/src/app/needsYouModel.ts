@@ -60,6 +60,8 @@ export interface NeedsYouLine {
   /** The other accounts of the host that the line's Switch to buttons make the project's, by name, in the daemon's order; empty for every other line. */
   switchTo: readonly string[];
   selection: { provider: AccountProvider; selected: string } | null;
+  /** The agents whose turns wait on a usage limit or a refused login, which the line's switch can move; empty for every other line. */
+  waiting: readonly string[];
   /** The second line says what the person or fold does, so it wraps whole instead of being cut: a row that opens nothing, a stalled worker with its restart, a stale claim, and the waits for the network, a usage limit or a working login. */
   wholeTitle: boolean;
 }
@@ -421,6 +423,7 @@ function lineOf(
     cleanup: null,
     actions: item.actions.map((entry) => entry.action),
     switchTo: switchTargets(item.actions),
+    waiting: incident ? item.agents : [],
     wholeTitle: false,
     checksFile: item.kind === "human_review" && changesChecksFile(item),
   };

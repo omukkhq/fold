@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { isBatchId, parseAgentsSearch } from "./search";
+import {
+  costFilter,
+  costSearch,
+  isBatchId,
+  parseAgentsSearch,
+  teamFilter,
+  teamSearch,
+} from "./search";
 
 describe("parseAgentsSearch", () => {
   it("keeps a well-formed question id only", () => {
@@ -20,6 +27,80 @@ describe("parseAgentsSearch", () => {
     expect(parseAgentsSearch({ tab: "cost", range: "year" })).toEqual({
       tab: "cost",
     });
+  });
+});
+
+describe("filters", () => {
+  it("keeps a known role, the Waiting-only switch and bounded names", () => {
+    expect(
+      parseAgentsSearch({
+        role: "reviewer",
+        waiting: true,
+        agent: "web-1",
+        account: "work-a",
+        area: "web",
+        model: "openai-codex/gpt-6.3-astra",
+      }),
+    ).toEqual({
+      role: "reviewer",
+      waiting: true,
+      agent: "web-1",
+      account: "work-a",
+      area: "web",
+      model: "openai-codex/gpt-6.3-astra",
+    });
+    expect(parseAgentsSearch({ waiting: "true" })).toEqual({ waiting: true });
+    expect(
+      parseAgentsSearch({
+        role: "boss",
+        waiting: "yes",
+        agent: "",
+        account: " work-a",
+        area: "a\u0000b",
+        model: "m".repeat(201),
+      }),
+    ).toEqual({});
+    expect(parseAgentsSearch({ model: "m".repeat(200), area: 7 })).toEqual({
+      model: "m".repeat(200),
+    });
+  });
+
+  it("splits the filters of each tab and keeps them apart in the other tab's search", () => {
+    const search = {
+      tab: "cost" as const,
+      range: "week" as const,
+      question: "pq-3",
+      agent: "web-1",
+      account: "work-a",
+      waiting: true as const,
+      role: "reviewer" as const,
+      area: "web",
+      model: "opus",
+    };
+    expect(teamFilter(search)).toEqual({
+      agent: "web-1",
+      account: "work-a",
+      waiting: true,
+    });
+    expect(teamFilter({})).toEqual({});
+    expect(costFilter(search)).toEqual({
+      role: "reviewer",
+      area: "web",
+      model: "opus",
+      account: "work-a",
+    });
+    expect(costFilter({})).toEqual({});
+    expect(costSearch(search, { model: "opus" })).toEqual({
+      tab: "cost",
+      range: "week",
+      model: "opus",
+    });
+    expect(costSearch({}, {})).toEqual({ tab: "cost" });
+    expect(teamSearch(search, { waiting: true })).toEqual({
+      question: "pq-3",
+      waiting: true,
+    });
+    expect(teamSearch({}, {})).toEqual({});
   });
 });
 

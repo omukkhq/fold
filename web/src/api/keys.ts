@@ -195,6 +195,9 @@ export const keys = {
     [slug, "cost", "task", task] as const,
   goalCost: (slug: string, goal: string) =>
     [slug, "cost", "goal", goal] as const,
+  /** The usage of each host login across the daemon's projects, read for one project's Cost tab: under its cost prefix, since the end of that project's turns changes it. */
+  connectionUsage: (slug: string, range: string, since: number | null) =>
+    [slug, "cost", "connections", range, since] as const,
   /** Under the cost prefix: the end of a worker's turn changes an arm's numbers. */
   experiments: (slug: string) => [slug, "cost", "experiments"] as const,
   knowledge: (slug: string) => [slug, "knowledge"] as const,

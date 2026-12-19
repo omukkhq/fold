@@ -34,14 +34,17 @@ import {
   effortOnRuntime,
   effortOptions,
   effortText,
+  loginBlock,
   missingModel,
   modelEntry,
   modelOnRuntime,
   ompModelOptions,
   parseEffort,
+  roleRepairs,
   settingsFailure,
   shownEffort,
 } from "./agentModel";
+import { AccountsLink, AgentRepairs } from "./AgentRepairs";
 import {
   COMPACT_TEAM_HINT,
   COMPACT_TEAM_LABEL,
@@ -54,17 +57,22 @@ import {
 import { useAnyAccountPending } from "./useAccountSelection";
 
 function RoleRow({
+  slug,
   list,
   entry,
   draft,
   disabled,
+  repairLocked,
   omp,
   onChange,
 }: {
+  slug: string;
   list: WorkerList;
   entry: RoleEntry;
   draft?: RoleSettingsChange;
   disabled: boolean;
+  /** A repair of an agent waits for a signed-in person and current details. */
+  repairLocked: boolean;
   /** The models omp lists, `undefined` while they load. */
   omp: OmpModelList | undefined;
   onChange: (change: RoleSettingsChange) => void;
@@ -248,7 +256,19 @@ function RoleRow({
           Area model overrides: {areaOverrides.join(", ")}
         </p>
       ) : null}
-      {blocked ? <p className="text-14 text-warn">{blocked}</p> : null}
+      {blocked ? (
+        <div className="flex flex-wrap items-baseline gap-x-12 gap-y-4">
+          <p className="text-14 text-warn">{blocked}</p>
+          {loginBlock(list, runtime, model) === null ? null : (
+            <AccountsLink slug={slug} />
+          )}
+        </div>
+      ) : null}
+      <AgentRepairs
+        slug={slug}
+        repairs={roleRepairs(list, entry)}
+        disabled={repairLocked}
+      />
       {alternative && alternative !== blocked ? (
         <p className="text-14 text-text-2">
           {runtimeNames[other]} unavailable: {alternative}
@@ -460,10 +480,14 @@ export function AgentPanel({
       {list.roles.map((entry) => (
         <RoleRow
           key={entry.role}
+          slug={slug}
           entry={entry}
           list={list}
           draft={changes.find((change) => change.role === entry.role)}
           disabled={locked || conflict}
+          repairLocked={
+            !canWrite || workers.isFetching || workers.isError || reconnecting
+          }
           omp={
             ompModels.isError
               ? { models: [], problem: "fold could not list omp's models." }

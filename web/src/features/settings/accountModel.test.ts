@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/errors";
 import type { ChoiceLogin, ProviderAccount } from "@/api/workers";
-import { workerList, workerProcess } from "@/test/workers";
+import { providerAccount, workerList, workerProcess } from "@/test/workers";
 import {
   DEFAULT_ACCOUNT,
   accountFailure,
@@ -10,6 +10,7 @@ import {
   canVerify,
   loginBadges,
   loginRows,
+  loginUse,
   loginUsed,
   outcomeLine,
   paidCheckText,
@@ -20,6 +21,7 @@ import {
   retryTargets,
   roleAccount,
   runtimesOf,
+  selectedVsRunning,
   shownValue,
   switchBackTarget,
   switchSummary,
@@ -361,6 +363,11 @@ describe("the lifecycle of a login", () => {
       { text: "Not verified", tone: "warn" },
       { text: "Disabled", tone: "bad" },
     ]);
+    expect(loginBadges(verified, 2)).toEqual([
+      { text: "Verified", tone: "ok" },
+      { text: "Draining", tone: "warn" },
+      { text: "Waiting · 2", tone: "warn" },
+    ]);
     expect(canVerify(disabled)).toBe(false);
     expect(canVerify(verified)).toBe(true);
     expect(verifyLabel(login())).toBe("Verify");
@@ -432,6 +439,77 @@ describe("the lifecycle of a login", () => {
     }
     expect(accountFailure(refused("account_disabled")).text).toContain(
       "fld account enable",
+    );
+  });
+});
+
+describe("login use", () => {
+  const claude = (account: string, running: boolean) => ({
+    account,
+    native: false,
+    running,
+    runtime: "claude" as const,
+  });
+  const list = workerList({
+    providers: [
+      providerAccount("anthropic", "work-b", ["work-a", "work-b"]),
+      providerAccount("openai-codex", "gpt-1", ["gpt-1"]),
+    ],
+    workers: [
+      workerProcess("web-1", { route: claude("work-a", true) }),
+      workerProcess("web-2", { route: claude("work-a", true) }),
+      workerProcess("web-3", { route: claude("work-b", true) }),
+      workerProcess("web-4", {
+        route: claude("work-a", false),
+        waits_for: "usage_limit",
+      }),
+      workerProcess("web-5", { route: claude("work-a", false) }),
+      workerProcess("web-6", {
+        route: claude("work-a", true),
+        waits_for: "network",
+      }),
+      workerProcess("review-1", {
+        role: "reviewer",
+        route: {
+          account: "gpt-1",
+          native: false,
+          running: true,
+          runtime: "omp",
+          model: "openai-codex/astra",
+        },
+        waits_for: "login",
+      }),
+      workerProcess("web-7"),
+    ],
+  });
+
+  it("counts the agents a login runs and the agents that wait on it, by the launch, not the selection", () => {
+    expect(loginUse(list, "anthropic", "work-a", "claude")).toEqual({
+      running: ["web-1", "web-2", "web-6"],
+      waiting: ["web-4"],
+    });
+    expect(loginUse(list, "anthropic", "work-a", "omp")).toEqual({
+      running: [],
+      waiting: [],
+    });
+    expect(loginUse(list, "openai-codex", "gpt-1", "omp")).toEqual({
+      running: [],
+      waiting: ["review-1"],
+    });
+  });
+
+  it("shows the selection beside the logins the live processes run on", () => {
+    const anthropic = projectAccount(list, "anthropic");
+    const openai = projectAccount(list, "openai-codex");
+    if (!anthropic || !openai) throw new Error("no selection");
+    expect(selectedVsRunning(list, anthropic)).toBe(
+      "Selected work-b · Running on work-a (3), work-b (1)",
+    );
+    expect(selectedVsRunning(list, openai)).toBe(
+      "Selected gpt-1 · Running on gpt-1 (1)",
+    );
+    expect(selectedVsRunning(workerList(), anthropic)).toBe(
+      "Selected work-b · No agent runs",
     );
   });
 });

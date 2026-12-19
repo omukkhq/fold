@@ -1009,6 +1009,7 @@ describe("needsYouGroups", () => {
       selected: "gpt-2",
     });
     expect(refused()?.selection).toBeNull();
+    expect(refused("openai")?.waiting).toEqual(["web-lead"]);
   });
 
   it("names Claude Code's own login for default and for an item without an account", () => {
@@ -1157,7 +1158,9 @@ describe("needsYouGroups", () => {
       wholeTitle: true,
       actions: ["pause"],
       switchTo: [],
+      waiting: ["web-lead"],
     });
+    expect(allLines(groups)[0]?.waiting).toEqual([]);
     const switching = needsYouGroups("demo", [
       needsItem({
         ...limit,

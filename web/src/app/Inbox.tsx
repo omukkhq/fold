@@ -590,6 +590,8 @@ export function Inbox({ slug }: { slug: string }) {
                                   provider={line.selection.provider}
                                   selected={line.selection.selected}
                                   accounts={line.switchTo}
+                                  waiting={line.waiting}
+                                  onNavigate={close}
                                   refreshing={
                                     needs.isFetching ||
                                     needs.isStale ||

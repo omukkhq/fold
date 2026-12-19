@@ -19,6 +19,7 @@ import {
 } from "@/features/settings/accountModel";
 import { blockedRole, destination } from "@/features/settings/agentModel";
 import type { WorkerSteps } from "@/live/apply";
+import type { TeamFilter } from "./search";
 import { type SessionView, sessionView } from "./session";
 import { waitWords } from "@/live/turnWaits";
 
@@ -260,6 +261,19 @@ export interface TeamRow {
   } | null;
   /** The main agent that fold runs as a supervised worker, with no terminal. */
   supervised: boolean;
+  /** The login of the latest launch; null for a row without a supervised launch. */
+  account: TeamAccount | null;
+  /** The worker waits: for a usage limit, a login or the network, for its lead's go, or for a person's answer. */
+  waiting: boolean;
+}
+
+export interface TeamAccount {
+  /** The account the latest launch ran on, `default` for the harness's own login. */
+  name: string;
+  /** The process still runs on it. */
+  running: boolean;
+  /** The project's selection for the launch's provider when it names another account; null when they agree or the selection is unknown. */
+  selected: string | null;
 }
 
 export interface TeamGroup {
@@ -737,7 +751,78 @@ function runningRow(
     previousSessions: worker.previous_sessions,
     session: sessionView(worker),
     supervised: worker.role === "main",
+    account: teamAccount(worker, input),
+    waiting: worker.waits_for !== null || worker.parked !== null || asks,
   };
+}
+
+/** The account column of a worker: the login its latest launch ran on, beside the selection when the two differ. */
+function teamAccount(
+  worker: WorkerProcess,
+  input: TeamInput,
+): TeamAccount | null {
+  const route = worker.route;
+  if (!route) return null;
+  const selection = roleAccount(input.workers, route.runtime, route.model);
+  return {
+    name: route.account,
+    running: route.running,
+    selected:
+      selection !== null && selection.account !== route.account
+        ? selection.account
+        : null,
+  };
+}
+
+/** The words of the account column: the account, with the selection under it when they differ. */
+export function accountCell(account: TeamAccount | null): {
+  name: string;
+  note: string | null;
+} {
+  if (account === null) return { name: NONE, note: null };
+  const notes = [
+    ...(account.running ? [] : ["last launch"]),
+    ...(account.selected === null ? [] : [`selected ${account.selected}`]),
+  ];
+  return {
+    name: account.name,
+    note: notes.length === 0 ? null : notes.join(" · "),
+  };
+}
+
+/** The accounts the rows' latest launches ran on, by name. */
+export function teamAccounts(groups: readonly TeamGroup[]): string[] {
+  const names = new Set<string>();
+  for (const group of groups)
+    for (const row of group.rows) if (row.account) names.add(row.account.name);
+  return Array.from(names).sort((a, b) => a.localeCompare(b));
+}
+
+/** Whether a filter of the Team tab is set. */
+export function isFilteredTeam(filter: TeamFilter): boolean {
+  return (
+    filter.agent !== undefined ||
+    filter.account !== undefined ||
+    filter.waiting !== undefined
+  );
+}
+
+/** The groups with only the rows the filter keeps; a group without a kept row is left out. Without a filter, the groups as they are. */
+export function filterTeam(
+  groups: readonly TeamGroup[],
+  filter: TeamFilter,
+): TeamGroup[] {
+  if (!isFilteredTeam(filter)) return [...groups];
+  return groups.flatMap((group) => {
+    const rows = group.rows.filter(
+      (row) =>
+        (filter.agent === undefined || row.name === filter.agent) &&
+        (filter.account === undefined ||
+          row.account?.name === filter.account) &&
+        (filter.waiting === undefined || row.waiting),
+    );
+    return rows.length === 0 ? [] : [{ ...group, rows }];
+  });
 }
 
 /** The main agent's step when a connected session cannot get fold's notices, so it learns of a message only when it reads its inbox; null otherwise. */
@@ -781,6 +866,8 @@ function mainRow(agent: AgentView, human: string | null): TeamRow {
     session: null,
     handoff: null,
     supervised: false,
+    account: null,
+    waiting: false,
   };
 }
 

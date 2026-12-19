@@ -22,6 +22,7 @@ import {
   loginBadges,
   loginKindNames,
   loginRows,
+  loginUse,
   loginUsed,
   outcomeLine,
   paidCheckText,
@@ -31,6 +32,7 @@ import {
   providers,
   retryTargets,
   runtimeNames,
+  selectedVsRunning,
   shownValue,
   switchBackTarget,
   switchSummary,
@@ -48,11 +50,13 @@ import {
 function LoginList({
   slug,
   provider,
+  list,
   rows,
   disabled,
 }: {
   slug: string;
   provider: AccountProvider;
+  list: WorkerList;
   rows: LoginRow[];
   disabled: boolean;
 }) {
@@ -65,44 +69,50 @@ function LoginList({
     <div className="flex flex-col gap-4">
       <h4 className="text-13 font-semibold text-text">Logins</h4>
       <ul className="flex flex-col gap-4">
-        {rows.map((row) => (
-          <li
-            key={row.key}
-            className="flex flex-wrap items-center gap-8 text-13 text-text-2"
-          >
-            <span className="font-medium text-text">{row.account}</span>
-            <span>
-              {runtimeNames[row.login.runtime]} ·{" "}
-              {loginKindNames[row.login.kind]}
-            </span>
-            {loginBadges(row.login).map((badge) => (
-              <Chip key={badge.text} tone={badge.tone}>
-                {badge.text}
-              </Chip>
-            ))}
-            {canVerify(row.login) ? (
-              <Button
-                size="sm"
-                icon={<ShieldCheck aria-hidden="true" size={14} />}
-                disabled={busy}
-                pending={
-                  check.pending?.account === row.account &&
-                  check.pending.runtime === row.login.runtime
-                }
-                pendingLabel={`Checking ${row.account}…`}
-                onClick={() => {
-                  if (paidCheckText(row.account, row.login) === null) {
-                    check.verify(verifyBody(provider, row, false));
-                  } else {
-                    setAsking(row);
+        {rows.map((row) => {
+          const use = loginUse(list, provider, row.account, row.login.runtime);
+          return (
+            <li
+              key={row.key}
+              className="flex flex-wrap items-center gap-8 text-13 text-text-2"
+            >
+              <span className="font-medium text-text">{row.account}</span>
+              <span>
+                {runtimeNames[row.login.runtime]} ·{" "}
+                {loginKindNames[row.login.kind]}
+                {use.running.length > 0
+                  ? ` · ${String(use.running.length)} running`
+                  : ""}
+              </span>
+              {loginBadges(row.login, use.waiting.length).map((badge) => (
+                <Chip key={badge.text} tone={badge.tone}>
+                  {badge.text}
+                </Chip>
+              ))}
+              {canVerify(row.login) ? (
+                <Button
+                  size="sm"
+                  icon={<ShieldCheck aria-hidden="true" size={14} />}
+                  disabled={busy}
+                  pending={
+                    check.pending?.account === row.account &&
+                    check.pending.runtime === row.login.runtime
                   }
-                }}
-              >
-                {verifyLabel(row.login)}
-              </Button>
-            ) : null}
-          </li>
-        ))}
+                  pendingLabel={`Checking ${row.account}…`}
+                  onClick={() => {
+                    if (paidCheckText(row.account, row.login) === null) {
+                      check.verify(verifyBody(provider, row, false));
+                    } else {
+                      setAsking(row);
+                    }
+                  }}
+                >
+                  {verifyLabel(row.login)}
+                </Button>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
       {check.result && check.done ? (
         <p role="status" className="text-13 text-text-2">
@@ -174,11 +184,6 @@ function AccountChoice({
       providerOf(list, entry.runtime, entry.model) === provider &&
       (entry.role !== "main" || list.main_supervised),
   );
-  const active = list.workers.filter(
-    ({ route }) =>
-      route?.running &&
-      providerOf(list, route.runtime, route.model) === provider,
-  ).length;
   const name = providerName(provider);
   return (
     <div className="flex min-w-0 flex-col gap-6 wrap-anywhere">
@@ -224,9 +229,9 @@ function AccountChoice({
                   `${roleName(entry.role)}: ${loginUsed(entry.runtime, view.account)}`,
               )
               .join(", ")
-          : "No roles selected"}{" "}
-        · {active} running
+          : "No roles selected"}
       </p>
+      <p className="text-13 text-text">{selectedVsRunning(list, view)}</p>
       {summary && view.switch ? (
         <div className="flex flex-col gap-4">
           <p className="text-13 text-text">{summary}</p>
@@ -272,6 +277,7 @@ function AccountChoice({
       <LoginList
         slug={slug}
         provider={provider}
+        list={list}
         rows={loginRows(view)}
         disabled={disabled || reconnecting}
       />

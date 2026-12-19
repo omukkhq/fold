@@ -13,7 +13,7 @@ import { keys } from "@/api/keys";
 import type { WorkerList } from "@/api/workers";
 import { liveStatusStore } from "@/live/status";
 import { errorReply, stubFetch } from "@/test/stubFetch";
-import { providerAccount, workerList } from "@/test/workers";
+import { providerAccount, workerList, workerProcess } from "@/test/workers";
 import { AgentPanel } from "./AgentPanel";
 
 beforeEach(() => {
@@ -449,5 +449,59 @@ describe("AgentPanel", () => {
         },
       ],
     });
+  });
+  it("retries an agent's failed launch in a new session, pending until the daemon answers, and links a missing login to Accounts", async () => {
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const broken = workerList({
+      ...original,
+      providers: [
+        providerAccount("anthropic", "work-a", ["work-a"]),
+        providerAccount("openai-codex", "gpt-9", ["gpt-1"]),
+      ],
+      roles: original.roles.map((entry) =>
+        entry.role === "reviewer"
+          ? { ...entry, runtime: "omp" as const, model: "openai-codex/astra" }
+          : entry,
+      ),
+      workers: [
+        workerProcess("web-1", {
+          role: "task_worker",
+          state: "failed",
+          failed_reason: "spawn",
+        }),
+        workerProcess("review-1", { role: "reviewer", waits_for: "login" }),
+      ],
+    });
+    const calls = stubFetch({
+      [WORKERS]: { body: broken },
+      "POST /api/v1/projects/demo/workers/web-1/restart": async () => {
+        await answered;
+        return { body: workerProcess("web-1", { role: "task_worker" }) };
+      },
+    });
+    await show(broken);
+    expect(screen.getByText(/Launch failed \(spawn\)/)).toBeTruthy();
+    expect(screen.getByText(/Waits for a working login/)).toBeTruthy();
+    const links = screen.getAllByRole("link", { name: "Open Accounts" });
+    // The reviewer's blocked role and its waiting agent each link to Accounts.
+    expect(links).toHaveLength(2);
+    expect(links[0]?.getAttribute("href")).toBe("/p/demo/settings#accounts");
+    expect(
+      screen.queryByRole("button", { name: "Retry review-1 in a new session" }),
+    ).toBeNull();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Retry web-1 in a new session" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Retrying web-1…" }),
+    ).toBeTruthy();
+    expect(calls.some((call) => call.path.endsWith("/web-1/restart"))).toBe(
+      true,
+    );
+    answer();
+    await screen.findByRole("button", { name: "Retry web-1 in a new session" });
   });
 });

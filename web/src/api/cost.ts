@@ -45,6 +45,33 @@ export function getTaskCost(
   );
 }
 
+export type ConnectionUsageList = Schemas["ConnectionUsageList"];
+
+/** The usage of each host login across the projects of the daemon since `since` (UTC milliseconds), or in all with `null`. */
+export function getConnectionUsage(
+  since: number | null,
+  signal?: AbortSignal,
+): Promise<ConnectionUsageList> {
+  return unwrap(
+    api.GET("/api/v1/connections/usage", {
+      signal,
+      params: { query: since === null ? {} : { since } },
+    }),
+  );
+}
+
+/** The login usage of one range of a project's Cost tab. */
+export const connectionUsageQuery = (
+  slug: string,
+  range: string,
+  since: number | null,
+) =>
+  queryOptions({
+    queryKey: keys.connectionUsage(slug, range, since),
+    queryFn: ({ signal }) => getConnectionUsage(since, signal),
+    staleTime: Infinity,
+  });
+
 /** The cost of one range of the cost view; `since` is the range's start, which the caller reads from the viewer's clock. The end of a worker's turn refreshes it. */
 export const projectCostQuery = (
   slug: string,

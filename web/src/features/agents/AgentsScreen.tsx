@@ -1,6 +1,6 @@
 import * as RadixTabs from "@radix-ui/react-tabs";
 import { skipToken, useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Bot, Terminal, UserPlus } from "lucide-react";
+import { Bot, SearchX, Terminal, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { boardCards, boardQuery } from "@/api/board";
 import { keys } from "@/api/keys";
@@ -12,7 +12,11 @@ import {
   workersQuery,
 } from "@/api/queries";
 import { labelsQuery } from "@/api/tasks";
-import { switchPendingLabel } from "@/app/limitActionsModel";
+import {
+  switchPendingLabel,
+  waitingAgents,
+  waitingReset,
+} from "@/app/limitActionsModel";
 import { HrefLink } from "@/app/HrefLink";
 import { LimitActions } from "@/app/LimitActions";
 import { projectPath } from "@/routes/paths";
@@ -27,12 +31,11 @@ import { ReconnectingBanner } from "@/components/states/ReconnectingBanner";
 import { Skeleton } from "@/components/states/Skeleton";
 import { CostTab } from "@/features/cost/CostTab";
 import { COST_RANGES } from "@/features/cost/cost";
-import type { ProviderAccount } from "@/api/workers";
+import type { ProviderAccount, WorkerList } from "@/api/workers";
 import {
   ANTHROPIC,
   projectAccount,
   providerName,
-  waitingProviders,
 } from "@/features/settings/accountModel";
 import {
   useAccountStatus,
@@ -45,13 +48,23 @@ import { StartQueue } from "@/features/workers/StartQueue";
 import { TeamTable } from "@/features/workers/TeamTable";
 import {
   askingRow,
+  filterTeam,
   hasNoLeads,
   isEmptyTeam,
   mainAgentName,
+  teamAccounts,
   teamGroups,
 } from "@/features/workers/team";
 import { teamScopeNote } from "@/features/workers/scope";
-import type { AgentsSearch } from "@/features/workers/search";
+import {
+  type AgentsSearch,
+  costFilter,
+  costSearch,
+  teamFilter,
+  teamSearch,
+} from "@/features/workers/search";
+import { TeamFilters } from "@/features/workers/TeamFilters";
+import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import type { WorkerSteps } from "@/live/apply";
@@ -91,17 +104,21 @@ function ProviderLine({
 /** The switch that a wait of one provider's workers offers, or the refusal of the last one. */
 function ProviderSwitch({
   slug,
+  list,
   view,
-  waiting,
+  now,
   refreshing,
 }: {
   slug: string;
+  list: WorkerList;
   view: ProviderAccount;
-  waiting: boolean;
+  now: number;
   refreshing: boolean;
 }) {
   const status = useAccountStatus(slug, view.provider);
-  if (waiting) {
+  const waiting = waitingAgents(list, view.provider);
+  if (waiting.length > 0 && view.account) {
+    const reset = waitingReset(list, view.provider, now);
     return (
       <LimitActions
         key={`${slug}:${view.provider}:${view.account}`}
@@ -109,6 +126,8 @@ function ProviderSwitch({
         provider={view.provider}
         selected={view.account}
         accounts={view.accounts.filter((name) => name !== view.account)}
+        waiting={waiting}
+        wait={{ reset, login: reset === null }}
         refreshing={refreshing}
       />
     );
@@ -173,7 +192,8 @@ export function AgentsScreen({
     human,
   });
   const scope = teamScopeNote(agents, workers.workers);
-  const waiting = waitingProviders(workers);
+  const filter = teamFilter(search);
+  const shown = filterTeam(groups, filter);
   const asking = search.question;
   const tab = search.tab ?? "team";
   const range = search.range ?? "all";
@@ -212,7 +232,9 @@ export function AgentsScreen({
           value={tab}
           onValueChange={(value) => {
             onSearch(
-              value === "cost" ? { tab: "cost", range: search.range } : {},
+              value === "cost"
+                ? costSearch(search, costFilter(search))
+                : teamSearch({}, teamFilter(search)),
             );
           }}
           className="flex flex-col gap-16"
@@ -240,11 +262,11 @@ export function AgentsScreen({
                     type="button"
                     aria-pressed={range === option.value}
                     onClick={() => {
-                      onSearch(
-                        option.value === "all"
-                          ? { tab: "cost" }
-                          : { tab: "cost", range: option.value },
-                      );
+                      onSearch({
+                        ...costSearch(search, costFilter(search)),
+                        range:
+                          option.value === "all" ? undefined : option.value,
+                      });
                     }}
                     className={cn(
                       segmentClasses(range === option.value),
@@ -338,26 +360,13 @@ export function AgentsScreen({
                 </HrefLink>
               </p>
             </div>
-            {waiting.has("anthropic") && selection?.account ? (
-              <LimitActions
-                key={`${slug}:anthropic:${selection.account}`}
-                slug={slug}
-                provider="anthropic"
-                selected={selection.account}
-                accounts={selection.accounts.filter(
-                  (name) => name !== selection.account,
-                )}
-                refreshing={stale || list.isFetching}
-              />
-            ) : account.failure ? (
-              <ErrorNote failure={account.failure} />
-            ) : null}
-            {others.map((view) => (
+            {[...(selection ? [selection] : []), ...others].map((view) => (
               <ProviderSwitch
                 key={view.provider}
                 slug={slug}
+                list={workers}
                 view={view}
-                waiting={waiting.has(view.provider)}
+                now={now}
                 refreshing={stale || list.isFetching}
               />
             ))}
@@ -366,15 +375,41 @@ export function AgentsScreen({
             ) : (
               <div className="flex flex-col gap-16">
                 <StartQueue queue={workers.queue} now={now} />
+                <TeamFilters
+                  accounts={teamAccounts(groups)}
+                  filter={filter}
+                  onFilter={(next) => {
+                    onSearch(teamSearch(search, next));
+                  }}
+                />
                 <div className="flex flex-col gap-16 lg:flex-row lg:items-start">
-                  <TeamTable
-                    slug={slug}
-                    groups={groups}
-                    human={human}
-                    noLeads={hasNoLeads(groups)}
-                    mainName={mainAgentName(groups)}
-                    onStartLead={startLead}
-                  />
+                  {shown.length === 0 ? (
+                    <EmptyPanel
+                      icon={SearchX}
+                      title="No agents match the filters"
+                      className="min-w-0 flex-1"
+                      action={
+                        <Button
+                          onClick={() => {
+                            onSearch(teamSearch(search, {}));
+                          }}
+                        >
+                          Clear filters
+                        </Button>
+                      }
+                    >
+                      Choose another account or show every agent.
+                    </EmptyPanel>
+                  ) : (
+                    <TeamTable
+                      slug={slug}
+                      groups={shown}
+                      human={human}
+                      noLeads={hasNoLeads(groups)}
+                      mainName={mainAgentName(groups)}
+                      onStartLead={startLead}
+                    />
+                  )}
                   {asking === undefined ? null : (
                     <PermissionPanel
                       key={asking}
@@ -385,7 +420,7 @@ export function AgentsScreen({
                       human={human}
                       now={now}
                       onClose={() => {
-                        onSearch({});
+                        onSearch(teamSearch({}, filter));
                       }}
                     />
                   )}
@@ -397,7 +432,16 @@ export function AgentsScreen({
             )}
           </RadixTabs.Content>
           <RadixTabs.Content value="cost" className={focusRing}>
-            {tab === "cost" ? <CostTab slug={slug} range={range} /> : null}
+            {tab === "cost" ? (
+              <CostTab
+                slug={slug}
+                range={range}
+                filter={costFilter(search)}
+                onFilter={(next) => {
+                  onSearch(costSearch(search, next));
+                }}
+              />
+            ) : null}
           </RadixTabs.Content>
         </RadixTabs.Root>
         <StartLeadDialog

@@ -359,8 +359,8 @@ export interface LoginBadge {
   tone: ChipTone;
 }
 
-/** The state of a login: gold where a person must act, such as a login fold has not verified, red when fold makes no call with it. */
-export function loginBadges(login: ChoiceLogin): LoginBadge[] {
+/** The state of a login: gold where a person must act, such as a login fold has not verified or agents waiting on it, red when fold makes no call with it. */
+export function loginBadges(login: ChoiceLogin, waiting = 0): LoginBadge[] {
   const badges: LoginBadge[] = [
     login.status.verified_at === null
       ? { text: "Not verified", tone: "warn" }
@@ -371,7 +371,67 @@ export function loginBadges(login: ChoiceLogin): LoginBadge[] {
   } else if (login.status.state === "disabled") {
     badges.push({ text: "Disabled", tone: "bad" });
   }
+  if (waiting > 0) {
+    badges.push({ text: `Waiting · ${String(waiting)}`, tone: "warn" });
+  }
   return badges;
+}
+
+export interface LoginUse {
+  /** Agents whose process runs on the login without a wait. */
+  running: string[];
+  /** Agents whose turn waits for the login or for its usage limit. */
+  waiting: string[];
+}
+
+/** The agents whose latest launch of `runtime` on the provider ran on `account`: the login a turn ran on, never the project's current selection. */
+export function loginUse(
+  list: WorkerList,
+  provider: AccountProvider,
+  account: string,
+  runtime: WorkerRuntime,
+): LoginUse {
+  const use: LoginUse = { running: [], waiting: [] };
+  for (const worker of list.workers) {
+    const route = worker.route;
+    if (
+      !route ||
+      route.account !== account ||
+      route.runtime !== runtime ||
+      providerOf(list, route.runtime, route.model) !== provider
+    )
+      continue;
+    if (worker.waits_for === "login" || worker.waits_for === "usage_limit") {
+      use.waiting.push(worker.name);
+    } else if (route.running) {
+      use.running.push(worker.name);
+    }
+  }
+  return use;
+}
+
+/** `Selected work-b · Running on work-a (2), work-b (1)`: the selection beside the logins the provider's live processes run on, which can differ until each agent reaches a safe boundary. */
+export function selectedVsRunning(
+  list: WorkerList,
+  view: ProviderAccount,
+): string {
+  const counts = new Map<string, number>();
+  for (const worker of list.workers) {
+    const route = worker.route;
+    if (
+      !route?.running ||
+      providerOf(list, route.runtime, route.model) !== view.provider
+    )
+      continue;
+    counts.set(route.account, (counts.get(route.account) ?? 0) + 1);
+  }
+  const selected = `Selected ${view.account}`;
+  if (counts.size === 0) return `${selected} · No agent runs`;
+  const on = Array.from(counts)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([account, count]) => `${account} (${String(count)})`)
+    .join(", ");
+  return `${selected} · Running on ${on}`;
 }
 
 /** A disabled login comes back only through `fld account enable` on the host, which checks it first. */

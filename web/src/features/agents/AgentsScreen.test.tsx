@@ -351,12 +351,18 @@ describe("AgentsScreen", () => {
     expect(
       within(await openRow("review-1")).queryByText("Transcript"),
     ).toBeNull();
+    expect(screen.getByText("1 reviewer waits.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "To wait, do nothing. fold tries the waiting turns again when the gpt-2 login works.",
+      ),
+    ).toBeTruthy();
     await userEvent.click(
       screen.getByRole("button", { name: "Switch account" }),
     );
-    expect(screen.queryByRole("menuitem", { name: "work-a" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /^work-a/ })).toBeNull();
     await userEvent.click(
-      await screen.findByRole("menuitem", { name: "gpt-3" }),
+      await screen.findByRole("menuitem", { name: /^gpt-3/ }),
     );
     await screen.findByText(/The selection changed/);
     expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
@@ -1228,5 +1234,180 @@ describe("AgentsScreen", () => {
     await setup([], team, { tab: "cost" });
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("project_unavailable");
+  });
+  it("shows the account of each launch and filters the team by account and by waiting, through the URL", async () => {
+    stubFetch(routes());
+    const route = (account: string) => ({
+      account,
+      runtime: "claude" as const,
+      native: false,
+      running: true,
+    });
+    const list = workerList({
+      ...team,
+      providers: [providerAccount("anthropic", "work-b", ["work-a", "work-b"])],
+      workers: [
+        workerProcess("web-lead", { route: route("work-b") }),
+        workerProcess("web-worker", {
+          role: "task_worker",
+          started_by: "web-lead",
+          tasks: ["T-12"],
+          state: "idle",
+          waits_for: "usage_limit",
+          route: route("work-a"),
+        }),
+        workerProcess("review", {
+          role: "review_lead",
+          area: null,
+          state: "idle",
+        }),
+      ],
+    });
+    const searches: AgentsSearch[] = [];
+    await setup([], list, {}, (next) => {
+      searches.push(next);
+    });
+    expect(row("web-worker").textContent).toContain("selected work-b");
+    const filters = screen.getByRole("group", { name: "Team filters" });
+    await userEvent.selectOptions(
+      within(filters).getByLabelText("Account"),
+      "work-a",
+    );
+    await userEvent.click(
+      within(filters).getByRole("button", { name: "Waiting only" }),
+    );
+    expect(searches).toEqual([{ account: "work-a" }, { waiting: true }]);
+    cleanup();
+    stubFetch(routes());
+    searches.length = 0;
+    await setup([], list, { waiting: true }, (next) => {
+      searches.push(next);
+    });
+    expect(screen.getByText("@web-worker")).toBeTruthy();
+    expect(screen.queryByText("@review")).toBeNull();
+    cleanup();
+    stubFetch(routes());
+    await setup([], list, { account: "nobody" }, (next) => {
+      searches.push(next);
+    });
+    const empty = screen.getByRole("region", {
+      name: "No agents match the filters",
+    });
+    await userEvent.click(
+      within(empty).getByRole("button", { name: "Clear filters" }),
+    );
+    expect(searches.at(-1)).toEqual({});
+  });
+
+  it("filters the Cost tab through the URL, with its charges, context, login usage and links to the team", async () => {
+    const view = projectCost(localDayStart(Date.now()), {
+      context: [
+        {
+          role: "task_worker",
+          turns: 20,
+          context_reports: 20,
+          cache_reports: 20,
+          cache_write_1h: 40_000,
+          cache_write_5m: 0,
+          first: { median: 20_000, p90: 30_000, max: 40_000 },
+          peak: { median: 90_000, p90: 120_000, max: 150_000 },
+        },
+        {
+          role: "reviewer",
+          turns: 6,
+          context_reports: 0,
+          cache_reports: 0,
+          cache_write_1h: 0,
+          cache_write_5m: 0,
+          first: null,
+          peak: null,
+        },
+      ],
+    });
+    stubFetch(
+      routes({
+        [`GET ${BASE}/cost`]: { body: view },
+        "GET /api/v1/connections/usage": {
+          body: {
+            since: null,
+            not_counted: ["old"],
+            connections: [
+              {
+                account: "default",
+                account_added_at: null,
+                runtime: "claude",
+                provider: "anthropic",
+                cost_micro_usd: 0,
+                cost_reported: false,
+                tokens: tokens(100),
+                turns: 3,
+                workers: 1,
+                projects: [],
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const searches: AgentsSearch[] = [];
+    await setup([], team, { tab: "cost", role: "task_worker" }, (next) => {
+      searches.push(next);
+    });
+    expect(
+      (await screen.findByRole("status", { name: "" })).textContent,
+    ).toContain("Filtered by Role: Task workers.");
+    const charges = screen.getByRole("list", { name: "Charges and coverage" });
+    expect(within(charges).getByText("Not reported")).toBeTruthy();
+    expect(within(charges).getByText("$6.00")).toBeTruthy();
+    const workers = screen.getByRole("region", { name: "Workers" });
+    expect(within(workers).queryByText("@reviewer-1")).toBeNull();
+    expect(
+      within(workers)
+        .getByRole("link", { name: "@web-worker" })
+        .getAttribute("href"),
+    ).toBe("/p/demo/agents?agent=web-worker");
+    const context = screen.getByRole("region", { name: "Context by role" });
+    expect(within(context).getByText("20.0k · 30.0k · 40.0k")).toBeTruthy();
+    expect(within(context).queryByText("Reviewers")).toBeNull();
+    const logins = screen.getByRole("region", { name: "Usage by login" });
+    expect(
+      await within(logins).findByText("default · Claude Code"),
+    ).toBeTruthy();
+    expect(within(logins).getAllByText("Unknown").length).toBeGreaterThan(0);
+    expect(within(logins).getByText(/Not counted.*: old\./)).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Show only claude-sonnet-5" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Today" }));
+    expect(searches).toEqual([
+      { tab: "cost", role: "task_worker", model: "claude-sonnet-5" },
+      { tab: "cost", role: "task_worker", range: "today" },
+    ]);
+  });
+
+  it("keeps the Cost tab working when the login usage cannot load, and says no cost matches a filter without turns", async () => {
+    stubFetch(
+      routes({
+        [`GET ${BASE}/cost`]: {
+          body: projectCost(localDayStart(Date.now())),
+        },
+        "GET /api/v1/connections/usage": errorReply(500, "internal_error"),
+      }),
+    );
+    const searches: AgentsSearch[] = [];
+    await setup([], team, { tab: "cost", account: "work-z" }, (next) => {
+      searches.push(next);
+    });
+    const empty = await screen.findByRole("region", {
+      name: "No cost matches the filters",
+    });
+    expect(
+      await screen.findByText("Could not load the usage by login."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Workers" })).toBeNull();
+    await userEvent.click(
+      within(empty).getByRole("button", { name: "Clear filters" }),
+    );
+    expect(searches.at(-1)).toEqual({ tab: "cost" });
   });
 });

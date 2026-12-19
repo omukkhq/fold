@@ -7,7 +7,7 @@ import type { ProjectAccount } from "@/api/workers";
 import { LimitActions } from "@/app/LimitActions";
 import { liveStatusStore } from "@/live/status";
 import { errorReply, stubFetch } from "@/test/stubFetch";
-import { providerAccount, workerList } from "@/test/workers";
+import { providerAccount, workerList, workerProcess } from "@/test/workers";
 import { AccountPanel } from "./AccountPanel";
 
 afterEach(() => {
@@ -113,6 +113,60 @@ describe("AccountPanel", () => {
       account: "work-a",
       expected_account: "work-b",
     });
+  });
+
+  it("shows the selection beside the logins agents run on, and each login's running and waiting agents", async () => {
+    const view = providerAccount("anthropic", "work-b", ["work-a", "work-b"]);
+    const verified = {
+      state: "active" as const,
+      state_since: null,
+      verified_at: 1_760_000_000_000,
+    };
+    const logins = {
+      ...view,
+      choices: view.choices.map((choice) => ({
+        ...choice,
+        logins: [
+          {
+            kind: "setup_token" as const,
+            runtime: "claude" as const,
+            paid_check: true,
+            status: verified,
+          },
+        ],
+      })),
+    };
+    const route = (account: string, running: boolean) => ({
+      account,
+      native: false,
+      running,
+      runtime: "claude" as const,
+    });
+    stubFetch({
+      [WORKERS]: {
+        body: workerList({
+          providers: [logins],
+          workers: [
+            workerProcess("web-1", { route: route("work-a", true) }),
+            workerProcess("web-2", {
+              route: route("work-a", false),
+              waits_for: "usage_limit",
+            }),
+            workerProcess("web-3", { route: route("work-b", true) }),
+          ],
+        }),
+      },
+    });
+    show();
+    expect(
+      await screen.findByText(
+        "Selected work-b · Running on work-a (1), work-b (1)",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Waiting · 1")).toBeTruthy();
+    expect(
+      screen.getAllByText(/Claude Code · Stored setup token · 1 running/),
+    ).toHaveLength(2);
   });
 
   it("chooses an account and stays pending until the daemon answers", async () => {
@@ -258,7 +312,7 @@ describe("AccountPanel", () => {
       liveStatusStore.set({ state: "live" });
     });
     await userEvent.click(button);
-    await userEvent.click(screen.getByRole("menuitem", { name: "work-b" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /^work-b/ }));
     expect(await screen.findByText("Saving…")).toBeTruthy();
     expect(select().disabled).toBe(true);
     expect(select().value).toBe("work-b");

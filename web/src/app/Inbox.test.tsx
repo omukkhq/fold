@@ -739,7 +739,11 @@ describe("Inbox, Needs you", () => {
       name: "Switch account",
     });
     expect(opener.closest("a")).toBeNull();
-    expect(within(project).getByRole("link").contains(command)).toBe(true);
+    const [line, manage] = within(project).getAllByRole("link");
+    expect(line?.contains(command)).toBe(true);
+    expect(manage?.textContent).toBe("Manage logins");
+    expect(manage?.getAttribute("href")).toBe("/p/demo/settings#accounts");
+    expect(line?.contains(manage ?? null)).toBe(false);
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
   });
 

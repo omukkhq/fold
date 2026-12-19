@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/errors";
 import type { RoleEntry, WorkerList } from "@/api/workers";
-import { providerAccount, workerList } from "@/test/workers";
+import { providerAccount, workerList, workerProcess } from "@/test/workers";
 import {
   blockedRole,
   changeRole,
@@ -12,11 +12,13 @@ import {
   effortOnRuntime,
   effortOptions,
   effortText,
+  loginBlock,
   missingModel,
   modelEntry,
   modelOnRuntime,
   ompModelOptions,
   parseEffort,
+  roleRepairs,
   settingsFailure,
   shownEffort,
 } from "./agentModel";
@@ -350,5 +352,126 @@ describe("agentModel", () => {
       settingsFailure(new ApiError("account_runtime_mismatch", "")).text,
     ).toContain("has no login of this role's harness");
     expect(settingsFailure(new ApiError("other", "")).code).toBe("other");
+  });
+});
+
+describe("roleRepairs", () => {
+  const ompModel = "openai-codex/astra";
+  const failed = workerProcess("review-1", {
+    role: "reviewer",
+    state: "failed",
+    failed_reason: "spawn",
+  });
+
+  it("offers a retry of a failed launch at once, and nothing for a working agent or another role", () => {
+    const repairs = roleRepairs(
+      list({
+        workers: [failed, workerProcess("review-2", { role: "reviewer" })],
+      }),
+      reviewer,
+    );
+    expect(repairs).toEqual([
+      {
+        name: "review-1",
+        reason: "Launch failed (spawn)",
+        blocked: null,
+        accounts: false,
+        retry: true,
+      },
+    ]);
+    expect(
+      roleRepairs(list({ workers: [failed] }), {
+        ...reviewer,
+        role: "task_worker",
+      }),
+    ).toEqual([]);
+  });
+
+  it("holds the retry of a launch whose login is missing or of a paused project, and links an account failure to Accounts", () => {
+    const missing = workerList({
+      providers: [
+        providerAccount("anthropic", "work-a", ["work-a"]),
+        {
+          ...providerAccount("openai-codex", "gpt-1", []),
+        },
+      ],
+      roles: [reviewer],
+      workers: [
+        workerProcess("review-1", {
+          role: "reviewer",
+          state: "failed",
+          failed_reason: "account_not_found",
+          planned_runtime: "omp",
+          planned_model: ompModel,
+        }),
+      ],
+    });
+    const [repair] = roleRepairs(missing, reviewer);
+    expect(repair?.blocked).toBe(
+      "Choose an available OpenAI Codex login in Accounts.",
+    );
+    expect(repair?.accounts).toBe(true);
+    expect(loginBlock(missing, "omp", ompModel)).toBe(repair?.blocked);
+    const paused = roleRepairs(
+      list({
+        workers: [
+          workerProcess("review-1", {
+            role: "reviewer",
+            state: "failed",
+            failed_reason: "account_disabled",
+          }),
+        ],
+        pause: { paused_since: 1, paused_by: "human:ana" },
+      }),
+      reviewer,
+    );
+    expect(paused[0]).toMatchObject({
+      blocked: "The project is paused.",
+      accounts: true,
+      reason: "Launch failed (account_disabled)",
+    });
+    const unnamed = roleRepairs(
+      list({
+        workers: [
+          workerProcess("review-1", {
+            role: "reviewer",
+            state: "failed",
+            planned_runtime: "omp",
+          }),
+        ],
+      }),
+      reviewer,
+    );
+    expect(unnamed[0]).toMatchObject({
+      reason: "Launch failed",
+      blocked: null,
+      accounts: false,
+    });
+  });
+
+  it("links a wait for a login to Accounts without a retry, since fold resumes it", () => {
+    expect(
+      roleRepairs(
+        list({
+          workers: [
+            workerProcess("review-1", {
+              role: "reviewer",
+              state: "idle",
+              waits_for: "login",
+            }),
+          ],
+        }),
+        reviewer,
+      ),
+    ).toEqual([
+      {
+        name: "review-1",
+        reason:
+          "Waits for a working login. fold resumes it once the login works.",
+        blocked: null,
+        accounts: true,
+        retry: false,
+      },
+    ]);
   });
 });

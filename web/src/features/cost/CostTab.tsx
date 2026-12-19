@@ -2,9 +2,13 @@ import { TABLE_ROW } from "@/components/table/tableStyles";
 import { Id } from "@/components/id/Id";
 import * as RadixTooltip from "@radix-ui/react-tooltip";
 import { useQuery } from "@tanstack/react-query";
-import { CircleDollarSign, Info, RefreshCw } from "lucide-react";
+import { CircleDollarSign, Info, RefreshCw, SearchX } from "lucide-react";
 import { useMemo, useState } from "react";
-import { projectCostQuery, type ProjectCost } from "@/api/cost";
+import {
+  connectionUsageQuery,
+  projectCostQuery,
+  type ProjectCost,
+} from "@/api/cost";
 import { apiErrorCode } from "@/api/errors";
 import { workersQuery } from "@/api/queries";
 import { HrefLink } from "@/app/HrefLink";
@@ -22,6 +26,24 @@ import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import { useNow } from "@/live/useNow";
 import { PersonName } from "@/people/PersonName";
+import { projectPath, withQuery } from "@/routes/paths";
+import type { CostFilter } from "@/features/workers/search";
+import { CostFilters } from "./CostFilters";
+import {
+  chartFollowsFilter,
+  contextFollowsFilter,
+  costFilterOptions,
+  filteredCost,
+  filterText,
+  isFilteredCost,
+} from "./costFilter";
+import {
+  contextRows,
+  INCLUSIVE_TOKENS,
+  loginUsageRows,
+  notCountedText,
+  summaryTiles,
+} from "./costViews";
 import {
   areaRows,
   attributionText,
@@ -65,10 +87,22 @@ const PANEL = "flex min-w-0 flex-col gap-12 rounded-m bg-surface p-16";
 
 const PANEL_TITLE = "text-16 leading-tight font-semibold text-text";
 
-export function CostTab({ slug, range }: { slug: string; range: CostRange }) {
+export function CostTab({
+  slug,
+  range,
+  filter = {},
+  onFilter = () => undefined,
+}: {
+  slug: string;
+  range: CostRange;
+  /** The filters in the URL, so a reload keeps them. */
+  filter?: CostFilter;
+  onFilter?: (next: CostFilter) => void;
+}) {
   // The range starts at the viewer's midnight, which the display clock moves past once a day.
   const now = useNow(true, 60_000);
-  const query = useQuery(projectCostQuery(slug, range, rangeSince(range, now)));
+  const since = rangeSince(range, now);
+  const query = useQuery(projectCostQuery(slug, range, since));
   const workers = useQuery(workersQuery(slug));
   const note = mainAgentNote(workers.data?.main_supervised);
   if (query.isError) {
@@ -97,15 +131,62 @@ export function CostTab({ slug, range }: { slug: string; range: CostRange }) {
     );
   }
   const view = query.data;
+  const shown = filteredCost(view, filter);
+  const filtered = isFilteredCost(filter);
   return (
     <div className="flex flex-col gap-16">
-      {isEmptyCost(view) ? (
+      {isEmptyCost(view) && !filtered ? (
         <EmptyPanel icon={CircleDollarSign} title="No cost in this range">
           fold counts the cost of each turn of the workers it runs. A range
           without a turn has nothing to show.
         </EmptyPanel>
       ) : (
-        <CostContent slug={slug} view={view} range={range} now={now} />
+        <>
+          <CostFilters
+            options={costFilterOptions(view.measurements, filter)}
+            filter={filter}
+            onFilter={onFilter}
+          />
+          {filtered ? (
+            <p role="status" className="text-14 text-text-2">
+              Filtered by {filterText(filter)}. Every amount counts only the
+              matching turns.
+            </p>
+          ) : null}
+          {isEmptyCost(shown) ? (
+            <EmptyPanel
+              icon={SearchX}
+              title="No cost matches the filters"
+              action={
+                <Button
+                  onClick={() => {
+                    onFilter({});
+                  }}
+                >
+                  Clear filters
+                </Button>
+              }
+            >
+              No turn in this range matches every filter. Change a filter or
+              clear them.
+            </EmptyPanel>
+          ) : (
+            <CostContent
+              slug={slug}
+              view={shown}
+              range={range}
+              now={now}
+              filter={filter}
+              onFilter={onFilter}
+            />
+          )}
+          <LoginUsage
+            slug={slug}
+            range={range}
+            since={since}
+            account={filter.account}
+          />
+        </>
       )}
       <ExperimentsSection slug={slug} />
       {note === null ? null : (
@@ -123,11 +204,15 @@ function CostContent({
   view,
   range,
   now,
+  filter,
+  onFilter,
 }: {
   slug: string;
   view: ProjectCost;
   range: CostRange;
   now: number;
+  filter: CostFilter;
+  onFilter: (next: CostFilter) => void;
 }) {
   const coverage = useMemo(
     () => projectCoverage(view.measurements),
@@ -136,6 +221,24 @@ function CostContent({
   const usage = coverage.total;
   return (
     <>
+      <ul
+        aria-label="Charges and coverage"
+        className="grid grid-cols-1 gap-14 sm:grid-cols-3"
+      >
+        {summaryTiles(usage).map((tile) => (
+          <li key={tile.label} className={cn(PANEL, "gap-2 px-16 py-14")}>
+            <span className="font-title text-15 leading-tight font-semibold text-text">
+              {tile.label}
+            </span>
+            <span className="font-title text-21 leading-tight font-semibold wrap-anywhere text-text tabular-nums">
+              {tile.amount}
+            </span>
+            <span className="text-13 text-text-2 tabular-nums">
+              {tile.detail}
+            </span>
+          </li>
+        ))}
+      </ul>
       <ul
         aria-label="Totals"
         className="grid grid-cols-2 gap-14 lg:grid-cols-4"
@@ -172,16 +275,188 @@ function CostContent({
           reviewerFixes={view.rework.reviewer_fix_versions}
         />
       </section>
-      <Chart view={view} range={range} now={now} usage={usage} />
+      {chartFollowsFilter(filter) ? (
+        <Chart view={view} range={range} now={now} usage={usage} />
+      ) : (
+        <section aria-label="Cost by time" className={PANEL}>
+          <h2 className={PANEL_TITLE}>Cost by time</h2>
+          <p className="text-14 text-text-2">
+            The chart splits cost only by role. Clear the area, model and
+            account filters to see it.
+          </p>
+        </section>
+      )}
       <TokensPanel view={view} usage={usage} />
       <div className="grid grid-cols-1 gap-12 lg:grid-cols-3">
-        <Breakdown title="By role" rows={roleRows(view, coverage.roles)} />
-        <Breakdown title="By area" rows={areaRows(view, coverage.areas)} />
-        <Breakdown title="By model" rows={modelRows(view, coverage.models)} />
+        <Breakdown
+          title="By role"
+          rows={roleRows(view, coverage.roles)}
+          onPick={(key) => {
+            const role = view.by_role.find((entry) => entry.role === key);
+            if (role) onFilter({ ...filter, role: role.role });
+          }}
+        />
+        <Breakdown
+          title="By area"
+          rows={areaRows(view, coverage.areas)}
+          onPick={(key) => {
+            onFilter({ ...filter, area: key });
+          }}
+        />
+        <Breakdown
+          title="By model"
+          rows={modelRows(view, coverage.models)}
+          onPick={(key) => {
+            onFilter({ ...filter, model: key });
+          }}
+        />
       </div>
+      <ContextTable view={view} filter={filter} />
       <TasksTable slug={slug} view={view} coverage={coverage} />
-      <WorkersTable rows={workerRows(view, coverage.workers)} />
+      <WorkersTable slug={slug} rows={workerRows(view, coverage.workers)} />
     </>
+  );
+}
+
+/** Each role's context: first and peak request sizes, and its cache writes by lifetime. */
+function ContextTable({
+  view,
+  filter,
+}: {
+  view: ProjectCost;
+  filter: CostFilter;
+}) {
+  const rows = contextRows(view.context);
+  return (
+    <section aria-label="Context by role" className={cn(PANEL, "px-0 pb-4")}>
+      <div className="flex flex-col gap-2 px-16">
+        <h2 className={PANEL_TITLE}>Context by role</h2>
+        <p className="text-13 text-text-2">
+          Sizes in tokens: median · P90 · peak. A turn without a report shows
+          Unknown, never 0.
+          {contextFollowsFilter(filter)
+            ? ""
+            : " The area, model and account filters do not split context."}
+        </p>
+      </div>
+      {rows.length === 0 ? (
+        <p className="px-16 text-14 text-text-2">
+          No turn in this range has context to show.
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse">
+            <thead>
+              <tr>
+                <th className={TH}>Role</th>
+                <th className={cn(TH, "text-right")}>Turns</th>
+                <th className={TH}>First request</th>
+                <th className={TH}>Peak request</th>
+                <th className={TH}>Cache writes</th>
+                <th className={TH}>Reports</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.role} className={TABLE_ROW}>
+                  <td className={TD}>{row.name}</td>
+                  <td className={cn(TD, NUM)}>{row.turns}</td>
+                  <td className={cn(TD, "tabular-nums")}>{row.first}</td>
+                  <td className={cn(TD, "tabular-nums")}>{row.peak}</td>
+                  <td className={cn(TD, "tabular-nums")}>{row.cache}</td>
+                  <td className={cn(TD, "text-text-2 tabular-nums")}>
+                    {row.coverage}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Each host login's usage across the daemon's projects and this project's share. Its own read, so a failure leaves the rest of the tab working. */
+function LoginUsage({
+  slug,
+  range,
+  since,
+  account,
+}: {
+  slug: string;
+  range: CostRange;
+  since: number | null;
+  account: string | undefined;
+}) {
+  const query = useQuery(connectionUsageQuery(slug, range, since));
+  const rows = query.data ? loginUsageRows(query.data, slug, account) : [];
+  const skipped = query.data ? notCountedText(query.data) : null;
+  return (
+    <section aria-label="Usage by login" className={cn(PANEL, "px-0 pb-4")}>
+      <div className="flex flex-col gap-2 px-16">
+        <h2 className={PANEL_TITLE}>Usage by login</h2>
+        <p className="text-13 text-text-2">
+          A turn counts for the login its launch ran on, not the current
+          selection. Costs are API price equivalents.
+        </p>
+      </div>
+      {query.isError ? (
+        <div className="flex flex-wrap items-center gap-12 px-16">
+          <p className="text-14 text-text-2">
+            Could not load the usage by login.
+          </p>
+          <Button
+            size="sm"
+            icon={<RefreshCw aria-hidden="true" size={14} />}
+            onClick={() => void query.refetch()}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : query.isPending ? (
+        <div className="px-16">
+          <Skeleton />
+        </div>
+      ) : rows.length === 0 ? (
+        <p className="px-16 text-14 text-text-2">
+          No login ran a turn in this range.
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse">
+            <thead>
+              <tr>
+                <th className={TH}>Login</th>
+                <th className={cn(TH, "text-right")}>All projects</th>
+                <th className={cn(TH, "text-right")}>This project</th>
+                <th className={cn(TH, "text-right")}>Turns here</th>
+                <th className={cn(TH, "text-right")}>Tokens here</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.key} className={TABLE_ROW}>
+                  <td className={TD}>{row.login}</td>
+                  <td className={cn(TD, NUM)}>
+                    {row.all}{" "}
+                    <span className="text-13 text-text-2">
+                      · {row.projects}
+                    </span>
+                  </td>
+                  <td className={cn(TD, NUM, "font-semibold")}>{row.here}</td>
+                  <td className={cn(TD, NUM)}>{row.turns}</td>
+                  <td className={cn(TD, NUM, "text-text-2")}>{row.tokens}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {skipped === null ? null : (
+        <p className="px-16 text-13 text-text-2">{skipped}</p>
+      )}
+    </section>
   );
 }
 
@@ -401,11 +676,21 @@ function TokenParts({ card }: { card: TokensCard }) {
       {card.cacheLine ? (
         <p className="text-13 text-text-2">{card.cacheLine}</p>
       ) : null}
+      <p className="text-13 text-text-2">{INCLUSIVE_TOKENS}</p>
     </>
   );
 }
 
-function Breakdown({ title, rows }: { title: string; rows: BreakdownRow[] }) {
+/** A row with a key filters the tab to it; the row of turns without an area or a model has none. */
+function Breakdown({
+  title,
+  rows,
+  onPick,
+}: {
+  title: string;
+  rows: BreakdownRow[];
+  onPick: (key: string) => void;
+}) {
   return (
     <section aria-label={title} className={PANEL}>
       <h2 className={PANEL_TITLE}>{title}</h2>
@@ -413,9 +698,25 @@ function Breakdown({ title, rows }: { title: string; rows: BreakdownRow[] }) {
         {rows.map((row) => (
           <li key={row.key} className="flex flex-col gap-4">
             <span className="flex items-baseline gap-8 text-14">
-              <span className="min-w-0 flex-1 truncate font-medium text-text">
-                {row.name}
-              </span>
+              {row.key === "" ? (
+                <span className="min-w-0 flex-1 truncate font-medium text-text">
+                  {row.name}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  aria-label={`Show only ${row.name}`}
+                  onClick={() => {
+                    onPick(row.key);
+                  }}
+                  className={cn(
+                    "min-w-0 flex-1 truncate rounded-s text-left font-medium text-text hover:underline",
+                    focusRing,
+                  )}
+                >
+                  {row.name}
+                </button>
+              )}
               <span className="text-13 text-text-2">{row.count}</span>
               <span className="font-semibold text-text tabular-nums">
                 {row.amount}
@@ -520,7 +821,7 @@ function TasksTable({
   );
 }
 
-function WorkersTable({ rows }: { rows: WorkerRow[] }) {
+function WorkersTable({ slug, rows }: { slug: string; rows: WorkerRow[] }) {
   return (
     <section aria-label="Workers" className={cn(PANEL, "px-0 pb-4")}>
       <div className="flex flex-col gap-2 px-16">
@@ -548,7 +849,14 @@ function WorkersTable({ rows }: { rows: WorkerRow[] }) {
               <tr key={row.name} className={TABLE_ROW}>
                 <td className={TD}>
                   <span className="flex items-baseline gap-8">
-                    <PersonName name={row.name} />
+                    <HrefLink
+                      href={withQuery(projectPath(slug, "agents"), {
+                        agent: row.name,
+                      })}
+                      className={cn("rounded-s hover:underline", focusRing)}
+                    >
+                      <PersonName name={row.name} />
+                    </HrefLink>
                     {row.ended ? (
                       <span className="text-13 text-text-2">stopped</span>
                     ) : null}

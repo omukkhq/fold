@@ -220,7 +220,11 @@ export function reworkLabel(row: Measurement): string {
 }
 
 /** The login that ran a measurement's turns, as its launch recorded it: the account and the harness, with the provider of an omp login, such as `work-a · omp on openai-codex`. An account that was removed and added again under the same name is another login, so its time of adding tells the two apart. */
-export function loginLabel(row: Measurement): string {
+export function loginLabel(
+  row: Pick<Measurement, "account" | "account_added_at" | "provider"> & {
+    runtime: Measurement["runtime"];
+  },
+): string {
   if (row.account === null) return "No recorded login";
   const harness =
     row.runtime === "omp"

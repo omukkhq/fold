@@ -193,6 +193,15 @@ export function blockedRole(
     if (entry.role !== "reviewer") return "Only reviewers support omp.";
     if (entry.omp_blocked) return entry.omp_blocked;
   }
+  return loginBlock(list, runtime, model);
+}
+
+/** Why the selected login of the provider that a launch of `model` on `runtime` uses cannot serve it; null when it can. The repair is in Settings → Accounts or on the host. */
+export function loginBlock(
+  list: WorkerList,
+  runtime: WorkerRuntime,
+  model: string | null,
+): string | null {
   const provider = providerOf(list, runtime, model);
   if (!provider) return null;
   // A provider the project names nowhere yet runs on the harness's own login.
@@ -206,6 +215,60 @@ export function blockedRole(
     return `The ${providerName(provider)} account ${view.account} has no ${runtimeNames[runtime]} login. Add one with ${addLogin(view.account, runtime, provider)} on the host, or choose default in Accounts.`;
   }
   return null;
+}
+
+/** One agent of a role that a person can repair from the role's settings. */
+export interface RoleRepair {
+  name: string;
+  /** What stopped the agent, in words. */
+  reason: string;
+  /** What a retry needs first; null when Retry in a new session can run now. */
+  blocked: string | null;
+  /** The repair is a login: the row links to Accounts. */
+  accounts: boolean;
+  /** A failed launch can start again in a new session; a wait for a login ends by itself once the login works. */
+  retry: boolean;
+}
+
+/**
+ * The agents of the role whose launch failed or whose turn waits for a working login, in the list's order. A failed launch retries in a new session on the assignment's own runtime and model, so the retry waits until that route has a usable login and the project runs.
+ */
+export function roleRepairs(list: WorkerList, entry: RoleEntry): RoleRepair[] {
+  return list.workers.flatMap((worker): RoleRepair[] => {
+    if (worker.role !== entry.role) return [];
+    const model =
+      worker.planned_model ??
+      (worker.planned_runtime === entry.runtime ? entry.model : null);
+    const login = loginBlock(list, worker.planned_runtime, model);
+    if (worker.state === "failed") {
+      const code = worker.failed_reason;
+      const blocked =
+        login ??
+        (list.pause.paused_since !== null ? "The project is paused." : null);
+      return [
+        {
+          name: worker.name,
+          reason: code ? `Launch failed (${code})` : "Launch failed",
+          blocked,
+          accounts: login !== null || (code?.startsWith("account_") ?? false),
+          retry: true,
+        },
+      ];
+    }
+    if (worker.waits_for === "login") {
+      return [
+        {
+          name: worker.name,
+          reason:
+            "Waits for a working login. fold resumes it once the login works.",
+          blocked: login,
+          accounts: true,
+          retry: false,
+        },
+      ];
+    }
+    return [];
+  });
 }
 
 /** Snapshot both the row being replaced and the actual destination shown to the person. */
