@@ -63,6 +63,8 @@ fn launch(session: &str) -> Route {
         advisor: Some("opus".into()),
         advisor_disabled: false,
         effort: None,
+        experiment_arm: None,
+        prompt_fingerprint: None,
         session_id: session.into(),
         started_at: at(10),
         pid: None,

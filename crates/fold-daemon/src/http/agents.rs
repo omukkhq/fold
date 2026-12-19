@@ -18,6 +18,7 @@ use crate::services::agents::{
 
 pub mod cost;
 pub mod environment;
+pub mod experiments;
 pub mod questions;
 pub mod workers;
 
@@ -26,6 +27,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(list_agents))
         .merge(workers::routes())
         .merge(cost::routes())
+        .merge(experiments::routes())
         .merge(questions::routes())
         .merge(environment::routes())
 }

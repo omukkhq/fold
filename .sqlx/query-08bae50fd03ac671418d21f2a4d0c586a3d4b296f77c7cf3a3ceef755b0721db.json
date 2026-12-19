@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE experiments\n         SET state = 'decided', decision = ?, decided_by = ?, reason = ?, ended_at = COALESCE(ended_at, ?)\n         WHERE id = ? AND state <> 'decided'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "08bae50fd03ac671418d21f2a4d0c586a3d4b296f77c7cf3a3ceef755b0721db"
+}

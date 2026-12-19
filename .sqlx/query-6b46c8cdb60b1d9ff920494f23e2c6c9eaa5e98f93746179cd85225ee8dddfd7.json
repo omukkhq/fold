@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, session_id, started_at, pid\n             FROM worker_session_routes WHERE worker_process_id = ? AND session_id = ? ORDER BY id DESC LIMIT 1",
+  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, experiment_arm_id,\n                    prompt_fingerprint, session_id, started_at, pid\n             FROM worker_session_routes WHERE id IN (SELECT max(id) FROM worker_session_routes GROUP BY worker_process_id, session_id)",
   "describe": {
     "columns": [
       {
@@ -103,8 +103,30 @@
         }
       },
       {
-        "name": "session_id",
+        "name": "experiment_arm_id",
         "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "experiment_arm_id"
+          }
+        }
+      },
+      {
+        "name": "prompt_fingerprint",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "prompt_fingerprint"
+          }
+        }
+      },
+      {
+        "name": "session_id",
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +137,7 @@
       },
       {
         "name": "started_at",
-        "ordinal": 10,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -126,7 +148,7 @@
       },
       {
         "name": "pid",
-        "ordinal": 11,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -137,7 +159,7 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 0
     },
     "nullable": [
       false,
@@ -149,10 +171,12 @@
       true,
       false,
       true,
+      true,
+      true,
       false,
       false,
       true
     ]
   },
-  "hash": "4f684a5bf9589d0d59ff16af6b2f119f884448e1b9cf1a5bfcff1d7527ebd2ce"
+  "hash": "6b46c8cdb60b1d9ff920494f23e2c6c9eaa5e98f93746179cd85225ee8dddfd7"
 }

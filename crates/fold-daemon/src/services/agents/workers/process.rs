@@ -34,6 +34,7 @@ mod asking;
 mod claude;
 mod conflict;
 mod dormant;
+mod experiment;
 mod fresh;
 mod gate;
 mod groups;

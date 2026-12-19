@@ -217,6 +217,8 @@ define_event_types! {
     WORKER_REPEATING = "worker.repeating",
     GOAL_DELEGATION_GRANTED = "goal.delegation_granted",
     GOAL_DELEGATION_REVOKED = "goal.delegation_revoked",
+    EXPERIMENT_STARTED = "experiment.started",
+    EXPERIMENT_DECIDED = "experiment.decided",
 }
 
 /// The event types by which main or a human changes the plan or a decision, which the next main session sees when they follow the newest hand-off note. `integration.succeeded` counts only with [`INTEGRATION_KIND_DIRECT`] as the `kind` of its data, so main's integration of a reviewed proposal does not count; a published plan stores as `task.created` events, and a direct change by a human stores as `human_change.recorded`.

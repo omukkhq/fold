@@ -29,6 +29,7 @@ mod context;
 mod cost;
 /// The environment of the workers: which variables of the login shell they take, and what the daemon found about it at its start.
 pub mod environment;
+mod experiments;
 mod folders;
 mod main_handoff;
 mod needs_you;
@@ -48,6 +49,7 @@ pub use context::{
     SessionStart, render as render_session_context,
 };
 pub use cost::{ProjectCost, cost_totals};
+pub use experiments::{Decided, ExperimentView, StartExperiment};
 pub use fold_core::worker_folders::{FolderDecision, FolderKeep};
 pub use folders::{WorkerFolder, collect_worker_folders};
 pub use main_handoff::{

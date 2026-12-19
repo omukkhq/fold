@@ -41,7 +41,7 @@ impl Launch<'_> {
         launcher: &Launcher,
         settings: RoleSettings,
         area_instructions: Option<(AreaName, String)>,
-    ) -> Result<Command, FilesError> {
+    ) -> Result<(Command, String), FilesError> {
         let native = self
             .account
             .is_some_and(|(_, source)| source.native_dir().is_some());
@@ -55,6 +55,7 @@ impl Launch<'_> {
             program,
             program_args,
             start,
+            prompt_fingerprint,
         } = write_files(paths, launcher, self, settings, area_instructions).await?;
         if self.model == Some("fold-dev-stub") && program_args.is_empty() {
             // A missing development fixture must never fall through to a real provider.
@@ -132,7 +133,7 @@ impl Launch<'_> {
         if !advisor_enabled {
             command.env(ADVISOR_OFF_ENV, "1");
         }
-        Ok(command)
+        Ok((command, prompt_fingerprint))
     }
 }
 
@@ -197,6 +198,8 @@ struct WorkerFiles {
     program_args: &'static [&'static str],
     /// The worker's start folder, which is its working directory; `None` for the supervised main, which works in the project folder.
     start: Option<PathBuf>,
+    /// The blake3 of the prompt file's text, as 64 hex digits.
+    prompt_fingerprint: String,
 }
 
 /// Writes the merged denied commands as the settings' `permissions.deny`, after any rule the settings deny already. No list leaves the settings as they are.
@@ -390,19 +393,12 @@ async fn write_files(
         } else {
             prompt_text.to_owned()
         };
-        let prompt = match area_instructions {
-            None => {
-                let prompt = dir.join("prompt.md");
-                write_new_file(&prompt, role_prompt.as_bytes(), PRIVATE_FILE_MODE)?;
-                prompt
-            }
-            Some((area, instructions)) => {
-                let prompt = dir.join("prompt.md");
-                let text = area_prompt(&role_prompt, &area, &instructions);
-                write_new_file(&prompt, text.as_bytes(), PRIVATE_FILE_MODE)?;
-                prompt
-            }
+        let text = match area_instructions {
+            None => role_prompt,
+            Some((area, instructions)) => area_prompt(&role_prompt, &area, &instructions),
         };
+        let prompt = dir.join("prompt.md");
+        write_new_file(&prompt, text.as_bytes(), PRIVATE_FILE_MODE)?;
         Ok(WorkerFiles {
             mcp,
             settings: own_settings,
@@ -410,6 +406,7 @@ async fn write_files(
             program,
             program_args,
             start,
+            prompt_fingerprint: blake3::hash(text.as_bytes()).to_hex().to_string(),
         })
     })
     .await
@@ -529,10 +526,12 @@ mod tests {
             effort: None,
             account: None,
         };
-        let command = launch
+        let (command, fingerprint) = launch
             .command(&paths, &launcher, settings, None)
             .await
             .unwrap();
+        let prompt = std::fs::read(paths.worker_dir(&agent).join("prompt.md")).unwrap();
+        assert_eq!(fingerprint, blake3::hash(&prompt).to_hex().to_string());
         let command = command.as_std();
         let args: Vec<_> = command.get_args().collect();
         let option = |flag: &str| {
@@ -587,7 +586,7 @@ mod tests {
                 effort: Some(Effort::Medium),
                 account: None,
             };
-            let command = launch
+            let (command, _) = launch
                 .command(&paths, &launcher, settings, None)
                 .await
                 .unwrap();

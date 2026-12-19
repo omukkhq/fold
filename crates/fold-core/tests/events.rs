@@ -188,6 +188,8 @@ fn all_equals_the_plans_event_types() {
         "worker.repeating",
         "goal.delegation_granted",
         "goal.delegation_revoked",
+        "experiment.started",
+        "experiment.decided",
     ]);
     assert_eq!(declared, expected);
 }

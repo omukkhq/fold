@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, session_id, started_at, pid\n             FROM worker_session_routes WHERE id IN (\n             SELECT CASE WHEN w.wait_reason = 'network' THEN (\n                 SELECT max(r.id) FROM worker_session_routes r\n                 WHERE r.worker_process_id = w.id AND r.session_id = w.session_id\n             ) ELSE w.wait_route_id END\n             FROM worker_processes w WHERE w.id IN (SELECT value FROM json_each(?))\n         )",
+  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, experiment_arm_id,\n                    prompt_fingerprint, session_id, started_at, pid\n             FROM worker_session_routes WHERE id IN (\n             SELECT CASE WHEN w.wait_reason = 'network' THEN (\n                 SELECT max(r.id) FROM worker_session_routes r\n                 WHERE r.worker_process_id = w.id AND r.session_id = w.session_id\n             ) ELSE w.wait_route_id END\n             FROM worker_processes w WHERE w.id IN (SELECT value FROM json_each(?))\n         )",
   "describe": {
     "columns": [
       {
@@ -103,8 +103,30 @@
         }
       },
       {
-        "name": "session_id",
+        "name": "experiment_arm_id",
         "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "experiment_arm_id"
+          }
+        }
+      },
+      {
+        "name": "prompt_fingerprint",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "prompt_fingerprint"
+          }
+        }
+      },
+      {
+        "name": "session_id",
+        "ordinal": 11,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -115,7 +137,7 @@
       },
       {
         "name": "started_at",
-        "ordinal": 10,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -126,7 +148,7 @@
       },
       {
         "name": "pid",
-        "ordinal": 11,
+        "ordinal": 13,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -149,10 +171,12 @@
       true,
       false,
       true,
+      true,
+      true,
       false,
       false,
       true
     ]
   },
-  "hash": "12d79d3936391318f5c3b80fa6c828d4454153326727f2389461f1ff9f1dc100"
+  "hash": "2d601fd18142fdf08235830646afd005f6048fc960e7d8a784887b22b05afb3b"
 }

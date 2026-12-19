@@ -191,6 +191,7 @@ mod enable_git;
 mod event_bus;
 mod events_service;
 mod exclude_file;
+mod experiments;
 mod flow_tests;
 mod fold_skills;
 mod folder_reset;

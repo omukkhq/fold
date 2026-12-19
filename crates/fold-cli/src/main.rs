@@ -117,6 +117,8 @@ enum Command {
     Log(commands::log::LogArgs),
     /// Print what the project's supervised workers cost, from the values Claude Code reported: the total of all time, today and the last 7 days, the tokens, by role, by area and the top tasks; --since, --by and --task narrow it
     Cost(commands::cost::CostArgs),
+    /// Run an experiment on one launch setting of a role, show each arm's numbers, and record the decision; adopting prints the config change for you to apply
+    Experiment(commands::experiments::ExperimentArgs),
     /// Print the path of an agent's Claude Code transcript, the file of its current session; --tail N prints the file's last N lines instead
     Transcript(commands::transcript::TranscriptArgs),
     /// Development helpers
@@ -173,6 +175,7 @@ fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
         Command::Goal(args) => ("goal", args.project()),
         Command::Milestone(args) => ("milestone", args.project()),
         Command::Plan(args) => ("plan", args.project()),
+        Command::Experiment(args) => ("experiment", args.project()),
         _ => return None,
     })
 }
@@ -302,6 +305,7 @@ fn run_as(
         Some(Command::Plan(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Log(args)) => commands::log::run_log(&args, out).map_err(Failure::Remote),
         Some(Command::Cost(args)) => commands::cost::run_cost(&args, out).map_err(Failure::Remote),
+        Some(Command::Experiment(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Transcript(args)) => {
             commands::transcript::run_transcript(&args, out).map_err(Failure::Remote)
         }

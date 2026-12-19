@@ -184,6 +184,8 @@ export const keys = {
     [slug, "cost", "task", task] as const,
   goalCost: (slug: string, goal: string) =>
     [slug, "cost", "goal", goal] as const,
+  /** Under the cost prefix: the end of a worker's turn changes an arm's numbers. */
+  experiments: (slug: string) => [slug, "cost", "experiments"] as const,
   reviewBatches: (slug: string) => [slug, "review-batches"] as const,
   /** Under the batches prefix, so every event that refreshes the batches also refreshes the open batch. */
   reviewBatch: (slug: string, batch: string) =>

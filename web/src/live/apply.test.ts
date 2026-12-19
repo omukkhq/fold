@@ -1491,6 +1491,15 @@ describe("invalidation rules", () => {
     },
   );
 
+  it("refreshes the experiments when one starts or is decided", () => {
+    for (const type of ["experiment.started", "experiment.decided"]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type));
+      expect(hit(keys.experiments(slug)), type).toBe(true);
+      expect(refreshes(keys.experiments("other")), type).toBe(false);
+    }
+  });
+
   it("refreshes the workers for a new or changed area", () => {
     for (const type of ["area.defined", "area.updated"]) {
       invalidated = [];

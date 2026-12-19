@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use fold_core::accounts::{AccountName, AccountStamp};
 use fold_core::config::{RoleSettings, Runtime};
 use fold_core::events::types;
+use fold_core::experiments::Setting;
 use fold_core::roles::{
     CLAUDE_NOT_FOUND, FLD_MISSING, LaunchAdvisor, launch_advisor, model_of_tasks, needs_restart,
     needs_update_note, reload_note, resolve_model,
@@ -128,7 +129,32 @@ impl Supervisor {
             return Ok(None);
         }
         let launcher = lock(&self.inner.launcher).clone();
-        let launch_advisor = launch_advisor(row.role, model, area_profile.as_ref(), &role_settings);
+        let launch_arm = match self
+            .launch_arm(row, &launcher, runtime, model, self.inner.clock.now())
+            .await
+        {
+            Ok(arm) => arm,
+            Err(error) => {
+                tracing::warn!(agent = %row.agent, code = error.log_code(), "could not read or assign the worker's experiment arm");
+                self.fail(row.id, &row.agent, "config").await?;
+                return Ok(None);
+            }
+        };
+        // The arm's value applies to this launch only; the project's config stays as it is.
+        let mut arm_settings = role_settings.clone();
+        match launch_arm
+            .as_ref()
+            .and_then(|arm| arm.variable.setting(&arm.value, runtime))
+        {
+            Some(Setting::Effort(effort)) => arm_settings.effort = effort,
+            Some(Setting::CacheTtl(ttl)) => settings.cache_ttl = ttl,
+            Some(Setting::Advisor(on)) => {
+                arm_settings.advisor_enabled = on;
+                settings.advisor_enabled = on;
+            }
+            None => {}
+        }
+        let launch_advisor = launch_advisor(row.role, model, area_profile.as_ref(), &arm_settings);
         if launch_advisor == LaunchAdvisor::Off {
             settings.advisor_enabled = false;
         }
@@ -141,7 +167,7 @@ impl Supervisor {
                 && advisor_supported(launcher.claude_version)
         });
         // The route records only an effort the launch passes: a Claude Code too old for `--effort` runs at its own default.
-        let effort = role_settings.effort.filter(|effort| {
+        let effort = arm_settings.effort.filter(|effort| {
             effort.accepted(runtime)
                 && (runtime == Runtime::Omp || effort_supported(launcher.claude_version))
         });
@@ -247,6 +273,7 @@ impl Supervisor {
                 };
                 self.omp_command(&launcher, binding, destination, row, launch)
                     .await
+                    .map(|command| (command, None))
             }
             _ if runtime == Runtime::Claude => {
                 let launch = claude::Launch {
@@ -262,11 +289,12 @@ impl Supervisor {
                 launch
                     .command(&self.inner.paths, &launcher, settings, area_instructions)
                     .await
+                    .map(|(command, fingerprint)| (command, Some(fingerprint)))
             }
             _ => Err(FilesError::Io),
         };
-        let mut command = match prepared {
-            Ok(command) => command,
+        let (mut command, prompt_fingerprint) = match prepared {
+            Ok(prepared) => prepared,
             Err(FilesError::FldMissing) => {
                 tracing::warn!(agent = %row.agent, "the fld binary of the worker's MCP server is not there");
                 self.fail(row.id, &row.agent, FLD_MISSING).await?;
@@ -358,6 +386,8 @@ impl Supervisor {
             advisor: advisor.map(str::to_owned),
             advisor_disabled,
             effort,
+            experiment_arm: launch_arm.as_ref().map(|arm| arm.id),
+            prompt_fingerprint,
             pid: pid.map(i64::from),
             started_at: row.started_at,
         };

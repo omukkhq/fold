@@ -14,6 +14,7 @@ use crate::store::WriteTx;
 use crate::workspaces::WorkspaceState;
 
 mod activity;
+pub mod experiments;
 mod handoffs;
 mod pause;
 mod previous_sessions;

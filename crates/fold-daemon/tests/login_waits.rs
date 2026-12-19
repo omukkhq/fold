@@ -185,6 +185,8 @@ async fn identical_account_names_keep_provider_waits_and_switches_separate() {
             advisor: None,
             advisor_disabled: false,
             effort: None,
+            experiment_arm: None,
+            prompt_fingerprint: None,
             session_id: row.session_id,
             started_at: now,
             pid: None,

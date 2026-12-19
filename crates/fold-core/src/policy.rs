@@ -9,6 +9,7 @@ use crate::tasks::LabelName;
 
 mod batches;
 mod delegation;
+mod experiments;
 mod human_review;
 mod integrate;
 mod projects;
@@ -26,6 +27,7 @@ pub use delegation::{
     MainMode, PlanRoute, RouteInput, amendment_hint, can_change_goal_work, can_decide_adoption,
     can_grant_delegation, can_revoke_delegation, escalation_hint, plan_route, with_actor_hint,
 };
+pub use experiments::can_run_experiments;
 pub use human_review::{
     CHECKS_FILE_REASON, HUMAN_REVIEW_ALL_REASON, MAIN_AREA_REASON, MarkChange,
     can_clear_human_review, can_edit_as_human, can_human_approve, can_set_human_review,

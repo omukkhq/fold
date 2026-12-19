@@ -23,6 +23,7 @@ const DOMAINS = new Set([
   "workers",
   "session",
   "goal",
+  "experiment",
   "plan",
   "milestone",
   "task",
@@ -507,6 +508,8 @@ function invalidationKeys(
       ];
     case "area":
       return [keys.workers(slug)];
+    case "experiment":
+      return [keys.experiments(slug)];
     case "workers":
       // The usage-limit and refused-login items of Needs you offer a switch to every account but the project's.
       return [keys.workers(slug), keys.needsYou(slug)];

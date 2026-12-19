@@ -261,3 +261,6 @@ amendment_target_started
 adoption_conflict
 main_session_peer_refused
 omp_effort_not_listed
+experiment_not_found
+experiment_running
+experiment_decided

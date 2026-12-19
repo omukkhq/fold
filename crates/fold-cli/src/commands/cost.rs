@@ -218,13 +218,13 @@ fn json_lines(response: &Response) -> Result<Vec<String>, RemoteError> {
 }
 
 /// `$5.87`; the daemon counts millionths of a US dollar.
-fn dollars(micro: u64) -> String {
+pub(super) fn dollars(micro: u64) -> String {
     let cents = micro.saturating_add(5_000) / 10_000;
     format!("${}.{:02}", cents / 100, cents % 100)
 }
 
 /// `980`, `64.5k`, `1.2M`, `2.01B` or `1.25T` tokens: thousands and millions with one decimal, billions and trillions with two, as the web's cost view writes them. A count that rounds up to 1000 of a unit shows in the next unit, so no text reads `1000.0M`.
-fn tokens_text(count: u64) -> String {
+pub(super) fn tokens_text(count: u64) -> String {
     // The count in `unit`s, rounded half up to `parts` parts of a unit.
     let rounded = |unit: u64, parts: u64| {
         let unit = u128::from(unit);

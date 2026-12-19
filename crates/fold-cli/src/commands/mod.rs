@@ -3,6 +3,7 @@ pub mod checks;
 pub mod confirm;
 pub mod cost;
 pub mod exclude;
+pub mod experiments;
 pub mod folder_status;
 pub mod gc;
 pub mod git;

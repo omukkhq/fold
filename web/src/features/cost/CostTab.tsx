@@ -54,6 +54,7 @@ import {
   type Usage,
   projectCoverage,
 } from "./measurements";
+import { ExperimentsSection } from "./ExperimentsSection";
 import { UsageBreakdown } from "./UsageBreakdown";
 import { mainAgentNote } from "./note";
 
@@ -106,6 +107,7 @@ export function CostTab({ slug, range }: { slug: string; range: CostRange }) {
       ) : (
         <CostContent slug={slug} view={view} range={range} now={now} />
       )}
+      <ExperimentsSection slug={slug} />
       {note === null ? null : (
         <p className="flex max-w-measure items-start gap-8 text-14 text-text-2">
           <Info aria-hidden="true" size={16} className="mt-2 shrink-0" />

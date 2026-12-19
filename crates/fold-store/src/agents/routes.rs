@@ -26,6 +26,10 @@ pub struct Route {
     pub advisor_disabled: bool,
     /// The effort the launch passed; `None` passed none, so the runtime's own default applied.
     pub effort: Option<Effort>,
+    /// The row id of the experiment arm the launch ran in, never shown outside the daemon.
+    pub experiment_arm: Option<i64>,
+    /// The blake3 of the prompt file the launch wrote, as 64 hex digits.
+    pub prompt_fingerprint: Option<String>,
     pub session_id: String,
     pub started_at: Timestamp,
     pub pid: Option<i64>,
@@ -191,8 +195,8 @@ pub async fn record(tx: &mut WriteTx, worker: i64, route: &Route) -> Result<(), 
     sqlx::query!(
         "INSERT INTO worker_session_routes
              (worker_process_id, session_id, started_at, pid, runtime, account, account_added_at, native_key, model, advisor,
-              advisor_disabled, effort)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              advisor_disabled, effort, experiment_arm_id, prompt_fingerprint)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         worker,
         route.session_id,
         started_at,
@@ -204,7 +208,9 @@ pub async fn record(tx: &mut WriteTx, worker: i64, route: &Route) -> Result<(), 
         route.model,
         route.advisor,
         route.advisor_disabled,
-        effort
+        effort,
+        route.experiment_arm,
+        route.prompt_fingerprint
     )
     .execute(tx.conn())
     .await?;
@@ -221,6 +227,8 @@ struct RawRoute {
     advisor: Option<String>,
     advisor_disabled: bool,
     effort: Option<String>,
+    experiment_arm_id: Option<i64>,
+    prompt_fingerprint: Option<String>,
     session_id: String,
     started_at: i64,
     pid: Option<i64>,
@@ -250,6 +258,8 @@ impl RawRoute {
                     Effort::parse(&text).ok_or(StoreError::Corrupt("worker_session_routes.effort"))
                 })
                 .transpose()?,
+            experiment_arm: self.experiment_arm_id,
+            prompt_fingerprint: self.prompt_fingerprint,
             session_id: self.session_id,
             started_at: time(self.started_at, "worker_session_routes.started_at")?,
             pid: self.pid,
@@ -262,7 +272,8 @@ macro_rules! select_routes {
         sqlx::query_as!(
             RawRoute,
             "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,
-                    advisor_disabled AS \"advisor_disabled: bool\", effort, session_id, started_at, pid
+                    advisor_disabled AS \"advisor_disabled: bool\", effort, experiment_arm_id,
+                    prompt_fingerprint, session_id, started_at, pid
              FROM worker_session_routes " + $tail
             $(, $arg)*
         )

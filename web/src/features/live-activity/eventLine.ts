@@ -1383,7 +1383,30 @@ const SPECS: Record<EventType, Spec> = {
   "workers.account_changed": { icon: Bot, text: accountChangedText },
   "workers.roles_changed": {
     icon: Bot,
-    text: () => "changed the runtime or model for new assignments",
+    text: () => "changed the runtime, model or effort for new assignments",
+  },
+  "experiment.started": {
+    icon: Bot,
+    text: (e) => {
+      const id = text(e.data.experiment) ?? "an experiment";
+      const variable = text(e.data.variable);
+      const role = text(e.data.role);
+      return variable && role
+        ? `started ${id} on the ${variable.replace("_", " ")} of ${role.replace("_", " ")}s`
+        : `started ${id}`;
+    },
+  },
+  "experiment.decided": {
+    icon: Bot,
+    text: (e) => {
+      const id = text(e.data.experiment) ?? "an experiment";
+      const decision = text(e.data.decision);
+      return decision === "adopt"
+        ? `decided to adopt the treatment of ${id}`
+        : decision === "reject"
+          ? `decided to reject the treatment of ${id}`
+          : `decided ${id}`;
+    },
   },
   "worker.waiting": { icon: Hourglass, text: waitingText },
   "worker.wait_ended": {

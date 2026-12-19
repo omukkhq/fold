@@ -277,6 +277,9 @@ define_codes! {
     AMENDMENT_TARGET_STARTED = "amendment_target_started",
     ADOPTION_CONFLICT = "adoption_conflict",
     OMP_EFFORT_NOT_LISTED = "omp_effort_not_listed",
+    EXPERIMENT_NOT_FOUND = "experiment_not_found",
+    EXPERIMENT_RUNNING = "experiment_running",
+    EXPERIMENT_DECIDED = "experiment_decided",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

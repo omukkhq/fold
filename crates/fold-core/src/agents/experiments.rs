@@ -1,0 +1,667 @@
+use std::fmt::Write as _;
+
+use crate::agents::effort::Effort;
+use crate::agents::roles::{CacheTtl, Role};
+use crate::config::{RoleConfig, Runtime};
+use crate::error::{FoldError, codes};
+use crate::tasks::define_names;
+use crate::time::Timestamp;
+
+define_names!(
+    /// The launch setting an experiment varies. fold applies `advisor`, `effort` and `cache_ttl` to a single launch; `assignment_summary` and `prompt` are named so their results can be stored once a launch can carry them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Variable {
+        Advisor = "advisor",
+        Effort = "effort",
+        CacheTtl = "cache_ttl",
+        AssignmentSummary = "assignment_summary",
+        Prompt = "prompt",
+    }
+);
+
+define_names!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    pub enum Arm {
+        Control = "control",
+        Treatment = "treatment",
+    }
+);
+
+define_names!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum ExperimentState {
+        Running = "running",
+        Stopped = "stopped",
+        Decided = "decided",
+    }
+);
+
+define_names!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Decision {
+        Adopt = "adopt",
+        Reject = "reject",
+    }
+);
+
+/// The tasks each arm needs before a report compares the arms, when the human names no other number. Fewer tasks show each arm's own numbers only.
+pub const DEFAULT_MIN_TASKS: u32 = 5;
+
+/// A reopen this soon after the completion shows the work was not done, so the outcome is not verified. A later reopen is new work.
+pub const REOPEN_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
+
+/// The value of `effort` that passes no effort, so the runtime's own default applies.
+pub const RUNTIME_DEFAULT: &str = "default";
+
+/// What one arm's value does to a launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    /// `None` passes no effort.
+    Effort(Option<Effort>),
+    CacheTtl(CacheTtl),
+    /// False turns the advisor off; true keeps the role's own advisor choice.
+    Advisor(bool),
+}
+
+impl Variable {
+    /// Whether fold can apply the variable to one launch on `runtime`. omp has no advisor and no Claude Code prompt cache setting.
+    pub fn applies(self, runtime: Runtime) -> bool {
+        match self {
+            Self::Effort => true,
+            Self::Advisor | Self::CacheTtl => runtime == Runtime::Claude,
+            Self::AssignmentSummary | Self::Prompt => false,
+        }
+    }
+
+    /// The setting `value` stands for, `None` for a value the variable does not take on `runtime`.
+    pub fn setting(self, value: &str, runtime: Runtime) -> Option<Setting> {
+        match self {
+            Self::Effort if value == RUNTIME_DEFAULT => Some(Setting::Effort(None)),
+            Self::Effort => Effort::parse(value)
+                .filter(|effort| effort.accepted(runtime))
+                .map(|effort| Setting::Effort(Some(effort))),
+            Self::CacheTtl => CacheTtl::parse(value).map(Setting::CacheTtl),
+            Self::Advisor => match value {
+                "on" => Some(Setting::Advisor(true)),
+                "off" => Some(Setting::Advisor(false)),
+                _ => None,
+            },
+            Self::AssignmentSummary | Self::Prompt => None,
+        }
+    }
+
+    fn values(self, runtime: Runtime) -> String {
+        match self {
+            Self::Effort => format!("{RUNTIME_DEFAULT}, {}", Effort::choices(runtime)),
+            Self::CacheTtl => "1h, 5m".to_owned(),
+            Self::Advisor => "on, off".to_owned(),
+            Self::AssignmentSummary | Self::Prompt => String::new(),
+        }
+    }
+}
+
+fn refused(message: String, hint: &str) -> FoldError {
+    FoldError::new(codes::INVALID_REQUEST, message).with_hint(hint)
+}
+
+/// Checks a new experiment of `role`, whose workers run on `runtime`, before anything is stored.
+pub fn check_start(
+    role: Role,
+    runtime: Runtime,
+    variable: Variable,
+    control: &str,
+    treatment: &str,
+    min_tasks: u32,
+) -> Result<(), FoldError> {
+    if !matches!(role, Role::TaskWorker | Role::Reviewer) {
+        return Err(refused(
+            format!("an experiment assigns its arms by task, and {role} works on no single task"),
+            "run the experiment on task_worker or reviewer",
+        ));
+    }
+    if matches!(variable, Variable::AssignmentSummary | Variable::Prompt) {
+        return Err(refused(
+            format!("fold cannot apply {variable} to a single launch yet"),
+            "vary advisor, effort or cache_ttl",
+        ));
+    }
+    if !variable.applies(runtime) {
+        return Err(refused(
+            format!(
+                "{role} runs on {}, which has no {variable} setting",
+                runtime.label()
+            ),
+            "vary effort, or run the experiment on a Claude Code role",
+        ));
+    }
+    if control == treatment {
+        return Err(refused(
+            "the control and the treatment are the same value".to_owned(),
+            "give the treatment the value to test and the control the value to compare it with",
+        ));
+    }
+    for (arm, value) in [("control", control), ("treatment", treatment)] {
+        if variable.setting(value, runtime).is_none() {
+            return Err(refused(
+                format!("the {arm} is not a {variable} value of {}", runtime.label()),
+                &format!("use one of {}", variable.values(runtime)),
+            ));
+        }
+    }
+    if min_tasks == 0 {
+        return Err(refused(
+            "an arm needs at least one task before a comparison".to_owned(),
+            "give a minimum of 1 or more tasks per arm",
+        ));
+    }
+    Ok(())
+}
+
+/// The arm of the next task of a stratum that already has `control` and `treatment` tasks: the arm with fewer, the control on a tie, so the arms alternate in the order their tasks first launch.
+pub fn next_arm(control: u64, treatment: u64) -> Arm {
+    if control <= treatment {
+        Arm::Control
+    } else {
+        Arm::Treatment
+    }
+}
+
+/// The exact change to `[roles.<role>]` that makes the treatment the role's own setting, against the role's section as the config file has it now. Adoption prints it for the owner to apply; fold never writes the config itself.
+pub fn adoption_diff(
+    role: Role,
+    variable: Variable,
+    treatment: &str,
+    section: Option<&RoleConfig>,
+) -> String {
+    let mut removed = Vec::new();
+    let mut added = Vec::new();
+    let current = section.cloned().unwrap_or_default();
+    match variable.setting(treatment, current.runtime.unwrap_or_default()) {
+        Some(Setting::Effort(effort)) => {
+            if current.effort != effort {
+                if let Some(old) = current.effort {
+                    removed.push(format!("effort = \"{old}\""));
+                }
+                if let Some(new) = effort {
+                    added.push(format!("effort = \"{new}\""));
+                }
+            }
+        }
+        Some(Setting::CacheTtl(ttl)) => {
+            if current.cache_ttl != Some(ttl) {
+                if let Some(old) = current.cache_ttl {
+                    removed.push(format!("cache_ttl = \"{}\"", old.as_str()));
+                }
+                added.push(format!("cache_ttl = \"{}\"", ttl.as_str()));
+            }
+        }
+        Some(Setting::Advisor(false)) => {
+            if let Some(advisor) = &current.advisor {
+                removed.push(format!("advisor = \"{advisor}\""));
+            }
+            if current.advisor_enabled != Some(false) {
+                if let Some(old) = current.advisor_enabled {
+                    removed.push(format!("advisor_enabled = {old}"));
+                }
+                added.push("advisor_enabled = false".to_owned());
+            }
+        }
+        Some(Setting::Advisor(true)) if current.advisor_enabled == Some(false) => {
+            removed.push("advisor_enabled = false".to_owned());
+        }
+        Some(Setting::Advisor(true)) | None => {}
+    }
+    let header = format!("[roles.{role}]");
+    if removed.is_empty() && added.is_empty() {
+        return format!(
+            "{header} already launches with {variable} {treatment}; nothing to change\n"
+        );
+    }
+    let mut diff = format!(" {header}\n");
+    for line in removed {
+        let _ = writeln!(diff, "-{line}");
+    }
+    for line in added {
+        let _ = writeln!(diff, "+{line}");
+    }
+    diff
+}
+
+/// One task of an experiment and what its arm's launches did, read from stored rows. Cost and token sums hold only the turns that reported them; the counts of turns that did not keep the unknown part unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArmTask {
+    pub arm: Arm,
+    pub assigned_at: Timestamp,
+    /// The task's first completion by an integration since the arm was assigned.
+    pub completed_at: Option<Timestamp>,
+    /// When a reopen reversed that completion.
+    pub reopened_at: Option<Timestamp>,
+    /// Whether the integration's checks on the merged tree passed; `None` when no such run exists.
+    pub checks_passed: Option<bool>,
+    pub turns: u64,
+    pub failed_turns: u64,
+    pub interrupted_turns: u64,
+    pub cost_micro_usd: u64,
+    pub cost_unknown_turns: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub tokens_unknown_turns: u64,
+    /// The input, cache read and cache write tokens of the arm's first turn of the task, `None` when it did not report them.
+    pub first_request_tokens: Option<u64>,
+    pub versions: u64,
+    pub failed_check_runs: u64,
+    pub request_changes: u64,
+}
+
+impl ArmTask {
+    /// Completed by an integration whose merged-tree checks passed, and not reopened within [`REOPEN_WINDOW_MS`].
+    pub fn verified(&self) -> bool {
+        self.completed_at.is_some_and(|done| {
+            self.checks_passed == Some(true)
+                && self.reopened_at.is_none_or(|reopened| {
+                    reopened.as_millis() - done.as_millis() > REOPEN_WINDOW_MS
+                })
+        })
+    }
+}
+
+/// The smallest, middle and largest value over tasks; the median of an even count is the lower middle value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spread {
+    pub min: u64,
+    pub median: u64,
+    pub max: u64,
+}
+
+impl Spread {
+    pub fn of(mut values: Vec<u64>) -> Option<Self> {
+        values.sort_unstable();
+        Some(Self {
+            min: *values.first()?,
+            median: values[(values.len() - 1) / 2],
+            max: *values.last()?,
+        })
+    }
+}
+
+/// One arm's numbers. Failed and interrupted turns count in the cost, so a cheaper arm that needs more attempts shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArmReport {
+    pub arm: Arm,
+    pub tasks: u64,
+    pub verified: u64,
+    pub turns: u64,
+    pub failed_turns: u64,
+    pub interrupted_turns: u64,
+    /// The cost of the turns that reported one.
+    pub cost_micro_usd: u64,
+    /// Turns whose cost is unknown; while any is, no cost per verified outcome is given.
+    pub cost_unknown_turns: u64,
+    pub cost_per_verified_micro_usd: Option<u64>,
+    /// Over the tasks whose every turn reported its cost.
+    pub cost_per_task: Option<Spread>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub tokens_unknown_turns: u64,
+    pub first_request_tokens: Option<Spread>,
+    /// Proposal versions after each task's first.
+    pub extra_versions: u64,
+    pub failed_check_runs: u64,
+    pub request_changes: u64,
+    pub time_to_integration_ms: Option<Spread>,
+}
+
+/// The treatment against the control, in thousandths: 1000 is equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Comparison {
+    pub control_verified_permille: u64,
+    pub treatment_verified_permille: u64,
+    /// `None` while either arm has a turn of unknown cost or no verified outcome.
+    pub cost_per_verified_permille: Option<u64>,
+    /// The treatment's median cost per task against the control's, `None` without a complete cost in both.
+    pub median_cost_per_task_permille: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExperimentReport {
+    pub min_tasks: u64,
+    pub control: ArmReport,
+    pub treatment: ArmReport,
+    /// Only when both arms have [`Self::min_tasks`] tasks.
+    pub comparison: Option<Comparison>,
+}
+
+fn arm_report(arm: Arm, rows: &[&ArmTask]) -> ArmReport {
+    let sum = |field: fn(&ArmTask) -> u64| rows.iter().map(|row| field(row)).sum::<u64>();
+    let verified = rows.iter().filter(|row| row.verified()).count() as u64;
+    let cost_micro_usd = sum(|row| row.cost_micro_usd);
+    let cost_unknown_turns = sum(|row| row.cost_unknown_turns);
+    ArmReport {
+        arm,
+        tasks: rows.len() as u64,
+        verified,
+        turns: sum(|row| row.turns),
+        failed_turns: sum(|row| row.failed_turns),
+        interrupted_turns: sum(|row| row.interrupted_turns),
+        cost_micro_usd,
+        cost_unknown_turns,
+        cost_per_verified_micro_usd: (cost_unknown_turns == 0 && verified > 0)
+            .then(|| cost_micro_usd / verified),
+        cost_per_task: Spread::of(
+            rows.iter()
+                .filter(|row| row.cost_unknown_turns == 0)
+                .map(|row| row.cost_micro_usd)
+                .collect(),
+        ),
+        input_tokens: sum(|row| row.input_tokens),
+        output_tokens: sum(|row| row.output_tokens),
+        cache_read_tokens: sum(|row| row.cache_read_tokens),
+        cache_write_tokens: sum(|row| row.cache_write_tokens),
+        tokens_unknown_turns: sum(|row| row.tokens_unknown_turns),
+        first_request_tokens: Spread::of(
+            rows.iter()
+                .filter_map(|row| row.first_request_tokens)
+                .collect(),
+        ),
+        extra_versions: sum(|row| row.versions.saturating_sub(1)),
+        failed_check_runs: sum(|row| row.failed_check_runs),
+        request_changes: sum(|row| row.request_changes),
+        time_to_integration_ms: Spread::of(
+            rows.iter()
+                .filter_map(|row| {
+                    let done = row.completed_at?.as_millis() - row.assigned_at.as_millis();
+                    u64::try_from(done).ok()
+                })
+                .collect(),
+        ),
+    }
+}
+
+fn permille(part: u64, whole: u64) -> Option<u64> {
+    (whole > 0).then(|| part.saturating_mul(1000) / whole)
+}
+
+/// Each arm's numbers from its tasks, and a comparison once both arms have `min_tasks` tasks.
+pub fn experiment_report(rows: &[ArmTask], min_tasks: u64) -> ExperimentReport {
+    let of = |arm: Arm| -> Vec<&ArmTask> { rows.iter().filter(|row| row.arm == arm).collect() };
+    let control = arm_report(Arm::Control, &of(Arm::Control));
+    let treatment = arm_report(Arm::Treatment, &of(Arm::Treatment));
+    let comparison =
+        (control.tasks >= min_tasks && treatment.tasks >= min_tasks).then(|| Comparison {
+            control_verified_permille: permille(control.verified, control.tasks).unwrap_or(0),
+            treatment_verified_permille: permille(treatment.verified, treatment.tasks).unwrap_or(0),
+            cost_per_verified_permille: treatment
+                .cost_per_verified_micro_usd
+                .zip(control.cost_per_verified_micro_usd)
+                .and_then(|(treated, base)| permille(treated, base)),
+            median_cost_per_task_permille: (control.cost_unknown_turns == 0
+                && treatment.cost_unknown_turns == 0)
+                .then(|| {
+                    treatment
+                        .cost_per_task
+                        .zip(control.cost_per_task)
+                        .and_then(|(treated, base)| permille(treated.median, base.median))
+                })
+                .flatten(),
+        });
+    ExperimentReport {
+        min_tasks,
+        control,
+        treatment,
+        comparison,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(millis: i64) -> Timestamp {
+        Timestamp::from_millis(millis).unwrap()
+    }
+
+    fn task(arm: Arm, cost: u64) -> ArmTask {
+        ArmTask {
+            arm,
+            assigned_at: at(1_000),
+            completed_at: Some(at(61_000)),
+            reopened_at: None,
+            checks_passed: Some(true),
+            turns: 2,
+            failed_turns: 0,
+            interrupted_turns: 0,
+            cost_micro_usd: cost,
+            cost_unknown_turns: 0,
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_tokens: 100,
+            cache_write_tokens: 20,
+            tokens_unknown_turns: 0,
+            first_request_tokens: Some(130),
+            versions: 1,
+            failed_check_runs: 0,
+            request_changes: 0,
+        }
+    }
+
+    #[test]
+    fn a_failed_attempt_counts_in_the_cost_per_verified_outcome() {
+        let mut failed = task(Arm::Treatment, 300);
+        failed.completed_at = None;
+        failed.failed_turns = 2;
+        let report = experiment_report(&[task(Arm::Treatment, 100), failed], 1);
+        assert_eq!(report.treatment.tasks, 2);
+        assert_eq!(report.treatment.verified, 1);
+        assert_eq!(report.treatment.cost_micro_usd, 400);
+        assert_eq!(report.treatment.cost_per_verified_micro_usd, Some(400));
+        assert_eq!(report.treatment.failed_turns, 2);
+        assert_eq!(
+            report.treatment.cost_per_task,
+            Some(Spread {
+                min: 100,
+                median: 100,
+                max: 300
+            })
+        );
+    }
+
+    #[test]
+    fn an_unknown_cost_stays_unknown_and_gives_no_ratio() {
+        let mut unknown = task(Arm::Control, 50);
+        unknown.cost_unknown_turns = 1;
+        let rows = [unknown, task(Arm::Treatment, 80)];
+        let report = experiment_report(&rows, 1);
+        assert_eq!(report.control.cost_micro_usd, 50);
+        assert_eq!(report.control.cost_unknown_turns, 1);
+        assert_eq!(report.control.cost_per_verified_micro_usd, None);
+        assert_eq!(report.control.cost_per_task, None);
+        let comparison = report.comparison.unwrap();
+        assert_eq!(comparison.cost_per_verified_permille, None);
+        assert_eq!(comparison.median_cost_per_task_permille, None);
+        assert_eq!(comparison.treatment_verified_permille, 1000);
+    }
+
+    #[test]
+    fn the_arms_are_compared_only_when_both_reach_the_minimum() {
+        let mut rows = vec![task(Arm::Control, 200), task(Arm::Control, 200)];
+        rows.push(task(Arm::Treatment, 100));
+        assert_eq!(experiment_report(&rows, 2).comparison, None);
+        rows.push(task(Arm::Treatment, 100));
+        let comparison = experiment_report(&rows, 2).comparison.unwrap();
+        assert_eq!(comparison.cost_per_verified_permille, Some(500));
+        assert_eq!(comparison.median_cost_per_task_permille, Some(500));
+    }
+
+    #[test]
+    fn an_early_reopen_or_checks_that_did_not_pass_leave_the_outcome_unverified() {
+        let mut reopened = task(Arm::Control, 1);
+        reopened.reopened_at = Some(at(61_000 + REOPEN_WINDOW_MS));
+        assert!(!reopened.verified());
+        reopened.reopened_at = Some(at(61_001 + REOPEN_WINDOW_MS));
+        assert!(reopened.verified());
+        let mut unchecked = task(Arm::Control, 1);
+        unchecked.checks_passed = None;
+        assert!(!unchecked.verified());
+        unchecked.checks_passed = Some(false);
+        assert!(!unchecked.verified());
+        let mut retried = task(Arm::Control, 1);
+        retried.versions = 3;
+        let report = experiment_report(&[retried], 1);
+        assert_eq!(report.control.extra_versions, 2);
+        assert_eq!(
+            report
+                .control
+                .time_to_integration_ms
+                .map(|spread| spread.median),
+            Some(60_000)
+        );
+    }
+
+    #[test]
+    fn arms_alternate_with_the_control_first_on_a_tie() {
+        assert_eq!(next_arm(0, 0), Arm::Control);
+        assert_eq!(next_arm(1, 0), Arm::Treatment);
+        assert_eq!(next_arm(1, 1), Arm::Control);
+        assert_eq!(next_arm(3, 5), Arm::Control);
+    }
+
+    #[test]
+    fn a_start_names_what_fold_cannot_apply() {
+        let start = |role, runtime, variable, control: &str, treatment: &str| {
+            check_start(role, runtime, variable, control, treatment, 3)
+        };
+        assert!(
+            start(
+                Role::TaskWorker,
+                Runtime::Claude,
+                Variable::Effort,
+                "high",
+                "medium"
+            )
+            .is_ok()
+        );
+        assert!(
+            start(
+                Role::Reviewer,
+                Runtime::Omp,
+                Variable::Effort,
+                "default",
+                "minimal"
+            )
+            .is_ok()
+        );
+        assert!(
+            start(
+                Role::TaskWorker,
+                Runtime::Claude,
+                Variable::Advisor,
+                "on",
+                "off"
+            )
+            .is_ok()
+        );
+        for (role, runtime, variable, control, treatment, words) in [
+            (
+                Role::AreaLead,
+                Runtime::Claude,
+                Variable::Effort,
+                "high",
+                "low",
+                "works on no single task",
+            ),
+            (
+                Role::TaskWorker,
+                Runtime::Claude,
+                Variable::Prompt,
+                "a",
+                "b",
+                "cannot apply prompt",
+            ),
+            (
+                Role::Reviewer,
+                Runtime::Omp,
+                Variable::CacheTtl,
+                "1h",
+                "5m",
+                "has no cache_ttl",
+            ),
+            (
+                Role::TaskWorker,
+                Runtime::Claude,
+                Variable::Effort,
+                "high",
+                "high",
+                "the same value",
+            ),
+            (
+                Role::TaskWorker,
+                Runtime::Claude,
+                Variable::Effort,
+                "high",
+                "minimal",
+                "treatment is not",
+            ),
+            (
+                Role::TaskWorker,
+                Runtime::Claude,
+                Variable::Advisor,
+                "yes",
+                "off",
+                "control is not",
+            ),
+        ] {
+            let error = start(role, runtime, variable, control, treatment).unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_REQUEST);
+            assert!(error.message().contains(words), "{}", error.message());
+        }
+        assert!(
+            check_start(
+                Role::TaskWorker,
+                Runtime::Claude,
+                Variable::Effort,
+                "high",
+                "low",
+                0
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn adoption_prints_the_exact_role_section_change() {
+        let section = RoleConfig {
+            effort: Some(Effort::High),
+            advisor: Some("opus".to_owned()),
+            ..RoleConfig::default()
+        };
+        assert_eq!(
+            adoption_diff(Role::TaskWorker, Variable::Effort, "medium", Some(&section)),
+            " [roles.task_worker]\n-effort = \"high\"\n+effort = \"medium\"\n"
+        );
+        assert_eq!(
+            adoption_diff(
+                Role::TaskWorker,
+                Variable::Effort,
+                "default",
+                Some(&section)
+            ),
+            " [roles.task_worker]\n-effort = \"high\"\n"
+        );
+        assert_eq!(
+            adoption_diff(Role::TaskWorker, Variable::Advisor, "off", Some(&section)),
+            " [roles.task_worker]\n-advisor = \"opus\"\n+advisor_enabled = false\n"
+        );
+        assert_eq!(
+            adoption_diff(Role::Reviewer, Variable::CacheTtl, "1h", None),
+            " [roles.reviewer]\n+cache_ttl = \"1h\"\n"
+        );
+        assert_eq!(
+            adoption_diff(Role::Reviewer, Variable::Advisor, "on", None),
+            "[roles.reviewer] already launches with advisor on; nothing to change\n"
+        );
+    }
+}

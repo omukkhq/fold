@@ -400,8 +400,23 @@ describe("eventLine", () => {
     expect(line("area.updated")).toBe("changed the profile of an area");
     expect(line("workers.limits_changed")).toBe("changed the worker limits");
     expect(line("workers.roles_changed")).toBe(
-      "changed the runtime or model for new assignments",
+      "changed the runtime, model or effort for new assignments",
     );
+    expect(
+      line("experiment.started", {
+        experiment: "X-2",
+        role: "task_worker",
+        variable: "cache_ttl",
+      }),
+    ).toBe("started X-2 on the cache ttl of task workers");
+    expect(line("experiment.started", {})).toBe("started an experiment");
+    expect(
+      line("experiment.decided", { experiment: "X-2", decision: "adopt" }),
+    ).toBe("decided to adopt the treatment of X-2");
+    expect(
+      line("experiment.decided", { experiment: "X-2", decision: "reject" }),
+    ).toBe("decided to reject the treatment of X-2");
+    expect(line("experiment.decided", {})).toBe("decided an experiment");
     expect(line("project.paused")).toBe("paused every agent of the project");
     expect(line("project.resumed")).toBe("resumed the agents of the project");
     expect(line("task.reported")).toBe(
