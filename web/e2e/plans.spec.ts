@@ -7,6 +7,9 @@ import {
 } from "./support/fold";
 import { expect, test } from "./support/fixtures";
 
+// The stub main takes its turns strictly in order, one per direct message, so the milestone case needs the turns the first case used: a failure skips the cases after it.
+test.describe.configure({ mode: "serial" });
+
 test("a plan is reviewed in two browsers: the replaced version turns read-only and both people approve the exact latest version and it publishes once", async ({
   signIn,
   fold,
@@ -137,7 +140,7 @@ test("a milestone plan shows its revision, route, reason and served criteria, an
     body: "Please plan the goal list.",
     submission_id: crypto.randomUUID(),
   });
-  await fold.waitForPlan(author.request, 1, MILESTONE_PLAN);
+  await fold.waitForPlan(author.request, 1, MILESTONE_PLAN, 30_000);
 
   const v1 = `/p/${fold.plans}/plan-reviews/${MILESTONE_PLAN}/1`;
   await author.goto(v1);

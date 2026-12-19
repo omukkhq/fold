@@ -456,6 +456,7 @@ export class Fold {
     api: APIRequestContext,
     version: number,
     name = PLAN,
+    timeoutMs = SEED_WAIT_MS,
   ): Promise<void> {
     await until(
       `plan ${name} v${String(version)}`,
@@ -465,7 +466,7 @@ export class Fold {
         );
         return response.ok() ? true : undefined;
       },
-      SEED_WAIT_MS,
+      timeoutMs,
     );
   }
 }
