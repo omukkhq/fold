@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use axum::http::{Method, StatusCode};
-use fold_core::{AgentName, TaskId, WorkerState, codes};
+use fold_core::{Actor, AgentActor, AgentName, HumanName, TaskId, WorkerName, WorkerState, codes};
 use fold_daemon::services::agents::GOAL_PAUSE_TURN;
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
@@ -198,6 +198,27 @@ async fn until_waiting(h: &Harness, expected: Vec<(Value, Value)>) {
         if now == expected { Ok(()) } else { Err(now) }
     })
     .await;
+}
+
+fn agent_actor(worker: &str) -> Actor {
+    let worker = WorkerName::parse(worker).unwrap();
+    Actor::Agent(AgentActor {
+        agent: worker.agent(),
+        worker,
+        tags: Vec::new(),
+    })
+}
+
+/// The `worker.start_queued` events that resume a worker's own session, by the agent they name.
+async fn queued_resumes(h: &Harness) -> Vec<String> {
+    h.events()
+        .await
+        .into_iter()
+        .filter(|event| {
+            event.kind == "worker.start_queued" && event.data["resumes_session"] == true
+        })
+        .filter_map(|event| event.data["name"].as_str().map(str::to_owned))
+        .collect()
 }
 
 fn task(number: i64) -> TaskId {
@@ -539,11 +560,38 @@ async fn acceptance_110_a_cancellation_confirms_its_preview_and_releases_the_goa
         .map(|ready| ready.id)
         .collect();
     assert!(ready.contains(&task(3)), "{ready:?}");
+
     let other = start(&h, "T-4").await;
     let export = start(&h, "T-3").await;
     assert_eq!(
         running_task_workers(&h, &[WORKER, &sync, &other, &export]),
         2
+    );
+
+    // The worker the pause stopped and the cancellation kept stopped runs for no message fold owes it; only its lead's own resume runs it again, in its own session.
+    h.call(MAIN, "set_worker_limits", json!({"task_worker": 3}))
+        .await;
+    let runs = fake.runs_of(&sync).len();
+    h.call(
+        LEAD,
+        "send_message",
+        json!({"to": [sync], "body": "Where does the sync stand?"}),
+    )
+    .await;
+    let stopped = worker(&h, &sync).await;
+    h.handle
+        .agents()
+        .resume_worker(
+            &agent_actor(LEAD),
+            &AgentName::parse(&sync).unwrap(),
+            "Finish what you have.".to_owned(),
+        )
+        .await
+        .expect("no message started the cancelled goal's worker before its lead");
+    let again = until_runs(&fake, &sync, runs + 1).await;
+    assert_eq!(
+        again.last().unwrap().flag("--resume"),
+        Some(stopped.session_id.as_str())
     );
     assert_consistent(&h.project).await;
 }
@@ -672,4 +720,178 @@ async fn acceptance_110_a_paused_goal_stages_a_delegated_plan_for_a_person() {
         "approve_and_publish"
     );
     assert_eq!(revision(&h).await, 1);
+}
+
+/// The resume queues only the workers the pause itself stopped: a worker that its lead stopped in the same millisecond as the pause is not one of them. While the goal is paused, each actor's own resume of a held worker is refused with a step of its own.
+#[tokio::test]
+async fn acceptance_110_the_resume_queues_only_the_workers_the_pause_stopped() {
+    let fake = FakeClaude::new("result");
+    let (h, _work) = two_goals(&fake, &["Store drafts", "Sync drafts"], &["Index notes"]).await;
+    let sync = start(&h, "T-2").await;
+    h.call(LEAD, "stop_worker", json!({"name": WORKER})).await;
+    until_state(&h, WORKER, WorkerState::Stopped).await;
+    let (status, _) = control(
+        &h,
+        "G-1",
+        "pause",
+        json!({"request_key": "pause-1", "reason": "Wait for the storage review."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    until_state(&h, &sync, WorkerState::Stopped).await;
+    assert_eq!(
+        worker(&h, WORKER).await.stopped_at,
+        Some(h.project.now()),
+        "the lead's stop and the pause share their millisecond"
+    );
+
+    let lead = h
+        .handle
+        .agents()
+        .resume_worker(
+            &agent_actor(LEAD),
+            &AgentName::parse(&sync).unwrap(),
+            "Go on.".to_owned(),
+        )
+        .await
+        .unwrap_err();
+    let lead = fold_core::FoldError::from(lead);
+    assert_eq!(lead.code(), codes::GOAL_PAUSED);
+    assert!(
+        lead.hint().is_some_and(|hint| hint.contains("queue: true")),
+        "{lead:?}"
+    );
+    let person = h
+        .handle
+        .agents()
+        .resume_worker(
+            &Actor::human(HumanName::parse(HUMAN).unwrap()),
+            &AgentName::parse(&sync).unwrap(),
+            "Go on.".to_owned(),
+        )
+        .await
+        .unwrap_err();
+    let person = fold_core::FoldError::from(person);
+    assert_eq!(person.code(), codes::GOAL_PAUSED);
+    assert!(
+        person
+            .hint()
+            .is_some_and(|hint| hint.starts_with("resume G-1")),
+        "{person:?}"
+    );
+
+    let (status, _) = control(
+        &h,
+        "G-1",
+        "resume",
+        json!({"request_key": "resume-1", "reason": "The review passed."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(queued_resumes(&h).await, vec![sync.clone()]);
+    eventually(WAIT, async || {
+        h.events()
+            .await
+            .into_iter()
+            .find(|event| {
+                event.kind == "worker.started"
+                    && event.data["agent"] == sync.as_str()
+                    && event.data["queued"] == true
+            })
+            .ok_or(())
+    })
+    .await;
+    assert_eq!(worker(&h, WORKER).await.state, WorkerState::Stopped);
+    assert_consistent(&h.project).await;
+}
+
+/// A resume that commits while the pause's stop of a worker still ends its process queues that worker, and its queued start waits for the stop to end and then runs the worker in its own session once.
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_110_a_resume_during_the_stop_queues_the_stopping_worker() {
+    let scenario = fail::FailScenario::setup();
+    let fake = FakeClaude::new("result");
+    let (h, _work) = two_goals(&fake, &["Store drafts"], &["Index notes"]).await;
+    let session = worker(&h, WORKER).await.session_id;
+    let runs = fake.runs_of(WORKER).len();
+    let (arrivals, release) = crate::workers_failpoints::hold("worker_goal_stop_marked");
+    let (status, _) = control(
+        &h,
+        "G-1",
+        "pause",
+        json!({"request_key": "pause-1", "reason": "Wait."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    crate::workers_failpoints::arrival(arrivals).await;
+    assert_eq!(worker(&h, WORKER).await.state, WorkerState::Stopping);
+    let (status, _) = control(
+        &h,
+        "G-1",
+        "resume",
+        json!({"request_key": "resume-1", "reason": "Go on."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(queued_resumes(&h).await, vec![WORKER.to_owned()]);
+    release.send(()).unwrap();
+    fail::remove("worker_goal_stop_marked");
+    let again = until_runs(&fake, WORKER, runs + 1).await;
+    let last = again.last().unwrap();
+    assert_eq!(last.flag("--resume"), Some(session.as_str()));
+    assert!(last.stdin.iter().any(|line| line.contains(GOAL_PAUSE_TURN)));
+    let queued = h
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| {
+            event.kind == "worker.started"
+                && event.data["agent"] == WORKER
+                && event.data["queued"] == true
+        })
+        .count();
+    assert_eq!(queued, 1, "the queued start runs it once");
+    assert_consistent(&h.project).await;
+    scenario.teardown();
+}
+
+/// A resume that commits before the pause's stop of a worker begins leaves the worker running, and queues nothing.
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn acceptance_110_a_resume_before_the_stop_leaves_the_worker_running() {
+    let scenario = fail::FailScenario::setup();
+    let fake = FakeClaude::new("result");
+    let (h, _work) = two_goals(&fake, &["Store drafts"], &["Index notes"]).await;
+    let runs = fake.runs_of(WORKER).len();
+    let (arrivals, release) = crate::workers_failpoints::hold("worker_goal_stop_before");
+    let (done, finish) = crate::workers_failpoints::hold("worker_goal_stop_done");
+    finish.send(()).unwrap();
+    let (status, _) = control(
+        &h,
+        "G-1",
+        "pause",
+        json!({"request_key": "pause-1", "reason": "Wait."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    crate::workers_failpoints::arrival(arrivals).await;
+    let (status, _) = control(
+        &h,
+        "G-1",
+        "resume",
+        json!({"request_key": "resume-1", "reason": "Go on."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    release.send(()).unwrap();
+    fail::remove("worker_goal_stop_before");
+    crate::workers_failpoints::arrival(done).await;
+    let state = worker(&h, WORKER).await.state;
+    assert!(
+        matches!(state, WorkerState::Idle | WorkerState::Working),
+        "{state:?}"
+    );
+    assert!(queued_resumes(&h).await.is_empty());
+    assert_eq!(fake.runs_of(WORKER).len(), runs);
+    scenario.teardown();
 }

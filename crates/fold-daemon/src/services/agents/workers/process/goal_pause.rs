@@ -13,20 +13,37 @@ use crate::services::agents::workers::code_of;
 /// The first turn of each task worker that runs again in its own session after the resume of its goal. Its claims kept their leases through the pause.
 pub const GOAL_PAUSE_TURN: &str = "fold resumed you after a person paused the goal of your task. Your claims kept their leases. Check your inbox, your claims and your workspace, then continue your work.";
 
+/// The pause that holds a bound task of the task worker `row`, as the goal and the id of its control row; the worker then does not run.
+pub(super) async fn goal_hold(
+    conn: &mut SqliteConnection,
+    row: &WorkerProcessRow,
+) -> Result<Option<(GoalId, i64)>, StoreError> {
+    if row.role != Role::TaskWorker || row.tasks.is_empty() {
+        return Ok(None);
+    }
+    let held = goal_controls::held(&mut *conn).await?;
+    let Some(goal) = row
+        .tasks
+        .iter()
+        .find_map(|task| held.get(task).map(|hold| hold.goal))
+    else {
+        return Ok(None);
+    };
+    Ok(goal_controls::latest(conn, goal)
+        .await?
+        .map(|latest| (goal, latest.id)))
+}
+
 /// Whether a paused goal holds a bound task of the task worker `row`, which then does not run.
 pub(super) async fn goal_holds(
     conn: &mut SqliteConnection,
     row: &WorkerProcessRow,
 ) -> Result<bool, StoreError> {
-    if row.role != Role::TaskWorker || row.tasks.is_empty() {
-        return Ok(false);
-    }
-    let held = goal_controls::held(conn).await?;
-    Ok(row.tasks.iter().any(|task| held.contains_key(task)))
+    Ok(goal_hold(conn, row).await?.is_some())
 }
 
 impl Supervisor {
-    /// Stops each task worker that the pause of `goal` now holds, or for a cancellation each task worker of the goal's tasks, the way `stop_worker` stops it: a working turn is interrupted, and the worker keeps its session, claims and files. A stopped worker gives up its place under the worker limits, so other work can take it during the pause. The claims of a paused goal's workers keep their leases until the resume, which queues the workers to run again in their own sessions; a cancelled goal's tasks are normal tasks, whose claims run out so that a person hears of them.
+    /// Stops each task worker that the pause of `goal` now holds, or for a cancellation each task worker of the goal's tasks, the way `stop_worker` stops it: a working turn is interrupted, and the worker keeps its session, claims and files. Each stop records on the worker's row that this control stopped it ([`Supervisor::stop_for_goal`]), so no resume that fold owes the worker starts it: a paused goal's resume queues the workers its pause stopped to run again in their own sessions, and a cancelled goal's workers run again only when a person or their lead starts them. A stopped worker gives up its place under the worker limits, so other work can take it during the pause. The claims of a paused goal's workers keep their leases until the resume; a cancelled goal's tasks are normal tasks, whose claims run out so that a person hears of them. Only the goal's latest control stops workers, so the event of a pause that a resume already followed stops none.
     pub(super) async fn stop_goal_workers(self, goal: GoalId, control: Control) {
         let rows = match self.goal_workers(goal, control).await {
             Ok(rows) => rows,
@@ -38,11 +55,14 @@ impl Supervisor {
                 return;
             }
         };
+        let Some((id, rows)) = rows else {
+            return;
+        };
         let mut stops = tokio::task::JoinSet::new();
         for row in rows {
             let supervisor = self.clone();
             stops.spawn(async move {
-                if let Err(error) = supervisor.stop(&row.agent).await {
+                if let Err(error) = supervisor.stop_for_goal(&row.agent, goal, id).await {
                     tracing::warn!(agent = %row.agent, code = code_of(&error), "could not stop a worker of a paused or cancelled goal");
                 }
             });
@@ -50,13 +70,19 @@ impl Supervisor {
         while stops.join_next().await.is_some() {}
     }
 
-    /// The task workers that have not ended and that work on a task of `goal`: for a pause only while the pause still holds the task, so a resume that came first leaves them running.
+    /// The id of the goal's latest control, when it is still the pause or cancellation `control`, with the task workers that have not ended and that work on a task of `goal`: for a pause only while the pause still holds the task.
     async fn goal_workers(
         &self,
         goal: GoalId,
         control: Control,
-    ) -> Result<Vec<WorkerProcessRow>, StoreError> {
+    ) -> Result<Option<(i64, Vec<WorkerProcessRow>)>, StoreError> {
         let mut conn = self.inner.store.read().acquire().await?;
+        let Some(latest) = goal_controls::latest(&mut conn, goal).await? else {
+            return Ok(None);
+        };
+        if Control::after(Some(latest.action)) != control || control == Control::Runs {
+            return Ok(None);
+        }
         let tasks: BTreeSet<_> = match control {
             Control::Paused => goal_controls::held(&mut conn)
                 .await?
@@ -64,16 +90,12 @@ impl Supervisor {
                 .filter(|(_, hold)| hold.goal == goal)
                 .map(|(task, _)| task)
                 .collect(),
-            Control::Cancelled => goal_controls::goal_tasks(&mut conn, goal)
+            Control::Cancelled | Control::Runs => goal_controls::goal_tasks(&mut conn, goal)
                 .await?
                 .into_iter()
                 .collect(),
-            Control::Runs => BTreeSet::new(),
         };
-        if tasks.is_empty() {
-            return Ok(Vec::new());
-        }
-        Ok(agents::list_running_worker_processes(&mut conn)
+        let rows = agents::list_running_worker_processes(&mut conn)
             .await?
             .into_iter()
             .filter(|row| {
@@ -81,7 +103,8 @@ impl Supervisor {
                     && row.state != WorkerState::Stopping
                     && row.tasks.iter().any(|task| tasks.contains(task))
             })
-            .collect())
+            .collect();
+        Ok(Some((latest.id, rows)))
     }
 
     /// Serves, after the resume of `goal`, the resumes, send-backs, failed checks and messages that its pause held back. The resume itself queued the task workers that the pause stopped (see the start queue); a task worker of the goal that kept a running state without a process, such as one that a daemon stop left before the pause stopped it, keeps its place and runs again here in its own session with [`GOAL_PAUSE_TURN`]. A worker that another paused goal still holds, or any worker while the project is paused, stays as it is.

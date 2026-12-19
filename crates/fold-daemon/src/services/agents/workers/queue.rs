@@ -255,6 +255,22 @@ pub(super) fn queued_run(
     }
 }
 
+/// The `details.reason` of [`worker_stopping`].
+const WORKER_STOPPING: &str = "worker_stopping";
+
+/// The refusal of a queued start that resumes the session of `agent` while the worker still stops: a later pass, after its stop ends, runs it.
+fn worker_stopping(agent: &AgentName) -> FoldError {
+    FoldError::new(
+        codes::WORKER_EXISTS,
+        format!("worker {agent} is still stopping"),
+    )
+    .with_details([
+        ("agent", json!(agent.as_str())),
+        ("reason", json!(WORKER_STOPPING)),
+    ])
+    .with_hint("wait for its stop to end; the queue starts it then")
+}
+
 /// Whether a refusal of the worker limits names a limit of 0, which no stop frees a place under.
 fn zero_limit(error: &FoldError) -> bool {
     error.details().is_some_and(|details| {
@@ -649,13 +665,17 @@ fn refusal(error: AgentError) -> Result<Refusal, AgentError> {
     if let Some(reason) = waiting_for(&error) {
         return Ok(Refusal::Waits(reason));
     }
+    let reason = |error: &FoldError, code: &str, reason: &str| {
+        error.code() == code
+            && error
+                .details()
+                .and_then(|details| details.get("reason"))
+                .is_some_and(|found| found == reason)
+    };
     match error {
         AgentError::Fold(error)
-            if error.code() == codes::INVALID_REQUEST
-                && error
-                    .details()
-                    .and_then(|details| details.get("reason"))
-                    .is_some_and(|reason| reason == "queued_start_ended") =>
+            if reason(&error, codes::INVALID_REQUEST, "queued_start_ended")
+                || reason(&error, codes::WORKER_EXISTS, WORKER_STOPPING) =>
         {
             Ok(Refusal::Ended)
         }
@@ -1119,6 +1139,14 @@ impl AgentService {
                 (existing, exists)
             }
         };
+        // A goal's resume can queue a worker whose stop for the pause still ends its process; its start waits for that end instead of dropping.
+        if row.resumes_session
+            && let Some(worker) = &existing
+            && worker.role == row.role
+            && worker.state == WorkerState::Stopping
+        {
+            return Ok(Assessed::Refused(worker_stopping(&worker.agent)));
+        }
         let run = queued_run(
             row.role,
             name.as_ref(),

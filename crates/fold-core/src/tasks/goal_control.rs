@@ -144,6 +144,37 @@ pub fn held(goal: GoalId, control: Control, task: Option<TaskId>) -> FoldError {
     error
 }
 
+/// The `details.reason` of [`stopped_by_goal`].
+pub const STOPPED_BY_GOAL: &str = "stopped_by_goal";
+
+/// The refusal of a start that fold owes a task worker that the pause or cancellation of `goal` stopped, such as for requested changes, failed checks or a message: a worker a pause stopped runs again only through the start that the goal's resume queued for it, and one a cancellation stopped only when a person or its lead starts it. The work stays owed for that start, which tells it.
+pub fn stopped_by_goal(goal: GoalId, action: ControlAction) -> FoldError {
+    let (code, message, hint) = match action {
+        ControlAction::Cancel => (
+            codes::GOAL_CANCELLED,
+            format!("a person cancelled {goal}, which stopped this worker"),
+            "a person or the worker's lead starts it again with resume_worker or restart_worker",
+        ),
+        ControlAction::Pause | ControlAction::Resume => (
+            codes::GOAL_PAUSED,
+            format!("a person paused {goal}, which stopped this worker"),
+            "the worker runs again through its queued start once a person resumes the goal",
+        ),
+    };
+    FoldError::new(code, message)
+        .with_details([("goal", json!(goal)), ("reason", json!(STOPPED_BY_GOAL))])
+        .with_hint(hint)
+}
+
+/// Whether `error` is the refusal of [`stopped_by_goal`].
+pub fn is_stopped_by_goal(error: &FoldError) -> bool {
+    [codes::GOAL_PAUSED, codes::GOAL_CANCELLED].contains(&error.code())
+        && error
+            .details()
+            .and_then(|details| details.get("reason"))
+            .is_some_and(|reason| reason == STOPPED_BY_GOAL)
+}
+
 /// The goal that holds one task and how.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hold {
@@ -401,6 +432,23 @@ mod tests {
 
     fn reason_of(error: &FoldError) -> Option<&str> {
         error.details()?.get("reason")?.as_str()
+    }
+
+    #[test]
+    fn a_goal_stop_refusal_names_its_control_and_differs_from_a_hold() {
+        let paused = stopped_by_goal(goal(3), ControlAction::Pause);
+        assert_eq!(paused.code(), codes::GOAL_PAUSED);
+        assert!(is_stopped_by_goal(&paused));
+        let ended = stopped_by_goal(goal(3), ControlAction::Cancel);
+        assert_eq!(ended.code(), codes::GOAL_CANCELLED);
+        assert!(is_stopped_by_goal(&ended));
+        assert!(
+            ended
+                .hint()
+                .is_some_and(|hint| hint.contains("resume_worker"))
+        );
+        assert!(!is_stopped_by_goal(&held(goal(3), Control::Paused, None)));
+        assert!(!is_stopped_by_goal(&cancelled(goal(3))));
     }
 
     #[test]

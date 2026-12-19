@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes SET goal_stop_id = ?2\n         WHERE goal_stop_id IN (SELECT c.id FROM goal_controls c JOIN goals g ON g.id = c.goal_id WHERE g.number = ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2b114b547eef88ba397a4492479ecd8b5d5351e234746795e2a981ebc8ba0d36"
+}

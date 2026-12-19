@@ -83,3 +83,10 @@ WHEN OLD.ended_at IS NOT NULL
 BEGIN
     SELECT RAISE(ABORT, 'a queued worker start only ends, once');
 END;
+
+-- The pause or cancellation of a goal that stopped this task worker. A row a goal's pause stopped runs again only through the queued start that the goal's resume writes for it, and a row a cancellation stopped only through a person's or a lead's own start; no resume that fold owes it starts it before then. Every start of the row clears it, and a cancellation moves its pause's marks to itself.
+ALTER TABLE worker_processes ADD COLUMN goal_stop_id INTEGER REFERENCES goal_controls (id) CONSTRAINT worker_processes_goal_stop_ended CHECK (
+    goal_stop_id IS NULL OR (role = 'task_worker' AND state IN ('stopping', 'stopped', 'failed'))
+);
+
+CREATE INDEX worker_processes_goal_stop ON worker_processes (goal_stop_id) WHERE goal_stop_id IS NOT NULL;

@@ -173,7 +173,7 @@ impl Supervisor {
         }
         let turn = notice_turn(&notices);
         let watch = match self
-            .resume_as(agent, turn.clone(), "resume_worker", false)
+            .resume_as(agent, turn.clone(), "resume_worker", super::Asker::Fold)
             .await
         {
             Ok(watch) => watch,

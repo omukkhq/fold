@@ -1,11 +1,22 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT g.number AS goal, c.action, c.version, c.actor, c.reason, c.request_key, c.preview_digest, c.created_at\n           FROM goal_controls c JOIN goals g ON g.id = c.goal_id\n           WHERE g.number = ? ORDER BY c.id DESC LIMIT 1",
+  "query": "SELECT c.id AS \"id!: i64\", g.number AS goal, c.action, c.version, c.actor, c.reason, c.request_key, c.preview_digest, c.created_at\n           FROM goal_controls c JOIN goals g ON g.id = c.goal_id\n           WHERE c.actor = ? AND c.request_key = ?",
   "describe": {
     "columns": [
       {
-        "name": "goal",
+        "name": "id!: i64",
         "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "goal",
+        "ordinal": 1,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -16,7 +27,7 @@
       },
       {
         "name": "action",
-        "ordinal": 1,
+        "ordinal": 2,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -27,7 +38,7 @@
       },
       {
         "name": "version",
-        "ordinal": 2,
+        "ordinal": 3,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -38,7 +49,7 @@
       },
       {
         "name": "actor",
-        "ordinal": 3,
+        "ordinal": 4,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -49,7 +60,7 @@
       },
       {
         "name": "reason",
-        "ordinal": 4,
+        "ordinal": 5,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -60,7 +71,7 @@
       },
       {
         "name": "request_key",
-        "ordinal": 5,
+        "ordinal": 6,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -71,7 +82,7 @@
       },
       {
         "name": "preview_digest",
-        "ordinal": 6,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "created_at",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,9 +104,10 @@
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
+      false,
       false,
       false,
       false,
@@ -106,5 +118,5 @@
       false
     ]
   },
-  "hash": "c98a228a1b9b57f7d121a668fe3edc06a37c76cde5ce10d8dd2959cd16a7ff16"
+  "hash": "b463650a4e7b0a154ab6c784e23bf2761ac35a99cca731732781081b2af85219"
 }

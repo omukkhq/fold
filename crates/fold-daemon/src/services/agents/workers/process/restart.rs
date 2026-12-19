@@ -127,7 +127,7 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Runs a worker whose row kept its state without a process again in its own session with `--resume`, after a daemon start or a pause; a task worker that a paused goal holds is stopped instead, and the resume of the goal queues it again; a worker whose session is gone starts again in a new one, which also gets `lost` after its own note. A worker with an open question waits without a process until a human answers it. `told` is the own work that `turn` tells; see [`Supervisor::relaunch_told`].
+    /// Runs a worker whose row kept its state without a process again in its own session with `--resume`, after a daemon start or a pause; a task worker that a paused goal holds is stopped for the pause instead ([`Supervisor::stop_for_goal`]), and the resume of the goal queues it again; a worker whose session is gone starts again in a new one, which also gets `lost` after its own note. A worker with an open question waits without a process until a human answers it. `told` is the own work that `turn` tells; see [`Supervisor::relaunch_told`].
     pub(super) async fn relaunch(
         &self,
         row: &WorkerProcessRow,
@@ -135,10 +135,7 @@ impl Supervisor {
         lost: Option<String>,
         told: &OwnWork,
     ) -> Result<(), AgentError> {
-        if self.waits_for_answer(row).await? {
-            return Ok(());
-        }
-        {
+        let hold = {
             let mut conn = self
                 .inner
                 .store
@@ -146,12 +143,15 @@ impl Supervisor {
                 .acquire()
                 .await
                 .map_err(StoreError::from)?;
-            if super::goal_pause::goal_holds(&mut conn, row).await? {
-                drop(conn);
-                // A paused goal's worker gives up its place; the resume of the goal queues it again.
-                self.stop(&row.agent).await?;
-                return Ok(());
-            }
+            super::goal_pause::goal_hold(&mut conn, row).await?
+        };
+        // A paused goal's worker gives up its place, also one that waits for an answer, as the pause's own stop does; the resume of the goal queues it again.
+        if let Some((goal, control)) = hold {
+            self.stop_for_goal(&row.agent, goal, control).await?;
+            return Ok(());
+        }
+        if self.waits_for_answer(row).await? {
+            return Ok(());
         }
         if row.role == Role::Main {
             let config = load_config(&self.inner.paths).await?;

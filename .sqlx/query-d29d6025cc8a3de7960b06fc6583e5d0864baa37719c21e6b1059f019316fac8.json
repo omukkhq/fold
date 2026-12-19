@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.number AS \"goal!: i64\", c.action AS \"action!: String\"\n           FROM worker_processes w JOIN goal_controls c ON c.id = w.goal_stop_id JOIN goals g ON g.id = c.goal_id\n           WHERE w.id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "goal!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "action!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "action"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d29d6025cc8a3de7960b06fc6583e5d0864baa37719c21e6b1059f019316fac8"
+}

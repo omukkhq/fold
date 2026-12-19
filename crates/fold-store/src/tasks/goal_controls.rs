@@ -10,6 +10,8 @@ use crate::{StoreError, WriteTx};
 /// One pause, resume or cancellation of a goal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlRow {
+    /// The row id, which a goal stop of a worker names; it never leaves the daemon.
+    pub id: i64,
     pub goal: GoalId,
     pub action: ControlAction,
     /// The active approved version the person saw.
@@ -33,6 +35,7 @@ pub struct NewControl<'a> {
 }
 
 struct RawControl {
+    id: i64,
     goal: i64,
     action: String,
     version: i64,
@@ -46,6 +49,7 @@ struct RawControl {
 impl RawControl {
     fn into_row(self) -> Result<ControlRow, StoreError> {
         Ok(ControlRow {
+            id: self.id,
             goal: goal_id(self.goal)?,
             action: ControlAction::parse(&self.action)
                 .ok_or(StoreError::Corrupt("goal_controls.action"))?,
@@ -72,9 +76,9 @@ pub async fn insert(tx: &mut WriteTx, new: &NewControl<'_>) -> Result<ControlRow
     let action = new.action.as_str();
     let version = i64::from(new.version);
     let now = new.now.as_millis();
-    let inserted = sqlx::query!(
-        "INSERT INTO goal_controls (goal_id, action, version, actor, reason, request_key, preview_digest, created_at)
-         SELECT id, ?, ?, ?, ?, ?, ?, ? FROM goals WHERE number = ?",
+    let id = sqlx::query_scalar!(
+        r#"INSERT INTO goal_controls (goal_id, action, version, actor, reason, request_key, preview_digest, created_at)
+           SELECT id, ?, ?, ?, ?, ?, ?, ? FROM goals WHERE number = ? RETURNING id AS "id!: i64""#,
         action,
         version,
         new.actor,
@@ -84,12 +88,11 @@ pub async fn insert(tx: &mut WriteTx, new: &NewControl<'_>) -> Result<ControlRow
         now,
         number
     )
-    .execute(tx.conn())
-    .await?;
-    if inserted.rows_affected() == 0 {
-        return Err(StoreError::Invalid("the goal does not exist"));
-    }
+    .fetch_optional(tx.conn())
+    .await?
+    .ok_or(StoreError::Invalid("the goal does not exist"))?;
     Ok(ControlRow {
+        id,
         goal: new.goal,
         action: new.action,
         version: new.version,
@@ -109,7 +112,7 @@ pub async fn receipt(
 ) -> Result<Option<ControlRow>, StoreError> {
     sqlx::query_as!(
         RawControl,
-        r#"SELECT g.number AS goal, c.action, c.version, c.actor, c.reason, c.request_key, c.preview_digest, c.created_at
+        r#"SELECT c.id AS "id!: i64", g.number AS goal, c.action, c.version, c.actor, c.reason, c.request_key, c.preview_digest, c.created_at
            FROM goal_controls c JOIN goals g ON g.id = c.goal_id
            WHERE c.actor = ? AND c.request_key = ?"#,
         actor,
@@ -129,7 +132,7 @@ pub async fn latest(
     let number = goal.to_db();
     sqlx::query_as!(
         RawControl,
-        r#"SELECT g.number AS goal, c.action, c.version, c.actor, c.reason, c.request_key, c.preview_digest, c.created_at
+        r#"SELECT c.id AS "id!: i64", g.number AS goal, c.action, c.version, c.actor, c.reason, c.request_key, c.preview_digest, c.created_at
            FROM goal_controls c JOIN goals g ON g.id = c.goal_id
            WHERE g.number = ? ORDER BY c.id DESC LIMIT 1"#,
         number
@@ -377,4 +380,98 @@ pub async fn claim_holders(
     )
     .fetch_all(conn)
     .await?)
+}
+
+/// The pause or cancellation of a goal that stopped a task worker, as the worker's row keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoalStop {
+    pub goal: GoalId,
+    /// `Pause` or `Cancel`.
+    pub action: ControlAction,
+}
+
+/// Records on the stopping or ended task worker row `worker` that the goal control `control` stopped it.
+pub async fn mark_goal_stop(tx: &mut WriteTx, worker: i64, control: i64) -> Result<(), StoreError> {
+    sqlx::query!(
+        "UPDATE worker_processes SET goal_stop_id = ?2 WHERE id = ?1",
+        worker,
+        control
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// The goal stop of the worker row `worker`, if a goal's pause or cancellation stopped it and no start ran it since.
+pub async fn goal_stop(
+    conn: &mut SqliteConnection,
+    worker: i64,
+) -> Result<Option<GoalStop>, StoreError> {
+    let row = sqlx::query!(
+        r#"SELECT g.number AS "goal!: i64", c.action AS "action!: String"
+           FROM worker_processes w JOIN goal_controls c ON c.id = w.goal_stop_id JOIN goals g ON g.id = c.goal_id
+           WHERE w.id = ?"#,
+        worker
+    )
+    .fetch_optional(conn)
+    .await?;
+    row.map(|row| {
+        Ok(GoalStop {
+            goal: goal_id(row.goal)?,
+            action: ControlAction::parse(&row.action)
+                .ok_or(StoreError::Corrupt("goal_controls.action"))?,
+        })
+    })
+    .transpose()
+}
+
+/// The agents whose worker rows a goal's pause or cancellation stopped and no start ran since.
+pub async fn goal_stopped_agents(
+    conn: &mut SqliteConnection,
+) -> Result<BTreeSet<AgentName>, StoreError> {
+    sqlx::query_scalar!(
+        r#"SELECT a.name AS "name!: String" FROM worker_processes w JOIN agents a ON a.id = w.agent_id
+           WHERE w.goal_stop_id IS NOT NULL"#
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|name| AgentName::parse(&name).map_err(|_| StoreError::Corrupt("agents.name")))
+    .collect()
+}
+
+/// The worker row ids that a pause of `goal` stopped and no start ran since.
+pub async fn stopped_by_pause(
+    conn: &mut SqliteConnection,
+    goal: GoalId,
+) -> Result<BTreeSet<i64>, StoreError> {
+    let number = goal.to_db();
+    Ok(sqlx::query_scalar!(
+        r#"SELECT w.id AS "id!: i64" FROM worker_processes w
+           JOIN goal_controls c ON c.id = w.goal_stop_id JOIN goals g ON g.id = c.goal_id
+           WHERE g.number = ? AND c.action = 'pause'"#,
+        number
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .collect())
+}
+
+/// Moves the goal stops of every worker that a control of `goal` stopped to the goal's cancellation `cancel`, so a worker its pause stopped is a worker its cancellation stopped.
+pub async fn move_stops_to_cancel(
+    tx: &mut WriteTx,
+    goal: GoalId,
+    cancel: i64,
+) -> Result<(), StoreError> {
+    let number = goal.to_db();
+    sqlx::query!(
+        "UPDATE worker_processes SET goal_stop_id = ?2
+         WHERE goal_stop_id IN (SELECT c.id FROM goal_controls c JOIN goals g ON g.id = c.goal_id WHERE g.number = ?1)",
+        number,
+        cancel
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
 }

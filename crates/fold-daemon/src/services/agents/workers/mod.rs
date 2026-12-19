@@ -54,8 +54,8 @@ pub use pause::PauseState;
 #[cfg(feature = "dev-launcher")]
 pub use process::{DEV_STUB_COMMAND, DEV_STUB_DIR};
 pub use process::{
-    GOAL_PAUSE_TURN, Launcher, LoginsApplied, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, Park, RESTART_TURN,
-    ResumeGroups, StopTimeouts, Supervisor,
+    GOAL_PAUSE_TURN, Launcher, LoginsApplied, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, Park,
+    RESTART_TURN, ResumeGroups, StopTimeouts, Supervisor,
 };
 pub(crate) use queue::drop_in_tx as drop_queued_start_in_tx;
 pub(crate) use queue::ordered as ordered_starts;
@@ -284,14 +284,16 @@ pub(super) async fn refuse_while_goal_holds(
     }
 }
 
-/// Whether `error` is the refusal of [`refuse_while_paused`] or of [`refuse_while_goal_holds`]: either leaves a resume that fold owes owed, for the resume of the project or of the goal to serve.
+/// Whether `error` is the refusal of [`refuse_while_paused`], of [`refuse_while_goal_holds`] or of a worker that a goal's pause or cancellation stopped ([`fold_core::tasks::goal_control::stopped_by_goal`]): each leaves a resume that fold owes owed, for the resume of the project, the goal's queued start of the worker or a person's or lead's start to serve.
 pub(super) fn is_paused_refusal(error: &AgentError) -> bool {
-    matches!(error, AgentError::Fold(error) if [codes::PROJECT_PAUSED, codes::GOAL_PAUSED].contains(&error.code()))
+    matches!(error, AgentError::Fold(error) if [codes::PROJECT_PAUSED, codes::GOAL_PAUSED].contains(&error.code())
+        || fold_core::tasks::goal_control::is_stopped_by_goal(error))
 }
 
 /// Whether `error` refused a task worker's start because a person paused the goal of its task, so a queued start waits for the goal's resume.
 pub(super) fn is_goal_pause_refusal(error: &AgentError) -> bool {
-    matches!(error, AgentError::Fold(error) if error.code() == codes::GOAL_PAUSED)
+    matches!(error, AgentError::Fold(error) if error.code() == codes::GOAL_PAUSED
+        && !fold_core::tasks::goal_control::is_stopped_by_goal(error))
 }
 
 /// Whether `error` is a task worker start that the setup preflight of main refused: it failed, or its result is not there yet.
@@ -1013,7 +1015,7 @@ impl AgentService {
             Started::Resume(agent) => {
                 let text = turn(&agent);
                 let resumed = supervisor
-                    .resume_as(&agent, text, "start_worker", actor.is_human())
+                    .resume_as(&agent, text, "start_worker", process::Asker::of(actor))
                     .await?;
                 if let Some(watch) = resumed {
                     tokio::spawn(supervisor.clone().restart_lost(
@@ -1141,7 +1143,7 @@ impl AgentService {
         }
     }
 
-    /// Starts a stopped or failed worker again in the same agent and session with `--resume`, and sends it `turn`, followed by the worker's own owed work that the start marks served, such as requested changes. Whoever may stop the worker may resume it. The worker counts against the limits again, and an agent's resume lets the resumes fold owes other workers of the role go first; a person's obeys only the limits. A running worker is refused with `worker_exists`.
+    /// Starts a stopped or failed worker again in the same agent and session with `--resume`, and sends it `turn`, followed by the worker's own owed work that the start marks served, such as requested changes. Whoever may stop the worker may resume it. The worker counts against the limits again, and an agent's resume lets the resumes fold owes other workers of the role go first; a person's obeys only the limits. A running worker is refused with `worker_exists`, and a task worker that a paused goal holds with `goal_paused` and the step for `actor`. A worker that a goal's pause or cancellation stopped runs again here, since the command is the person's or the lead's own.
     pub async fn resume_worker(
         &self,
         actor: &Actor,
@@ -1152,8 +1154,17 @@ impl AgentService {
         let row = self.get_worker(agent).await?;
         let starter = self.starter(actor).await?;
         policy::can_stop_worker(&starter, row.role, row.area.as_ref()).map_err(FoldError::from)?;
+        {
+            let mut conn = self
+                .store
+                .read()
+                .acquire()
+                .await
+                .map_err(StoreError::from)?;
+            refuse_while_goal_holds(&mut conn, actor, &row).await?;
+        }
         supervisor
-            .resume_as(agent, turn, "resume_worker", actor.is_human())
+            .resume_as(agent, turn, "resume_worker", process::Asker::of(actor))
             .await?;
         self.get_worker(agent).await
     }

@@ -5,6 +5,7 @@ use fold_core::events::types;
 use fold_core::reviews::Verdict;
 use fold_core::reviews::checks::{RunReason, RunState, Stage};
 use fold_core::roles::{StartFacts, first_turn};
+use fold_core::tasks::goal_control;
 use fold_core::{
     AgentName, AreaName, Event, EventActor, FoldError, NewEvent, ProposalId, Role, TaskId,
     WorkerState, WorkspaceId, codes,
@@ -12,6 +13,7 @@ use fold_core::{
 use fold_store::agents;
 use fold_store::reviews::checks;
 use fold_store::reviews::{self, CommentRow, ProposalState, ReviewRow};
+use fold_store::tasks::goal_controls;
 use fold_store::{StoreError, workspaces};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -233,6 +235,39 @@ enum Section {
     Checks(Option<String>),
 }
 
+/// Who asks [`Supervisor::resume_as`] for a start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::services::agents::workers) enum Asker {
+    /// A person's own command.
+    Person,
+    /// An agent's own command, such as a lead's `resume_worker`.
+    Agent,
+    /// fold, for work it owes the worker.
+    Fold,
+}
+
+impl Asker {
+    /// The asker of `actor`'s own command.
+    pub(in crate::services::agents::workers) fn of(actor: &fold_core::Actor) -> Self {
+        if actor.is_human() {
+            Self::Person
+        } else {
+            Self::Agent
+        }
+    }
+}
+
+/// What runs a start of [`Supervisor::resume_in`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// fold, for work it owes the worker.
+    Fold,
+    /// A person's or an agent's command.
+    Command,
+    /// The waiting start of this queue row id.
+    Queued(i64),
+}
+
 impl Supervisor {
     /// Starts a stopped or failed worker again in the same agent and session with `--resume`, binds it to `bind` as well, and sends it `turn`, which tells `told` of the worker's own owed work. The start marks all of that work served, so the own work that `turn` does not tell, read inside the start, follows it in the same turn (see [`OwnWork`]). The worker counts against the limits again, and the resumes fold owes other workers of its role that became owed before its own, or all of them for a worker that fold owes nothing, take the free places first. A running worker is refused with `worker_exists`, and any start while the project's agents are paused with `project_paused`. A last process that fold let go of is waited for first.
     pub(super) async fn resume(
@@ -246,20 +281,20 @@ impl Supervisor {
             agent: Some(agent),
             tool: "resume_worker",
         };
-        self.resume_in(agent, turn, bind, queue, Tells::Work(told), None)
+        self.resume_in(agent, turn, bind, queue, Tells::Work(told), Via::Fold)
             .await
             .map(Resumed::watch)
     }
 
-    /// [`Supervisor::resume`] for a caller whose turn tells none of the worker's own work: `tool` is the call a refusal names, and `person` is true for a person's own resume, which only the limits refuse.
+    /// [`Supervisor::resume`] for a caller whose turn tells none of the worker's own work: `tool` is the call a refusal names, and `asker` who asks: a person's own resume obeys only the limits, and a person's or an agent's command also starts a worker that a goal's pause or cancellation stopped.
     pub(in crate::services::agents::workers) async fn resume_as(
         &self,
         agent: &AgentName,
         turn: String,
         tool: &'static str,
-        person: bool,
+        asker: Asker,
     ) -> Result<Option<StartWatch>, AgentError> {
-        let queue = if person {
+        let queue = if asker == Asker::Person {
             Turn::Limits
         } else {
             Turn::Owed {
@@ -273,7 +308,11 @@ impl Supervisor {
             &[],
             queue,
             Tells::Work(&OwnWork::default()),
-            None,
+            if asker == Asker::Fold {
+                Via::Fold
+            } else {
+                Via::Command
+            },
         )
         .await
         .map(Resumed::watch)
@@ -297,7 +336,7 @@ impl Supervisor {
                 &[],
                 queue,
                 Tells::Work(&OwnWork::default()),
-                Some(queued),
+                Via::Queued(queued),
             )
             .await?
             .watch();
@@ -322,11 +361,11 @@ impl Supervisor {
                 tool: "resume_worker",
             }
         };
-        self.resume_in(agent, turn, &[], queue, Tells::Answer, None)
+        self.resume_in(agent, turn, &[], queue, Tells::Answer, Via::Fold)
             .await
     }
 
-    /// The steps of [`Supervisor::resume`], [`Supervisor::resume_as`], [`Supervisor::resume_queued_start`] and [`Supervisor::resume_to_answer`]: `queue` is the gate of the limits, and `queued` the waiting start the resume runs, which ends `started` in its transaction. The own work is read on the writer, before the start moves `started_at`, so work that commits after an earlier read is never marked served untold. After the launch, the work that committed between the start and the moment the process's stdin took notices is told too.
+    /// The steps of [`Supervisor::resume`], [`Supervisor::resume_as`], [`Supervisor::resume_queued_start`] and [`Supervisor::resume_to_answer`]: `queue` is the gate of the limits, and `via` what runs the start: a waiting start that the resume ends `started` in its transaction, a person's or an agent's command, or fold for work it owes the worker. Only a command starts a worker that a goal's cancellation stopped, and only its queued start or a command one that a goal's pause stopped (see [`goal_control::stopped_by_goal`]); fold's own starts leave such a worker's work owed for that start. The own work is read on the writer, before the start moves `started_at`, so work that commits after an earlier read is never marked served untold. After the launch, the work that committed between the start and the moment the process's stdin took notices is told too.
     async fn resume_in(
         &self,
         agent: &AgentName,
@@ -334,8 +373,12 @@ impl Supervisor {
         bind: &[TaskId],
         queue: Turn<'_>,
         tells: Tells<'_>,
-        queued: Option<i64>,
+        via: Via,
     ) -> Result<Resumed, AgentError> {
+        let queued = match via {
+            Via::Queued(queued) => Some(queued),
+            Via::Fold | Via::Command => None,
+        };
         let beyond_limits = matches!(queue, Turn::BeyondLimits);
         self.until_let_go_exited(agent, "resume_worker").await?;
         let config = load_config(&self.inner.paths).await?;
@@ -374,6 +417,11 @@ impl Supervisor {
                 }
                 refuse_while_paused(tx).await?;
                 refuse_while_goal_holds(tx.conn(), &fold_core::Actor::System, &row).await?;
+                if via == Via::Fold
+                    && let Some(stop) = goal_controls::goal_stop(tx.conn(), row.id).await?
+                {
+                    return Err(goal_control::stopped_by_goal(stop.goal, stop.action).into());
+                }
                 if row.role == Role::Main
                     && !matches!(queue, Turn::Limits)
                     && agents::worker_held(tx.conn(), row.id).await?
@@ -701,7 +749,7 @@ impl Supervisor {
             crate::services::reviews::dropped_notice(proposal, version, reason)
         );
         match self
-            .resume_as(&agent, turn.clone(), "submit_review_fix", false)
+            .resume_as(&agent, turn.clone(), "submit_review_fix", Asker::Fold)
             .await
         {
             Ok(_) => {}

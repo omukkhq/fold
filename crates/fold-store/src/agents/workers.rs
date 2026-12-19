@@ -916,7 +916,7 @@ pub async fn running_counts(
     ))
 }
 
-/// Moves the row to `state`. `idle_since` follows an idle state and `stopped_at` a final one, as the table's checks require, and a running state ends the park.
+/// Moves the row to `state`. `idle_since` follows an idle state and `stopped_at` a final one, as the table's checks require, and a running state ends the park and the goal stop.
 pub async fn set_worker_state(
     tx: &mut WriteTx,
     id: i64,
@@ -934,7 +934,8 @@ pub async fn set_worker_state(
              parked_by = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_by ELSE NULL END,
              parked_for = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_for ELSE NULL END,
              parked_at = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_at ELSE NULL END,
-             parked_on_waits = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_on_waits ELSE 0 END
+             parked_on_waits = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_on_waits ELSE 0 END,
+             goal_stop_id = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN goal_stop_id ELSE NULL END
          WHERE id = ?1",
         id,
         state,
@@ -1633,7 +1634,7 @@ pub async fn restart_worker_process(
     sqlx::query!(
         "UPDATE worker_processes
          SET state = 'starting', started_at = ?2, stopped_at = NULL, idle_since = NULL, pid = NULL, exit_code = NULL,
-             failed_reason = NULL, held_at = NULL, parked_by = NULL, parked_for = NULL, parked_at = NULL,
+             failed_reason = NULL, held_at = NULL, goal_stop_id = NULL, parked_by = NULL, parked_for = NULL, parked_at = NULL,
              parked_on_waits = 0
          WHERE id = ?1",
         id,

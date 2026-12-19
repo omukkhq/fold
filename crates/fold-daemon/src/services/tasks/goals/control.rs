@@ -6,8 +6,7 @@ use fold_core::tasks::goal_control::{
 };
 use fold_core::tasks::goals::check_request_key;
 use fold_core::{
-    Actor, EventActor, FoldError, GoalId, NewEvent, Role, TaskId, Timestamp, WorkerState, codes,
-    policy,
+    Actor, EventActor, FoldError, GoalId, NewEvent, Role, TaskId, Timestamp, codes, policy,
 };
 use fold_store::agents::{DropReason, NewQueuedStart};
 use fold_store::tasks::goal_controls::{self as store, ControlRow, NewControl};
@@ -358,7 +357,7 @@ impl TaskService {
                         .into());
                     }
                 }
-                store::insert(
+                let inserted = store::insert(
                     tx,
                     &NewControl {
                         goal,
@@ -388,10 +387,11 @@ impl TaskService {
                 }
                 let event = NewEvent::new(kind, author.clone())?.data(data)?;
                 events.append(tx, &event, now).await?;
-                if let Some(paused_at) = paused_at {
-                    queue_paused_workers(tx, &mut events, &author, goal, paused_at, now).await?;
+                if paused_at.is_some() {
+                    queue_paused_workers(tx, &mut events, &author, goal, now).await?;
                 }
                 if command.action == ControlAction::Cancel {
+                    store::move_stops_to_cancel(tx, goal, inserted.id).await?;
                     drop_goal_starts(tx, &mut events, goal, now).await?;
                 }
                 tell_main_text(tx, &mut events, main_text(goal, command.action), now).await?;
@@ -423,28 +423,25 @@ async fn renew_goal_claims(
     crate::services::tasks::append_renewed::<TaskError>(tx, events, &renewal, now).await
 }
 
-/// Puts each task worker of `goal` that the goal's pause from `paused_at` stopped back in the start queue as a priority start of `by`, the person who resumed the goal, that resumes the worker's own session, in the order the workers last started, so they run again as places free and before the starts that came during the pause. A worker that a waiting start names already keeps that start.
+/// Puts each task worker that a pause of `goal` stopped, as its row records ([`store::stopped_by_pause`]), back in the start queue as a priority start of `by`, the person who resumed the goal, that resumes the worker's own session, in the order the workers last started, so they run again as places free and before the starts that came during the pause. The record, not the time of the stop, names the workers: a worker that stopped itself during the pause is not one of them, and one whose stop still ends its process is. A worker that a waiting start names already keeps that start.
 async fn queue_paused_workers(
     tx: &mut WriteTx,
     events: &mut EventBuffer,
     by: &EventActor,
     goal: GoalId,
-    paused_at: Timestamp,
     now: Timestamp,
 ) -> Result<(), TaskError> {
     let tasks: BTreeSet<TaskId> = store::goal_tasks(tx.conn(), goal)
         .await?
         .into_iter()
         .collect();
+    let marked = store::stopped_by_pause(tx.conn(), goal).await?;
     let waiting = agents::waiting_starts(tx.conn()).await?;
     let mut stopped: Vec<_> = agents::list_worker_processes(tx.conn())
         .await?
         .into_iter()
         .filter(|row| {
-            row.role == Role::TaskWorker
-                && row.state == WorkerState::Stopped
-                && row.stopped_at.is_some_and(|at| at >= paused_at)
-                && row.tasks.iter().any(|task| tasks.contains(task))
+            marked.contains(&row.id)
                 && !waiting
                     .iter()
                     .any(|start| start.name.as_deref() == Some(row.agent.as_str()))
@@ -452,12 +449,15 @@ async fn queue_paused_workers(
         .collect();
     stopped.sort_by_key(|row| (row.started_at, row.id));
     for row in stopped {
-        let own: Vec<TaskId> = row
+        let mut own: Vec<TaskId> = row
             .tasks
             .iter()
             .copied()
             .filter(|task| tasks.contains(task))
             .collect();
+        if own.is_empty() {
+            own.clone_from(&row.tasks);
+        }
         agents::insert_queued_start(
             tx,
             &NewQueuedStart {

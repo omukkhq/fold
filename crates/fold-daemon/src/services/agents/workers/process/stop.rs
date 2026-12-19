@@ -6,11 +6,12 @@ use std::time::Duration;
 use fold_core::config::Runtime;
 use fold_core::events::types;
 use fold_core::{
-    AgentName, EventActor, FoldError, MessageId, NewEvent, Role, TaskId, TaskStatus, WorkerState,
-    codes,
+    AgentName, EventActor, FoldError, GoalId, MessageId, NewEvent, Role, TaskId, TaskStatus,
+    WorkerState, codes,
 };
 use fold_store::agents::{self, ProcessEnd, WorkerProcessRow};
 use fold_store::messages::{self, AskScope};
+use fold_store::tasks::goal_controls;
 use fold_store::{SqliteConnection, StoreError, tasks};
 use serde_json::json;
 use tokio::sync::watch;
@@ -86,6 +87,28 @@ impl Supervisor {
             .stopped)
     }
 
+    /// Stops the task worker `agent` for the pause or cancellation `control` of `goal`, the way [`Supervisor::stop`] does, and records on its row in the transaction that marks it `stopping` that this control stopped it ([`goal_controls::mark_goal_stop`]). That transaction reads the goal's latest control first, so a resume or another control that committed before it leaves the worker running; a resume that commits after it finds the mark and queues the worker. An ended worker is left as it is. Returns whether it stopped a running worker.
+    pub(super) async fn stop_for_goal(
+        &self,
+        agent: &AgentName,
+        goal: GoalId,
+        control: i64,
+    ) -> Result<bool, AgentError> {
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("worker_goal_stop_before");
+        let stop = self
+            .stop_when(
+                agent,
+                |row| row.role == Role::TaskWorker,
+                false,
+                ParkStep::Goal { goal, control },
+            )
+            .await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("worker_goal_stop_done");
+        Ok(stop.stopped)
+    }
+
     /// [`Supervisor::stop`] of a worker that `still` holds for, read in the transaction that marks it `stopping`; with `hold`, a supervised main is also held (see [`Supervisor::stop_plain`]); `park` parks the worker (see [`Supervisor::stop_and_park`]), ends its park (see [`Supervisor::stop_plain`]) or keeps it as it is.
     async fn stop_when(
         &self,
@@ -111,7 +134,7 @@ impl Supervisor {
                         agents::hold_worker(tx, row.id, now).await?;
                     }
                     let ended = match &park {
-                        ParkStep::Keep => false,
+                        ParkStep::Keep | ParkStep::Goal { .. } => false,
                         ParkStep::Park(park) => {
                             park_row(tx, &mut buffer, &row, park, now).await?;
                             false
@@ -133,13 +156,23 @@ impl Supervisor {
                 if !still(&row) {
                     return Ok((None, false));
                 }
+                if let ParkStep::Goal { goal, control } = &park
+                    && goal_controls::latest(tx.conn(), *goal)
+                        .await?
+                        .is_none_or(|latest| latest.id != *control)
+                {
+                    return Ok((None, false));
+                }
                 let working = row.state == WorkerState::Working;
                 agents::set_worker_state(tx, row.id, WorkerState::Stopping, now).await?;
                 if hold {
                     agents::hold_worker(tx, row.id, now).await?;
                 }
+                if let ParkStep::Goal { control, .. } = &park {
+                    goal_controls::mark_goal_stop(tx, row.id, *control).await?;
+                }
                 let ended = match &park {
-                    ParkStep::Keep => false,
+                    ParkStep::Keep | ParkStep::Goal { .. } => false,
                     ParkStep::Park(park) => {
                         park_row(tx, &mut buffer, &row, park, now).await?;
                         false
@@ -169,6 +202,10 @@ impl Supervisor {
                 park_ended,
             });
         };
+        #[cfg(feature = "failpoints")]
+        if matches!(park, ParkStep::Goal { .. }) {
+            fail::fail_point!("worker_goal_stop_marked");
+        }
         let running = lock(&self.inner.running).get(agent).cloned();
         match running {
             Some(run) => self.terminate(&run, working).await,
@@ -909,6 +946,8 @@ impl Drop for KillLeft<'_> {
 enum ParkStep<'a> {
     /// Leaves the park as it is, such as fold's stop of a finished worker.
     Keep,
+    /// Stops a running task worker for the goal control row `control` of `goal`, a pause or a cancellation, while it is still the goal's latest control, and records the goal stop on the row; leaves an ended row as it is.
+    Goal { goal: GoalId, control: i64 },
     /// Parks the worker.
     Park(&'a Park),
     /// Ends the park with its waits, as the given actor: the plain stop of `stop_worker`.
