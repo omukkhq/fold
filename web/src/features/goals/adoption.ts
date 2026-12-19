@@ -72,7 +72,7 @@ export function taskNotes(task: AdoptionTask): string[] {
   if (task.parent) notes.push(`Under ${task.parent}`);
   if (task.unowned_cost_micro_usd > 0)
     notes.push(
-      `${costText(task.unowned_cost_micro_usd)} so far stays outside the goal`,
+      `${costText(task.unowned_cost_micro_usd)} so far keeps no owner; the goal counts it as unattributed`,
     );
   return notes;
 }

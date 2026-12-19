@@ -91,7 +91,7 @@ describe("choosing tasks", () => {
 });
 
 describe("what a person sees of a task", () => {
-  it("names ownership, archive, claim, proposal, parent and the cost that stays outside the goal", () => {
+  it("names ownership, archive, claim, proposal, parent and the earlier cost the goal counts as unattributed", () => {
     expect(taskNotes(task("T-1"))).toEqual([]);
     expect(
       taskNotes(
@@ -111,7 +111,7 @@ describe("what a person sees of a task", () => {
       "Claimed; the claim stays",
       "Open proposal",
       "Under T-2",
-      "$0.25 so far stays outside the goal",
+      "$0.25 so far keeps no owner; the goal counts it as unattributed",
     ]);
     expect(taskNotes(task("T-5"))).toEqual([]);
   });

@@ -743,7 +743,7 @@ fn adoption_lines(preview: &AdoptionPreviewView) -> Vec<String> {
         }
         if task.unowned_cost_micro_usd > 0 {
             item.detail(format_args!(
-                "cost so far {}, which stays without a goal",
+                "cost so far {}, which keeps no owner; the goal counts it as unattributed",
                 super::cost::dollars(task.unowned_cost_micro_usd)
             ));
         }

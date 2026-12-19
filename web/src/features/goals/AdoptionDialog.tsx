@@ -115,7 +115,7 @@ export function AdoptionDialog({
         if (!open && !write.isPending) close();
       }}
       title={`Adopt tasks · ${goal} · ${milestone}`}
-      description="Make existing tasks this milestone's own. Their status, claims, proposals and history stay as they are, and the cost of their earlier turns stays outside the goal."
+      description="Make existing tasks this milestone's own. Their status, claims, proposals and history stay as they are, and their earlier turns keep no owner: the goal's cost counts them as unattributed."
       footer={
         <div className={dialogActions}>
           <Button disabled={write.isPending} onClick={close}>

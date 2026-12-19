@@ -638,7 +638,7 @@ async fn acceptance_106_a_planned_task_joins_a_later_milestone_and_order_still_h
         .await;
     assert_eq!(status, StatusCode::OK, "{goal}");
 
-    // The planned task is free to join, and its turn so far stays outside the goal.
+    // The planned task is free to join, and its turn so far keeps no owner.
     let planned = preview(&h, "MS-2", "T-1").await;
     assert_eq!(planned["tasks"][0]["owned"], false, "{planned}");
     assert_eq!(planned["tasks"][0]["milestone"], Value::Null);
