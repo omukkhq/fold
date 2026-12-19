@@ -282,4 +282,17 @@ async fn replans_read_the_same_on_mcp_and_http(h: &Harness) {
         )
         .await;
     assert_eq!(refused["code"], "invalid_request", "{refused}");
+    // Like the candidates, the history of plans is main's to read through MCP.
+    let lead = h
+        .refused("frontend", "get_replan", json!({"milestone": "MS-1"}))
+        .await;
+    let candidates = h
+        .refused(
+            "frontend",
+            "get_plan_candidate",
+            json!({"milestone": "MS-1"}),
+        )
+        .await;
+    assert_eq!(lead["code"], candidates["code"], "{lead}");
+    assert_eq!(lead["code"], "main_agent_required", "{lead}");
 }

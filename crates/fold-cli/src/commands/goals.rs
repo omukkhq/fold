@@ -926,9 +926,10 @@ fn delegation_details(item: &mut Item, terms: &Delegation, state: &DelegationSta
     ));
     item.deeper(format_args!(
         "spending ceiling: {} · external resources: {}",
-        terms
-            .max_spend_micro_usd
-            .map_or_else(|| "none".to_owned(), dollars),
+        terms.max_spend_micro_usd.map_or_else(
+            || "none, so any spending needs a person".to_owned(),
+            dollars
+        ),
         list(&mut terms.external_resources.iter().map(String::as_str))
     ));
     if let (Some(actor), Some(at)) = (&state.granted_by, state.granted_at) {

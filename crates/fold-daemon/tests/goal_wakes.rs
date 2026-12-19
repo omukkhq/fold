@@ -4,7 +4,9 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::common::acceptance::{HUMAN, Harness};
+use crate::delegation_support::bounded;
 use crate::goal_evidence::{GOAL, MAIN, activate, evidence, plan, progress};
+use crate::workers_support::FakeClaude;
 
 const GOALS: &str = "/api/v1/projects/demo/goals";
 
@@ -176,4 +178,21 @@ async fn a_restart_wakes_a_main_that_did_not_exist_when_the_goal_needed_it() {
     );
     h.restart().await;
     assert_eq!(progress_wakes(&h).await, wakes);
+}
+
+/// Under supervision the approval with its grant is main's planning wake for MS-1: it is recorded, so a restart, whose start serves the messages a stopped main owes, adds no second wake.
+#[tokio::test]
+async fn a_supervised_main_keeps_one_planning_wake_across_a_restart() {
+    let fake = FakeClaude::new("result");
+    let mut h = bounded(&fake).await;
+    let told = goal_messages(&h).await;
+    assert!(told >= 1, "the approval tells main");
+    let rows: Vec<String> = sqlx::query_scalar("SELECT subject FROM goal_wakes")
+        .fetch_all(h.handle.store.read())
+        .await
+        .unwrap();
+    assert_eq!(rows, ["needs_plan:MS-1"]);
+    h.restart().await;
+    assert_eq!(goal_messages(&h).await, told);
+    assert!(progress_wakes(&h).await.is_empty());
 }

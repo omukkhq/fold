@@ -582,8 +582,13 @@ pub(super) struct GetReplanInput {
 
 pub(super) async fn get_replan(
     tasks: &TaskService,
+    actor: &Actor,
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
+    tasks
+        .require_plan_reader(actor)
+        .await
+        .map_err(candidate_error)?;
     let input: GetReplanInput = parse(arguments)?;
     match (input.milestone, input.goal) {
         (Some(milestone), None) if input.after.is_none() && input.limit.is_none() => {
