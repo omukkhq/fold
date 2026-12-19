@@ -22,6 +22,7 @@ mod acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdict;
 mod account;
 mod adapter;
 mod agents_section;
+mod area;
 mod bench_support;
 mod binary;
 mod checks_cancel;

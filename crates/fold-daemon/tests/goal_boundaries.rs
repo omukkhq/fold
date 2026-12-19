@@ -1,14 +1,16 @@
 #![cfg(test)]
 
 use axum::http::{Method, StatusCode};
+use fold_core::WorkerState;
 use serde_json::{Value, json};
 
 use crate::common::acceptance::{HUMAN, Harness};
 use crate::common::invariants::assert_consistent;
 use crate::delegation_support::{
-    BASE, MAIN, approve_and_grant, first_plan, graph, outline, read_plan, reasons, replan,
+    BASE, MAIN, approve_and_grant, first_plan, graph, outline, plan, read_plan, reasons, replan,
     revision, submit, supervised_with_areas, task, terms,
 };
+use crate::worker_resume::until_state;
 use crate::workers_support::FakeClaude;
 
 /// The terms of [`terms`] with one model, its provider, one payer, a $3 spending ceiling and one external resource.
@@ -488,5 +490,97 @@ async fn an_area_reaches_goal_work_beyond_the_terms_only_through_a_person() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["model"], "together/kimi-k2", "{body}");
+    assert_consistent(&h.project).await;
+}
+
+/// Only open work of an active goal holds an area's change: once the goal's tasks of the area are Done, supervised main changes its model and servers again, while another area with open goal work stays a person's decision.
+#[tokio::test]
+async fn an_area_whose_goal_tasks_are_done_is_mains_to_change() {
+    let fake = FakeClaude::new("result");
+    let h = supervised_with_areas(&fake).await;
+    submit(&h, MAIN, 1, outline(bounded_terms())).await;
+    approve_and_grant(&h, 1).await;
+    let mut design = task("design", "frontend");
+    design["kind"] = json!("no_proposal");
+    let mut api = task("api", "backend");
+    api["human_review"] = json!({"reason": "Check the API contract"});
+    let mut first = plan("offline", 0, json!([design, api]));
+    first["candidate"]["criteria"] = json!(["saved"]);
+    // The terms leave out a no_proposal task, so a person publishes the plan.
+    let staged = h.call(MAIN, "create_task_plan", first).await;
+    assert_eq!(reasons(&staged), ["kind_not_permitted"], "{staged}");
+    decide(&h, "offline").await;
+
+    let widen =
+        json!({"name": "frontend-work", "model": "together/kimi-k2", "mcp": ["fold", "github"]});
+    let refused = h.refused(MAIN, "update_area", widen.clone()).await;
+    assert_eq!(refused["details"]["reason"], "area_provider", "{refused}");
+    h.call("frontend", "claim_task", json!({"id": "T-1"})).await;
+    h.call(
+        "frontend",
+        "report_task",
+        json!({"id": "T-1", "note": "Drew it."}),
+    )
+    .await;
+    let (status, body) = h
+        .http(
+            Method::POST,
+            &format!("{BASE}/tasks/T-1/complete"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(h.completions("T-1").await, 1);
+
+    let area = h.call(MAIN, "update_area", widen).await;
+    assert_eq!(area["area"]["model"], "together/kimi-k2", "{area}");
+    let refused = h
+        .refused(
+            MAIN,
+            "update_area",
+            json!({"name": "backend-work", "model": "together/kimi-k2"}),
+        )
+        .await;
+    assert_eq!(refused["details"]["reason"], "area_provider", "{refused}");
+    assert_consistent(&h.project).await;
+}
+
+/// The user's interactive main on fold's stopped supervised main agent carries the user's words, so its area changes beyond the goal's terms pass, while the supervised main itself was refused.
+#[tokio::test]
+async fn personal_main_changes_an_area_beyond_the_terms() {
+    let fake = FakeClaude::new("result");
+    let mut h = supervised_with_areas(&fake).await;
+    submit(&h, MAIN, 1, outline(bounded_terms())).await;
+    approve_and_grant(&h, 1).await;
+    first_plan(&h).await;
+    let widen = json!({"name": "frontend-work", "model": "together/kimi-k2"});
+    let refused = h.refused(MAIN, "update_area", widen.clone()).await;
+    assert_eq!(refused["code"], "delegation_exceeded", "{refused}");
+
+    h.disconnect(MAIN).await;
+    std::fs::write(
+        std::path::Path::new(h.root()).join(".fold/config.toml"),
+        "[main]\nsupervised = false\n",
+    )
+    .unwrap();
+    let (status, body) = h
+        .http(
+            Method::POST,
+            &format!("{BASE}/workers/main/stop"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    until_state(&h, MAIN, WorkerState::Stopped).await;
+    h.connect_tagged(MAIN, &["main"]).await;
+    for change in [
+        widen,
+        json!({"name": "frontend-work", "mcp": ["fold", "github"]}),
+        json!({"name": "frontend-work", "clear_mcp": true}),
+    ] {
+        h.call(MAIN, "update_area", change).await;
+    }
     assert_consistent(&h.project).await;
 }
