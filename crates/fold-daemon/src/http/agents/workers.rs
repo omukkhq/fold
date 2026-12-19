@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::http::request::Parts;
 use fold_core::accounts::AccountName;
 use fold_core::config::{RoleConfig, Runtime};
+use fold_core::effort::Effort;
 use fold_core::profiles::looks_like_credential;
 use fold_core::roles::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, WorkerLimits, WorkerLimitsChange,
@@ -265,6 +266,8 @@ pub struct RuntimeEntry {
     pub provider: Option<String>,
     /// A role on this runtime must name its model, because the runtime has no role default.
     pub requires_model: bool,
+    /// The efforts a role on this runtime can set, lowest first. An omp model can list fewer; see the omp model list.
+    pub efforts: Vec<WorkerEffort>,
 }
 
 fn runtime_entries() -> Vec<RuntimeEntry> {
@@ -276,6 +279,7 @@ fn runtime_entries() -> Vec<RuntimeEntry> {
             requires_model: runtime
                 .check_models(Role::Reviewer, None, std::iter::empty())
                 .is_err(),
+            efforts: Effort::for_runtime(runtime).map(Into::into).collect(),
         })
         .collect()
 }
@@ -293,6 +297,8 @@ pub struct OmpModelEntry {
     pub name: String,
     /// Whether omp knows the model's price; without one, fold keeps the cost of its turns unknown.
     pub priced: bool,
+    /// The efforts omp runs the model at, lowest first; an omp role's effort must be one of them.
+    pub efforts: Vec<WorkerEffort>,
 }
 
 /// The models an omp role can name now.
@@ -405,6 +411,9 @@ pub struct RoleEntry {
     /// The model of the role's workers from `[roles.<role>] model`; null when the role sets none, so fold's default for the role applies, and for the main agent Claude Code's own choice.
     #[schema(required = true, example = "sonnet")]
     pub model: Option<String>,
+    /// The effort fold passes at each launch of the role's workers, from `[roles.<role>] effort`; null when the role sets none, so the runtime's own default applies.
+    #[schema(required = true)]
+    pub effort: Option<WorkerEffort>,
 }
 
 fn role_entries(config: &ProjectConfig) -> Vec<RoleEntry> {
@@ -426,6 +435,7 @@ fn role_entries(config: &ProjectConfig) -> Vec<RoleEntry> {
                 cache_ttl: cache_ttl.as_str().to_owned(),
                 model: model.filter(|_| !model_unavailable).map(str::to_owned),
                 model_unavailable,
+                effort: section.and_then(|section| section.effort).map(Into::into),
                 omp_blocked: if role == Role::Reviewer {
                     section.and_then(RoleConfig::omp_blocked)
                 } else {
@@ -454,10 +464,18 @@ pub struct RoleSettingsChange {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required = true)]
     pub model: Option<String>,
+    /// Null passes no effort, so the runtime's own default applies.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true)]
+    pub effort: Option<WorkerEffort>,
     pub expected_runtime: WorkerRuntime,
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required = true)]
     pub expected_model: Option<String>,
+    /// The role's effort when the change was previewed; a save refuses with `stale_version` when the file holds another.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[schema(required = true)]
+    pub expected_effort: Option<WorkerEffort>,
     /// The selected account of the destination provider when the change was previewed. Required for a provider change, including `default` for Claude Code's own login.
     #[serde(default)]
     pub expected_account: Option<String>,
@@ -611,6 +629,44 @@ impl From<WorkerRuntime> for Runtime {
     }
 }
 
+/// A reasoning effort fold passes at launch: Claude Code's `--effort` (every level but `minimal`) or omp's `--thinking`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerEffort {
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+}
+
+impl From<Effort> for WorkerEffort {
+    fn from(effort: Effort) -> Self {
+        match effort {
+            Effort::Minimal => Self::Minimal,
+            Effort::Low => Self::Low,
+            Effort::Medium => Self::Medium,
+            Effort::High => Self::High,
+            Effort::Xhigh => Self::Xhigh,
+            Effort::Max => Self::Max,
+        }
+    }
+}
+
+impl From<WorkerEffort> for Effort {
+    fn from(effort: WorkerEffort) -> Self {
+        match effort {
+            WorkerEffort::Minimal => Self::Minimal,
+            WorkerEffort::Low => Self::Low,
+            WorkerEffort::Medium => Self::Medium,
+            WorkerEffort::High => Self::High,
+            WorkerEffort::Xhigh => Self::Xhigh,
+            WorkerEffort::Max => Self::Max,
+        }
+    }
+}
+
 /// The settings fold supplied at the latest launch of this session. They do not verify the provider's identity, the model used for a turn or the account billed.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct WorkerRouteEntry {
@@ -623,6 +679,9 @@ pub struct WorkerRouteEntry {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advisor: Option<String>,
+    /// The effort fold passed at this launch; absent when it passed none, so the runtime's own default applied, which no runtime reports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<WorkerEffort>,
     /// True only while the supervisor still has this process attached. False describes a past launch, not a pending selection.
     pub running: bool,
 }
@@ -827,6 +886,7 @@ impl WorkerEntry {
                 native: route.native,
                 model: route.model,
                 advisor: route.advisor,
+                effort: route.effort.map(Into::into),
                 running,
             });
         let previous_sessions = facts.take_previous(&row).map(Into::into).collect();
@@ -1411,6 +1471,11 @@ pub async fn list_omp_models(_human: Human, project: Project) -> Json<OmpModelLi
                 .into_iter()
                 .map(|model| OmpModelEntry {
                     priced: model.priced(),
+                    efforts: Effort::ALL
+                        .into_iter()
+                        .filter(|effort| effort.listed(&model.thinking))
+                        .map(Into::into)
+                        .collect(),
                     selector: model.selector,
                     provider: model.provider,
                     name: model.name,
@@ -1437,7 +1502,7 @@ pub async fn list_omp_models(_human: Human, project: Project) -> Json<OmpModelLi
         (status = 400, description = "`invalid_request`, including unconfirmed provider changes", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found` or `account_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected account has no login of its harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login", body = ErrorEnvelope),
+        (status = 409, description = "`stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected account has no login of its harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login, or `omp_effort_not_listed` when that model does not list the role's effort", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )
@@ -1454,8 +1519,10 @@ pub async fn set_agent_settings(
             role: row.role.into(),
             runtime: row.runtime.into(),
             model: row.model,
+            effort: row.effort.map(Into::into),
             expected_runtime: row.expected_runtime.into(),
             expected_model: row.expected_model,
+            expected_effort: row.expected_effort.map(Into::into),
             expected_account: row.expected_account,
         })
         .collect();

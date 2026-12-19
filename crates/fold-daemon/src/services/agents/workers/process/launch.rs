@@ -24,7 +24,7 @@ use super::omp;
 use super::stderr::StderrTail;
 use super::{Control, Input, Launcher, Process, Running, StartWatch, Supervisor, lock, own_binary};
 use crate::push::StdinSink;
-use crate::services::agents::claude::{advisor_off, advisor_supported};
+use crate::services::agents::claude::{advisor_off, advisor_supported, effort_supported};
 use crate::services::agents::workers::code_of;
 use crate::services::agents::workers::new_session;
 use crate::services::agents::{AgentError, Told, accounts};
@@ -65,6 +65,11 @@ impl Supervisor {
         // New role settings apply to a new assignment, not to an automatic resumption.
         let mut role_settings = config.role(row.role);
         let runtime = row.planned_runtime;
+        role_settings.effort = fold_core::effort::for_assignment(
+            &role_settings,
+            runtime,
+            row.planned_model.as_deref(),
+        );
         role_settings.runtime = runtime;
         role_settings.model.clone_from(&row.planned_model);
         let mut settings = role_settings.clone();
@@ -134,6 +139,11 @@ impl Supervisor {
             runtime == Runtime::Claude
                 && !advisor_disabled
                 && advisor_supported(launcher.claude_version)
+        });
+        // The route records only an effort the launch passes: a Claude Code too old for `--effort` runs at its own default.
+        let effort = role_settings.effort.filter(|effort| {
+            effort.accepted(runtime)
+                && (runtime == Runtime::Omp || effort_supported(launcher.claude_version))
         });
         let (openai, review, destination) = if runtime == Runtime::Omp {
             let Ok(pin) = self.pin(row).await else {
@@ -233,6 +243,7 @@ impl Supervisor {
                     model,
                     session: session_id,
                     resume,
+                    effort,
                 };
                 self.omp_command(&launcher, binding, destination, row, launch)
                     .await
@@ -245,6 +256,7 @@ impl Supervisor {
                     resume,
                     model,
                     advisor,
+                    effort,
                     account: account.as_ref(),
                 };
                 launch
@@ -345,6 +357,7 @@ impl Supervisor {
             model: model.map(str::to_owned),
             advisor: advisor.map(str::to_owned),
             advisor_disabled,
+            effort,
             pid: pid.map(i64::from),
             started_at: row.started_at,
         };

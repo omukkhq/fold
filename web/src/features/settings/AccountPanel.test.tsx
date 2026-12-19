@@ -97,6 +97,7 @@ describe("AccountPanel", () => {
             runtime: "omp",
             model: "openai-codex/gpt-6",
             cache_ttl: "1h",
+            effort: null,
           },
         ],
         providers: [

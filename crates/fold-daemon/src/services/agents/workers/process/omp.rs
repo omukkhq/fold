@@ -28,6 +28,7 @@ pub(super) struct OmpLaunch<'a> {
     pub model: Option<&'a str>,
     pub session: &'a str,
     pub resume: bool,
+    pub effort: Option<fold_core::effort::Effort>,
 }
 
 fn not_assigned() -> FoldError {
@@ -172,6 +173,7 @@ impl Supervisor {
             model,
             session,
             resume,
+            effort,
         } = launch;
         let model = model.ok_or(FilesError::Io)?.to_owned();
         let fold = launcher.fold.clone();
@@ -240,6 +242,9 @@ impl Supervisor {
         }
         if resume {
             command.arg("--resume");
+        }
+        if let Some(effort) = effort {
+            command.arg("--effort").arg(effort.as_str());
         }
         Ok(command)
     }

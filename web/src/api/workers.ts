@@ -29,6 +29,7 @@ export type OmpModel = Schemas["OmpModelEntry"];
 export type OmpModelList = Schemas["OmpModelList"];
 export type RuntimeEntry = Schemas["RuntimeEntry"];
 export type WorkerRuntime = Schemas["WorkerRuntime"];
+export type WorkerEffort = Schemas["WorkerEffort"];
 export type RoleSettingsChange = Schemas["RoleSettingsChange"];
 export type ApplyRoleSettingsBody = Schemas["ApplyRoleSettingsBody"];
 export type SetupPreflightAnswer = Schemas["SetupPreflightAnswer"];

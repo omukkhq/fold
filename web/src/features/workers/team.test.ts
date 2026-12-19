@@ -256,8 +256,20 @@ describe("steps", () => {
 
   it("reads a role's model from the project config", () => {
     const roles = [
-      { role: "area_lead", runtime: "claude", cache_ttl: "1h", model: "opus" },
-      { role: "task_worker", runtime: "claude", cache_ttl: "5m", model: null },
+      {
+        role: "area_lead",
+        runtime: "claude",
+        cache_ttl: "1h",
+        effort: null,
+        model: "opus",
+      },
+      {
+        role: "task_worker",
+        runtime: "claude",
+        cache_ttl: "5m",
+        effort: null,
+        model: null,
+      },
     ] as const;
     expect(roleModel(roles, "area_lead")).toBe("opus");
     expect(roleModel(roles, "task_worker")).toBeNull();
@@ -513,6 +525,7 @@ describe("steps", () => {
             runtime: "omp",
             model: "openai-codex/gpt-6.3-astra",
             cache_ttl: "1h",
+            effort: null,
           },
         ],
       }),

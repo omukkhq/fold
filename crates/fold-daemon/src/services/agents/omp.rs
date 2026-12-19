@@ -42,6 +42,8 @@ pub enum WorkerEvent {
     Unsupported,
     /// omp lists no such model for the bound login.
     ModelNotListed,
+    /// The model does not list the launch's effort, or omp reported another thinking level than the one fold set.
+    EffortNotListed,
     /// omp reported another wire API or base URL for the model than the assignment's first launch did. The process sends nothing to the model after it.
     RouteChanged,
 }

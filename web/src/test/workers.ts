@@ -111,8 +111,18 @@ export function workerList(fields: Partial<WorkerList> = {}): WorkerList {
       providerAccount("anthropic", account.account, account.accounts),
     ],
     runtimes: [
-      { runtime: "claude", provider: "anthropic", requires_model: false },
-      { runtime: "omp", provider: null, requires_model: true },
+      {
+        runtime: "claude",
+        provider: "anthropic",
+        requires_model: false,
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        runtime: "omp",
+        provider: null,
+        requires_model: true,
+        efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+      },
     ],
     ...fields,
   };

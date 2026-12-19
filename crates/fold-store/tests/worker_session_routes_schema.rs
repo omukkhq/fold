@@ -62,6 +62,7 @@ fn launch(session: &str) -> Route {
         model: Some("sonnet".into()),
         advisor: Some("opus".into()),
         advisor_disabled: false,
+        effort: None,
         session_id: session.into(),
         started_at: at(10),
         pid: None,
@@ -935,4 +936,43 @@ async fn a_launch_that_turned_the_advisor_off_names_no_advisor() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_launch_records_the_effort_it_passed_and_only_one_its_runtime_takes() {
+    let (_dir, store) = seeded().await;
+    let medium = Route {
+        effort: Some(fold_core::effort::Effort::Medium),
+        ..launch("s1")
+    };
+    record(&store, 1, &medium).await.unwrap();
+    assert_eq!(
+        routes::latest(store.read(), 1, "s1").await.unwrap(),
+        Some(medium)
+    );
+    let minimal = Route {
+        effort: Some(fold_core::effort::Effort::Minimal),
+        ..launch("s2")
+    };
+    assert!(matches!(
+        record(&store, 2, &minimal).await,
+        Err(StoreError::Invalid("worker_session_routes.effort"))
+    ));
+    let omp_minimal = Route {
+        effort: Some(fold_core::effort::Effort::Minimal),
+        ..omp("review")
+    };
+    store
+        .write(async |tx| routes::plan(tx, 3, Runtime::Omp, Some(ASTRA)).await)
+        .await
+        .unwrap();
+    record(&store, 3, &omp_minimal).await.unwrap();
+    assert_eq!(
+        routes::latest(store.read(), 3, "review")
+            .await
+            .unwrap()
+            .unwrap()
+            .effort,
+        Some(fold_core::effort::Effort::Minimal)
+    );
 }

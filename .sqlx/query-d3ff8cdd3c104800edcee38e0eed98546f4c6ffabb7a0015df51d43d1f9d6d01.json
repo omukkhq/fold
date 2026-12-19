@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", session_id, started_at, pid\n             FROM worker_session_routes WHERE worker_process_id = ? AND session_id = ? ORDER BY id DESC LIMIT 1",
+  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, session_id, started_at, pid\n             FROM worker_session_routes WHERE id IN (SELECT max(id) FROM worker_session_routes\n                      WHERE worker_process_id IN (SELECT value FROM json_each(?))\n                      GROUP BY worker_process_id, session_id)",
   "describe": {
     "columns": [
       {
@@ -92,8 +92,19 @@
         }
       },
       {
-        "name": "session_id",
+        "name": "effort",
         "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "effort"
+          }
+        }
+      },
+      {
+        "name": "session_id",
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "started_at",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "pid",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -126,7 +137,7 @@
       }
     ],
     "parameters": {
-      "Right": 2
+      "Right": 1
     },
     "nullable": [
       false,
@@ -137,10 +148,11 @@
       true,
       true,
       false,
+      true,
       false,
       false,
       true
     ]
   },
-  "hash": "04af443f1fa273c147c65c3e32755f7bf4abf2158811f4dd0b707f35a17127a1"
+  "hash": "d3ff8cdd3c104800edcee38e0eed98546f4c6ffabb7a0015df51d43d1f9d6d01"
 }

@@ -5,6 +5,7 @@ use fold_core::accounts::{AccountName, DEFAULT_ACCOUNT};
 use fold_core::config::{
     ACCOUNT_KEY, ACCOUNTS_SECTION, ANTHROPIC, ROLES_SECTION, Runtime, is_provider,
 };
+use fold_core::effort::Effort;
 use fold_core::events::types;
 use fold_core::profiles::looks_like_credential;
 use fold_core::{Actor, FoldError, NewEvent, ProjectConfig, Role, Timestamp, codes, policy};
@@ -50,8 +51,10 @@ pub(crate) struct RoleChange {
     pub role: Role,
     pub runtime: Runtime,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
     pub expected_runtime: Runtime,
     pub expected_model: Option<String>,
+    pub expected_effort: Option<Effort>,
     pub expected_account: Option<String>,
 }
 
@@ -73,8 +76,8 @@ pub(crate) enum SettingsChange {
 struct Destinations {
     /// Some role runs on Claude Code with the Anthropic account.
     claude: bool,
-    /// The provider and model of each omp role whose login a save checks.
-    omp: Vec<(String, String)>,
+    /// The provider, model and effort of each omp role whose login a save checks.
+    omp: Vec<(String, String, Option<Effort>)>,
     /// A named account selected for a provider no role uses yet: it must exist on the host.
     named: Option<(String, AccountName)>,
 }
@@ -187,16 +190,21 @@ fn edit_roles(
         let section = config.roles.get(row.role.as_str());
         let runtime = section.and_then(|s| s.runtime).unwrap_or_default();
         let model = section.and_then(|s| s.model.as_deref());
+        let effort = section.and_then(|s| s.effort);
         if model.is_some_and(|model| !runtime.admits_model(model)) {
             return Err(
                 FoldError::new(codes::INVALID_CONFIG, "the role has an unsupported model")
                     .with_hint("correct the model in .fold/config.toml before changing this role"),
             );
         }
-        if runtime != row.expected_runtime || model != row.expected_model.as_deref() {
+        if runtime != row.expected_runtime
+            || model != row.expected_model.as_deref()
+            || effort != row.expected_effort
+        {
             return Err(stale());
         }
-        if runtime == row.runtime && model == row.model.as_deref() {
+        let moved = runtime != row.runtime || model != row.model.as_deref();
+        if !moved && effort == row.effort {
             continue;
         }
         if row.role == Role::Main && !config.main.supervised {
@@ -204,6 +212,17 @@ fn edit_roles(
                 codes::MAIN_NOT_SUPERVISED,
                 "the personal main session is not managed by fold",
             ));
+        }
+        if let Some(new) = row.effort.filter(|new| !new.accepted(row.runtime)) {
+            return Err(FoldError::new(
+                codes::INVALID_CONFIG,
+                format!(
+                    "{} takes no effort {new}; choose one of {}",
+                    row.runtime.label(),
+                    Effort::choices(row.runtime)
+                ),
+            )
+            .with_hint("choose an effort of the role's runtime, or the runtime default"));
         }
         row.runtime
             .check_models(row.role, row.model.as_deref(), [])?;
@@ -220,7 +239,8 @@ fn edit_roles(
             .ok_or_else(|| FoldError::new(codes::INVALID_CONFIG, "the role names no provider"))?;
         check_selection(config, provider, row.expected_account.as_deref())?;
         // A new runtime is a new destination even on the same provider: another harness receives the work.
-        if (runtime != row.runtime || runtime.provider_of(model) != Some(provider))
+        if moved
+            && (runtime != row.runtime || runtime.provider_of(model) != Some(provider))
             && (!confirm_provider_change || row.expected_account.is_none())
         {
             return Err(FoldError::new(
@@ -232,7 +252,11 @@ fn edit_roles(
             ));
         }
         match (row.runtime, row.model.as_deref()) {
-            (Runtime::Omp, Some(model)) => check.omp.push((provider.to_owned(), model.to_owned())),
+            (Runtime::Omp, Some(model)) => {
+                check
+                    .omp
+                    .push((provider.to_owned(), model.to_owned(), row.effort));
+            }
             _ => check.claude = true,
         }
         let table = role_section(document, row.role)?;
@@ -242,10 +266,13 @@ fn edit_roles(
         if model != row.model.as_deref() {
             set_text(table, "model", row.model.as_deref());
         }
+        if effort != row.effort {
+            set_text(table, "effort", row.effort.map(Effort::as_str));
+        }
         changes.push(json!({
             "role": row.role.as_str(),
-            "old": { "runtime": runtime, "model": model },
-            "new": { "runtime": row.runtime, "model": row.model },
+            "old": { "runtime": runtime, "model": model, "effort": effort },
+            "new": { "runtime": row.runtime, "model": row.model, "effort": row.effort },
         }));
     }
     Ok((!changes.is_empty()).then(|| json!({ "roles": changes })))
@@ -285,8 +312,14 @@ fn edit_account(
         }
         match (settings.runtime, settings.model) {
             (Runtime::Omp, Some(model)) => {
-                if !check.omp.iter().any(|(p, m)| p == provider && *m == model) {
-                    check.omp.push((provider.to_owned(), model));
+                if !check
+                    .omp
+                    .iter()
+                    .any(|(p, m, _)| p == provider && *m == model)
+                {
+                    check
+                        .omp
+                        .push((provider.to_owned(), model, settings.effort));
                 }
             }
             _ => check.claude = true,
@@ -680,12 +713,13 @@ impl AgentService {
         }
     }
 
-    /// Check the login of one omp role now: its identity and RPC credential with the role's model, and that omp lists the model for that login.
+    /// Check the login of one omp role now: its identity and RPC credential with the role's model, that omp lists the model for that login, and that the model lists the role's effort.
     async fn check_omp(
         &self,
         config: &ProjectConfig,
         provider: &str,
         model: &str,
+        effort: Option<Effort>,
     ) -> Result<CheckedOmp, FoldError> {
         let (binding, registered) = match config.account_for(provider).cloned() {
             None => (accounts::omp::default_binding(provider, model).await?, None),
@@ -704,14 +738,21 @@ impl AgentService {
         };
         let index = index_mark(self.accounts_dir().as_deref()).await;
         let profile = binding.profile.as_deref();
-        let has = |listed: &[accounts::omp::CatalogModel]| {
-            listed.iter().any(|found| found.selector == model)
+        let find = |listed: Vec<accounts::omp::CatalogModel>| {
+            listed.into_iter().find(|found| found.selector == model)
         };
         // A login omp got after the last listing can list the model now, so a miss lists the login again before the refusal.
-        if !has(&CATALOGS.of(profile, index, false).await?)
-            && !has(&CATALOGS.of(profile, index, true).await?)
-        {
-            return Err(not_listed(model, provider));
+        let found = match find(CATALOGS.of(profile, index, false).await?) {
+            Some(found) => found,
+            None => find(CATALOGS.of(profile, index, true).await?)
+                .ok_or_else(|| not_listed(model, provider))?,
+        };
+        if let Some(effort) = effort.filter(|effort| !effort.listed(&found.thinking)) {
+            return Err(accounts::omp::effort_not_listed(
+                model,
+                effort,
+                &found.thinking,
+            ));
         }
         Ok(CheckedOmp { registered })
     }
@@ -747,8 +788,10 @@ impl AgentService {
             plan(original.as_deref(), change_ref)?
         };
         let mut verified = Vec::new();
-        for (provider, model) in &candidate.check.omp {
-            let checked = self.check_omp(&candidate.config, provider, model).await?;
+        for (provider, model, effort) in &candidate.check.omp {
+            let checked = self
+                .check_omp(&candidate.config, provider, model, *effort)
+                .await?;
             verified.push((provider.clone(), checked.registered));
         }
         if let Some((provider, name)) = &candidate.check.named {
@@ -791,7 +834,7 @@ impl AgentService {
                     let file = EditLock::acquire(&path).map_err(|error| config_io(&error))?;
                     let original = read_original(&path)?;
                     let planned = plan(original.as_deref(), &change)?;
-                    let unchecked = planned.check.omp.iter().any(|(provider, _)| {
+                    let unchecked = planned.check.omp.iter().any(|(provider, _, _)| {
                         !verified.iter().any(|(checked, _)| checked == provider)
                     });
                     if unchecked {
@@ -901,8 +944,10 @@ mod tests {
                 role: Role::Reviewer,
                 runtime: Runtime::Omp,
                 model: Some(ASTRA.to_owned()),
+                effort: None,
                 expected_runtime: Runtime::Claude,
                 expected_model: Some("opus".to_owned()),
+                expected_effort: None,
                 expected_account: Some("codex".to_owned()),
             }],
             confirm_provider_change: true,
@@ -910,7 +955,7 @@ mod tests {
         let planned = plan(Some(original), &change).unwrap();
         assert_eq!(
             planned.check.omp,
-            vec![("openai-codex".to_owned(), ASTRA.to_owned())]
+            vec![("openai-codex".to_owned(), ASTRA.to_owned(), None)]
         );
         assert!(!planned.check.claude);
         let (text, _) = planned.write.unwrap();
@@ -929,8 +974,10 @@ mod tests {
                 role: Role::Reviewer,
                 runtime: Runtime::Omp,
                 model: Some("anthropic/claude-opus-5-5".to_owned()),
+                effort: None,
                 expected_runtime: Runtime::Claude,
                 expected_model: Some("opus".to_owned()),
+                expected_effort: None,
                 expected_account: expected.map(str::to_owned),
             }],
             confirm_provider_change: confirm,
@@ -946,7 +993,75 @@ mod tests {
         let planned = plan(Some(original), &change(true, Some("default"))).unwrap();
         assert_eq!(
             planned.check.omp,
-            vec![(ANTHROPIC.to_owned(), "anthropic/claude-opus-5-5".to_owned())]
+            vec![(
+                ANTHROPIC.to_owned(),
+                "anthropic/claude-opus-5-5".to_owned(),
+                None
+            )]
+        );
+    }
+
+    #[test]
+    fn an_effort_change_alone_writes_only_the_effort_and_needs_no_provider_confirmation() {
+        let original = "[roles.task_worker]\nmodel = \"sonnet\" # builder\n";
+        let change = |effort: Option<Effort>, expected: Option<Effort>| SettingsChange::Roles {
+            roles: vec![RoleChange {
+                role: Role::TaskWorker,
+                runtime: Runtime::Claude,
+                model: Some("sonnet".to_owned()),
+                effort,
+                expected_runtime: Runtime::Claude,
+                expected_model: Some("sonnet".to_owned()),
+                expected_effort: expected,
+                expected_account: None,
+            }],
+            confirm_provider_change: false,
+        };
+        let planned = plan(Some(original), &change(Some(Effort::Medium), None)).unwrap();
+        let (text, data) = planned.write.unwrap();
+        assert_eq!(text, format!("{original}effort = \"medium\"\n"));
+        assert_eq!(data["roles"][0]["new"]["effort"], "medium");
+        assert_eq!(
+            planned.config.role(Role::TaskWorker).effort,
+            Some(Effort::Medium)
+        );
+        // The effort the human saw must still be the file's.
+        let stale = plan(Some(&text), &change(None, None)).err().unwrap();
+        assert_eq!(stale.code(), codes::STALE_VERSION);
+        let cleared = plan(Some(&text), &change(None, Some(Effort::Medium))).unwrap();
+        assert_eq!(cleared.write.unwrap().0, original);
+        // Claude Code has no minimal effort.
+        let refused = plan(Some(original), &change(Some(Effort::Minimal), None))
+            .err()
+            .unwrap();
+        assert_eq!(refused.code(), codes::INVALID_CONFIG);
+    }
+
+    #[test]
+    fn an_omp_role_effort_is_checked_against_its_model_with_the_login() {
+        let original =
+            "[roles.reviewer]\nruntime = \"omp\"\nmodel = \"openai-codex/gpt-6.3-astra\"\n";
+        let change = SettingsChange::Roles {
+            roles: vec![RoleChange {
+                role: Role::Reviewer,
+                runtime: Runtime::Omp,
+                model: Some(ASTRA.to_owned()),
+                effort: Some(Effort::Minimal),
+                expected_runtime: Runtime::Omp,
+                expected_model: Some(ASTRA.to_owned()),
+                expected_effort: None,
+                expected_account: None,
+            }],
+            confirm_provider_change: false,
+        };
+        let planned = plan(Some(original), &change).unwrap();
+        assert_eq!(
+            planned.check.omp,
+            vec![(
+                "openai-codex".to_owned(),
+                ASTRA.to_owned(),
+                Some(Effort::Minimal)
+            )]
         );
     }
 
@@ -1060,6 +1175,7 @@ mod tests {
             selector: selector.to_owned(),
             name: id.to_owned(),
             pricing: None,
+            thinking: Vec::new(),
         }
     }
 

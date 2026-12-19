@@ -184,6 +184,7 @@ async fn identical_account_names_keep_provider_waits_and_switches_separate() {
             model: omp.then(|| ASTRA.to_owned()),
             advisor: None,
             advisor_disabled: false,
+            effort: None,
             session_id: row.session_id,
             started_at: now,
             pid: None,

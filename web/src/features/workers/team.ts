@@ -493,6 +493,8 @@ function launchFacts(
       facts.push(["Sign-in", "Separate profile"]);
     if (route.model) facts.push(["Launch model", route.model]);
     if (route.advisor) facts.push(["Advisor", route.advisor]);
+    // No runtime reports the level it runs at, so only an effort fold passed is shown.
+    if (route.effort) facts.push(["Effort", `${route.effort} (set by fold)`]);
   } else {
     facts.push(["Launch", "No binding recorded"]);
   }

@@ -2325,6 +2325,7 @@ fn config_keys() -> BTreeSet<(String, String)> {
             advisor: Some("opus".to_owned()),
             advisor_enabled: Some(true),
             cache_ttl: Some(fold_core::roles::CacheTtl::FiveMinutes),
+            effort: Some(fold_core::effort::Effort::Medium),
             idle_minutes: Some(1),
             mcp: Some(vec!["fold".to_owned()]),
             handoff_at: Some(fold_core::roles::HandoffAt::Percent(1)),

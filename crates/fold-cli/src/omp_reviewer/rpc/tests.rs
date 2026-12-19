@@ -635,3 +635,61 @@ fn an_answer_from_another_model_never_counts_for_the_planned_one() {
     other["message"]["model"] = json!("gpt-other");
     assert!(receive(&mut Turn::new("p".into()), vec![other]).is_err());
 }
+
+/// [`start`] with the effort fold sets after the host tools, and the level omp then reports.
+fn start_at(level: &str) -> Vec<Value> {
+    let mut events = start();
+    events.insert(6, response(6, "set_thinking_level", Value::Null));
+    events[7]["id"] = json!("7");
+    events[7]["data"]["thinkingLevel"] = json!(level);
+    events[8]["id"] = json!("8");
+    events
+}
+
+#[tokio::test]
+async fn an_effort_is_set_on_the_opened_session_and_must_be_the_level_omp_reports() {
+    let at_medium = route().with_effort(Some(Effort::Medium));
+    let mut rpc = wire_on(&start_at("medium"), at_medium.clone());
+    let usage = rpc
+        .register(
+            Path::new("/private"),
+            "review",
+            true,
+            vec![json!({"name":"get_proposal"})],
+        )
+        .await
+        .unwrap();
+    assert_eq!(usage.tokens.input, 13);
+    let sent = String::from_utf8(rpc.input).unwrap();
+    let set = sent
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|frame| frame["type"] == "set_thinking_level")
+        .unwrap();
+    assert_eq!(set["level"], "medium");
+    // A model whose highest level is below the one set runs at its highest: the review must not run.
+    let mut lowered = wire_on(&start_at("low"), at_medium);
+    assert!(matches!(
+        lowered
+            .register(
+                Path::new("/private"),
+                "review",
+                true,
+                vec![json!({"name":"get_proposal"})],
+            )
+            .await,
+        Err(Failure::Effort)
+    ));
+    // Without an effort fold sets none and reads none.
+    let mut plain = wire(&start());
+    plain
+        .register(
+            Path::new("/private"),
+            "review",
+            true,
+            vec![json!({"name":"get_proposal"})],
+        )
+        .await
+        .unwrap();
+    assert!(!String::from_utf8(plain.input).unwrap().contains("thinking"));
+}

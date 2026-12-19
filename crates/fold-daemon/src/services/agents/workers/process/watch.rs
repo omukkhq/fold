@@ -204,6 +204,12 @@ impl Supervisor {
                     .await;
                 return;
             }
+            RowChange::EffortNotListed => {
+                tracing::warn!(agent = %process.agent, "an omp reviewer's model does not run at the role's effort");
+                self.fail_registration(process, codes::OMP_EFFORT_NOT_LISTED)
+                    .await;
+                return;
+            }
             RowChange::RouteChanged => {
                 tracing::warn!(agent = %process.agent, "an omp reviewer found its model's destination changed");
                 self.fail_registration(process, codes::OMP_ROUTE_CHANGED)

@@ -1116,6 +1116,7 @@ fn project_checks(
         Ok(config) => {
             checks.push(models_check(&config, &facts));
             checks.extend(environment::disabled_advisors(&config));
+            checks.extend(environment::role_efforts(&config));
             checks.extend(human_review_all_check(&config));
         }
         Err(error) => checks.push(Check::fail(

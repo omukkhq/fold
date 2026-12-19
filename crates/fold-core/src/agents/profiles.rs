@@ -6,6 +6,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::effort::Effort;
 use super::roles::Role;
 
 const PROJECT_PREFIX: &str = "project_";
@@ -286,21 +287,21 @@ impl AccountGroup {
 
 impl Profile {
     fn check_model(&self, provider: &str) -> Result<(), ProfileError> {
-        let effort = self.effort.as_str();
-        let common = matches!(effort, "low" | "medium" | "high" | "xhigh");
-        let compatible = match self.runtime.as_str() {
-            "claude" => {
+        let runtime = crate::config::Runtime::parse(&self.runtime);
+        let effort = Effort::parse(&self.effort);
+        let compatible = match runtime {
+            Some(crate::config::Runtime::Claude) => {
                 provider == crate::config::ANTHROPIC
                     && !self.model.contains('/')
                     && explicit_model(&self.model)
-                    && (common || effort == "max")
             }
-            "omp" => {
+            Some(crate::config::Runtime::Omp) => {
                 crate::config::omp_provider(&self.model) == Some(provider)
-                    && (common || effort == "minimal")
             }
-            _ => false,
-        };
+            None => false,
+        } && runtime
+            .zip(effort)
+            .is_some_and(|(runtime, effort)| effort.accepted(runtime));
         if compatible {
             Ok(())
         } else {
@@ -615,6 +616,7 @@ main = ["main"]
             ("claude-opus-5-5", "anthropic/claude-opus-5-5"),
             ("runtime = \"omp\"", "runtime = \"shell\""),
             ("effort = \"high\"", "effort = \"auto\""),
+            ("effort = \"high\"", "effort = \"minimal\""),
             ("effort = \"high\"", ""),
             ("provider = \"openai\"", "provider = \"Open AI\""),
             ("provider = \"openai\"", "provider = \"\""),
@@ -623,6 +625,20 @@ main = ["main"]
                 Inventory::parse(&text.replacen(from, to, 1)).is_err(),
                 "{to}"
             );
+        }
+    }
+
+    #[test]
+    fn an_omp_profile_takes_every_effort_omp_takes() {
+        let text = host();
+        for effort in ["minimal", "max"] {
+            let changed = text.replacen(
+                "model = \"openai/gpt-6.3-astra\"\neffort = \"high\"",
+                &format!("model = \"openai/gpt-6.3-astra\"\neffort = \"{effort}\""),
+                1,
+            );
+            assert_ne!(changed, text);
+            assert!(Inventory::parse(&changed).is_ok(), "{effort}");
         }
     }
 

@@ -25,13 +25,18 @@ import { roleAccount, runtimeNames } from "./accountModel";
 import {
   blockedRole,
   changeRole,
+  changesRole,
   conflictingRole,
   consentText,
   destination,
+  effortOnRuntime,
+  effortOptions,
+  effortText,
   missingModel,
   modelEntry,
   modelOnRuntime,
   ompModelOptions,
+  parseEffort,
   settingsFailure,
 } from "./agentModel";
 import { useAnyAccountPending } from "./useAccountSelection";
@@ -62,6 +67,7 @@ function RoleRow({
   }
   const runtime = draft?.runtime ?? entry.runtime;
   const model = draft ? draft.model : entry.model;
+  const effort = draft ? draft.effort : entry.effort;
   const entryOf = modelEntry(list, runtime);
   const reviewer = entry.role === "reviewer";
   const blocked = blockedRole(list, entry, runtime, model);
@@ -79,7 +85,7 @@ function RoleRow({
       : [];
   return (
     <div className="flex min-w-0 flex-col gap-6 wrap-anywhere">
-      <div className="grid grid-cols-1 items-end gap-10 sm:grid-cols-2">
+      <div className="grid grid-cols-1 items-end gap-10 sm:grid-cols-3">
         <Select
           label={`${name} runtime`}
           disabled={disabled || !reviewer || (!!blocked && !!alternative)}
@@ -87,7 +93,13 @@ function RoleRow({
           onChange={(event) => {
             const next = event.target.value === "omp" ? "omp" : "claude";
             onChange(
-              changeRole(list, entry, next, modelOnRuntime(entry, next)),
+              changeRole(
+                list,
+                entry,
+                next,
+                modelOnRuntime(entry, next),
+                effortOnRuntime(list, effort, next),
+              ),
             );
           }}
         >
@@ -114,7 +126,13 @@ function RoleRow({
             value={model ?? ""}
             onChange={(event) => {
               onChange(
-                changeRole(list, entry, runtime, event.target.value || null),
+                changeRole(
+                  list,
+                  entry,
+                  runtime,
+                  event.target.value || null,
+                  effort,
+                ),
               );
             }}
           >
@@ -139,7 +157,13 @@ function RoleRow({
             autoComplete="off"
             onChange={(event) => {
               onChange(
-                changeRole(list, entry, runtime, event.target.value || null),
+                changeRole(
+                  list,
+                  entry,
+                  runtime,
+                  event.target.value || null,
+                  effort,
+                ),
               );
             }}
           />
@@ -150,7 +174,13 @@ function RoleRow({
             value={model ?? ""}
             onChange={(event) => {
               onChange(
-                changeRole(list, entry, runtime, event.target.value || null),
+                changeRole(
+                  list,
+                  entry,
+                  runtime,
+                  event.target.value || null,
+                  effort,
+                ),
               );
             }}
           >
@@ -173,6 +203,33 @@ function RoleRow({
             )}
           </Select>
         )}
+        {entry.model_unavailable ? null : (
+          <Select
+            label={`${name} effort`}
+            hint="The reasoning effort fold passes at each start, restart or resume."
+            disabled={disabled || !!structural}
+            value={effort ?? ""}
+            onChange={(event) => {
+              onChange(
+                changeRole(
+                  list,
+                  entry,
+                  runtime,
+                  model,
+                  parseEffort(list, event.target.value),
+                ),
+              );
+            }}
+          >
+            {effortOptions(list, runtime, model, omp?.models, effort).map(
+              (option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ),
+            )}
+          </Select>
+        )}
       </div>
       {areaOverrides.length ? (
         <p className="text-13 text-text-2">
@@ -188,7 +245,8 @@ function RoleRow({
       {draft ? (
         <p className="text-14 text-text">
           Changed ·{" "}
-          {destination(list, runtime, model, draft.expected_account ?? "")}
+          {destination(list, runtime, model, draft.expected_account ?? "")} ·{" "}
+          {effortText(effort)}
         </p>
       ) : null}
       {conflict ? (
@@ -291,13 +349,7 @@ export function AgentPanel({
   const update = (next: RoleSettingsChange[]) => {
     setConfirmed(false);
     save.reset();
-    setChanges(
-      next.filter(
-        (change) =>
-          change.runtime !== change.expected_runtime ||
-          change.model !== change.expected_model,
-      ),
-    );
+    setChanges(next.filter(changesRole));
   };
   return (
     <div className={`${className} wrap-anywhere`}>
@@ -337,7 +389,15 @@ export function AgentPanel({
                     (entry) => entry.role === change.role,
                   );
                   return current
-                    ? [changeRole(list, current, change.runtime, change.model)]
+                    ? [
+                        changeRole(
+                          list,
+                          current,
+                          change.runtime,
+                          change.model,
+                          change.effort,
+                        ),
+                      ]
                     : [];
                 }),
               );

@@ -118,12 +118,14 @@ describe("defaultModelText", () => {
         role: "area_lead" as const,
         runtime: "claude" as const,
         cache_ttl: "1h",
+        effort: null,
         model: "opus",
       },
       {
         role: "review_lead" as const,
         runtime: "claude" as const,
         cache_ttl: "1h",
+        effort: null,
         model: null,
       },
     ];

@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use fold_core::accounts::{AccountName, AccountStamp};
 use fold_core::config::{ANTHROPIC, is_provider};
+use fold_core::effort::Effort;
 use fold_core::profiles::looks_like_credential;
 use fold_core::{FoldError, HostPaths, Timestamp, codes};
 use fold_vcs::atomic::EditLock;
@@ -834,6 +835,23 @@ pub struct CatalogModel {
     /// `fixed` or `free` when omp knows the price of the model, otherwise `unknown`: omp then reports a cost of zero, which is not a measurement.
     #[serde(rename = "pricingStatus", default)]
     pub pricing: Option<String>,
+    /// The thinking levels omp runs the model at. omp lowers a higher level to the model's highest without an error.
+    #[serde(default)]
+    pub thinking: Vec<String>,
+}
+
+/// The model of an omp role does not list the role's effort, so omp would run it at another level than fold records.
+pub fn effort_not_listed(model: &str, effort: Effort, listed: &[String]) -> FoldError {
+    let levels = if listed.is_empty() {
+        "no thinking level".to_owned()
+    } else {
+        listed.join(", ")
+    };
+    FoldError::new(
+        codes::OMP_EFFORT_NOT_LISTED,
+        format!("omp runs {model} at {levels}, not at effort {effort}"),
+    )
+    .with_hint("choose an effort that `omp models --json` lists for the model, or the runtime default, in Settings → Agents")
 }
 
 impl CatalogModel {

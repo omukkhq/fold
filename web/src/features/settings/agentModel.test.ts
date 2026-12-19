@@ -5,13 +5,18 @@ import { providerAccount, workerList } from "@/test/workers";
 import {
   blockedRole,
   changeRole,
+  changesRole,
   conflictingRole,
   consentText,
   destination,
+  effortOnRuntime,
+  effortOptions,
+  effortText,
   missingModel,
   modelEntry,
   modelOnRuntime,
   ompModelOptions,
+  parseEffort,
   settingsFailure,
 } from "./agentModel";
 
@@ -20,6 +25,7 @@ const reviewer: RoleEntry = {
   runtime: "claude",
   model: "sonnet",
   cache_ttl: "1h",
+  effort: null,
 };
 
 function list(fields: Partial<WorkerList> = {}): WorkerList {
@@ -59,12 +65,14 @@ describe("agentModel", () => {
         provider: "anthropic",
         name: "Claude Opus 5.5",
         priced: true,
+        efforts: [],
       },
       {
         selector: "zai/glm-5",
         provider: "zai",
         name: "GLM 5",
         priced: false,
+        efforts: [],
       },
     ];
     expect(ompModelOptions(models, null)).toEqual([
@@ -81,6 +89,85 @@ describe("agentModel", () => {
     expect(ompModelOptions(models, "zai/glm-5")).toHaveLength(2);
   });
 
+  it("offers the runtime's efforts, for omp only those the model lists, and keeps the saved one", () => {
+    const values = (options: { value: string }[]) =>
+      options.map((option) => option.value);
+    expect(
+      values(effortOptions(list(), "claude", null, undefined, null)),
+    ).toEqual(["", "low", "medium", "high", "xhigh", "max"]);
+    const models = [
+      {
+        selector: "anthropic/claude-haiku-4-5",
+        provider: "anthropic",
+        name: "Claude Haiku 4.5",
+        priced: true,
+        efforts: ["minimal", "low", "medium", "high", "xhigh"] as const,
+      },
+    ].map((model) => ({ ...model, efforts: [...model.efforts] }));
+    expect(
+      values(
+        effortOptions(
+          list(),
+          "omp",
+          "anthropic/claude-haiku-4-5",
+          models,
+          null,
+        ),
+      ),
+    ).toEqual(["", "minimal", "low", "medium", "high", "xhigh"]);
+    // A model omp has not listed yet offers every omp effort; a save checks the model's own list.
+    expect(
+      values(effortOptions(list(), "omp", "zai/glm-5", models, null)),
+    ).toHaveLength(7);
+    const kept = effortOptions(
+      list(),
+      "omp",
+      "anthropic/claude-haiku-4-5",
+      models,
+      "max",
+    );
+    expect(kept.at(-1)).toEqual({
+      value: "max",
+      label: "max (not taken by this model)",
+    });
+    expect(
+      effortOptions(list(), "claude", null, undefined, "minimal").at(-1),
+    ).toEqual({
+      value: "minimal",
+      label: "minimal (not taken by this runtime)",
+    });
+    expect(effortOptions(list(), "claude", null, undefined, null)[0]).toEqual({
+      value: "",
+      label: "Runtime default",
+    });
+  });
+
+  it("keeps an effort across a runtime change only while the new runtime takes it", () => {
+    expect(effortOnRuntime(list(), "minimal", "claude")).toBeNull();
+    expect(effortOnRuntime(list(), "minimal", "omp")).toBe("minimal");
+    expect(effortOnRuntime(list(), "high", "claude")).toBe("high");
+    expect(effortOnRuntime(list(), null, "omp")).toBeNull();
+    expect(parseEffort(list(), "xhigh")).toBe("xhigh");
+    expect(parseEffort(list(), "")).toBeNull();
+    expect(parseEffort(list(), "auto")).toBeNull();
+    expect(effortText("medium")).toBe("Effort medium");
+    expect(effortText(null)).toBe("Runtime default effort");
+  });
+
+  it("treats an effort-only edit as a change and a stale effort as a conflict", () => {
+    const same = changeRole(list(), reviewer, "claude", "sonnet");
+    expect(changesRole(same)).toBe(false);
+    const medium = changeRole(list(), reviewer, "claude", "sonnet", "medium");
+    expect(changesRole(medium)).toBe(true);
+    expect(medium.expected_effort).toBeNull();
+    expect(conflictingRole(list(), medium)).toBe(false);
+    const saved = list({ roles: [{ ...reviewer, effort: "high" }] });
+    expect(conflictingRole(saved, medium)).toBe(true);
+    expect(
+      settingsFailure(new ApiError("omp_effort_not_listed", "x")).text,
+    ).toContain("effort");
+  });
+
   it("asks for a model only on a runtime without a role default, and never picks one", () => {
     expect(modelEntry(list(), "omp")).toEqual({ required: true });
     expect(modelEntry(list(), "claude")).toEqual({ required: false });
@@ -88,7 +175,9 @@ describe("agentModel", () => {
       required: false,
     });
     const typed = list({
-      runtimes: [{ runtime: "omp", provider: null, requires_model: true }],
+      runtimes: [
+        { runtime: "omp", provider: null, requires_model: true, efforts: [] },
+      ],
     });
     expect(missingModel(typed, changeRole(typed, reviewer, "omp", null))).toBe(
       true,
@@ -111,8 +200,10 @@ describe("agentModel", () => {
       role: "reviewer",
       runtime: "omp",
       model: "openai-codex/m",
+      effort: null,
       expected_runtime: "claude",
       expected_model: "sonnet",
+      expected_effort: null,
       expected_account: "gpt-1",
     });
     expect(

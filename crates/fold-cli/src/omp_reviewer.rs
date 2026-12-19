@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use fold_core::accounts::AccountName;
+use fold_core::effort::Effort;
 use fold_daemon::services::agents::accounts::omp::{self, Binding};
 use fold_daemon::services::agents::omp::{WorkerEvent as Event, frames::FRAME};
 use serde::Deserialize;
@@ -62,6 +63,13 @@ pub(crate) struct Args {
     base_url: Option<String>,
     #[arg(long)]
     resume: bool,
+    /// The thinking level the review runs at; without it omp's own default applies
+    #[arg(long, value_parser = parse_effort)]
+    effort: Option<Effort>,
+}
+
+fn parse_effort(text: &str) -> std::result::Result<Effort, String> {
+    Effort::parse(text).ok_or_else(|| format!("no effort {text}"))
 }
 
 #[derive(Debug)]
@@ -74,6 +82,8 @@ enum Failure {
     Version,
     /// omp lists no such model for the bound login.
     Unlisted,
+    /// The model does not list the effort, or omp runs it at another level.
+    Effort,
     Protocol,
     Rejected(&'static str),
 }
@@ -277,16 +287,19 @@ struct Native {
     priced: bool,
 }
 
-/// Whether the login's own catalog lists the model, and whether omp knows its price. A model omp does not list never starts.
-async fn listed(binding: &Binding, model: &str) -> Result<bool> {
+/// Whether the login's own catalog lists the model, and whether omp knows its price. A model omp does not list never starts, and neither does one that does not list the effort: omp would run it at another level.
+async fn listed(binding: &Binding, model: &str, effort: Option<Effort>) -> Result<bool> {
     let models = omp::catalog(binding.profile.as_deref())
         .await
         .map_err(|_| Failure::Protocol)?;
-    models
+    let found = models
         .iter()
         .find(|found| found.selector == model)
-        .map(omp::CatalogModel::priced)
-        .ok_or(Failure::Unlisted)
+        .ok_or(Failure::Unlisted)?;
+    if effort.is_some_and(|effort| !effort.listed(&found.thinking)) {
+        return Err(Failure::Effort);
+    }
+    Ok(found.priced())
 }
 
 impl Native {
@@ -305,7 +318,7 @@ impl Native {
         tokio::task::spawn_blocking(move || configure(&at, &config))
             .await
             .map_err(|_| Failure::Protocol)??;
-        let priced = listed(&binding, &model).await?;
+        let priced = listed(&binding, &model, route.effort()).await?;
         let mut child = omp::command(&binding)
             .await
             .map_err(|_| Failure::Protocol)?
@@ -492,7 +505,7 @@ async fn serve(
     native: &mut Option<Native>,
     active: &mut Option<Turn>,
 ) -> Result<()> {
-    let mut route = Route::parse(&args.model, args.destination())?;
+    let mut route = Route::parse(&args.model, args.destination())?.with_effort(args.effort);
     if !matches!(rx.recv().await, Some(Input::Init)) {
         return Err(Failure::Protocol);
     }
@@ -643,6 +656,8 @@ pub(crate) async fn run(args: Args) -> io::Result<()> {
         emit(Event::Unsupported)?;
     } else if matches!(result, Err(Failure::Unlisted)) {
         emit(Event::ModelNotListed)?;
+    } else if matches!(result, Err(Failure::Effort)) {
+        emit(Event::EffortNotListed)?;
     } else if result.is_err() {
         emit(Event::RegistrationFailed)?;
     }

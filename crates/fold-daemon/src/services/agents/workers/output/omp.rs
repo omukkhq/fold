@@ -38,6 +38,10 @@ pub(in crate::services::agents::workers) fn decode(
             change: RowChange::ModelNotListed,
             ..plain("system")
         },
+        WorkerEvent::EffortNotListed => LineEffect {
+            change: RowChange::EffortNotListed,
+            ..plain("system")
+        },
         WorkerEvent::RouteChanged => LineEffect {
             change: RowChange::RouteChanged,
             ..plain("system")

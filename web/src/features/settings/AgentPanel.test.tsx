@@ -39,6 +39,7 @@ const reviewer = {
   runtime: "claude",
   model: "sonnet",
   cache_ttl: "1h",
+  effort: null,
 } as const;
 const original = workerList({
   account: { account: "work-a", accounts: ["work-a"] },
@@ -47,8 +48,20 @@ const original = workerList({
     providerAccount("openai-codex", "gpt-1", ["gpt-1", "gpt-2"]),
   ],
   roles: [
-    { role: "main", runtime: "claude", model: null, cache_ttl: "1h" },
-    { role: "task_worker", runtime: "claude", model: "opus", cache_ttl: "1h" },
+    {
+      role: "main",
+      runtime: "claude",
+      model: null,
+      cache_ttl: "1h",
+      effort: null,
+    },
+    {
+      role: "task_worker",
+      runtime: "claude",
+      model: "opus",
+      cache_ttl: "1h",
+      effort: null,
+    },
     reviewer,
   ],
 });
@@ -120,7 +133,7 @@ describe("AgentPanel", () => {
     expect(screen.queryByText(/Enter a model/)).toBeNull();
     expect(
       screen.getByText(
-        `Changed · omp · ${chosen} · OpenAI Codex · gpt-1 (omp)`,
+        `Changed · omp · ${chosen} · OpenAI Codex · gpt-1 (omp) · Runtime default effort`,
       ),
     ).toBeTruthy();
     expect(save.disabled).toBe(true);
@@ -150,8 +163,10 @@ describe("AgentPanel", () => {
             role: "reviewer",
             runtime: "omp",
             model: chosen,
+            effort: null,
             expected_runtime: "claude",
             expected_model: "sonnet",
+            expected_effort: null,
             expected_account: "gpt-1",
           },
         ],
@@ -282,6 +297,51 @@ describe("AgentPanel", () => {
           role: "task_worker",
           model: "haiku",
           expected_model: "opus",
+          expected_account: "work-a",
+        },
+      ],
+    });
+  });
+
+  it("saves an effort-only change without provider consent and offers only the runtime's efforts", async () => {
+    const saved = original.roles.map((entry) =>
+      entry.role === "task_worker"
+        ? { ...entry, effort: "medium" as const }
+        : entry,
+    );
+    const calls = stubFetch({
+      [SAVE]: { body: saved },
+      [WORKERS]: { body: { ...original, roles: saved } },
+    });
+    const { save } = await show(original);
+    const effort =
+      screen.getByLabelText<HTMLSelectElement>("Task worker effort");
+    expect([...effort.options].map((option) => option.value)).toEqual([
+      "",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    await userEvent.selectOptions(effort, "medium");
+    expect(
+      screen.getByText(/Changed · Claude Code · opus .* · Effort medium/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await userEvent.click(save);
+    await screen.findByText(/Role settings saved for new assignments/);
+    expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
+      confirm_provider_change: false,
+      roles: [
+        {
+          role: "task_worker",
+          runtime: "claude",
+          model: "opus",
+          effort: "medium",
+          expected_runtime: "claude",
+          expected_model: "opus",
+          expected_effort: null,
           expected_account: "work-a",
         },
       ],

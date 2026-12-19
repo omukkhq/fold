@@ -69,8 +69,8 @@ fn role<'a>(rows: &'a Value, name: &str) -> &'a Value {
 
 fn change(role: &str, model: &str) -> Value {
     json!({
-        "role": role, "runtime": "claude", "model": model,
-        "expected_runtime": "claude", "expected_model": null,
+        "role": role, "runtime": "claude", "model": model, "effort": null,
+        "expected_runtime": "claude", "expected_model": null, "expected_effort": null,
         "expected_account": "default",
     })
 }
@@ -105,8 +105,10 @@ async fn competing_account_choices_save_once_and_never_switch_the_other_provider
     assert_eq!(
         before["runtimes"],
         json!([
-            {"runtime":"claude", "provider":"anthropic", "requires_model":false},
-            {"runtime":"omp", "provider":null, "requires_model":true},
+            {"runtime":"claude", "provider":"anthropic", "requires_model":false,
+             "efforts":["low", "medium", "high", "xhigh", "max"]},
+            {"runtime":"omp", "provider":null, "requires_model":true,
+             "efforts":["minimal", "low", "medium", "high", "xhigh", "max"]},
         ])
     );
     let select =
@@ -262,8 +264,8 @@ async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_lo
     );
     assert_eq!(provider(&view, "openai-codex")["account"], "unregistered");
     let openai = json!({
-        "role":"reviewer", "runtime":"omp", "model":ASTRA,
-        "expected_runtime":"claude", "expected_model":null, "expected_account":"unregistered"
+        "role":"reviewer", "runtime":"omp", "model":ASTRA, "effort":null,
+        "expected_runtime":"claude", "expected_model":null, "expected_effort":null, "expected_account":"unregistered"
     });
     let mut request = json!({"roles":[openai], "confirm_provider_change":false});
     let refused = async |request: &Value, want: &str| {
@@ -341,8 +343,8 @@ async fn a_missing_omp_login_does_not_prevent_a_confirmed_return_to_claude() {
     let config = path(&harness);
     fs::write(&config, format!("account = \"work-a\"\nroles = {{ reviewer = {{ runtime = \"omp\", model = \"{ASTRA}\", idle_minutes = 3 }} }} # keep\n[accounts]\nopenai-codex = \"gone\"\n")).unwrap();
     let mut change = json!({"roles":[{
-        "role":"reviewer", "runtime":"claude", "model":null,
-        "expected_runtime":"omp", "expected_model":ASTRA, "expected_account":null
+        "role":"reviewer", "runtime":"claude", "model":null, "effort":null,
+        "expected_runtime":"omp", "expected_model":ASTRA, "expected_effort":null, "expected_account":null
     }], "confirm_provider_change":true});
     let (status, body) = harness
         .http(Method::PUT, SETTINGS, Some(&change), HUMAN)
@@ -650,4 +652,56 @@ async fn a_claude_code_role_never_starts_on_an_account_that_has_only_an_omp_logi
             .all(|row| row["name"] != "reviews" && row["name"] != "web-worker"),
         "no worker row was made"
     );
+}
+
+#[tokio::test]
+async fn an_effort_saves_alone_into_the_role_section_and_a_runtime_that_does_not_take_it_is_refused()
+ {
+    let (_accounts, dir) = accounts_with_two(&ManualClock::new());
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = lead_running(&fake, WorkerState::Idle).await;
+    let config = path(&harness);
+    let original = "[roles.task_worker]\nmodel = \"sonnet\" # builder\n";
+    fs::write(&config, original).unwrap();
+    let listed_before = listed(&harness).await;
+    let claude = listed_before["runtimes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["runtime"] == "claude")
+        .unwrap();
+    assert_eq!(
+        claude["efforts"],
+        json!(["low", "medium", "high", "xhigh", "max"])
+    );
+    assert!(role(&listed_before["roles"], "task_worker")["effort"].is_null());
+
+    let mut row = change("task_worker", "sonnet");
+    row["expected_model"] = json!("sonnet");
+    row["effort"] = json!("minimal");
+    let request = |row: &Value| json!({"roles":[row], "confirm_provider_change":false});
+    let (status, body) = harness
+        .http(Method::PUT, SETTINGS, Some(&request(&row)), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], codes::INVALID_CONFIG);
+    assert_eq!(fs::read_to_string(&config).unwrap(), original);
+
+    row["effort"] = json!("medium");
+    let (status, roles) = harness
+        .http(Method::PUT, SETTINGS, Some(&request(&row)), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{roles}");
+    assert_eq!(role(&roles, "task_worker")["effort"], "medium");
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        format!("{original}effort = \"medium\"\n")
+    );
+    // The effort the person saw is part of the guard.
+    let (status, body) = harness
+        .http(Method::PUT, SETTINGS, Some(&request(&row)), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], codes::STALE_VERSION);
 }

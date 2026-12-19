@@ -573,6 +573,76 @@ async fn a_worker_on_its_advisor_model_runs_without_one_and_a_weaker_worker_keep
     );
 }
 
+/// The effort the latest launch of `agent`'s current session recorded.
+async fn recorded_effort(h: &Harness, agent: &str) -> Option<fold_core::effort::Effort> {
+    let row = worker(h, agent).await;
+    routes::latest(h.handle.store.read(), row.id, &row.session_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .effort
+}
+
+#[tokio::test]
+async fn each_role_passes_its_own_effort_on_start_restart_and_resume_and_records_it() {
+    use fold_core::effort::Effort;
+
+    let (fake, mut h) = project(Some(ClaudeVersion::new(2, 1, 352))).await;
+    write_config(
+        &h,
+        "[roles.area_lead]\neffort = \"high\"\n[roles.task_worker]\neffort = \"low\"\n",
+    );
+    let start = json!({"role": "area_lead", "area": "web"});
+    lead_after_its_turn(&fake, &mut h, start.clone()).await;
+    assert_eq!(fake.runs_of(LEAD)[0].flag("--effort"), Some("high"));
+    assert_eq!(recorded_effort(&h, LEAD).await, Some(Effort::High));
+
+    let started = h
+        .call(
+            LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"]}),
+        )
+        .await;
+    let name = started["worker"]["name"].as_str().unwrap().to_owned();
+    let run = until_runs(&fake, &name, 1).await.remove(0);
+    assert_eq!(run.flag("--effort"), Some("low"));
+    until_state(&h, &name, WorkerState::Idle).await;
+    assert_eq!(recorded_effort(&h, &name).await, Some(Effort::Low));
+
+    restart(&h).await;
+    let runs = until_runs(&fake, LEAD, 2).await;
+    assert_eq!(runs[1].flag("--effort"), Some("high"));
+    until_state(&h, LEAD, WorkerState::Idle).await;
+    assert_eq!(recorded_effort(&h, LEAD).await, Some(Effort::High));
+
+    stop(&h).await;
+    h.call(MAIN, "start_worker", start.clone()).await;
+    let runs = until_runs(&fake, LEAD, 3).await;
+    assert!(runs[2].has("--resume"));
+    assert_eq!(runs[2].flag("--effort"), Some("high"));
+    until_state(&h, LEAD, WorkerState::Idle).await;
+    assert_eq!(recorded_effort(&h, LEAD).await, Some(Effort::High));
+
+    // Without an effort fold passes none and records the runtime's default.
+    stop(&h).await;
+    write_config(&h, "");
+    h.call(MAIN, "start_worker", start).await;
+    let runs = until_runs(&fake, LEAD, 4).await;
+    assert!(!runs[3].has("--effort"));
+    until_state(&h, LEAD, WorkerState::Idle).await;
+    assert_eq!(recorded_effort(&h, LEAD).await, None);
+}
+
+#[tokio::test]
+async fn a_claude_code_older_than_the_effort_floor_runs_at_its_own_default_and_records_none() {
+    let (fake, mut h) = project(Some(ClaudeVersion::new(2, 1, 351))).await;
+    write_config(&h, "[roles.area_lead]\neffort = \"high\"\n");
+    lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
+    assert!(!fake.runs_of(LEAD)[0].has("--effort"));
+    assert_eq!(recorded_effort(&h, LEAD).await, None);
+}
+
 /// A launcher whose `claude` is a shell script with `body`.
 fn launcher_running(dir: &Path, body: &str) -> fold_daemon::services::agents::Launcher {
     use std::os::unix::fs::PermissionsExt;

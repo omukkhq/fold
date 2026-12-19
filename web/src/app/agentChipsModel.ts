@@ -41,6 +41,7 @@ const FAILED_REASONS: Readonly<Record<string, string>> = {
   omp_unsupported: "omp too old",
   omp_route_changed: "model destination changed",
   omp_model_not_listed: "model not listed by omp",
+  omp_effort_not_listed: "effort not listed for the model",
 };
 
 /** `failed`, followed by the reason when the chip has words for it. */

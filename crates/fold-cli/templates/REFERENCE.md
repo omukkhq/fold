@@ -142,6 +142,7 @@ runtime = "claude"                   # default for every role
 model = "sonnet"                     # passed to Claude Code as --model; without it, fold's default of the role
 advisor = "claude-opus-5-5"          # the advisor model of the role, a model name like model; without it, fold's default advisor
 cache_ttl = "5m"                     # "1h" or "5m": "1h" for leads and "5m" for reviewers and task workers by default
+effort = "medium"                    # optional: low, medium, high, xhigh or max, passed as --effort from Claude Code 2.1.352; without it the runtime's own default
 idle_minutes = 15                    # task_worker and reviewer only: an idle worker stops after this long
 mcp = ["fold", "pencil"]             # the servers the role may load: fold and servers of the project's .mcp.json
 
@@ -149,6 +150,7 @@ mcp = ["fold", "pencil"]             # the servers the role may load: fold and s
 runtime = "omp"                      # optional: only the reviewer supports omp
 model = "anthropic/claude-sonnet-5-5" # required for omp: provider/id as omp lists it; the provider's account of the project applies
 advisor_enabled = false              # optional: omp has no advisor; omit advisor in this section
+effort = "minimal"                   # optional: also minimal for omp, set as its thinking level; the model must list it (`omp models --json`)
 
 [roles.review_lead]
 handoff_at = 50                      # area_lead, review_lead and main only: when fold asks for a hand-off note, as a whole percent of the context window (1 to 99) or as a token count such as "600k"; without it, 40% of the window for the review lead, and for the others 85% of the window below 220k tokens and 60% from 220k

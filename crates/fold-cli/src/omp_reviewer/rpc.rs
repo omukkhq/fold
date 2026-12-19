@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use fold_core::config::omp_provider;
+use fold_core::effort::Effort;
 use fold_daemon::services::agents::accounts::omp;
 use fold_daemon::services::agents::omp::frames::Frames;
 use serde::Deserialize;
@@ -19,6 +20,8 @@ pub(super) struct Route {
     provider: String,
     id: String,
     destination: Option<(String, String)>,
+    /// The thinking level fold sets after opening the session, also on a resume, so the level the session ran at before cannot stay.
+    effort: Option<Effort>,
 }
 
 impl Route {
@@ -29,7 +32,16 @@ impl Route {
             provider: provider.to_owned(),
             id: id.to_owned(),
             destination,
+            effort: None,
         })
+    }
+
+    pub(super) fn with_effort(self, effort: Option<Effort>) -> Self {
+        Self { effort, ..self }
+    }
+
+    pub(super) fn effort(&self) -> Option<Effort> {
+        self.effort
     }
 
     pub(super) fn model(&self) -> String {
@@ -258,6 +270,10 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
         if self.tools.is_empty() || tools["toolNames"] != json!(self.tools) {
             return Err(Failure::Protocol);
         }
+        if let Some(effort) = self.route.effort {
+            self.call("set_thinking_level", json!({"level": effort.as_str()}))
+                .await?;
+        }
         self.state(session).await?;
         self.stats(session).await
     }
@@ -288,6 +304,14 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
         }
         self.route
             .check_destination(&model["api"], &model["baseUrl"])?;
+        // omp lowers a level above the model's highest without an error, so the level it reports must be the one set.
+        if self
+            .route
+            .effort
+            .is_some_and(|effort| data["thinkingLevel"] != effort.as_str())
+        {
+            return Err(Failure::Effort);
+        }
         if data["sessionId"] != session
             || data["isSettled"] != true
             || data["hasPendingAsyncWork"] != false

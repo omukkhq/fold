@@ -260,3 +260,4 @@ retry_limit_reached
 amendment_target_started
 adoption_conflict
 main_session_peer_refused
+omp_effort_not_listed

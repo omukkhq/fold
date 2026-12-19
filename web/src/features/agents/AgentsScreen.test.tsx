@@ -57,6 +57,7 @@ const launched = {
   running: true,
   model: "sonnet",
   advisor: "opus",
+  effort: "medium",
 } satisfies NonNullable<WorkerProcess["route"]>;
 
 const selection = { account: "work-b", accounts: ["work-a", "work-b"] };
@@ -75,8 +76,20 @@ const team = workerList({
     workerProcess("review", { role: "review_lead", area: null, state: "idle" }),
   ],
   roles: [
-    { role: "area_lead", runtime: "claude", cache_ttl: "1h", model: null },
-    { role: "review_lead", runtime: "claude", cache_ttl: "1h", model: null },
+    {
+      role: "area_lead",
+      runtime: "claude",
+      cache_ttl: "1h",
+      effort: null,
+      model: null,
+    },
+    {
+      role: "review_lead",
+      runtime: "claude",
+      cache_ttl: "1h",
+      effort: null,
+      model: null,
+    },
   ],
 });
 
@@ -271,6 +284,7 @@ describe("AgentsScreen", () => {
       "Runtime Claude Code",
       "Launch model sonnet",
       "Advisor opus",
+      "Effort medium (set by fold)",
       "Model override haiku",
       "Sign-in Separate profile",
     ]) {
@@ -329,6 +343,8 @@ describe("AgentsScreen", () => {
     const line = row("review-1").textContent;
     expect(line).toContain("Running on gpt-1");
     expect(line).toContain("Selected gpt-2");
+    // A launch that passed no effort ran at the runtime's default, which no runtime reports.
+    expect(line).not.toContain("Effort");
     expect(line).not.toContain("work-b");
     expect(line).toContain("Runtime omp");
     expect(line).toContain("Unavailable");
@@ -364,7 +380,13 @@ describe("AgentsScreen", () => {
     const list = workerList({
       workers: [run],
       roles: [
-        { role: "reviewer", runtime: "omp", model: astra, cache_ttl: "1h" },
+        {
+          role: "reviewer",
+          runtime: "omp",
+          model: astra,
+          cache_ttl: "1h",
+          effort: null,
+        },
       ],
       account: selection,
       providers: [
@@ -444,6 +466,7 @@ describe("AgentsScreen", () => {
             runtime: "claude",
             model: "opus",
             cache_ttl: "1h",
+            effort: null,
           },
         ],
         workers: [

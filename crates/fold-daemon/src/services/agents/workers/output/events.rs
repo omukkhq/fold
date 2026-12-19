@@ -60,6 +60,8 @@ pub enum RowChange {
     Unsupported,
     /// omp lists no such model for the bound login.
     ModelNotListed,
+    /// The model of an omp process does not run at the launch's effort.
+    EffortNotListed,
     /// An omp process found its model's destination changed since the assignment's first launch.
     RouteChanged,
     /// An omp process registered and reported where its model's requests go.

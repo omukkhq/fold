@@ -612,6 +612,10 @@ fn only_a_known_version_from_the_advisor_floor_takes_an_advisor() {
     assert!(!advisor_supported(Some(ClaudeVersion::new(2, 1, 334))));
     assert!(!advisor_supported(Some(MIN_CLAUDE_VERSION)));
     assert!(!advisor_supported(None));
+    assert!(effort_supported(Some(MIN_EFFORT_VERSION)));
+    assert!(effort_supported(Some(ClaudeVersion::new(2, 2, 0))));
+    assert!(!effort_supported(Some(ClaudeVersion::new(2, 1, 351))));
+    assert!(!effort_supported(None));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", session_id, started_at, pid\n             FROM worker_session_routes WHERE id = (SELECT wait_route_id FROM worker_processes WHERE id = ?1)\n           AND worker_process_id = ?1",
+  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, session_id, started_at, pid\n             FROM worker_session_routes WHERE id = (SELECT wait_route_id FROM worker_processes WHERE id = ?1)\n           AND worker_process_id = ?1",
   "describe": {
     "columns": [
       {
@@ -92,8 +92,19 @@
         }
       },
       {
-        "name": "session_id",
+        "name": "effort",
         "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "effort"
+          }
+        }
+      },
+      {
+        "name": "session_id",
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +115,7 @@
       },
       {
         "name": "started_at",
-        "ordinal": 9,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -115,7 +126,7 @@
       },
       {
         "name": "pid",
-        "ordinal": 10,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -137,10 +148,11 @@
       true,
       true,
       false,
+      true,
       false,
       false,
       true
     ]
   },
-  "hash": "0f9724b6df7047bed97336f863cfa3a14808466b6cb966af5dd4fa1c940d7cb9"
+  "hash": "067599fb71417ca02359a6e7e29de7b109dbd5f3b59a8b61c9ea6a6b5951ad16"
 }

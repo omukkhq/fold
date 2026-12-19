@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::accounts::AccountName;
+use crate::agents::effort::Effort;
 use crate::agents::roles::{
     CacheTtl, HandoffAt, Role, WorkerLimits, is_command_word as plain_word,
 };
@@ -120,6 +121,14 @@ impl std::str::FromStr for Runtime {
 }
 
 impl Runtime {
+    /// The harness's name for people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Omp => "omp",
+        }
+    }
+
     /// The provider whose account a launch of `model` on this runtime uses: Anthropic for every Claude Code model, the selector's provider for omp. `None` for an omp role without a model of the `provider/id` form.
     pub fn provider_of(self, model: Option<&str>) -> Option<&str> {
         match self {
@@ -275,6 +284,9 @@ pub struct RoleConfig {
     pub advisor_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<CacheTtl>,
+    /// The reasoning effort fold passes at each launch of the role's workers. Without it fold passes none, so the runtime's own default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
     /// Only for the short-lived roles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_minutes: Option<u64>,
@@ -371,6 +383,8 @@ pub struct RoleSettings {
     pub advisor: Option<String>,
     pub advisor_enabled: bool,
     pub cache_ttl: CacheTtl,
+    /// `None` leaves the effort to the runtime.
+    pub effort: Option<Effort>,
     /// `None` for a long-lived role, which never stops for being idle.
     pub idle_minutes: Option<u64>,
     pub mcp: Option<Vec<String>>,
@@ -539,6 +553,7 @@ impl ProjectConfig {
             advisor: section.advisor,
             advisor_enabled: runtime == Runtime::Claude && section.advisor_enabled.unwrap_or(true),
             cache_ttl: section.cache_ttl.unwrap_or(role.default_cache_ttl()),
+            effort: section.effort,
             idle_minutes: (!role.is_long_lived())
                 .then(|| section.idle_minutes.unwrap_or(DEFAULT_IDLE_MINUTES)),
             mcp: section.mcp,
@@ -946,6 +961,23 @@ fn check_roles_section(value: &toml::Value) -> Result<(), FoldError> {
                 "cache_ttl" => {
                     if value.as_str().and_then(CacheTtl::parse).is_none() {
                         return Err(refused(&name, "must be \"1h\" or \"5m\""));
+                    }
+                }
+                "effort" => {
+                    let runtime = runtime.unwrap_or_default();
+                    if !value
+                        .as_str()
+                        .and_then(Effort::parse)
+                        .is_some_and(|effort| effort.accepted(runtime))
+                    {
+                        return Err(refused(
+                            &name,
+                            &format!(
+                                "must be one of {} for {}",
+                                Effort::choices(runtime),
+                                runtime.label()
+                            ),
+                        ));
                     }
                 }
                 "idle_minutes" if role.is_long_lived() => {
@@ -1552,6 +1584,55 @@ mod tests {
         let written = toml::to_string(&config).unwrap();
         assert_eq!(ProjectConfig::from_toml(&written).unwrap(), config);
         assert_eq!(config.roles["area_lead"].advisor_enabled, None);
+    }
+
+    #[test]
+    fn effort_is_optional_per_role_and_round_trips() {
+        let config = ProjectConfig::from_toml(
+            "[roles.task_worker]\neffort = \"medium\"\n\
+              [roles.reviewer]\nruntime = \"omp\"\nmodel = \"anthropic/claude-sonnet-5-5\"\neffort = \"minimal\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.role(Role::TaskWorker).effort, Some(Effort::Medium));
+        assert_eq!(config.role(Role::Reviewer).effort, Some(Effort::Minimal));
+        assert_eq!(config.role(Role::AreaLead).effort, None);
+        let written = toml::to_string(&config).unwrap();
+        assert!(written.contains("effort = \"medium\""), "{written}");
+        assert_eq!(ProjectConfig::from_toml(&written).unwrap(), config);
+        let legacy = ProjectConfig::from_toml("[roles.task_worker]\nmodel = \"opus\"\n").unwrap();
+        assert!(!toml::to_string(&legacy).unwrap().contains("effort"));
+        assert_eq!(legacy.role(Role::TaskWorker).effort, None);
+    }
+
+    #[test]
+    fn an_effort_the_role_runtime_does_not_take_names_the_key_and_the_choices() {
+        for (text, key, choices) in [
+            (
+                "[roles.task_worker]\neffort = \"minimal\"",
+                "roles.task_worker.effort",
+                "low, medium, high, xhigh, max for Claude Code",
+            ),
+            (
+                "[roles.main]\neffort = \"auto\"",
+                "roles.main.effort",
+                "low, medium, high, xhigh, max for Claude Code",
+            ),
+            (
+                "[roles.reviewer]\nruntime = \"omp\"\nmodel = \"openai-codex/gpt-6.3-astra\"\neffort = \"off\"",
+                "roles.reviewer.effort",
+                "minimal, low, medium, high, xhigh, max for omp",
+            ),
+            (
+                "[roles.area_lead]\neffort = 3",
+                "roles.area_lead.effort",
+                "low, medium, high, xhigh, max for Claude Code",
+            ),
+        ] {
+            let error = ProjectConfig::from_toml(text).unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_CONFIG, "{text}");
+            assert_eq!(error.details().unwrap()["key"], key, "{text}");
+            assert!(error.message().contains(choices), "{}", error.message());
+        }
     }
 
     #[test]

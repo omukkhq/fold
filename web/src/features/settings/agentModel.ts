@@ -3,6 +3,7 @@ import type {
   OmpModel,
   RoleEntry,
   RoleSettingsChange,
+  WorkerEffort,
   WorkerList,
   WorkerRuntime,
 } from "@/api/workers";
@@ -57,6 +58,73 @@ export function ompModelOptions(
     options.push({ value: current, label: `${current} (not listed by omp)` });
   }
   return options;
+}
+
+/** The efforts a role can choose on `runtime`: for omp only those its model lists, once omp listed the model. The saved effort stays in the list even when the model does not list it, so the select never hides the saved choice. */
+export function effortOptions(
+  list: Pick<WorkerList, "runtimes">,
+  runtime: WorkerRuntime,
+  model: string | null,
+  omp: readonly OmpModel[] | undefined,
+  current: WorkerEffort | null,
+): ModelOption[] {
+  const runtimeEfforts =
+    list.runtimes.find((row) => row.runtime === runtime)?.efforts ?? [];
+  const listed =
+    runtime === "omp"
+      ? omp?.find((entry) => entry.selector === model)?.efforts
+      : undefined;
+  const efforts = listed
+    ? runtimeEfforts.filter((effort) => listed.includes(effort))
+    : runtimeEfforts;
+  const options = [
+    { value: "", label: "Runtime default" },
+    ...efforts.map((effort) => ({ value: effort, label: effort })),
+  ];
+  if (current && !efforts.includes(current)) {
+    options.push({
+      value: current,
+      label: `${current} (not taken by this ${runtime === "omp" ? "model" : "runtime"})`,
+    });
+  }
+  return options;
+}
+
+/** The effort a role keeps when its runtime changes: its effort while the new runtime takes it, else the runtime default, so no effort is chosen for the person. */
+export function effortOnRuntime(
+  list: Pick<WorkerList, "runtimes">,
+  effort: WorkerEffort | null,
+  runtime: WorkerRuntime,
+): WorkerEffort | null {
+  const efforts =
+    list.runtimes.find((row) => row.runtime === runtime)?.efforts ?? [];
+  return effort && efforts.includes(effort) ? effort : null;
+}
+
+/** The text an effort select value stands for: an empty value is the runtime default. */
+export function parseEffort(
+  list: Pick<WorkerList, "runtimes">,
+  value: string,
+): WorkerEffort | null {
+  for (const row of list.runtimes) {
+    const found = row.efforts.find((effort) => effort === value);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** How a role's effort reads next to its destination. */
+export function effortText(effort: WorkerEffort | null): string {
+  return effort ? `Effort ${effort}` : "Runtime default effort";
+}
+
+/** Whether a draft changes anything the person saw: the runtime, the model or the effort. */
+export function changesRole(change: RoleSettingsChange): boolean {
+  return (
+    change.runtime !== change.expected_runtime ||
+    change.model !== change.expected_model ||
+    change.effort !== change.expected_effort
+  );
 }
 
 /** A change to a runtime without a role default must name a model before it can be saved. */
@@ -138,13 +206,16 @@ export function changeRole(
   entry: RoleEntry,
   runtime: WorkerRuntime,
   model: string | null,
+  effort: WorkerEffort | null = entry.effort,
 ): RoleSettingsChange {
   return {
     role: entry.role,
     runtime,
     model,
+    effort,
     expected_runtime: entry.runtime,
     expected_model: entry.model,
+    expected_effort: entry.effort,
     expected_account:
       roleAccount(list, runtime, model)?.account ?? DEFAULT_ACCOUNT,
   };
@@ -156,6 +227,7 @@ export function conflictingRole(list: WorkerList, change: RoleSettingsChange) {
     !entry ||
     entry.runtime !== change.expected_runtime ||
     entry.model !== change.expected_model ||
+    entry.effort !== change.expected_effort ||
     (roleAccount(list, change.runtime, change.model)?.account ??
       DEFAULT_ACCOUNT) !== change.expected_account ||
     // A login that blocks the chosen omp model is no conflict: another model can lift it.
@@ -197,6 +269,11 @@ export function settingsFailure(error: unknown): Failure {
       return {
         code,
         text: "omp lists no such model for the selected login. Choose a model from the list, or sign omp in to its provider and refresh.",
+      };
+    case "omp_effort_not_listed":
+      return {
+        code,
+        text: "omp does not run this model at the chosen effort. Choose an effort the model lists, or the runtime default.",
       };
     case "worker_busy":
       return {

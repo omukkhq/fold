@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use fold_core::accounts::AccountName;
 use fold_core::config::Runtime;
+use fold_core::effort::Effort;
 use fold_core::{AgentName, Timestamp};
 use sqlx::SqliteExecutor;
 
@@ -23,6 +24,8 @@ pub struct Route {
     pub advisor: Option<String>,
     /// The launch turned the advisor off, which overrides any advisor the runtime's own settings name.
     pub advisor_disabled: bool,
+    /// The effort the launch passed; `None` passed none, so the runtime's own default applied.
+    pub effort: Option<Effort>,
     pub session_id: String,
     pub started_at: Timestamp,
     pub pid: Option<i64>,
@@ -174,6 +177,13 @@ pub async fn record(tx: &mut WriteTx, worker: i64, route: &Route) -> Result<(), 
             "worker_session_routes.advisor_disabled",
         ));
     }
+    if route
+        .effort
+        .is_some_and(|effort| !effort.accepted(route.runtime))
+    {
+        return Err(StoreError::Invalid("worker_session_routes.effort"));
+    }
+    let effort = route.effort.map(Effort::as_str);
     let runtime = route.runtime.as_str();
     let account = route.account.as_str();
     let added_at = route.account_added_at.map(Timestamp::as_millis);
@@ -182,7 +192,7 @@ pub async fn record(tx: &mut WriteTx, worker: i64, route: &Route) -> Result<(), 
         "INSERT INTO worker_session_routes
              (worker_process_id, session_id, started_at, pid, runtime, account, account_added_at, native_key, model, advisor,
               advisor_disabled, effort)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         worker,
         route.session_id,
         started_at,
@@ -193,7 +203,8 @@ pub async fn record(tx: &mut WriteTx, worker: i64, route: &Route) -> Result<(), 
         route.native_key,
         route.model,
         route.advisor,
-        route.advisor_disabled
+        route.advisor_disabled,
+        effort
     )
     .execute(tx.conn())
     .await?;
@@ -209,6 +220,7 @@ struct RawRoute {
     model: Option<String>,
     advisor: Option<String>,
     advisor_disabled: bool,
+    effort: Option<String>,
     session_id: String,
     started_at: i64,
     pid: Option<i64>,
@@ -232,6 +244,12 @@ impl RawRoute {
             model: self.model,
             advisor: self.advisor,
             advisor_disabled: self.advisor_disabled,
+            effort: self
+                .effort
+                .map(|text| {
+                    Effort::parse(&text).ok_or(StoreError::Corrupt("worker_session_routes.effort"))
+                })
+                .transpose()?,
             session_id: self.session_id,
             started_at: time(self.started_at, "worker_session_routes.started_at")?,
             pid: self.pid,
@@ -244,7 +262,7 @@ macro_rules! select_routes {
         sqlx::query_as!(
             RawRoute,
             "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,
-                    advisor_disabled AS \"advisor_disabled: bool\", session_id, started_at, pid
+                    advisor_disabled AS \"advisor_disabled: bool\", effort, session_id, started_at, pid
              FROM worker_session_routes " + $tail
             $(, $arg)*
         )

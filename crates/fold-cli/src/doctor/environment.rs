@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use fold_cli::daemon_client::{ClientConfig, DaemonClient};
 use fold_daemon::services::agents::claude::{
-    ClaudeVersion, MIN_ADVISOR_VERSION, MIN_CLAUDE_VERSION, advisor_supported,
+    ClaudeVersion, MIN_ADVISOR_VERSION, MIN_CLAUDE_VERSION, MIN_EFFORT_VERSION, advisor_supported,
 };
 use fold_daemon::services::agents::environment::is_sign_in_variable;
 use hyper::Method;
@@ -18,6 +18,7 @@ const DAEMON_TIMEOUT: Duration = Duration::from_secs(15);
 
 const CLAUDE_NAME: &str = "daemon claude";
 const ADVISOR_NAME: &str = "advisor";
+const EFFORT_NAME: &str = "effort";
 const ENV_NAME: &str = "daemon environment";
 const MODELS_NAME: &str = "models";
 
@@ -292,6 +293,25 @@ pub(crate) fn advisor_verdict(report: &DaemonReport) -> Check {
     }
 }
 
+/// The effort each role that sets one passes at launch; a role without one runs at its runtime's own default and gets no line. Claude Code takes `--effort` only from [`MIN_EFFORT_VERSION`]; an older one runs at its own default, and the route then records no effort.
+pub(super) fn role_efforts(config: &fold_core::ProjectConfig) -> impl Iterator<Item = Check> {
+    fold_core::Role::ALL.into_iter().filter_map(|role| {
+        let settings = config.role(role);
+        let effort = settings.effort?;
+        Some(Check::ok(
+            EFFORT_NAME,
+            match settings.runtime {
+                fold_core::config::Runtime::Claude => format!(
+                    "roles.{role}.effort is {effort}: passed as --effort to Claude Code {MIN_EFFORT_VERSION} or later at each start, restart or resume; an older claude runs at its own default"
+                ),
+                fold_core::config::Runtime::Omp => format!(
+                    "roles.{role}.effort is {effort}: set as omp's thinking level at each start, restart or resume; a model that does not list it does not start"
+                ),
+            },
+        ))
+    })
+}
+
 /// The host check reports Claude Code's capabilities; a project can opt out independently.
 pub(super) fn disabled_advisors(config: &fold_core::ProjectConfig) -> impl Iterator<Item = Check> {
     config.roles.iter().filter(|(_, settings)| settings.advisor_enabled == Some(false)).map(|(role, _)| {
@@ -538,6 +558,29 @@ mod tests {
 
     const RESTART_FIX: Option<&str> =
         Some("`fld restart`, so the daemon reads the installed version");
+
+    #[test]
+    fn the_effort_line_names_each_role_that_sets_one_and_its_carrier() {
+        assert_eq!(
+            role_efforts(&fold_core::ProjectConfig::default()).count(),
+            0
+        );
+        let config = fold_core::ProjectConfig::from_toml(
+            "[roles.task_worker]\neffort = \"medium\"\n[roles.reviewer]\nruntime = \"omp\"\nmodel = \"anthropic/claude-sonnet-5-5\"\neffort = \"minimal\"\n",
+        )
+        .unwrap();
+        let lines: Vec<_> = role_efforts(&config).collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|line| line.status == Status::Ok));
+        assert!(lines.iter().any(
+            |line| line.message.contains("roles.task_worker.effort is medium")
+                && line.message.contains(&MIN_EFFORT_VERSION.to_string())
+        ));
+        assert!(lines.iter().any(
+            |line| line.message.contains("roles.reviewer.effort is minimal")
+                && line.message.contains("thinking level")
+        ));
+    }
 
     #[test]
     fn the_advisor_line_is_ok_when_the_daemon_read_the_installed_version_that_takes_it() {

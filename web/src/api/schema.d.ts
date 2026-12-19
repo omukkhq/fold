@@ -6200,6 +6200,8 @@ export interface components {
         NotifyTargetState: "on" | "off" | "gone" | "failing";
         /** @description One chat model omp lists for a login on the host. */
         OmpModelEntry: {
+            /** @description The efforts omp runs the model at, lowest first; an omp role's effort must be one of them. */
+            efforts: components["schemas"]["WorkerEffort"][];
             /**
              * @description omp's display name of the model.
              * @example Claude Sonnet 5.5
@@ -7880,6 +7882,7 @@ export interface components {
              * @example 1h
              */
             cache_ttl: string;
+            effort: components["schemas"]["WorkerEffort"] | null;
             /**
              * @description The model of the role's workers from `[roles.<role>] model`; null when the role sets none, so fold's default for the role applies, and for the main agent Claude Code's own choice.
              * @example sonnet
@@ -7893,8 +7896,10 @@ export interface components {
             runtime: components["schemas"]["WorkerRuntime"];
         };
         RoleSettingsChange: {
+            effort: components["schemas"]["WorkerEffort"] | null;
             /** @description The selected account of the destination provider when the change was previewed. Required for a provider change, including `default` for Claude Code's own login. */
             expected_account?: string | null;
+            expected_effort: components["schemas"]["WorkerEffort"] | null;
             expected_model: string | null;
             expected_runtime: components["schemas"]["WorkerRuntime"];
             /** @description Null clears the role's model rather than pinning a specific model. */
@@ -7925,6 +7930,8 @@ export interface components {
         };
         /** @description A runtime and, for Claude Code, the one provider its launches use. An omp role's provider is the part of its model before the first `/`. */
         RuntimeEntry: {
+            /** @description The efforts a role on this runtime can set, lowest first. An omp model can list fewer; see the omp model list. */
+            efforts: components["schemas"]["WorkerEffort"][];
             /**
              * @description `anthropic` for Claude Code; null for omp, whose model names the provider.
              * @example anthropic
@@ -9081,6 +9088,11 @@ export interface components {
             /** @description The base URL of the provider's endpoint, as omp reported it. */
             base_url: string;
         };
+        /**
+         * @description A reasoning effort fold passes at launch: Claude Code's `--effort` (every level but `minimal`) or omp's `--thinking`.
+         * @enum {string}
+         */
+        WorkerEffort: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
         WorkerEntry: {
             /** @description The last tool the worker called, followed by its task id when the call named one, such as `claim_task T-12`. */
             activity: string | null;
@@ -9349,6 +9361,7 @@ export interface components {
             /** @description The account name at launch. A worker can finish a turn on a different account from the project's selection. */
             account: string;
             advisor?: string | null;
+            effort?: components["schemas"]["WorkerEffort"] | null;
             model?: string | null;
             /** @description Whether this launch used a named native login binding. */
             native: boolean;
@@ -11214,7 +11227,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected account has no login of its harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login */
+            /** @description `stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected account has no login of its harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login, or `omp_effort_not_listed` when that model does not list the role's effort */
             409: {
                 headers: {
                     [name: string]: unknown;

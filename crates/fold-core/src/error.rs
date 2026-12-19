@@ -276,6 +276,7 @@ define_codes! {
     RETRY_LIMIT_REACHED = "retry_limit_reached",
     AMENDMENT_TARGET_STARTED = "amendment_target_started",
     ADOPTION_CONFLICT = "adoption_conflict",
+    OMP_EFFORT_NOT_LISTED = "omp_effort_not_listed",
 }
 
 /// The error every transport reports. The message and details name ids, never content.

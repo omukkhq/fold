@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::services::agents::accounts::Binding;
 use fold_core::accounts::{ACCOUNT_ENV, AccountStamp};
 use fold_core::config::RoleSettings;
+use fold_core::effort::Effort;
 use fold_core::layout::{
     AGENT_ENV, AGENT_TAGS_ENV, LOCAL_SETTINGS_FILE, MAINTAIN_DIR_ENV, MCP_COMMAND, MCP_SERVER_NAME,
     MCP_SERVERS_KEY, SKILLS_DIR, START_DIR_ENV, WS_DIR, fold_skills, session_settings,
@@ -28,6 +29,8 @@ pub(super) struct Launch<'a> {
     pub resume: bool,
     pub model: Option<&'a str>,
     pub advisor: Option<&'a str>,
+    /// Passed as `--effort`; the caller already left out an effort the installed Claude Code does not take.
+    pub effort: Option<Effort>,
     pub account: Option<&'a (AccountStamp, Binding)>,
 }
 
@@ -73,6 +76,10 @@ impl Launch<'_> {
         }
         if let Some(model) = self.model {
             command.arg("--model").arg(model);
+        }
+        // The flag wins over every settings source's `effortLevel`, so a user's own setting cannot change the effort the route records.
+        if let Some(effort) = self.effort {
+            command.arg("--effort").arg(effort.as_str());
         }
         command
             .args([
@@ -519,6 +526,7 @@ mod tests {
             resume: true,
             model: Some("worker-model"),
             advisor: None,
+            effort: None,
             account: None,
         };
         let command = launch
@@ -535,6 +543,7 @@ mod tests {
         assert_eq!(option("--resume"), Some(OsStr::new("worker-session")));
         assert!(!args.contains(&OsStr::new("--session-id")));
         assert_eq!(option("--model"), Some(OsStr::new("worker-model")));
+        assert!(!args.contains(&OsStr::new("--effort")));
         assert!(args.contains(&OsStr::new("--strict-mcp-config")));
         assert_eq!(
             option("--permission-prompt-tool"),
@@ -555,6 +564,38 @@ mod tests {
             env("CLAUDE_CODE_DISABLE_ADVISOR_TOOL"),
             Some(Some(OsStr::new("1")))
         );
+    }
+
+    #[tokio::test]
+    async fn a_worker_gets_the_effort_only_when_its_launch_sets_one_on_a_new_and_a_resumed_session()
+    {
+        use std::ffi::OsStr;
+
+        let (_temp, root, _) = project_with_worker();
+        let paths = ProjectPaths::new(&root);
+        let agent = AgentName::parse("web-worker").unwrap();
+        let launcher = Launcher::default();
+        for resume in [false, true] {
+            let settings = fold_core::config::ProjectConfig::default().role(Role::TaskWorker);
+            let launch = Launch {
+                agent: &agent,
+                role: Role::TaskWorker,
+                session_id: "worker-session",
+                resume,
+                model: Some("worker-model"),
+                advisor: None,
+                effort: Some(Effort::Medium),
+                account: None,
+            };
+            let command = launch
+                .command(&paths, &launcher, settings, None)
+                .await
+                .unwrap();
+            let args: Vec<_> = command.as_std().get_args().collect();
+            let at = args.iter().position(|arg| *arg == "--effort").unwrap();
+            assert_eq!(args[at + 1], OsStr::new("medium"));
+            assert_eq!(args.iter().filter(|arg| **arg == "--effort").count(), 1);
+        }
     }
 
     #[test]
