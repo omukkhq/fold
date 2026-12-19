@@ -20,6 +20,7 @@ use crate::common::Session;
 use crate::mixed_review::{Login, WAIT, assigned_on, fld, get, omp_login, serve, worker};
 
 const REVIEWER: &str = "inspector";
+const AUTHOR: &str = "builder";
 
 /// The contents of `name` in the fake omp's home once it exists: the session a marker names.
 async fn marker(home: &Path, name: &str) -> String {
@@ -167,6 +168,23 @@ async fn launches(home: &Path, agent: &str) -> Vec<(String, bool)> {
          WHERE type = 'worker.route_bound' AND json_extract(data, '$.agent') = ?1 ORDER BY seq",
     )
     .bind(agent)
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    rows
+}
+
+/// Every message row of the author and the reviewer, oldest first: recipient, body, delivered, and read or forwarded.
+async fn inbox(home: &Path) -> Vec<(String, String, bool, bool)> {
+    let mut conn = db(home).await;
+    let rows = sqlx::query_as(
+        "SELECT w.name, m.body, r.delivered_at IS NOT NULL, r.acked_at IS NOT NULL OR r.forwarded_at IS NOT NULL
+         FROM message_recipients r JOIN messages m ON m.id = r.message_id JOIN workers w ON w.id = r.worker_id
+         WHERE w.name IN (?1, ?2) ORDER BY m.number, w.name",
+    )
+    .bind(AUTHOR)
+    .bind(REVIEWER)
     .fetch_all(&mut conn)
     .await
     .unwrap();
@@ -444,4 +462,33 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
     );
     let errors = fs::read_to_string(home.join("rpc.errors")).unwrap();
     assert!(errors.is_empty(), "{errors}");
+
+    // No lost messages: each message to the author and the reviewer is stored once, whatever the pause, the restarts and the switches did, and each one sent while its worker ran was delivered and read. fold does not forward its own notices to a stopped worker, so the integration notice stays unread in the inbox of both, which stopped before it.
+    workers_until(&run.api, |view| {
+        [AUTHOR, REVIEWER]
+            .iter()
+            .all(|name| worker(view, name)["state"] == "stopped")
+    })
+    .await;
+    let task = &run.task;
+    let integrated = format!("{proposal} for {task} is integrated into main as r2.");
+    assert_eq!(
+        inbox(&home).await,
+        [
+            (
+                AUTHOR.to_owned(),
+                format!("fold made {proposal} v1 for {task}: its checks passed (cr-1)."),
+                true,
+                true
+            ),
+            (
+                AUTHOR.to_owned(),
+                format!("fold made {proposal} v2 for {task}: its checks passed (cr-2)."),
+                true,
+                true
+            ),
+            (AUTHOR.to_owned(), integrated.clone(), false, false),
+            (REVIEWER.to_owned(), integrated, false, false),
+        ]
+    );
 }
