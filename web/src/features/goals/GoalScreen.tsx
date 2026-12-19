@@ -125,11 +125,7 @@ function ActiveVersion({ slug, value }: Detail) {
   );
 }
 
-function Versions({
-  slug,
-  value,
-  latest,
-}: Detail & { latest?: number }) {
+function Versions({ slug, value, latest }: Detail & { latest?: number }) {
   const { goal, version } = value.summary;
   // Numbered versions are consecutive. Keep a bounded window even for a long history.
   const last = Math.max(version, latest ?? version);
@@ -438,7 +434,11 @@ function Goal({
     slug,
     value,
     latest: last,
-    failedRead: read.isError ? read : pinned && latest.isError ? latest : undefined,
+    failedRead: read.isError
+      ? read
+      : pinned && latest.isError
+        ? latest
+        : undefined,
     refreshing: read.isFetching || latest.isFetching,
   };
   return (

@@ -584,7 +584,10 @@ export function Inbox({ slug }: { slug: string }) {
               ) : null}
               {goals.isError ? (
                 <PanelNote
-                  note={{ failed: true, text: "Goal approvals could not load." }}
+                  note={{
+                    failed: true,
+                    text: "Goal approvals could not load.",
+                  }}
                   onRetry={() => void goals.refetch()}
                   className="px-10 py-12"
                 />

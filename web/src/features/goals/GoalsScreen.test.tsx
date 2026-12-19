@@ -2089,9 +2089,9 @@ describe("goal tabs", () => {
     open("goals/G-7");
     await screen.findByRole("heading", { name: "Save offline" });
     expect(
-      screen.getByRole("tab", { name: "Overview" }).getAttribute(
-        "aria-selected",
-      ),
+      screen
+        .getByRole("tab", { name: "Overview" })
+        .getAttribute("aria-selected"),
     ).toBe("true");
     expect(calls.some((call) => call.path === `${subject}/history`)).toBe(
       false,
@@ -2150,9 +2150,9 @@ describe("goal tabs", () => {
     open("goals/G-7?tab=nowhere");
     await screen.findByRole("heading", { name: "Save offline" });
     expect(
-      screen.getByRole("tab", { name: "Overview" }).getAttribute(
-        "aria-selected",
-      ),
+      screen
+        .getByRole("tab", { name: "Overview" })
+        .getAttribute("aria-selected"),
     ).toBe("true");
     expect(
       await screen.findByText("0 of 1 required criteria verified"),

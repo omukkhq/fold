@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Delegation, GoalProgress, GoalVersion } from "@/api/goals";
-import {
-  criteriaLine,
-  planningLabel,
-  usageLines,
-  workLine,
-} from "./progress";
+import { criteriaLine, planningLabel, usageLines, workLine } from "./progress";
 
 const terms: Delegation = {
   operations: ["publish", "retry"],

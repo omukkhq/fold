@@ -118,7 +118,10 @@ export interface ReplanLine {
 }
 
 /** One published revision of a milestone: what changed it and how it reached the board, linked to the exact plan version. */
-export function replanLine(slug: string, { revision, plan }: Replan): ReplanLine {
+export function replanLine(
+  slug: string,
+  { revision, plan }: Replan,
+): ReplanLine {
   return {
     revision,
     text: `Revision ${String(revision)} · ${kindLabel(plan.kind)} ${plan.name} v${String(plan.version)}`,

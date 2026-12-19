@@ -20,7 +20,9 @@ export const GOAL_TAB_LABEL: Record<GoalTab, string> = {
 };
 
 /** The tab an address names. The overview is the page's default and never in the address, and a tab the page does not have opens the overview, since the goal itself is still there. */
-export function parseGoalTab(raw: unknown): Exclude<GoalTab, "overview"> | undefined {
+export function parseGoalTab(
+  raw: unknown,
+): Exclude<GoalTab, "overview"> | undefined {
   return typeof raw === "string" &&
     raw !== "overview" &&
     (GOAL_TABS as readonly string[]).includes(raw)

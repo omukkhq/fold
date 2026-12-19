@@ -1,4 +1,4 @@
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { useState } from "react";
 import type { GoalDraft, GoalProgress } from "@/api/goals";
 import { Button } from "@/components/button/Button";

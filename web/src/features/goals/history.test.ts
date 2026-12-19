@@ -167,7 +167,12 @@ describe("replanLine", () => {
   it("prefers the change's own reason", () => {
     const line = replanLine("demo", {
       revision: 1,
-      plan: { ...plan, kind: "plan", reason: "Split the store", decision: null },
+      plan: {
+        ...plan,
+        kind: "plan",
+        reason: "Split the store",
+        decision: null,
+      },
     });
     expect(line.reason).toBe("Split the store");
     expect(line.decider).toBeNull();

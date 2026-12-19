@@ -369,8 +369,8 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
               </>
             ) : offer === "personal" ? (
               <p className="max-w-measure px-16 pb-16 text-15 text-text-2 lg:px-28">
-                This project uses a personal main session. Talk with main in
-                its terminal, or send feedback on a task.
+                This project uses a personal main session. Talk with main in its
+                terminal, or send feedback on a task.
               </p>
             ) : (
               <p

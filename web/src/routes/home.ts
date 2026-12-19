@@ -11,7 +11,7 @@ export async function readProjectHome(
 ): Promise<ProjectHome> {
   const options = goalsQuery(slug);
   try {
-    const first = await queryClient.fetchInfiniteQuery({
+    const first = await queryClient.infiniteQuery({
       ...options,
       staleTime: 0,
       retry: false,

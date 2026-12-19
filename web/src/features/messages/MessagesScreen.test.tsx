@@ -630,7 +630,10 @@ describe("MessagesScreen and main", () => {
   });
 
   it("shows no Message main before the setting is read", async () => {
-    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => undefined)),
+    );
     await setup({}, []);
     expect(screen.queryByRole("link", { name: "Message main" })).toBeNull();
   });
