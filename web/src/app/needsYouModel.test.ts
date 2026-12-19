@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { needsItem } from "@/test/workers";
 import { codeData } from "@/format/codeText";
+import { providerName } from "@/features/settings/accountModel";
 import {
   GROUP_OF,
+  RESET_UNKNOWN,
+  costCapText,
   integrationBlockedText,
   limitText,
   loginRefusedText,
@@ -276,7 +279,7 @@ describe("needsYouGroups", () => {
     expect(new Set(Object.values(GROUP_OF))).toEqual(
       new Set(["ask", "wait", "project"]),
     );
-    expect(Object.keys(GROUP_OF)).toHaveLength(24);
+    expect(Object.keys(GROUP_OF)).toHaveLength(26);
   });
 
   it("drops an empty group and words a missing tool", () => {
@@ -1017,6 +1020,87 @@ describe("needsYouGroups", () => {
     expect(line?.text).toBe(`The omp login of ${codeData("work")} was refused`);
   });
 
+  it("says Reset time unknown for an omp limit without a reset, and shows a known one", () => {
+    const now = new Date(2026, 10, 14, 9, 0).getTime();
+    const unknown = needsItem({
+      kind: "usage_limit",
+      screen: "worker",
+      agents: ["review"],
+      limit: "usage",
+      runtime: "omp",
+      provider: "openai-codex",
+      reset: null,
+      resets_at: null,
+      reason: "Reset time unknown: fold tries one waiting turn again",
+    });
+    const [line] = allLines(needsYouGroups("demo", [unknown], now));
+    expect(line?.text).toBe(
+      `${providerName("openai-codex")} reached its usage limit. ${RESET_UNKNOWN}`,
+    );
+    const at = new Date(2026, 10, 14, 10, 30).getTime();
+    const [known] = allLines(
+      needsYouGroups("demo", [needsItem({ ...unknown, resets_at: at })], now),
+    );
+    expect(known?.text).toBe(
+      `${providerName("openai-codex")} reached its usage limit, which resets at 10:30`,
+    );
+  });
+
+  it("shows a spend limit as no usage limit: no reset, no switch, a pause", () => {
+    const capped = needsItem({
+      kind: "cost_cap",
+      screen: "worker",
+      agents: ["review", "web-lead"],
+      account: "work-a",
+      provider: "anthropic",
+      runtime: "claude",
+      title: "You've hit your monthly spend limit",
+      reason: "fold does not run these turns again by itself",
+      actions: [{ action: "pause" }],
+    });
+    const groups = needsYouGroups("demo", [capped]);
+    expect(groups.map((group) => group.id)).toEqual(["project"]);
+    expect(allLines(groups)[0]).toMatchObject({
+      key: "demo:cost_cap:claude:anthropic:work-a",
+      person: null,
+      text: "work-a stopped at a spend limit",
+      title:
+        "@review and @web-lead wait; fold does not run these turns again by itself",
+      actions: ["pause"],
+      switchTo: [],
+      selection: null,
+      restart: null,
+      href: "/p/demo/agents",
+    });
+    expect(costCapText({ provider: "openai-codex" })).toBe(
+      `${providerName("openai-codex")} stopped at a spend limit`,
+    );
+    expect(costCapText({})).toBe("Claude Code stopped at a spend limit");
+  });
+
+  it("offers a restart in a new session for a worker whose context is full", () => {
+    const groups = needsYouGroups("demo", [
+      needsItem({
+        kind: "context_exhausted",
+        screen: "worker",
+        agent: "review",
+        agents: ["review"],
+        title: "Prompt is too long",
+        reason: "restart the worker in a new session",
+      }),
+    ]);
+    expect(groups.map((group) => group.id)).toEqual(["wait"]);
+    expect(allLines(groups)[0]).toMatchObject({
+      key: "context_exhausted:review",
+      person: "review",
+      text: "no longer fits its model's context window",
+      title: "Restart the worker in a new session",
+      restart: "review",
+      selection: null,
+      actions: [],
+    });
+  });
+
   it("shows a usage limit as one project line with its reset and the pause action, opening the agents, after the workers that cannot reach fold", () => {
     const limit = needsItem({
       kind: "usage_limit",
@@ -1067,7 +1151,7 @@ describe("needsYouGroups", () => {
     );
     expect(
       limitText({ limit: "sonnet", reset: null, resets_at: null }, now),
-    ).toBe("Claude Code reached its Sonnet limit");
+    ).toBe("Claude Code reached its Sonnet limit. Reset time unknown");
     expect(
       limitText({ limit: "opus", reset: "3:45pm `x`", resets_at: at }, now),
     ).toBe("Claude Code reached its Opus limit, which resets 3:45pm \\`x\\`");
@@ -1081,13 +1165,13 @@ describe("needsYouGroups", () => {
         },
         now,
       ),
-    ).toBe("default reached its session limit");
+    ).toBe("default reached its session limit. Reset time unknown");
     expect(
       limitText(
         { limit: "opus", account: "work-b", reset: null, resets_at: null },
         now,
       ),
-    ).toBe("work-b reached its Opus limit");
+    ).toBe("work-b reached its Opus limit. Reset time unknown");
     expect(waitersText(["a", "b", "c"], null)).toBe("3 agents wait");
   });
 

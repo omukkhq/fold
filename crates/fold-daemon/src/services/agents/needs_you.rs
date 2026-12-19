@@ -3,12 +3,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use fold_core::accounts::AccountName;
 use fold_core::config::Runtime;
 use fold_core::policy::RequesterStanding;
+use fold_core::recovery::TurnStop;
 use fold_core::requests::{RequestState, Requester};
 use fold_core::reviews::checks::CHECKS_FILE;
 use fold_core::roles::{CLAUDE_NOT_FOUND, restart_hint};
 use fold_core::turn_errors::{MODEL_UNREACHABLE_HINT, model_unreachable};
 use fold_core::turn_waits::{
-    LIMIT_WAIT_HINT, LimitKind, NETWORK_WAIT_HINT, WaitReason, login_wait_hint, shows_wait,
+    LIMIT_WAIT_HINT, LimitKind, NETWORK_WAIT_HINT, WaitReason, limit_wait_hint, login_wait_hint,
+    shows_wait,
 };
 use fold_core::{
     AddressedAs, AgentName, CheckRunId, Choice, FoldError, HumanName, MessageId,
@@ -81,6 +83,10 @@ pub enum NeedsYouKind {
     IntegrationBlocked,
     /// One provider refused an account's login. The item names the failed binding even after the project switches accounts.
     LoginRefused,
+    /// The idle workers on one runtime, provider and account whose newest turn stopped at a spend limit or cost cap. No timed retry passes it, so fold runs no turn again; `reason` says what the human does. The item ends when a turn of each worker ends another way.
+    CostCap,
+    /// An idle worker whose newest turn no longer fits the model's context window. A retry in the same session fails the same way, so fold runs no turn again; `reason` says to restart the worker in a new session. The item ends when a turn of the worker ends another way.
+    ContextExhausted,
 }
 
 /// What a human can do about an item from the item itself.
@@ -137,6 +143,8 @@ impl NeedsYouKind {
             NeedsYouKind::StaleClaim => "stale_claim",
             NeedsYouKind::LoginRefused => "login_refused",
             NeedsYouKind::IntegrationBlocked => "integration_blocked",
+            NeedsYouKind::CostCap => "cost_cap",
+            NeedsYouKind::ContextExhausted => "context_exhausted",
         }
     }
 
@@ -163,7 +171,9 @@ impl NeedsYouKind {
             | NeedsYouKind::WorkerModelUnreachable
             | NeedsYouKind::ClaudeNotFound
             | NeedsYouKind::UsageLimit
-            | NeedsYouKind::LoginRefused => Screen::Worker,
+            | NeedsYouKind::LoginRefused
+            | NeedsYouKind::CostCap
+            | NeedsYouKind::ContextExhausted => Screen::Worker,
             NeedsYouKind::NotifyTargetOff => Screen::Settings,
         }
     }
@@ -203,6 +213,8 @@ impl NeedsYouKind {
             | NeedsYouKind::UsageLimit
             | NeedsYouKind::StaleClaim
             | NeedsYouKind::LoginRefused
+            | NeedsYouKind::CostCap
+            | NeedsYouKind::ContextExhausted
             | NeedsYouKind::IntegrationBlocked => NeedsYouGroup::Waiting,
         }
     }
@@ -771,12 +783,13 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
     let mut items = without_repeated_asks(items);
     // A stopped row gives no item of its own; only a stale claim's holder needs its process, ended or not.
     let processes = agents::list_unstopped_worker_processes(&mut conn).await?;
-    if processes
-        .iter()
-        .any(|row| row.wait.is_some() && shows_wait(row.state))
-    {
+    if processes.iter().any(|row| {
+        (row.wait.is_some() && shows_wait(row.state))
+            || (row.stop.is_some() && row.state == WorkerState::Idle)
+    }) {
         let routes = agents::routes::waiting_for_workers(&mut *conn, &processes).await?;
         items.extend(wait_items(&processes, &routes));
+        items.extend(stop_items(&processes, &routes));
     }
     let stale = claims::claims_for_person(&mut *conn).await?;
     let holders: Vec<AgentName> = stale
@@ -1072,7 +1085,79 @@ fn wait_items(
         .into_values()
         .map(|(mut item, _)| {
             item.agents.sort_unstable();
+            if item.kind == NeedsYouKind::UsageLimit {
+                let known = item.reset.is_some() || item.resets_at.is_some();
+                item.reason = Some(limit_wait_hint(known).to_owned());
+            }
             held_login(&mut item);
+            item
+        })
+        .collect()
+}
+
+/// The items of idle workers whose newest turn stopped for a cause no timed retry passes. A spend limit groups the workers by the launch's runtime, provider and account, as a usage limit does, since the human acts on the account; a full context is the one worker's. Each item starts at the oldest stop and quotes the newest.
+fn stop_items(
+    rows: &[agents::WorkerProcessRow],
+    routes: &HashMap<i64, agents::routes::Route>,
+) -> Vec<NeedsYouItem> {
+    let mut groups: BTreeMap<_, (NeedsYouItem, Timestamp)> = BTreeMap::new();
+    for row in rows {
+        let (Some(stop), Some(at), WorkerState::Idle) = (row.stop, row.last_error_at, row.state)
+        else {
+            continue;
+        };
+        let route = routes.get(&row.id);
+        let runtime = route.map_or(row.planned_runtime, |route| route.runtime);
+        let model = route.map_or(row.planned_model.as_deref(), |route| route.model.as_deref());
+        let provider = runtime.provider_of(model).map(str::to_owned);
+        let account = route.map(|route| route.account.clone());
+        let agent = (stop == TurnStop::ContextExhausted).then(|| row.agent.clone());
+        let key = (
+            stop,
+            runtime.as_str(),
+            provider.clone(),
+            account.clone(),
+            agent,
+        );
+        let (item, newest) = groups.entry(key).or_insert_with(|| {
+            let kind = match stop {
+                TurnStop::CostCap => NeedsYouKind::CostCap,
+                TurnStop::ContextExhausted => NeedsYouKind::ContextExhausted,
+            };
+            let mut item = NeedsYouItem::new(kind, at);
+            item.runtime = Some(runtime);
+            item.provider.clone_from(&provider);
+            item.account.clone_from(&account);
+            item.reason = Some(stop.hint().to_owned());
+            if stop == TurnStop::CostCap {
+                item.actions.push(NeedsYouAction::Pause);
+                let mut about = format!(
+                    "{}:{}",
+                    runtime.as_str(),
+                    provider.as_deref().unwrap_or_default()
+                );
+                if let Some(name) = &account {
+                    about = format!("{about}:{name}");
+                }
+                item.about = Some(about);
+            } else {
+                item.agent = Some(row.agent.clone());
+                item.task = row.tasks.first().copied();
+                item.proposal = row.proposals.first().copied();
+            }
+            (item, at)
+        });
+        item.since = item.since.min(at);
+        item.agents.push(row.agent.clone());
+        if at >= *newest {
+            *newest = at;
+            item.title.clone_from(&row.last_error);
+        }
+    }
+    groups
+        .into_values()
+        .map(|(mut item, _)| {
+            item.agents.sort_unstable();
             item
         })
         .collect()

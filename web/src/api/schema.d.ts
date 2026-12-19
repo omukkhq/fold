@@ -6490,7 +6490,7 @@ export interface components {
          * @description Why an item waits for a human.
          * @enum {string}
          */
-        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "integration_blocked";
+        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "cost_cap" | "context_exhausted" | "integration_blocked";
         /** @description Every item that waits for a human, oldest first. */
         NeedsYouList: {
             items: components["schemas"]["NeedsYouEntry"][];
@@ -9520,6 +9520,16 @@ export interface components {
          *     at the time, not the current goal draft or the proposal's latest revision.
          */
         TurnMeasurement: {
+            /**
+             * @description The host account the launch ran on, `default` for the runtime's own login: the login that ran the turns, never the project's current selection. Null without a recorded binding.
+             * @example work-a
+             */
+            account: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds when the host added `account`, which tells a removed account from a later one of the same name; null for `default` and without a recorded binding.
+             */
+            account_added_at: number | null;
             advisor: components["schemas"]["HelperReport"];
             /** @description The area the cost view counts the turns for: null for the review lead, the reviewers and the main agent, which serve every area. */
             area: string | null;
@@ -9554,6 +9564,11 @@ export interface components {
             proposal: string | null;
             /** Format: int32 */
             proposal_version: number | null;
+            /**
+             * @description The provider of the login part that ran the turns: `anthropic` for Claude Code, the model's provider for omp. Null without a recorded binding or an omp model.
+             * @example anthropic
+             */
+            provider: string | null;
             review_kind: components["schemas"]["ReviewKindView"] | null;
             rework_cause: components["schemas"]["ReworkCauseKind"] | null;
             role: components["schemas"]["WorkerRole"];

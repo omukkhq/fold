@@ -1313,6 +1313,7 @@ mod tests {
             failed_turns: 0,
             fold_fingerprint: None,
             wait: None,
+            stop: None,
             park: None,
             tasks: Vec::new(),
             proposals: Vec::new(),

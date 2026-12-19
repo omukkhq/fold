@@ -383,6 +383,8 @@ impl Native {
                 cache_write,
                 tokens_reported,
                 error,
+                retry_after_ms,
+                resets_at,
                 ..
             } if !self.priced => Event::Finished {
                 input,
@@ -393,6 +395,8 @@ impl Native {
                 baseline_usd: None,
                 tokens_reported,
                 error,
+                retry_after_ms,
+                resets_at,
             },
             other => other,
         }

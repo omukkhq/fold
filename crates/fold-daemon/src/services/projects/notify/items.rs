@@ -20,7 +20,8 @@ pub fn item_key(item: &NeedsYouItem) -> String {
         NeedsYouKind::WorkerModelUnreachable if item.agent.is_none() => item.about.clone(),
         NeedsYouKind::WorkerUnreachable
         | NeedsYouKind::WorkerModelUnreachable
-        | NeedsYouKind::ClaudeNotFound => item.agent.as_ref().map(ToString::to_string),
+        | NeedsYouKind::ClaudeNotFound
+        | NeedsYouKind::ContextExhausted => item.agent.as_ref().map(ToString::to_string),
         NeedsYouKind::NotifyTargetOff => item.target.map(|id| id.to_string()),
         NeedsYouKind::HumanChange
         | NeedsYouKind::HeadMoved
@@ -32,6 +33,7 @@ pub fn item_key(item: &NeedsYouItem) -> String {
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
         | NeedsYouKind::LoginRefused
+        | NeedsYouKind::CostCap
         | NeedsYouKind::IntegrationBlocked => item.about.clone(),
         NeedsYouKind::FolderHeld => None,
     };
@@ -56,7 +58,8 @@ fn public_id(item: &NeedsYouItem) -> Option<String> {
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
-        | NeedsYouKind::LoginRefused => None,
+        | NeedsYouKind::LoginRefused
+        | NeedsYouKind::CostCap => None,
         _ => item_key(item).split_once(':').map(|(_, id)| id.to_owned()),
     }
 }
@@ -125,13 +128,28 @@ fn title(item: &NeedsYouItem) -> String {
             format!("{}{on_task}", own(&item.title, &format!("{agent} stalled")))
         }
         NeedsYouKind::UsageLimit => format!(
-            "{} reached its {}",
+            "{} reached its {}{}",
             omp.map_or_else(
                 || "Claude Code".to_owned(),
                 |provider| format!("omp on {provider}")
             ),
-            item.limit.map_or("usage limit", |limit| limit.words())
+            item.limit.map_or("usage limit", |limit| limit.words()),
+            if item.reset.is_none() && item.resets_at.is_none() {
+                " · reset time unknown"
+            } else {
+                ""
+            }
         ),
+        NeedsYouKind::CostCap => format!(
+            "{} stopped at a spend limit",
+            omp.map_or_else(
+                || "Claude Code".to_owned(),
+                |provider| format!("omp on {provider}")
+            )
+        ),
+        NeedsYouKind::ContextExhausted => {
+            format!("The context of {agent} no longer fits its model")
+        }
         NeedsYouKind::StaleClaim => format!("The claim of {agent}{on_task} went stale"),
         NeedsYouKind::LoginRefused if omp.is_some() => {
             let provider = omp.unwrap_or_default();
@@ -188,7 +206,9 @@ fn path(item: &NeedsYouItem) -> String {
         | NeedsYouKind::WorkerModelUnreachable
         | NeedsYouKind::ClaudeNotFound
         | NeedsYouKind::UsageLimit
-        | NeedsYouKind::LoginRefused => "agents".to_owned(),
+        | NeedsYouKind::LoginRefused
+        | NeedsYouKind::CostCap
+        | NeedsYouKind::ContextExhausted => "agents".to_owned(),
         NeedsYouKind::NotifyTargetOff => "settings".to_owned(),
     }
 }

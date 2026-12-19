@@ -14,6 +14,7 @@ pub mod experiments;
 pub mod presence;
 pub mod profiles;
 pub mod push;
+pub mod recovery;
 pub mod roles;
 pub mod start_queue;
 pub mod tool_schemas;

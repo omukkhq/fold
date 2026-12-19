@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT w.id AS \"id!: i64\", w.agent_id, g.name AS agent, w.role, w.area_id, a.name AS \"area?: String\",\n                      w.model, w.requested_model, w.planned_runtime, w.planned_model,\n                      w.planned_api, w.planned_base_url, w.omp_registered_session, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,\n                      w.idle_since, w.turns, w.cost_micro_usd, w.cache_read_tokens, w.cache_write_tokens,\n                      w.context_tokens, w.exit_code, w.failed_reason, w.last_error, w.last_error_at,\n                      w.failed_turns, w.fold_fingerprint, w.wait_reason, w.wait_limit, w.wait_since,\n                      w.wait_tried_at, w.wait_tries, w.wait_reset, w.wait_resets_at, w.wait_account,\n                      pa.name AS \"parked_by?: String\",\n                      w.parked_for, w.parked_at\n               FROM worker_processes w JOIN agents g ON g.id = w.agent_id LEFT JOIN areas a ON a.id = w.area_id\n               LEFT JOIN agents pa ON pa.id = w.parked_by\n               WHERE g.name IN (SELECT value FROM json_each(?)) ORDER BY w.id",
+  "query": "SELECT w.id AS \"id!: i64\", w.agent_id, g.name AS agent, w.role, w.area_id, a.name AS \"area?: String\",\n                      w.model, w.requested_model, w.planned_runtime, w.planned_model,\n                      w.planned_api, w.planned_base_url, w.omp_registered_session, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,\n                      w.idle_since, w.turns, w.cost_micro_usd, w.cache_read_tokens, w.cache_write_tokens,\n                      w.context_tokens, w.exit_code, w.failed_reason, w.last_error, w.last_error_at,\n                      w.failed_turns, w.fold_fingerprint, w.wait_reason, w.wait_limit, w.wait_since,\n                      w.wait_tried_at, w.wait_tries, w.wait_reset, w.wait_resets_at, w.wait_account,\n                      w.stop_reason, pa.name AS \"parked_by?: String\",\n                      w.parked_for, w.parked_at\n               FROM worker_processes w JOIN agents g ON g.id = w.agent_id LEFT JOIN areas a ON a.id = w.area_id\n               LEFT JOIN agents pa ON pa.id = w.parked_by\n               WHERE w.role = ? ORDER BY w.id",
   "describe": {
     "columns": [
       {
@@ -433,8 +433,19 @@
         }
       },
       {
-        "name": "parked_by?: String",
+        "name": "stop_reason",
         "ordinal": 39,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "stop_reason"
+          }
+        }
+      },
+      {
+        "name": "parked_by?: String",
+        "ordinal": 40,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -445,7 +456,7 @@
       },
       {
         "name": "parked_for",
-        "ordinal": 40,
+        "ordinal": 41,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -456,7 +467,7 @@
       },
       {
         "name": "parked_at",
-        "ordinal": 41,
+        "ordinal": 42,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -511,8 +522,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "21950619a532be88be3ba5b395fb06d8602c4e120208f8d36508eb604cc771cf"
+  "hash": "a00090c49f9aa0a1e435e8bcf5553c705d09cd85cc1e29e5885cd7ecc40f270c"
 }

@@ -1,3 +1,4 @@
+use fold_core::recovery::TurnStop;
 use fold_core::stall::CallKind;
 use fold_core::turn_waits::TurnWait;
 use fold_store::agents::TurnTotals;
@@ -92,4 +93,6 @@ pub struct TurnError {
     pub text: String,
     pub reached_model: bool,
     pub wait: Option<TurnWait>,
+    /// A cause that no timed retry passes, which only a person ends. A turn with a wait has none.
+    pub stop: Option<TurnStop>,
 }

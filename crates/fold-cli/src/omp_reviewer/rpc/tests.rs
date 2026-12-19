@@ -448,6 +448,55 @@ fn provider_failure_is_sanitized_and_awaits_settlement() {
     }
 }
 
+/// The `prompt_result` error of omp 19.8.2 for `error`, after an assistant message that stopped in an error.
+fn failed_turn(error: Value) -> Value {
+    let mut turn = Turn::new("p".into());
+    let failure =
+        json!({"type":"prompt_result","id":"p","agentInvoked":true,"status":"error","error":error});
+    assert!(!receive(&mut turn, vec![message("error", json!([])), failure]).unwrap());
+    json!(turn.partial(turn.error.unwrap()))
+}
+
+#[test]
+fn a_cost_cap_and_a_full_context_are_classes_of_their_own() {
+    // omp sends no request once the session reached `session.maxCost`, and says so with the code, not the status.
+    let capped = failed_turn(
+        json!({"message":"Session cost cap reached","retryable":false,"code":"cost_cap"}),
+    );
+    assert_eq!(capped["error"], "cost_cap");
+    let full = failed_turn(
+        json!({"message":"prompt is too long: 213000 tokens > 200000 maximum","httpStatus":400,"retryable":false,"provider":PROVIDER,"model":"gpt-test"}),
+    );
+    assert_eq!(full["error"], "context");
+    assert!(full.get("retry_after_ms").is_none() && full.get("resets_at").is_none());
+}
+
+#[test]
+fn a_usage_limit_carries_the_reset_its_message_names_and_nothing_else() {
+    let known = failed_turn(
+        json!({"message":"You have hit your ChatGPT usage limit (plus plan). Try again in ~90 min.","httpStatus":429,"retryable":false}),
+    );
+    assert_eq!(known["error"], "limit");
+    assert_eq!(known["retry_after_ms"], 90 * 60 * 1000);
+    assert!(known.get("resets_at").is_none());
+    assert!(!known.to_string().contains("ChatGPT"));
+    let at = failed_turn(
+        json!({"message":"Daily quota exhausted; it will reset at 2026-12-20T00:00:00Z.","httpStatus":429,"retryable":false}),
+    );
+    assert_eq!(at["resets_at"], 1_797_724_800_000_i64);
+    let unknown = failed_turn(
+        json!({"message":"rate_limit_error: This request would exceed your account's rate limit. Please try again later.","httpStatus":429,"retryable":true}),
+    );
+    assert_eq!(unknown["error"], "limit");
+    assert!(unknown.get("retry_after_ms").is_none() && unknown.get("resets_at").is_none());
+    // A delay in the text of another class is no reset.
+    let network = failed_turn(
+        json!({"message":"upstream timed out, try again in 30s","httpStatus":503,"retryable":true}),
+    );
+    assert_eq!(network["error"], "network");
+    assert!(network.get("retry_after_ms").is_none());
+}
+
 #[test]
 fn resumed_usage_counts_only_this_turn_but_keeps_session_cost() {
     let mut turn = Turn::new("p".into());

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use fold_core::accounts::AccountName;
 use fold_core::config::Runtime;
+use fold_core::recovery::TurnStop;
 use fold_core::roles::AreaProfile;
 use fold_core::turn_waits::{LimitKind, TurnWait, WaitGroup, WaitReason};
 use fold_core::{
@@ -70,6 +71,8 @@ pub struct WorkerProcessRow {
     pub fold_fingerprint: Option<String>,
     /// The cause outside the worker that its last turn ended for, which fold owes a re-run; `None` when its last turn ended for any other reason.
     pub wait: Option<StoredWait>,
+    /// Why the newest failed turn stopped when no timed retry passes the cause, such as a spend limit; it ends with `last_error`.
+    pub stop: Option<TurnStop>,
     /// The agent that stopped the worker to wait for its go, with what it waits for; `None` for every other worker. Every start of the row clears it.
     pub park: Option<WorkerPark>,
     pub tasks: Vec<TaskId>,
@@ -495,6 +498,7 @@ struct RawProcess {
     wait_reset: Option<String>,
     wait_resets_at: Option<i64>,
     wait_account: Option<String>,
+    stop_reason: Option<String>,
     parked_by: Option<String>,
     parked_for: Option<String>,
     parked_at: Option<i64>,
@@ -581,6 +585,13 @@ impl RawProcess {
             failed_turns: count(self.failed_turns, "worker_processes.failed_turns")?,
             fold_fingerprint: self.fold_fingerprint,
             wait,
+            stop: self
+                .stop_reason
+                .as_deref()
+                .map(|stop| {
+                    TurnStop::parse(stop).ok_or(StoreError::Corrupt("worker_processes.stop_reason"))
+                })
+                .transpose()?,
             park: match (self.parked_by, self.parked_for, self.parked_at) {
                 (Some(by), Some(wait_for), Some(at)) => Some(WorkerPark {
                     by: AgentName::parse(&by).map_err(|_| StoreError::Corrupt("agents.name"))?,
@@ -609,7 +620,7 @@ macro_rules! select_processes {
                       w.context_tokens, w.exit_code, w.failed_reason, w.last_error, w.last_error_at,
                       w.failed_turns, w.fold_fingerprint, w.wait_reason, w.wait_limit, w.wait_since,
                       w.wait_tried_at, w.wait_tries, w.wait_reset, w.wait_resets_at, w.wait_account,
-                      pa.name AS "parked_by?: String",
+                      w.stop_reason, pa.name AS "parked_by?: String",
                       w.parked_for, w.parked_at
                FROM worker_processes w JOIN agents g ON g.id = w.agent_id LEFT JOIN areas a ON a.id = w.area_id
                LEFT JOIN agents pa ON pa.id = w.parked_by
@@ -1352,25 +1363,28 @@ async fn settle_turn(
     Ok(())
 }
 
-/// Records a turn that ended in Claude Code's `error`: it becomes the row's last error, and the count of failed turns in a row grows by one, or starts again at 0 for a turn that `reached_model`. A row that is stopping or has ended is left as it is, because the interrupt of a stop ends its turn in an error too. Returns the new count, or `None` for a row left as it was.
+/// Records a turn that ended in Claude Code's `error`: it becomes the row's last error, and the count of failed turns in a row grows by one, or starts again at 0 for a turn that `reached_model`. A turn that `stop` names, such as one at a spend limit, keeps its stop on the row and is no turn that cannot reach the model, so the count starts again at 0. A row that is stopping or has ended is left as it is, because the interrupt of a stop ends its turn in an error too. Returns the new count, or `None` for a row left as it was.
 pub async fn record_turn_error(
     tx: &mut WriteTx,
     id: i64,
     error: &str,
     reached_model: bool,
+    stop: Option<TurnStop>,
     now: Timestamp,
 ) -> Result<Option<u64>, StoreError> {
     let now = now.as_millis();
+    let stop = stop.map(TurnStop::as_str);
     let turns = sqlx::query_scalar!(
         r#"UPDATE worker_processes
-           SET last_error = ?2, last_error_at = ?3,
-               failed_turns = CASE WHEN ?4 THEN 0 ELSE failed_turns + 1 END
+           SET last_error = ?2, last_error_at = ?3, stop_reason = ?5,
+               failed_turns = CASE WHEN ?4 OR ?5 IS NOT NULL THEN 0 ELSE failed_turns + 1 END
            WHERE id = ?1 AND state IN ('starting', 'working', 'idle')
            RETURNING failed_turns AS "failed_turns!: i64""#,
         id,
         error,
         now,
-        reached_model
+        reached_model,
+        stop
     )
     .fetch_optional(tx.conn())
     .await?;
@@ -1401,7 +1415,7 @@ pub async fn record_turn_wait(
     let account = matches!(wait, TurnWait::Login).then(|| account.as_str());
     let tries = sqlx::query_scalar!(
         r#"UPDATE worker_processes
-           SET last_error = ?2, last_error_at = ?3, failed_turns = 0,
+           SET last_error = ?2, last_error_at = ?3, failed_turns = 0, stop_reason = NULL,
                wait_tries = CASE WHEN wait_reason IS ?4 AND wait_limit IS ?5 THEN wait_tries + 1 ELSE 0 END,
                wait_since = CASE WHEN wait_reason IS ?4 AND wait_limit IS ?5 THEN wait_since ELSE ?3 END,
                wait_reason = ?4, wait_limit = ?5, wait_tried_at = ?3, wait_reset = ?6, wait_resets_at = ?7,
@@ -1544,7 +1558,8 @@ pub async fn clear_turn_wait(tx: &mut WriteTx, id: i64) -> Result<Option<WaitGro
 /// A turn ended without an error, so the worker reaches the model: the last error goes and the count of failed turns starts again.
 pub async fn clear_turn_error(tx: &mut WriteTx, id: i64) -> Result<(), StoreError> {
     sqlx::query!(
-        "UPDATE worker_processes SET last_error = NULL, last_error_at = NULL, failed_turns = 0
+        "UPDATE worker_processes SET last_error = NULL, last_error_at = NULL, failed_turns = 0,
+             stop_reason = NULL
          WHERE id = ?",
         id
     )
@@ -1562,7 +1577,8 @@ pub async fn set_exit_error(
 ) -> Result<(), StoreError> {
     let now = now.as_millis();
     sqlx::query!(
-        "UPDATE worker_processes SET last_error = ?2, last_error_at = ?3 WHERE id = ?1",
+        "UPDATE worker_processes SET last_error = ?2, last_error_at = ?3, stop_reason = NULL
+         WHERE id = ?1",
         id,
         error,
         now

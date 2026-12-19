@@ -467,6 +467,15 @@ pub struct TurnMeasurement {
     /// Actual launch runtime. Null without a recorded binding.
     #[schema(required = true)]
     pub runtime: Option<WorkerRuntime>,
+    /// The host account the launch ran on, `default` for the runtime's own login: the login that ran the turns, never the project's current selection. Null without a recorded binding.
+    #[schema(required = true, example = "work-a")]
+    pub account: Option<String>,
+    /// UTC milliseconds when the host added `account`, which tells a removed account from a later one of the same name; null for `default` and without a recorded binding.
+    #[schema(required = true, value_type = Option<i64>)]
+    pub account_added_at: Option<Timestamp>,
+    /// The provider of the login part that ran the turns: `anthropic` for Claude Code, the model's provider for omp. Null without a recorded binding or an omp model.
+    #[schema(required = true, example = "anthropic")]
+    pub provider: Option<String>,
     /// The worker's model at the end of the turn, as the runtime reported it.
     #[schema(required = true)]
     pub model: Option<String>,
@@ -522,12 +531,21 @@ impl From<TurnGroup> for TurnMeasurement {
         let proposal = group
             .proposal
             .or_else(|| coverage.revision.map(|(proposal, _)| proposal));
+        let provider = coverage
+            .runtime
+            .filter(|_| group.login.is_some())
+            .and_then(|runtime| runtime.provider_of(group.model.as_deref()))
+            .map(str::to_owned);
+        let login = group.login.clone();
         Self {
             worker: group.agent.to_string(),
             role: group.role.into(),
             area: group.report_area().map(ToString::to_string),
             part: group.part().into(),
             runtime: coverage.runtime.map(WorkerRuntime::from),
+            account: login.as_ref().map(|login| login.account.to_string()),
+            account_added_at: login.and_then(|login| login.added_at),
+            provider,
             model: group.model,
             launch_model: group.launch_model,
             task: group.subject.map(|(task, _)| task.to_string()),
@@ -1001,6 +1019,7 @@ mod tests {
                 ..TurnCoverage::default()
             },
             helpers: fold_core::cost::GroupHelpers::default(),
+            login: None,
         }
     }
 

@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::http::{Method, StatusCode};
+use fold_core::recovery::TurnStop;
 use fold_core::turn_waits::{
-    LIMIT_FIRST_WAIT, LIMIT_RERUN_TURN, LIMIT_WAIT_HINT, LimitKind, NETWORK_FIRST_WAIT,
-    NETWORK_RERUN_TURN, NETWORK_WAIT_HINT, RESET_MARGIN, WaitReason,
+    LIMIT_FIRST_WAIT, LIMIT_LONGEST_WAIT, LIMIT_RERUN_TURN, LIMIT_UNKNOWN_RESET_HINT,
+    LIMIT_WAIT_HINT, LimitKind, NETWORK_FIRST_WAIT, NETWORK_RERUN_TURN, NETWORK_WAIT_HINT,
+    RESET_MARGIN, WaitReason,
 };
 use fold_core::{AgentName, WorkerState};
 use fold_store::agents::WorkerProcessRow;
@@ -321,7 +323,15 @@ async fn each_usage_limit_text_waits_with_one_item_that_names_the_limit_and_its_
         assert_eq!(item["agents"], json!(["api-lead", "web-lead"]));
         assert_eq!(item["agent"], Value::Null);
         assert_eq!(item["screen"], "worker");
-        assert_eq!(item["reason"], LIMIT_WAIT_HINT);
+        assert_eq!(
+            item["reason"],
+            if reset.is_some() || kind == "usage" {
+                LIMIT_WAIT_HINT
+            } else {
+                LIMIT_UNKNOWN_RESET_HINT
+            },
+            "{text}"
+        );
         assert_eq!(item["actions"], json!([{"action": "pause"}]));
         assert_eq!(
             item["resets_at"],
@@ -346,6 +356,86 @@ async fn each_usage_limit_text_waits_with_one_item_that_names_the_limit_and_its_
         assert_eq!(
             events_of(&harness, "worker.waiting").await.len(),
             2,
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_spend_limit_and_a_full_context_wait_for_a_person_and_never_run_again_by_themselves() {
+    for (text, kind, stop) in [
+        (
+            "You've hit your monthly spend limit · Run /usage-credits to raise it",
+            "cost_cap",
+            TurnStop::CostCap,
+        ),
+        (
+            "Prompt is too long",
+            "context_exhausted",
+            TurnStop::ContextExhausted,
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let (fake, turn) = fake_with_turn(&dir, &limit_turn(text));
+        let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+        harness.make_main(MAIN).await;
+        areas(&harness).await;
+        let web = start_lead(&mut harness, "web").await;
+        let row = until_idle(&harness, &web, |row| row.stop.is_some()).await;
+        assert_eq!((row.stop, row.wait.clone()), (Some(stop), None), "{text}");
+        assert_eq!(
+            row.failed_turns, 0,
+            "a stop is no turn that cannot reach the model"
+        );
+        let items = needs_you(&harness).await;
+        let item = items
+            .iter()
+            .find(|item| item["kind"] == kind)
+            .unwrap_or_else(|| panic!("{text}: {items:?}"));
+        assert_eq!(item["agents"], json!([&web]));
+        assert_eq!(item["title"], text);
+        assert_eq!(item["reason"], stop.hint());
+        assert_eq!(item["screen"], "worker");
+        if stop == TurnStop::CostCap {
+            assert_eq!(item["agent"], Value::Null);
+            assert_eq!(item["actions"], json!([{"action": "pause"}]));
+        } else {
+            assert_eq!(item["agent"], json!(&web));
+            assert_eq!(
+                item["actions"],
+                json!([]),
+                "another login cannot fix a full context"
+            );
+        }
+        for other in ["usage_limit", "login_refused", "worker_model_unreachable"] {
+            assert!(
+                !items.iter().any(|item| item["kind"] == other),
+                "{text}: {other}"
+            );
+        }
+        assert!(events_of(&harness, "worker.waiting").await.is_empty());
+
+        // No timed retry comes, however long the clock runs; a person's message runs the next turn.
+        advance(&harness, LIMIT_LONGEST_WAIT.saturating_mul(4));
+        set_turn(&turn, &read_fixture("result"));
+        harness
+            .call(
+                MAIN,
+                "send_message",
+                json!({"to": [&web], "body": "the limit is raised"}),
+            )
+            .await;
+        until_turns(&fake, &web, "the limit is raised", 1).await;
+        until_idle(&harness, &web, |row| {
+            row.stop.is_none() && row.last_error.is_none()
+        })
+        .await;
+        assert_eq!(reruns_of(&fake, &web, LIMIT_RERUN_TURN), 0, "{text}");
+        assert!(
+            !needs_you(&harness)
+                .await
+                .iter()
+                .any(|item| item["kind"] == kind),
             "{text}"
         );
     }

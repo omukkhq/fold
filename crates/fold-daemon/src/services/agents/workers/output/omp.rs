@@ -1,3 +1,7 @@
+use std::time::Duration;
+
+use fold_core::Timestamp;
+use fold_core::recovery::TurnStop;
 use fold_core::stall::CallKind;
 use fold_core::turn_waits::{LimitKind, TurnWait};
 use fold_store::agents::TurnTotals;
@@ -5,10 +9,12 @@ use fold_store::agents::TurnTotals;
 use super::{Activity, LineEffect, RowChange, Step, ToolEvent, TurnError, micro_usd, tools};
 use crate::services::agents::omp::WorkerEvent;
 
+/// `now` is when the daemon reads the line: a usage limit's delay counts from it.
 pub(in crate::services::agents::workers) fn decode(
     line: &str,
     resume: bool,
     planned: Option<&str>,
+    now: Timestamp,
 ) -> Result<(Option<bool>, LineEffect), ()> {
     let event: WorkerEvent = serde_json::from_str(line).map_err(|_| ())?;
     let plain = |name| LineEffect::new(Step::kind(name));
@@ -84,18 +90,32 @@ pub(in crate::services::agents::workers) fn decode(
             baseline_usd,
             tokens_reported,
             error,
+            retry_after_ms,
+            resets_at,
         } => {
             let reached = input != 0 || output != 0 || cache_read != 0 || cache_write != 0;
-            let error=error.as_deref().map(|cause| {
-                let (text,wait)=match cause {
-                    "login"=>("The omp login of the model's provider is unavailable. Check the selected login in Settings → Accounts.",Some(TurnWait::Login)),
-                    "limit"=>("The omp login of the model's provider reached a usage limit.",Some(TurnWait::UsageLimit{kind:LimitKind::Usage,reset:None,resets_at:None})),
-                    "network"=>("The model's provider is unreachable.",Some(TurnWait::Network)),
-                    "interrupted"=>("The review was interrupted. Check the current proposal before continuing.",None),
-                    "incomplete"=>("The reviewer returned without a decision or question. Check the proposal and ask the reviewer to finish.",None),
-                    _=>("The omp review could not finish. Check the proposal and assigned version.",None),
+            let resets_at = resets_at
+                .and_then(|millis| Timestamp::from_millis(millis).ok())
+                .or_else(|| {
+                    retry_after_ms.and_then(|delay| now.checked_add(Duration::from_millis(delay)))
+                });
+            let error = error.as_deref().map(|cause| {
+                let (text, wait, stop) = match cause {
+                    "login" => ("The omp login of the model's provider is unavailable. Check the selected login in Settings → Accounts.", Some(TurnWait::Login), None),
+                    "limit" => ("The omp login of the model's provider reached a usage limit.", Some(TurnWait::UsageLimit { kind: LimitKind::Usage, reset: None, resets_at }), None),
+                    "network" => ("The model's provider is unreachable.", Some(TurnWait::Network), None),
+                    "cost_cap" => ("omp sent no further request: the session reached its cost cap.", None, Some(TurnStop::CostCap)),
+                    "context" => ("The review no longer fits the model's context window.", None, Some(TurnStop::ContextExhausted)),
+                    "interrupted" => ("The review was interrupted. Check the current proposal before continuing.", None, None),
+                    "incomplete" => ("The reviewer returned without a decision or question. Check the proposal and ask the reviewer to finish.", None, None),
+                    _ => ("The omp review could not finish. Check the proposal and assigned version.", None, None),
                 };
-                TurnError{text:text.to_owned(),reached_model:reached,wait}
+                TurnError {
+                    text: text.to_owned(),
+                    reached_model: reached,
+                    wait,
+                    stop,
+                }
             });
             let totals = TurnTotals {
                 reported_micro_usd: micro_usd(total_usd.unwrap_or_default()),
@@ -133,6 +153,8 @@ pub(in crate::services::agents::workers) fn decode(
 mod tests {
     use super::*;
 
+    const NOW: Timestamp = Timestamp::EPOCH;
+
     #[test]
     fn substitute_models_and_silent_session_replacement_never_register() {
         const PLANNED: &str = "openai-codex/gpt-6.4";
@@ -151,11 +173,11 @@ mod tests {
             (false, PLANNED, Some(PLANNED)),
             (true, PLANNED, None),
         ] {
-            let (signal, effect) = decode(&ready(resumed, model), true, planned).unwrap();
+            let (signal, effect) = decode(&ready(resumed, model), true, planned, NOW).unwrap();
             assert_eq!(signal, None);
             assert_eq!(effect.change, RowChange::RegistrationFailed);
         }
-        let (signal, effect) = decode(&ready(true, PLANNED), true, Some(PLANNED)).unwrap();
+        let (signal, effect) = decode(&ready(true, PLANNED), true, Some(PLANNED), NOW).unwrap();
         assert_eq!(signal, Some(true));
         assert_eq!(
             effect.change,
@@ -164,7 +186,7 @@ mod tests {
                 base_url: "https://chatgpt.com/backend-api".to_owned(),
             }
         );
-        let (_, started) = decode(r#"{"type":"started"}"#, true, Some(PLANNED)).unwrap();
+        let (_, started) = decode(r#"{"type":"started"}"#, true, Some(PLANNED), NOW).unwrap();
         assert_eq!(
             started.change,
             RowChange::TurnStarted {
@@ -172,7 +194,9 @@ mod tests {
             }
         );
         assert_eq!(
-            decode(r#"{"type":"lost"}"#, true, Some(PLANNED)).unwrap().0,
+            decode(r#"{"type":"lost"}"#, true, Some(PLANNED), NOW)
+                .unwrap()
+                .0,
             Some(false)
         );
     }
@@ -188,8 +212,11 @@ mod tests {
             baseline_usd: Some(2.0),
             tokens_reported: true,
             error: Some("limit".to_owned()),
+            retry_after_ms: None,
+            resets_at: None,
         };
-        let (_, effect) = decode(&serde_json::to_string(&event).unwrap(), false, None).unwrap();
+        let (_, effect) =
+            decode(&serde_json::to_string(&event).unwrap(), false, None, NOW).unwrap();
         let RowChange::TurnEnded { totals, error, .. } = effect.change else {
             panic!("missing result")
         };
@@ -208,5 +235,70 @@ mod tests {
             error.unwrap().wait,
             Some(TurnWait::UsageLimit { .. })
         ));
+    }
+
+    fn ended(
+        error: &str,
+        retry_after_ms: Option<u64>,
+        resets_at: Option<i64>,
+        now: Timestamp,
+    ) -> TurnError {
+        let event = WorkerEvent::Finished {
+            input: 0,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+            total_usd: None,
+            baseline_usd: None,
+            tokens_reported: false,
+            error: Some(error.to_owned()),
+            retry_after_ms,
+            resets_at,
+        };
+        let (_, effect) =
+            decode(&serde_json::to_string(&event).unwrap(), false, None, now).unwrap();
+        let RowChange::TurnEnded { error, .. } = effect.change else {
+            panic!("missing result")
+        };
+        *error.unwrap()
+    }
+
+    #[test]
+    fn an_omp_limit_keeps_the_reset_its_message_named_and_else_none() {
+        let now = Timestamp::from_millis(1_800_000_000_000).unwrap();
+        let reset = |error: TurnError| match error.wait {
+            Some(TurnWait::UsageLimit {
+                resets_at, reset, ..
+            }) => {
+                assert_eq!(reset, None, "omp gives no wording of the reset");
+                resets_at
+            }
+            other => panic!("no usage limit: {other:?}"),
+        };
+        assert_eq!(reset(ended("limit", None, None, now)), None);
+        assert_eq!(
+            reset(ended("limit", Some(90_000), None, now)),
+            Some(Timestamp::from_millis(1_800_000_090_000).unwrap()),
+            "a delay counts from the read of the line"
+        );
+        assert_eq!(
+            reset(ended("limit", None, Some(1_800_000_500_000), now)),
+            Some(Timestamp::from_millis(1_800_000_500_000).unwrap())
+        );
+        // A process of an older fld sends no reset fields at all.
+        let old = r#"{"type":"finished","input":0,"output":0,"cache_read":0,"cache_write":0,"total_usd":null,"baseline_usd":null,"tokens_reported":false,"error":"limit"}"#;
+        assert!(decode(old, false, None, now).is_ok());
+    }
+
+    #[test]
+    fn a_cost_cap_and_a_full_context_stop_without_a_wait() {
+        let capped = ended("cost_cap", None, None, NOW);
+        assert_eq!((capped.wait, capped.stop), (None, Some(TurnStop::CostCap)));
+        let full = ended("context", None, None, NOW);
+        assert_eq!(
+            (full.wait, full.stop),
+            (None, Some(TurnStop::ContextExhausted))
+        );
+        assert_eq!(ended("failed", None, None, NOW).stop, None);
     }
 }

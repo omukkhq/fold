@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   BellOff,
   Bot,
+  CircleDollarSign,
   Link2,
   ChevronRight,
   CloudOff,
@@ -18,6 +19,7 @@ import {
   Hand,
   Inbox as InboxIcon,
   KeyRound,
+  Layers,
   MessagesSquare,
   OctagonAlert,
   SearchX,
@@ -113,6 +115,8 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   usage_limit: Gauge,
   stale_claim: Hand,
   login_refused: KeyRound,
+  cost_cap: CircleDollarSign,
+  context_exhausted: Layers,
 };
 
 const MINUTE_MS = 60_000;
@@ -597,6 +601,11 @@ export function Inbox({ slug }: { slug: string }) {
                                   />
                                 ) : null}
                               </div>
+                            ) : line.actions.includes("pause") ? (
+                              <PauseControl
+                                slug={slug}
+                                className="items-start"
+                              />
                             ) : line.dismiss === null ? undefined : (
                               <SharedChangeDismiss
                                 slug={slug}

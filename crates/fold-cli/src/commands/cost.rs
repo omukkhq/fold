@@ -34,6 +34,7 @@ pub enum Split {
     Milestone,
     Phase,
     Runtime,
+    Account,
     Advisor,
 }
 
@@ -42,7 +43,7 @@ pub struct CostArgs {
     /// Count only the turns since a time: today, 12h, 7d, a local date such as 2026-10-01, or an RFC 3339 time; days start at local midnight
     #[arg(long, value_name = "WHEN")]
     since: Option<String>,
-    /// Print one split in full instead of the summary: role, area, model, worker, task, goal, milestone, phase, runtime or advisor
+    /// Print one split in full instead of the summary: role, area, model, worker, task, goal, milestone, phase, runtime, account (the login that ran the turns) or advisor
     #[arg(long, value_enum, value_name = "SPLIT")]
     by: Option<Split>,
     /// Print what one task cost, per worker that built or reviewed it, such as T-12
@@ -958,14 +959,50 @@ fn reports_text(reports: u64, expected: u64) -> String {
 
 /// The launch runtimes, with how many of their turns reported a cost.
 fn by_runtime(report: &Value) -> Result<Vec<String>, RemoteError> {
-    let total = number(&report["total"], "cost_micro_usd")?;
-    let mut runtimes: Vec<(&str, u64, u64, u64, u64)> = Vec::new();
-    for row in list(report, "measurements")? {
-        let label = match text(row, "runtime") {
+    by_measurement(report, "BY RUNTIME", |row| {
+        match text(row, "runtime") {
             Some("claude") => "Claude Code",
             Some("omp") => "omp",
             _ => "Unknown runtime",
+        }
+        .to_owned()
+    })
+}
+
+/// The split by the login that ran the turns, as their launch recorded it: the account and its harness, never the project's current selection. An account removed and added again under the same name is another login, so its time of adding tells the two apart.
+fn by_account(report: &Value) -> Result<Vec<String>, RemoteError> {
+    by_measurement(report, "BY ACCOUNT", |row| {
+        let Some(account) = text(row, "account") else {
+            return "No recorded login".to_owned();
         };
+        let harness = match text(row, "runtime") {
+            Some("omp") => format!(
+                "omp on {}",
+                text(row, "provider")
+                    .map_or_else(|| "an unknown provider".to_owned(), output::escape_control)
+            ),
+            _ => "Claude Code".to_owned(),
+        };
+        let added = row["account_added_at"]
+            .as_i64()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map_or_else(String::new, |at| {
+                format!(" (added {} UTC)", at.format("%Y-%m-%d %H:%M"))
+            });
+        format!("{}{added} · {harness}", output::escape_control(account))
+    })
+}
+
+/// The measurements summed under the label `label_of` gives each, the most expensive first, with their turns, cost, share and cost report coverage.
+fn by_measurement(
+    report: &Value,
+    title: &str,
+    label_of: impl Fn(&Value) -> String,
+) -> Result<Vec<String>, RemoteError> {
+    let total = number(&report["total"], "cost_micro_usd")?;
+    let mut runtimes: Vec<(String, u64, u64, u64, u64)> = Vec::new();
+    for row in list(report, "measurements")? {
+        let label = label_of(row);
         let index = match runtimes.iter().position(|entry| entry.0 == label) {
             Some(index) => index,
             None => {
@@ -984,13 +1021,13 @@ fn by_runtime(report: &Value) -> Result<Vec<String>, RemoteError> {
             .saturating_add(number(row, "turns")?)
             .saturating_add(number(row, "interrupted")?);
     }
-    runtimes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    runtimes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let rows: Vec<Vec<String>> = runtimes
         .into_iter()
         .map(|(label, cost, turns, reports, expected)| {
             let known = reports > 0 || expected == 0;
             vec![
-                label.to_owned(),
+                label,
                 turns_text(turns),
                 known_dollars(cost, known),
                 if known {
@@ -1002,7 +1039,7 @@ fn by_runtime(report: &Value) -> Result<Vec<String>, RemoteError> {
             ]
         })
         .collect();
-    let mut lines = vec!["BY RUNTIME".to_owned()];
+    let mut lines = vec![title.to_owned()];
     if rows.is_empty() {
         lines.push("  no turns".to_owned());
     }
@@ -1340,6 +1377,7 @@ fn sections(
         Some(Split::Milestone) => section(by_milestone(report)?),
         Some(Split::Phase) => section(by_phase(report)?),
         Some(Split::Runtime) => section(by_runtime(report)?),
+        Some(Split::Account) => section(by_account(report)?),
         Some(Split::Advisor) => section(by_advisor(report)?),
     }
     main_note(&mut lines, main_supervised);
@@ -2367,6 +2405,51 @@ mod tests {
                 "    workers with several subjects   $3.00   30%",
                 "  Unknown phase                     $0.00    0%",
                 "Reviewer fixes made 1 version.",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_account_split_names_the_login_that_ran_the_turns() {
+        let mut body = attributed();
+        let logins = [
+            (
+                json!("work-a"),
+                json!(1_790_000_000_000_i64),
+                json!("anthropic"),
+            ),
+            (json!("default"), Value::Null, json!("anthropic")),
+            (
+                json!("work-a"),
+                json!(1_790_000_000_000_i64),
+                json!("openai-codex"),
+            ),
+            (
+                json!("work-a"),
+                json!(1_790_086_400_000_i64),
+                json!("anthropic"),
+            ),
+            (Value::Null, Value::Null, Value::Null),
+        ];
+        for (row, (account, added, provider)) in logins.into_iter().enumerate() {
+            body["measurements"][row]["account"] = account;
+            body["measurements"][row]["account_added_at"] = added;
+            body["measurements"][row]["provider"] = provider;
+        }
+        let lines = by_account(&body).unwrap();
+        assert_eq!(lines[0], "BY ACCOUNT");
+        let labels: Vec<&str> = lines[1..]
+            .iter()
+            .map(|line| line.split("   ").next().unwrap().trim())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "work-a (added 2026-09-21 14:13 UTC) · Claude Code",
+                "work-a (added 2026-09-22 14:13 UTC) · Claude Code",
+                "default · Claude Code",
+                "work-a (added 2026-09-21 14:13 UTC) · omp on openai-codex",
+                "No recorded login",
             ]
         );
     }

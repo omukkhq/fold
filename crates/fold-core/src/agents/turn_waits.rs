@@ -387,6 +387,18 @@ pub const NETWORK_WAIT_HINT: &str = "fold runs each waiting turn again once the 
 /// What a human knows and can do of turns that wait for a usage limit.
 pub const LIMIT_WAIT_HINT: &str = "fold runs each waiting turn again after the reset; pause the agents to start no new turns until then";
 
+/// The same when no message gave the reset, such as omp's errors, which carry no reset field.
+pub const LIMIT_UNKNOWN_RESET_HINT: &str = "Reset time unknown: fold tries one waiting turn again with a growing wait, and its success runs the others; pause the agents to start no new turns until then";
+
+/// The hint of a usage limit wait, by whether its reset is known.
+pub fn limit_wait_hint(reset_known: bool) -> &'static str {
+    if reset_known {
+        LIMIT_WAIT_HINT
+    } else {
+        LIMIT_UNKNOWN_RESET_HINT
+    }
+}
+
 /// The title of a refused Claude Code login. A named account can hold a login of each harness, so the title names the harness; its Claude Code login is a native login or a setup token.
 pub fn login_refused_title(account: Option<&AccountName>) -> String {
     match account.filter(|name| !name.is_default()) {
@@ -579,6 +591,12 @@ mod tests {
             limit(LimitKind::Weekly, None).unwrap().group(),
             WaitGroup::limit(LimitKind::Weekly)
         );
+    }
+
+    #[test]
+    fn an_unknown_reset_says_so() {
+        assert_eq!(limit_wait_hint(true), LIMIT_WAIT_HINT);
+        assert!(limit_wait_hint(false).starts_with(crate::recovery::RESET_UNKNOWN));
     }
 
     #[test]

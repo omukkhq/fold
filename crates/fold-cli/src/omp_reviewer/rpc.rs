@@ -3,6 +3,7 @@ use std::path::Path;
 
 use fold_core::config::omp_provider;
 use fold_core::effort::Effort;
+use fold_core::recovery::{ResetHint, context_exhausted, reset_hint};
 use fold_daemon::services::agents::accounts::omp;
 use fold_daemon::services::agents::omp::frames::Frames;
 use serde::Deserialize;
@@ -480,6 +481,8 @@ impl Tokens {
             baseline_usd: measured.map(|(baseline, _)| baseline),
             total_usd: measured.map(|(_, total)| total),
             error: error.map(str::to_owned),
+            retry_after_ms: None,
+            resets_at: None,
         }
     }
 
@@ -525,6 +528,8 @@ pub(super) struct Turn {
     /// Whether the prompt may have reached omp, which only then can run the turn.
     prompted: bool,
     pub error: Option<&'static str>,
+    /// The reset that the message of a usage limit named.
+    reset: Option<ResetHint>,
 }
 
 impl Turn {
@@ -576,7 +581,7 @@ impl Turn {
             Some("aborted" | "error" | "length") => {
                 self.error = Some(match message["stopReason"].as_str() {
                     Some("aborted") => "interrupted",
-                    _ => reason(&message["errorMessage"]),
+                    _ => self.failed(&message["errorMessage"]),
                 });
                 self.tokens = tokens;
                 return Ok(());
@@ -696,7 +701,7 @@ impl Turn {
                             && self.active.is_empty()
                             && frame["agentInvoked"] == true => {}
                     Some("error") => {
-                        let outcome = reason(&frame["error"]);
+                        let outcome = self.failed(&frame["error"]);
                         if outcome != "failed" || self.error.is_none() {
                             self.error = Some(outcome);
                         }
@@ -721,13 +726,45 @@ impl Turn {
         if before.cost > after.cost || before.tokens.plus(&self.tokens)? != after.tokens {
             return Err(Failure::Protocol);
         }
-        Ok(self
-            .tokens
-            .event(Some((before.cost, after.cost)), self.error))
+        Ok(self.with_reset(
+            self.tokens
+                .event(Some((before.cost, after.cost)), self.error),
+        ))
     }
 
     pub(super) fn partial(&self, error: &str) -> Event {
-        self.tokens.event(None, Some(error))
+        self.with_reset(self.tokens.event(None, Some(error)))
+    }
+
+    /// The class of a failed request, noting the reset its message names when it is a usage limit. Only the reset leaves the process, never the provider's text.
+    fn failed(&mut self, error: &Value) -> &'static str {
+        let outcome = reason(error);
+        if outcome == "limit" {
+            let message = error.as_str().or_else(|| error["message"].as_str());
+            self.reset = message.and_then(reset_hint).or(self.reset);
+        }
+        outcome
+    }
+
+    /// `event` with the reset of its usage limit, when a message named one.
+    fn with_reset(&self, mut event: Event) -> Event {
+        if let Event::Finished {
+            error: Some(error),
+            retry_after_ms,
+            resets_at,
+            ..
+        } = &mut event
+            && error == "limit"
+        {
+            match self.reset {
+                Some(ResetHint::After(delay)) => {
+                    *retry_after_ms = u64::try_from(delay.as_millis()).ok();
+                }
+                Some(ResetHint::At(at)) => *resets_at = Some(at.as_millis()),
+                None => (),
+            }
+        }
+        event
     }
 }
 
@@ -748,7 +785,11 @@ fn identifier(id: &Value) -> Result<&str> {
         .ok_or(Failure::Protocol)
 }
 
+/// The class of a failed request, as the daemon reads it: `cost_cap` for omp's own cost cap, which it reports with that code before it sends the request, `login`, `limit`, `context` for a request that does not fit the model's context window, `network`, else `failed`.
 fn reason(error: &Value) -> &'static str {
+    if error["code"] == "cost_cap" {
+        return "cost_cap";
+    }
     match error["httpStatus"].as_u64() {
         Some(401 | 403) => return "login",
         Some(429) => return "limit",
@@ -775,8 +816,9 @@ fn reason(error: &Value) -> &'static str {
     .any(|s| message.contains(s))
     {
         "login"
-    } else if error["code"] == "cost_cap"
-        || message.contains("usage limit")
+    } else if context_exhausted(&message) {
+        "context"
+    } else if message.contains("usage limit")
         || message.contains("rate limit")
         || message.contains("quota")
     {

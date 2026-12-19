@@ -165,12 +165,16 @@ pub enum NeedsYouItemKind {
     SharedChanged,
     /// The worker `agent` on `task` stalled, fold told its lead, or else the main agent, and one more stall window passed without a fix, or no agent can act on it: `activity` says what fold saw and `reason` what the human does. The web's Restart worker calls `restart_worker`. The item ends when the worker works again. fold keeps it in memory, so after a daemon start it counts from that start.
     WorkerStalled,
-    /// The workers in `agents` reached `limit` on one provider and account. The newest message supplies the reset wording and instant, when known. fold retries their turns after the reset.
+    /// The workers in `agents` reached `limit` on one provider and account. The newest message supplies the reset wording and instant, when known; when neither is known, `reason` starts with `Reset time unknown` and fold tries one turn again with a growing wait. fold retries their turns after the reset.
     UsageLimit,
     /// The claim of the worker `agent` on `task`, or its review claim on `proposal`, went stale: it made no fold call for the lease, fold told its lead, or else the main agent, and one more stall window passed without a renewal, or no agent can act on it. `action` and `reason` say what the human does. The item ends when the worker renews the claim with any fold call, or when the claim is released or taken over.
     StaleClaim,
     /// The provider refused the login of `account` for the workers in `agents`. `reason` describes the fix. `actions` offers a pause and eligible switches on that provider only.
     LoginRefused,
+    /// The idle workers in `agents` on one runtime, provider and account stopped at a spend limit or cost cap, such as omp's `cost_cap` or Claude Code's monthly spend limit. It is no usage limit: fold runs no turn again by itself. `title` holds the newest error, `reason` what the human does and `actions` a pause. The item ends when a turn of each worker ends another way.
+    CostCap,
+    /// The context of the idle worker `agent` no longer fits its model's context window, so the same session fails again. `title` holds the error and `reason` says to restart the worker in a new session, which keeps its claims, tasks and proposals; the web's Restart worker calls `restart_worker`. The item ends when a turn of the worker ends another way.
+    ContextExhausted,
     /// The automatic integration skips the approved open `proposal` of `task` because fold's own step failed its integration run `run` of `version`: `integration_reason` `fold_failed` when fold could not run the checks, `check_dir_setup` when their setup failed the first time for the version in fold's check directory. With `batch`, the run is the review batch's own `fold_failed` run, which holds every member: `proposal`, `task`, `version` and `title` are then those of the member the run is stored on, the last one that merged. `title` is the proposal title and `reason` what to do: read the run's log, then integrate the proposal or the batch again after the fault is fixed, or clean the check directory on the user's word. Under the automatic integration, fold told the review lead and the main agent once for the run. The item ends when the proposal or the batch integrates, a member's newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run.
     IntegrationBlocked,
 }
@@ -432,6 +436,8 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             NeedsYouKind::StaleClaim => NeedsYouItemKind::StaleClaim,
             NeedsYouKind::LoginRefused => NeedsYouItemKind::LoginRefused,
             NeedsYouKind::IntegrationBlocked => NeedsYouItemKind::IntegrationBlocked,
+            NeedsYouKind::CostCap => NeedsYouItemKind::CostCap,
+            NeedsYouKind::ContextExhausted => NeedsYouItemKind::ContextExhausted,
         };
         let screen = match item.kind.screen() {
             Screen::Messages => NeedsYouScreen::Messages,

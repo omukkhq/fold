@@ -8,7 +8,13 @@ import {
   taskCost,
   tokens,
 } from "@/test/cost";
-import { coverageText, reworkLabel, usageOf, usageRows } from "./measurements";
+import {
+  coverageText,
+  loginLabel,
+  reworkLabel,
+  usageOf,
+  usageRows,
+} from "./measurements";
 import {
   chartAxis,
   allProjectsCost,
@@ -775,6 +781,56 @@ describe("reported usage", () => {
     expect(
       usageRows("demo", measurements, "Phase").map((row) => row.label),
     ).toEqual(["Build", "Rework", "Shared", "Review", "Unknown phase"]);
+  });
+
+  it("splits usage by the login that ran it, never by the current selection", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const added = Date.UTC(2026, 9, 1);
+    const rows = [
+      measurement({ cost_micro_usd: 1_000_000 }),
+      measurement({
+        cost_micro_usd: 3_000_000,
+        account: "work-a",
+        account_added_at: added,
+      }),
+      measurement({
+        cost_micro_usd: 500_000,
+        runtime: "omp",
+        model: "openai-codex/gpt-6.4",
+        account: "work-a",
+        account_added_at: added,
+        provider: "openai-codex",
+      }),
+      measurement({
+        cost_micro_usd: 2_000_000,
+        account: "work-a",
+        account_added_at: added + DAY,
+      }),
+      measurement({
+        cost_micro_usd: 100_000,
+        runtime: null,
+        account: null,
+        account_added_at: null,
+        provider: null,
+      }),
+    ];
+    expect(
+      usageRows("demo", rows, "Account").map((row) => [
+        row.label,
+        row.usage.cost,
+      ]),
+    ).toEqual([
+      ["work-a (added 2026-10-01 00:00 UTC) · Claude Code", 3_000_000],
+      ["work-a (added 2026-10-02 00:00 UTC) · Claude Code", 2_000_000],
+      ["default · Claude Code", 1_000_000],
+      ["work-a (added 2026-10-01 00:00 UTC) · omp on openai-codex", 500_000],
+      ["No recorded login", 100_000],
+    ]);
+    expect(
+      loginLabel(
+        measurement({ runtime: "omp", account: "default", provider: null }),
+      ),
+    ).toBe("default · omp on an unknown provider");
   });
 });
 

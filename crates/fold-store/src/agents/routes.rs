@@ -314,14 +314,14 @@ pub async fn waiting(
 }
 
 /// Login and quota waits follow the failed launch, never its replacement. A
-/// network wait has no provider refusal; use the last launch of the current session.
+/// network wait has no provider refusal, and a stop such as a spend limit is the newest turn's; use the last launch of the current session.
 pub async fn waiting_for_workers(
     executor: impl SqliteExecutor<'_>,
     workers: &[WorkerProcessRow],
 ) -> Result<HashMap<i64, Route>, StoreError> {
     let ids: Vec<_> = workers
         .iter()
-        .filter(|worker| worker.wait.is_some())
+        .filter(|worker| worker.wait.is_some() || worker.stop.is_some())
         .map(|worker| worker.id.into())
         .collect();
     if ids.is_empty() {
@@ -330,7 +330,7 @@ pub async fn waiting_for_workers(
     let ids = serde_json::Value::Array(ids).to_string();
     let rows = select_routes!(
         "WHERE id IN (
-             SELECT CASE WHEN w.wait_reason = 'network' THEN (
+             SELECT CASE WHEN w.wait_reason IS NULL OR w.wait_reason = 'network' THEN (
                  SELECT max(r.id) FROM worker_session_routes r
                  WHERE r.worker_process_id = w.id AND r.session_id = w.session_id
              ) ELSE w.wait_route_id END

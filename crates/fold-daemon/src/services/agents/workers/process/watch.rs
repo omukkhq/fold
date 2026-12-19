@@ -104,9 +104,12 @@ impl Supervisor {
     async fn on_line(&self, process: &Process, line: &str, detached: bool, usage: &mut TurnUsage) {
         let decoded = match process.runtime {
             Runtime::Claude => claude::decode(line, process.resumed, usage).map_err(|_| ()),
-            Runtime::Omp => {
-                super::super::output::omp::decode(line, process.resumed, process.model.as_deref())
-            }
+            Runtime::Omp => super::super::output::omp::decode(
+                line,
+                process.resumed,
+                process.model.as_deref(),
+                self.inner.clock.now(),
+            ),
         };
         let Ok((session, output)) = decoded else {
             tracing::debug!(agent = %process.agent, "a worker wrote an invalid output line");
@@ -437,6 +440,7 @@ impl Supervisor {
                             id,
                             &error.text,
                             error.reached_model,
+                            error.stop,
                             now,
                         )
                         .await?;

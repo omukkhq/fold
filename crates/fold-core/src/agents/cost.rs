@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::accounts::AccountName;
 use crate::config::Runtime;
 use crate::{
     AgentName, AreaName, GoalId, MilestoneId, ProposalId, Role, TaskId, Timestamp, WorkerState,
@@ -60,6 +61,15 @@ pub struct TurnGroup {
     pub last_at: Timestamp,
     pub coverage: TurnCoverage,
     pub helpers: GroupHelpers,
+    /// The login the turns ran on, as their launch recorded it; `None` for turns without a recorded launch.
+    pub login: Option<TurnLogin>,
+}
+
+/// The host account a launch ran on. `added_at` tells an account that was removed from a later one of the same name, so usage is reconciled under the connection that actually ran it; `None` for `default`, the runtime's own login.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TurnLogin {
+    pub account: AccountName,
+    pub added_at: Option<Timestamp>,
 }
 
 /// The assignment at the start of a turn, not the current state of the proposal.
@@ -1082,6 +1092,7 @@ mod tests {
             last_at: at(20),
             coverage: TurnCoverage::default(),
             helpers: GroupHelpers::default(),
+            login: None,
         }
     }
 

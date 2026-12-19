@@ -35,6 +35,12 @@ pub enum WorkerEvent {
         baseline_usd: Option<f64>,
         tokens_reported: bool,
         error: Option<String>,
+        /// The delay of a usage limit's reset in milliseconds, from the time the daemon reads the line, as the provider's message named it. A process of an older fld sends neither reset field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
+        /// The reset instant of a usage limit in UTC milliseconds, as the provider's message named it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resets_at: Option<i64>,
     },
     Lost,
     RegistrationFailed,

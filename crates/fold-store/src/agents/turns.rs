@@ -1,10 +1,11 @@
+use fold_core::accounts::AccountName;
 use fold_core::config::Runtime;
 use std::collections::HashMap;
 
 use fold_core::context_size::{CacheWrites, TurnContext, TurnContextFacts};
 use fold_core::cost::{
     GroupHelpers, HelperModel, HelperRecord, HelperReports, HelperStatus, HelperUsage, ReworkCause,
-    Tokens, TurnCoverage, TurnGroup, TurnHelpers, TurnModel, TurnPhase, VersionFacts,
+    Tokens, TurnCoverage, TurnGroup, TurnHelpers, TurnLogin, TurnModel, TurnPhase, VersionFacts,
     group_helpers, helper_total, models_reconcile,
 };
 use fold_core::{
@@ -412,6 +413,7 @@ async fn read_cost_groups(
         r#"SELECT g.name AS "agent!: String", x.role AS "role!: String", a.name AS "area?: String",
                   r.runtime AS "runtime?: String", r.model AS "launch_model?: String",
                   x.phase AS "phase?: String",
+                  r.account AS "account?: String", r.account_added_at AS "account_added_at?: i64",
                   goal.number AS "goal?: i64", c.goal_version AS "goal_version?: i64",
                   sg.number AS "subject_goal?: i64",
                   d.milestone_number AS "milestone?: i64",
@@ -476,7 +478,8 @@ async fn read_cost_groups(
            WHERE x.created_at >= ?1 AND (?2 IS NULL OR t.number = ?2 OR pt.number = ?2)
              AND (?3 IS NULL OR goal.number = ?3 OR (receipt.task_number IS NULL AND sg.number = ?3))
            GROUP BY x.worker_process_id, x.model, x.task_id, x.proposal_id,
-                    r.runtime, r.model, receipt.task_number, x.version_id, x.phase, x.rework_cause
+                    r.runtime, r.model, r.account, r.account_added_at,
+                    receipt.task_number, x.version_id, x.phase, x.rework_cause
            ORDER BY x.worker_process_id, MIN(x.created_at), MIN(x.id)"#,
         since,
         task,
@@ -503,6 +506,19 @@ async fn read_cost_groups(
                 .as_deref()
                 .map(|name| {
                     Runtime::parse(name).ok_or(StoreError::Corrupt("worker_session_routes.runtime"))
+                })
+                .transpose()?;
+            let login = row
+                .account
+                .map(|name| {
+                    Ok::<_, StoreError>(TurnLogin {
+                        account: AccountName::parse(&name)
+                            .map_err(|_| StoreError::Corrupt("worker_session_routes.account"))?,
+                        added_at: row
+                            .account_added_at
+                            .map(|at| time(at, "worker_session_routes.account_added_at"))
+                            .transpose()?,
+                    })
                 })
                 .transpose()?;
             // omp runs no advisor and no subagent tool; a group whose every turn ran on a launch that turned the advisor off has none either.
@@ -625,6 +641,7 @@ async fn read_cost_groups(
                     ),
                 },
                 helpers: group_helpers,
+                login,
             })
         })
         .collect()

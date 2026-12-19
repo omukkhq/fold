@@ -1063,6 +1063,59 @@ async fn a_stored_batch_reviewer_becomes_a_reviewer_and_keeps_its_rows() {
 }
 
 #[tokio::test]
+async fn a_stop_lives_with_its_error_and_never_counts_as_unreachable() {
+    use fold_core::recovery::TurnStop;
+    let (_dir, store) = seeded().await;
+    let lead = process(&store, 1, Role::ReviewLead, None, "s1").await;
+    let row = async || {
+        let mut conn = store.read().acquire().await.unwrap();
+        agents::find_worker_process(&mut conn, &AgentName::parse("web-lead").unwrap())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let failed = async |stop: Option<TurnStop>| {
+        store
+            .write(async |tx| {
+                agents::record_turn_error(tx, lead, "stopped", false, stop, at(20)).await
+            })
+            .await
+            .unwrap()
+    };
+    assert_eq!(failed(None).await, Some(1));
+    assert_eq!(
+        failed(Some(TurnStop::CostCap)).await,
+        Some(0),
+        "a stop is no turn that cannot reach the model"
+    );
+    assert_eq!(row().await.stop, Some(TurnStop::CostCap));
+    assert_eq!(failed(Some(TurnStop::ContextExhausted)).await, Some(0));
+    assert_eq!(row().await.stop, Some(TurnStop::ContextExhausted));
+    assert_eq!(failed(None).await, Some(1));
+    assert_eq!(
+        row().await.stop,
+        None,
+        "a later failure of another kind ends it"
+    );
+    failed(Some(TurnStop::CostCap)).await;
+    store
+        .write(async |tx| agents::clear_turn_error(tx, lead).await)
+        .await
+        .unwrap();
+    assert_eq!(row().await.stop, None);
+    let orphan = exec(
+        &store,
+        "UPDATE worker_processes SET stop_reason = 'cost_cap' WHERE last_error IS NULL",
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        orphan.to_string().contains("worker_processes_stop_reason"),
+        "a stop needs its error: {orphan}"
+    );
+}
+
+#[tokio::test]
 async fn a_failed_turn_keeps_its_error_until_a_turn_ends_without_one() {
     let (_dir, store) = seeded().await;
     let lead = process(&store, 1, Role::ReviewLead, None, "s1").await;
@@ -1075,7 +1128,9 @@ async fn a_failed_turn_keeps_its_error_until_a_turn_ends_without_one() {
     };
     let failed = async |error: &'static str, reached: bool, now: i64| {
         store
-            .write(async |tx| agents::record_turn_error(tx, lead, error, reached, at(now)).await)
+            .write(async |tx| {
+                agents::record_turn_error(tx, lead, error, reached, None, at(now)).await
+            })
             .await
             .unwrap()
     };
@@ -1284,7 +1339,7 @@ async fn a_refused_login_waits_without_a_limit_and_another_cause_starts_a_new_wa
     for _ in 0..3 {
         store
             .write(async |tx| {
-                agents::record_turn_error(tx, lead, "API Error: 529", false, at(5)).await
+                agents::record_turn_error(tx, lead, "API Error: 529", false, None, at(5)).await
             })
             .await
             .unwrap();

@@ -170,6 +170,7 @@ export function usageBy<K>(
 
 export const GROUPS = [
   "Runtime",
+  "Account",
   "Phase",
   "Rework",
   "Goal",
@@ -218,6 +219,20 @@ export function reworkLabel(row: Measurement): string {
   }
 }
 
+/** The login that ran a measurement's turns, as its launch recorded it: the account and the harness, with the provider of an omp login, such as `work-a · omp on openai-codex`. An account that was removed and added again under the same name is another login, so its time of adding tells the two apart. */
+export function loginLabel(row: Measurement): string {
+  if (row.account === null) return "No recorded login";
+  const harness =
+    row.runtime === "omp"
+      ? `omp on ${row.provider ?? "an unknown provider"}`
+      : "Claude Code";
+  const added =
+    row.account_added_at === null
+      ? ""
+      : ` (added ${new Date(row.account_added_at).toISOString().slice(0, 16).replace("T", " ")} UTC)`;
+  return `${row.account}${added} · ${harness}`;
+}
+
 /** A goal spans versions. A milestone belongs to the goal version recorded at the time of the work. */
 export function usageRows(
   slug: string,
@@ -230,6 +245,8 @@ export function usageRows(
       case "Runtime":
         if (row.runtime === null) return "Unknown runtime";
         return row.runtime === "claude" ? "Claude Code" : "omp";
+      case "Account":
+        return loginLabel(row);
       case "Phase":
         return PHASES[row.phase];
       case "Rework":

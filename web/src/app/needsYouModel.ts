@@ -116,6 +116,8 @@ const KIND_ORDER: readonly NeedsYouKind[] = [
   "usage_limit",
   "stale_claim",
   "login_refused",
+  "cost_cap",
+  "context_exhausted",
 ];
 
 /** Agents that ask, things that wait for the human's decision, and the project's own state, which includes workers fold cannot run. */
@@ -144,6 +146,8 @@ export const GROUP_OF: Readonly<Record<NeedsYouKind, NeedsYouGroupId>> = {
   usage_limit: "project",
   stale_claim: "wait",
   login_refused: "project",
+  cost_cap: "project",
+  context_exhausted: "wait",
 };
 
 /** The kinds whose title is the item's own name, which the sentence ends with. */
@@ -337,20 +341,30 @@ export function loginRefusedText(
     : "Claude Code's login was refused";
 }
 
-/** `work-a reached its weekly limit, which resets Mon 12:00am`: the account that reached the limit, such as `default`, or `Claude Code` when the item names none, then the limit and its reset in Claude Code's words, or the reset instant in local time when the message gave one, or no reset at all. */
-export function limitText(
-  item: Pick<NeedsYouItem, "limit" | "reset" | "resets_at"> & {
-    account?: string | null;
-    provider?: string | null;
-  },
-  now: number,
-): string {
-  const who =
+/** The words a line uses when no message gave the reset of a usage limit, as the daemon's hint starts. */
+export const RESET_UNKNOWN = "Reset time unknown";
+
+interface LimitHolder {
+  account?: string | null;
+  provider?: string | null;
+}
+
+/** Who reached a limit: the account, such as `default`, else the provider of an omp login, else `Claude Code`. */
+function limitHolder(item: LimitHolder): string {
+  return (
     item.account ??
     (item.provider && item.provider !== "anthropic"
       ? providerName(item.provider)
-      : "Claude Code");
-  const reached = `${who} reached its ${limitWords(item.limit)}`;
+      : "Claude Code")
+  );
+}
+
+/** `work-a reached its weekly limit, which resets Mon 12:00am`: the account that reached the limit, such as `default`, or `Claude Code` when the item names none, then the limit and its reset in Claude Code's words, or the reset instant in local time when the message gave one, else `Reset time unknown`. */
+export function limitText(
+  item: Pick<NeedsYouItem, "limit" | "reset" | "resets_at"> & LimitHolder,
+  now: number,
+): string {
+  const reached = `${limitHolder(item)} reached its ${limitWords(item.limit)}`;
   const reset = markedText(item.reset);
   if (reset !== null) {
     return `${reached}, which resets ${codeData(reset)}`;
@@ -358,7 +372,12 @@ export function limitText(
   if (item.resets_at !== null) {
     return `${reached}, which resets at ${formatAsOfMinute(now, item.resets_at)}`;
   }
-  return reached;
+  return `${reached}. ${RESET_UNKNOWN}`;
+}
+
+/** `work-a stopped at a spend limit`: a spend limit or cost cap is no usage limit, so the line names no reset. */
+export function costCapText(item: LimitHolder): string {
+  return `${limitHolder(item)} stopped at a spend limit`;
 }
 
 function lineOf(
@@ -623,6 +642,30 @@ function lineOf(
         title: waitersText(item.agents, markedText(item.reason)),
         text: limitText(item, now),
         href: projectPath(slug, "agents"),
+        wholeTitle: true,
+      };
+    case "cost_cap":
+      return {
+        ...base,
+        key: `${slug}:cost_cap:${item.runtime ?? ""}:${provider ?? ""}:${item.account ?? ""}`,
+        person: null,
+        chip: null,
+        task: null,
+        title: waitersText(item.agents, markedText(item.reason)),
+        text: costCapText(item),
+        href: projectPath(slug, "agents"),
+        wholeTitle: true,
+      };
+    case "context_exhausted":
+      return {
+        ...base,
+        key: `context_exhausted:${item.agent ?? String(index)}`,
+        person: item.agent,
+        chip: null,
+        title: sentence(markedText(item.reason)),
+        text: "no longer fits its model's context window",
+        href: projectPath(slug, "agents"),
+        restart: item.agent,
         wholeTitle: true,
       };
     case "login_refused":

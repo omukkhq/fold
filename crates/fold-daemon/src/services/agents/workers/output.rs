@@ -4,6 +4,7 @@ use fold_core::agent_changes::may_write_files;
 use fold_core::context_size::CacheWrites;
 use fold_core::cost::{Tokens, TurnModel};
 use fold_core::layout::MCP_SERVER_NAME;
+use fold_core::recovery::turn_stop;
 use fold_core::stall::CallKind;
 use fold_core::turn_errors;
 use fold_core::turn_waits::{TurnWait, is_refused_login, turn_wait};
@@ -74,10 +75,12 @@ fn result_error(result: &ResultMessage) -> Option<TurnError> {
     } else {
         turn_wait(&text)
     };
+    let stop = wait.is_none().then(|| turn_stop(&text)).flatten();
     (result.is_error || wait.is_some()).then_some(TurnError {
         text,
         reached_model,
         wait,
+        stop,
     })
 }
 
@@ -502,6 +505,7 @@ mod tests {
                     .to_owned(),
                 reached_model: false,
                 wait: Some(TurnWait::Login),
+                stop: None,
             }))
         );
         let unknown_words = effect_of(
@@ -562,6 +566,7 @@ mod tests {
                     .to_owned(),
                 reached_model: false,
                 wait: None,
+                stop: None,
             }))
         );
         assert_eq!(turn_error_of(&effects("result")), Some(None));
@@ -579,6 +584,7 @@ mod tests {
                 text: "No access".to_owned(),
                 reached_model: true,
                 wait: None,
+                stop: None,
             }))
         );
         assert_eq!(
@@ -589,6 +595,7 @@ mod tests {
                 text: "first\nsecond".to_owned(),
                 reached_model: false,
                 wait: None,
+                stop: None,
             }))
         );
         assert_eq!(
@@ -599,6 +606,7 @@ mod tests {
                 text: NO_ERROR_TEXT.to_owned(),
                 reached_model: false,
                 wait: None,
+                stop: None,
             }))
         );
     }
@@ -618,6 +626,24 @@ mod tests {
             })
         );
         let result = |line: &str| turn_error_of(&[effect_of(ClaudeMessage::parse(line).unwrap())]);
+        for (text, stop) in [
+            (
+                "You've hit your monthly spend limit · Run /usage-credits to raise it",
+                fold_core::recovery::TurnStop::CostCap,
+            ),
+            (
+                "Prompt is too long",
+                fold_core::recovery::TurnStop::ContextExhausted,
+            ),
+        ] {
+            let line = json!({"type":"result","subtype":"success","is_error":true,"session_id":"s","result":text}).to_string();
+            let error = result(&line).flatten().unwrap();
+            assert_eq!(
+                (error.wait, error.stop),
+                (None, Some(stop)),
+                "a spend limit or a full context is no usage limit: {text}"
+            );
+        }
         let unmarked = result(
             r#"{"type":"result","subtype":"success","is_error":false,"session_id":"s","result":"You've hit your weekly limit · resets Mon 12:00am"}"#,
         );
@@ -670,6 +696,7 @@ mod tests {
                 text: "Not logged in · Please run /login".to_owned(),
                 reached_model: false,
                 wait: Some(TurnWait::Login),
+                stop: None,
             }))
         );
         let init = effect_of(
