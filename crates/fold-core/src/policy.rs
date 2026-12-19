@@ -74,8 +74,8 @@ pub use tasks::{
 pub use user_words::UserWords;
 pub use workers::{
     Starter, TeamMode, account_step, can_cancel_check_run, can_change_feature_mark,
-    can_change_main_directly, can_check_task, can_choose_no_proposal, can_clean_check_dir,
-    can_clear_hold, can_complete_human_task, can_decide_goal, can_decide_plan,
+    can_change_main_directly, can_check_task, can_choose_no_proposal, can_claim_started_work,
+    can_clean_check_dir, can_clear_hold, can_complete_human_task, can_decide_goal, can_decide_plan,
     can_decide_started_work, can_define_area, can_draft_goal, can_link_goal_evidence,
     can_make_main_copy, can_pause_project, can_prepare_plan, can_publish_task_plan,
     can_record_flow_test, can_reopen_task, can_restart_worker, can_return_task_to_todo,

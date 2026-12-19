@@ -2,11 +2,13 @@
 
 use axum::http::{Method, StatusCode};
 use fold_core::policy::TeamMode;
+use fold_core::roles::Role;
 use fold_core::{Actor, AgentName, WorkerName, WorkerState, codes};
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
 use crate::common::acceptance::{Harness, SLUG, WAIT};
+use crate::common::roles::give_role;
 use crate::worker_resume::{MAIN, TASK_WORKER, until_runs, until_state};
 use crate::workers_support::FakeClaude;
 
@@ -291,4 +293,111 @@ async fn the_compact_team_and_the_coordinator_of_a_direct_worker_outlive_a_daemo
     .await
     .unwrap();
     assert_eq!(AgentName::parse(&started_by).unwrap().as_str(), MAIN);
+}
+
+#[tokio::test]
+async fn the_main_agent_never_claims_the_review_of_work_it_started_and_restarts_it_after_the_team_is_standard_again()
+ {
+    let fake = FakeClaude::new("result");
+    let mut harness = two_areas(&fake).await;
+    give_role(&harness.handle.store, "review", Role::Reviewer, None).await;
+    set_mode(&harness, "compact").await;
+    harness.call(MAIN, "start_worker", direct("T-1")).await;
+    until_state(&harness, TASK_WORKER, WorkerState::Idle).await;
+    harness.connect(TASK_WORKER).await;
+    let work = harness.start_work(TASK_WORKER, "T-1").await;
+    work.write(&[("web/page.txt", "Page\n")]);
+    let proposal = harness.propose(TASK_WORKER, &work, "Draw the page").await;
+
+    let refused = harness
+        .refused(MAIN, "claim_review", json!({"id": proposal}))
+        .await;
+    assert_eq!(refused["code"], codes::AUTHOR_CANNOT_REVIEW, "{refused}");
+    assert!(
+        refused["hint"]
+            .as_str()
+            .unwrap()
+            .contains("send_message to the review lead"),
+        "{refused}"
+    );
+    let claims: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM claims WHERE kind = 'review' AND released_at IS NULL",
+    )
+    .fetch_one(harness.handle.store.read())
+    .await
+    .unwrap();
+    assert_eq!(claims, 0, "the claim stays free for a reviewer");
+
+    set_mode(&harness, "standard").await;
+    harness
+        .call(MAIN, "restart_worker", json!({"name": TASK_WORKER}))
+        .await;
+    until_runs(&fake, TASK_WORKER, 2).await;
+    let refused = harness
+        .refused(
+            MAIN,
+            "submit_review",
+            json!({"id": proposal, "version": 1, "verdict": "approve", "body": "Looks right."}),
+        )
+        .await;
+    assert_eq!(
+        refused["code"],
+        codes::AUTHOR_CANNOT_REVIEW,
+        "a restart keeps who started the worker: {refused}"
+    );
+
+    harness.give_review("review", &proposal).await;
+    harness.approve(&proposal).await;
+}
+
+#[tokio::test]
+async fn in_the_standard_team_the_main_agent_approves_the_work_of_a_worker_an_area_lead_started_and_restarted()
+ {
+    let fake = FakeClaude::new("result");
+    let mut harness = two_areas(&fake).await;
+    let worker = "api-worker";
+    harness
+        .call(
+            "api-lead",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-3"], "name": worker, "queue": false}),
+        )
+        .await;
+    until_state(&harness, worker, WorkerState::Idle).await;
+    harness
+        .call("api-lead", "restart_worker", json!({"name": worker}))
+        .await;
+    until_runs(&fake, worker, 2).await;
+    harness.connect(worker).await;
+    let work = harness.start_work(worker, "T-3").await;
+    work.write(&[("api/serve.txt", "Serve\n")]);
+    let proposal = harness.propose(worker, &work, "Serve the page").await;
+
+    let refused = harness
+        .refused(
+            "api-lead",
+            "submit_review",
+            json!({"id": proposal, "version": 1, "verdict": "approve", "body": "Looks right."}),
+        )
+        .await;
+    assert_eq!(
+        refused["code"],
+        codes::INTEGRATOR_REQUIRED,
+        "an area lead never decided a review, whoever started the worker: {refused}"
+    );
+    harness
+        .call(
+            "api-lead",
+            "submit_review",
+            json!({"id": proposal, "version": 1, "verdict": "comment", "body": "Check the header."}),
+        )
+        .await;
+    let approved = harness
+        .call(
+            MAIN,
+            "submit_review",
+            json!({"id": proposal, "version": 1, "verdict": "approve", "body": "Looks right."}),
+        )
+        .await;
+    assert_eq!(approved["verdict"], "approve", "{approved}");
 }

@@ -216,6 +216,18 @@ pub fn can_decide_started_work(verdict: Verdict, started_it: bool) -> Result<(),
     }
 }
 
+/// A review claim lets its holder fix and decide the proposal, and a proposal has one claim at a time, so the agent that started the author's task worker never claims its review: it could not decide it ([`can_decide_started_work`]), and its claim would keep the review lead from giving the proposal to a reviewer. `started_it` is whether the acting agent started the author's task worker.
+pub fn can_claim_started_work(started_it: bool) -> Result<(), PolicyDenied> {
+    if started_it {
+        return Err(PolicyDenied {
+            code: codes::AUTHOR_CANNOT_REVIEW,
+            message: "the agent that started the author's task worker cannot claim the review of its proposal",
+            hint: "call send_message to the review lead so it gives the proposal to a reviewer; comment and request_changes with submit_review stay open to you",
+        });
+    }
+    Ok(())
+}
+
 /// The team mode decides who starts the task workers of the whole project, so only a named human chooses it; the main agent asks the user, and every other agent asks through the main agent.
 pub fn can_set_team_mode(starter: &Starter) -> Result<(), PolicyDenied> {
     let hint = match starter {
@@ -1622,6 +1634,14 @@ mod tests {
         for verdict in [Verdict::Comment, Verdict::RequestChanges] {
             assert!(can_decide_started_work(verdict, true).is_ok());
         }
+    }
+
+    #[test]
+    fn the_starter_of_a_task_worker_leaves_the_review_claim_to_the_review_lead() {
+        assert!(can_claim_started_work(false).is_ok());
+        let denied = can_claim_started_work(true).unwrap_err();
+        assert_eq!(denied.code(), codes::AUTHOR_CANNOT_REVIEW);
+        assert!(denied.hint().contains("send_message to the review lead"));
     }
 
     #[test]

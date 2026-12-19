@@ -587,13 +587,16 @@ impl ReviewService {
                         require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
                     super::refuse_planned(tx, proposal).await?;
                     let main_task = task_in_main_area(tx.conn(), row.task).await?;
-                    let agent = policy::can_claim_review(actor, standing, &row.author, main_task)
-                        .map_err(|denied| {
+                    let details = |denied: policy::PolicyDenied| {
                         FoldError::from(denied).with_details([
                             ("proposal", json!(proposal.to_string())),
                             ("author", json!(row.author.as_str())),
                         ])
-                    })?;
+                    };
+                    let agent = policy::can_claim_review(actor, standing, &row.author, main_task)
+                        .map_err(details)?;
+                    policy::can_claim_started_work(started_author(tx.conn(), actor, &row).await?)
+                        .map_err(details)?;
                     reviewer = Some(agent);
                     rows.push(row);
                 }

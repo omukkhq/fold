@@ -16,7 +16,7 @@ pub use fold_store::workspaces::CheckoutTarget;
 
 use super::checks::SetupOutcome;
 use super::proposals::require_open;
-use super::verdicts::require_version;
+use super::verdicts::{require_version, started_author};
 use super::{ReviewError, ReviewService};
 use crate::services::agents::{actor_worker, worker_actor, worker_not_found};
 use crate::services::events::EventBuffer;
@@ -262,8 +262,11 @@ impl ReviewService {
                 .await?
                 .ok_or(StoreError::Corrupt("review_checkouts.proposal"))?;
             let main_task = task_in_main_area(&mut tx, row.task).await?;
-            match policy::can_claim_review(&actor, standing, &row.author, main_task) {
-                Ok(_) => "call claim_review, then create_review_checkout",
+            let started_it = started_author(&mut tx, &actor, &row).await?;
+            match policy::can_claim_review(&actor, standing, &row.author, main_task)
+                .and_then(|_| policy::can_claim_started_work(started_it))
+            {
+                Ok(()) => "call claim_review, then create_review_checkout",
                 Err(denied) => denied.hint(),
             }
         };

@@ -12,6 +12,7 @@ use serde_json::json;
 use super::batches::{BatchMaker, batch_in_tx, check_members};
 use super::proposals::{proposal_not_found, require_open};
 use super::scopes::{check_choices, choose_scope_in_tx};
+use super::verdicts::started_author;
 use super::{ReviewError, ReviewService};
 use crate::services::events::EventBuffer;
 use crate::services::tasks::{renew_leases, task_in_main_area, worker_row};
@@ -64,13 +65,16 @@ impl ReviewService {
                 super::refuse_planned(tx, proposal).await?;
                 let standing = agents::standing_of(tx.conn(), actor).await?;
                 let main_task = task_in_main_area(tx.conn(), row.task).await?;
+                let details = |denied: policy::PolicyDenied| {
+                    FoldError::from(denied).with_details([
+                        ("proposal", json!(proposal.to_string())),
+                        ("author", json!(row.author.as_str())),
+                    ])
+                };
                 let reviewer = policy::can_claim_review(actor, standing, &row.author, main_task)
-                    .map_err(|denied| {
-                        FoldError::from(denied).with_details([
-                            ("proposal", json!(proposal.to_string())),
-                            ("author", json!(row.author.as_str())),
-                        ])
-                    })?;
+                    .map_err(details)?;
+                policy::can_claim_started_work(started_author(tx.conn(), actor, &row).await?)
+                    .map_err(details)?;
                 let worker = worker_row(tx, reviewer).await?;
                 let view =
                     take_review_claim(tx, &mut buffer, &row, &worker, lease_minutes, now).await?;
