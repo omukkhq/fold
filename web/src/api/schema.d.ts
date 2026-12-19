@@ -1101,6 +1101,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/goals/{goal}/milestones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The milestones of one goal version with their stage, published plan revision and work counts. */
+        get: operations["list_goal_milestones"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/goals/{goal}/progress": {
         parameters: {
             query?: never;
@@ -3316,7 +3333,7 @@ export interface components {
         AttentionKind: "question" | "human_review" | "stalled" | "stale_claim";
         /** @description The total split by owner: `owned`, `shared` and `unattributed` add up to the total's cost, tokens and turns. Their worker counts overlap. */
         AttributionView: {
-            /** @description By goal, goal version and milestone, the owner recorded when each turn started. */
+            /** @description By goal, goal version and milestone, the owner recorded with each turn when it ended: its task's receipt, or for a task split off a published task, the receipt of the nearest published task above it. */
             owned: components["schemas"]["OwnedCost"][];
             /** @description Leads, the supervised main and batches: work for no single task, never split across the tasks it touched. */
             shared: components["schemas"]["CostAmount"];
@@ -5522,6 +5539,35 @@ export interface components {
              */
             next: number | null;
         };
+        GoalMilestone: {
+            /** @description The keys of the criteria this milestone serves. */
+            criteria: string[];
+            id: string;
+            key: string;
+            /** @description The required criteria of this milestone without a current pass. */
+            missing: string[];
+            /** @description The public ids of the milestones it needs. */
+            needs: string[];
+            outcome: string;
+            /**
+             * Format: int32
+             * @description The milestone's published plan revision: 0 before its first plan, one higher with each published plan or change.
+             */
+            plan_revision: number;
+            /** @description The stage, as `state` in the goal's progress. */
+            state: string;
+            tasks: string[];
+            work: components["schemas"]["WorkCountsView"];
+        };
+        /** @description The milestones of one goal version in the order of the draft. */
+        GoalMilestones: {
+            /** @description Whether this version is the active approved one; only its milestones take plans and proof. */
+            active: boolean;
+            goal: string;
+            milestones: components["schemas"]["GoalMilestone"][];
+            /** Format: int32 */
+            version: number;
+        };
         GoalPageView: {
             goals: components["schemas"]["GoalSummaryView"][];
             /** @description Pass as after to fetch the next page. Null on the last page. */
@@ -6442,6 +6488,7 @@ export interface components {
             missing: string[];
             state: string;
             tasks: string[];
+            work: components["schemas"]["WorkCountsView"];
         };
         MilestoneReplansView: {
             /** @example MS-2 */
@@ -9982,6 +10029,19 @@ export interface components {
         };
         /** @enum {string} */
         WatchModeView: "watching" | "degraded";
+        /** @description The milestone's own tasks by board column, from their cached status: a count of work beside the criteria, never a share of the outcome. Archived tasks are left out, and `blocked` counts the Backlog column, the unstarted tasks that wait for an unfinished prerequisite; a started task that waits for a new prerequisite stays in its own column, as on the board. */
+        WorkCountsView: {
+            /** Format: int32 */
+            blocked: number;
+            /** Format: int32 */
+            done: number;
+            /** Format: int32 */
+            in_progress: number;
+            /** Format: int32 */
+            review: number;
+            /** Format: int32 */
+            todo: number;
+        };
         /** @description One worker's turns in the range. A stopped, failed or restarted worker keeps its turns. */
         WorkerCost: {
             /** @description Null for the review lead and reviewers. */
@@ -16229,6 +16289,88 @@ export interface operations {
                 };
             };
             /** @description `not_found`: no such goal; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_goal_milestones: {
+        parameters: {
+            query?: {
+                /** @description A positive draft version. Omit for the latest. */
+                version?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The version's milestones in draft order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalMilestones"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such goal or version; `project_not_found` */
             404: {
                 headers: {
                     [name: string]: unknown;
