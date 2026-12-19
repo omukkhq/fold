@@ -29,7 +29,7 @@ const MAIN_SESSION_PEER_REFUSED: &str = "`main_session_peer_refused`: over a soc
 const LINKED_HUMAN_REFUSED: &str = "`linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked";
 /// A route that requires a `Human` declares this code, which marks it for [`WORKER_PEER_REFUSED`], [`MAIN_SESSION_PEER_REFUSED`] and [`LINKED_HUMAN_REFUSED`].
 const HUMAN_NAME_REQUIRED: &str = "`human_name_required`";
-/// A route that takes an `Option<Human>` has no `human_name_required`, so it declares this extension instead, which marks it for [`WORKER_PEER_REFUSED`] and [`LINKED_HUMAN_REFUSED`].
+/// A route that takes an `Option<Human>` declares this extension, which marks it for [`WORKER_PEER_REFUSED`] and [`LINKED_HUMAN_REFUSED`] and never for [`MAIN_SESSION_PEER_REFUSED`], also when one of its options answers `human_name_required` without a human.
 pub const TAKES_HUMAN_EXTENSION: &str = "x-fold-takes-human";
 
 /// Declares the errors that no route states itself: those of the route layers, which answer before any handler (`host_not_allowed` on every operation, `client_header_required` on every write, the session errors on every operation of `guarded`), and `worker_peer_refused` and `linked_human_refused` of the `Human` extractor on every operation that takes a human, with `main_session_peer_refused` on every operation that requires one.
@@ -64,18 +64,25 @@ pub fn declare_layer_errors(doc: &mut OpenApi, guarded: &OpenApi) {
 }
 
 fn requires_human(operation: &Operation) -> bool {
+    states_human_name_required(operation) && !takes_optional_human(operation)
+}
+
+fn takes_human(operation: &Operation) -> bool {
+    states_human_name_required(operation) || takes_optional_human(operation)
+}
+
+fn states_human_name_required(operation: &Operation) -> bool {
     matches!(
         operation.responses.responses.get("401"),
         Some(RefOr::T(response)) if response.description.starts_with(HUMAN_NAME_REQUIRED)
     )
 }
 
-fn takes_human(operation: &Operation) -> bool {
-    requires_human(operation)
-        || operation
-            .extensions
-            .as_ref()
-            .is_some_and(|extensions| extensions.contains_key(TAKES_HUMAN_EXTENSION))
+fn takes_optional_human(operation: &Operation) -> bool {
+    operation
+        .extensions
+        .as_ref()
+        .is_some_and(|extensions| extensions.contains_key(TAKES_HUMAN_EXTENSION))
 }
 
 fn operations_mut(item: &mut PathItem) -> impl Iterator<Item = &mut Operation> {

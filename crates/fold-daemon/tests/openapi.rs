@@ -155,10 +155,12 @@ fn every_route_that_takes_a_human_declares_the_peer_and_linked_human_refusals() 
     let mut human_routes = 0;
     for (path, item) in doc["paths"].as_object().unwrap() {
         for (method, operation) in item.as_object().unwrap() {
-            let requires_human = operation["responses"]["401"]["description"]
+            let states_required = operation["responses"]["401"]["description"]
                 .as_str()
                 .is_some_and(|text| text.starts_with("`human_name_required`"));
-            let names_human = requires_human || operation.get("x-fold-takes-human").is_some();
+            let optional = operation.get("x-fold-takes-human").is_some();
+            let requires_human = states_required && !optional;
+            let names_human = states_required || optional;
             let forbidden = operation["responses"]["403"]["description"]
                 .as_str()
                 .unwrap_or("");
@@ -186,6 +188,17 @@ fn every_route_that_takes_a_human_declares_the_peer_and_linked_human_refusals() 
     let board = &doc["paths"]["/api/v1/projects/{slug}/board"]["get"]["responses"]["403"];
     let board = board["description"].as_str().unwrap();
     assert!(!board.contains("`worker_peer_refused`") && !board.contains("`linked_human_refused`"));
+    let messages = &doc["paths"]["/api/v1/projects/{slug}/messages"]["get"]["responses"];
+    let forbidden = messages["403"]["description"].as_str().unwrap();
+    assert!(
+        messages["401"]["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("`human_name_required`")
+            && forbidden.contains("`worker_peer_refused`")
+            && !forbidden.contains("`main_session_peer_refused`"),
+        "the message list takes an optional human and answers a main session's `mine`: {forbidden}"
+    );
 }
 
 /// Reads the handlers' sources, so a route that takes an `Option<Human>` cannot lack the declaration however it is marked.
