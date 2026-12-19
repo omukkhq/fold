@@ -107,7 +107,13 @@ jobs=${FOLD_GATE_JOBS:-$jobs_default}
 min_free_gb=${FOLD_GATE_MIN_FREE_GB:-20}
 
 export CARGO_TARGET_DIR="$tree/target"
-export CARGO_INCREMENTAL="${FOLD_GATE_INCREMENTAL:-1}"
+# sccache refuses to run when CARGO_INCREMENTAL=1 is set, so incremental builds come from the profiles instead: cargo then passes -C incremental to fold's own crates, which sccache compiles without caching, and the dependencies stay cached. CARGO_INCREMENTAL=0, which the full checks and the release build set, wins over the profiles.
+if [ "${FOLD_GATE_INCREMENTAL:-1}" = 1 ]; then
+  unset CARGO_INCREMENTAL
+  export CARGO_PROFILE_DEV_INCREMENTAL=true CARGO_PROFILE_TEST_INCREMENTAL=true
+else
+  export CARGO_INCREMENTAL=0
+fi
 export CARGO_BUILD_JOBS="$jobs"
 export FOLD_GATE_HELD=1
 
