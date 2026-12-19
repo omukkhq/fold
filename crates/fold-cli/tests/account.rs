@@ -267,6 +267,11 @@ esac
 
     #[cfg(target_os = "linux")]
     fn login(&self) -> Output {
+        self.login_with(&["account", "login", "work"])
+    }
+
+    #[cfg(target_os = "linux")]
+    fn login_with(&self, args: &[&str]) -> Output {
         // The stand-in checks for a terminal but never reads it. Only the fixture is on PATH.
         let terminal = fs::OpenOptions::new()
             .read(true)
@@ -274,7 +279,7 @@ esac
             .open("/dev/ptmx")
             .unwrap();
         let output = self
-            .command(&["account", "login", "work"])
+            .command(args)
             .env("PATH", self.path("bin"))
             .env("FOLD_ACCOUNT", "other")
             .env("CLAUDE_CONFIG_DIR", self.path("home/.claude"))
@@ -1006,6 +1011,34 @@ fn login_registers_a_separate_native_profile_without_a_turn_and_remove_only_deta
     let duplicate = sandbox.login();
     assert!(!duplicate.status.success());
     assert!(stderr(&duplicate).contains("account_exists"));
+    // The status names the email, here a token value; fold keeps only a digest keyed by the host.
+    let key = sandbox.accounts().join("identity.key");
+    assert_eq!(mode(&key), 0o600);
+    assert_eq!(fs::read(&key).unwrap().len(), 32);
+    let logins = || fs::read_to_string(sandbox.accounts().join("logins.json")).unwrap();
+    let recorded: Value = serde_json::from_str(&logins()).unwrap();
+    let identity = recorded["logins"][0]["identity"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(identity.len(), 64);
+    assert!(!logins().contains(TOKEN_A), "logins.json holds the email");
+    let again = sandbox.login_with(&["account", "login", "work", "--again"]);
+    assert!(again.status.success(), "{}", stderr(&again));
+    assert!(
+        stdout(&again).contains("the same identity"),
+        "{}",
+        stdout(&again)
+    );
+    assert_eq!(
+        fold_daemon::services::agents::accounts::native_dir(&sandbox.accounts(), &name)
+            .unwrap()
+            .as_ref(),
+        Some(&home),
+        "the same folder and its sessions"
+    );
+    let recorded: Value = serde_json::from_str(&logins()).unwrap();
+    assert_eq!(recorded["logins"][0]["identity"], identity.as_str());
     let update = sandbox.fold_with_input(&["account", "update", "work"], TOKEN_B);
     assert!(!update.status.success());
     holds_no_token(&update);
@@ -1047,9 +1080,13 @@ fn login_registers_a_separate_native_profile_without_a_turn_and_remove_only_deta
     assert!(!stdout(&sandbox.fold(&["account", "list"])).contains("work"));
     assert_eq!(
         fs::read_to_string(sandbox.path("auth-runs")).unwrap(),
-        "auth login\nauth status --json\n"
+        "auth login\nauth status --json\nauth login\nauth status --json\n"
     );
     assert!(sandbox.check_runs().is_empty());
+    assert!(
+        !sandbox.accounts().join("logins.json").exists() || !logins().contains("\"work\""),
+        "a removal forgets the login's record"
+    );
 }
 
 #[cfg(target_os = "linux")]

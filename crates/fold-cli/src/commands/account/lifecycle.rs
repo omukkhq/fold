@@ -222,7 +222,7 @@ pub(super) fn set_state(
     apply(dirs, out)
 }
 
-/// `fld account enable`: checks each login the arguments name, and makes it active only when the check passed.
+/// `fld account enable`: checks each login the arguments name, and makes it active only when the check passed. A running daemon applies the logins made active also when a later one of them is refused.
 pub(super) fn enable(
     dirs: &Dirs,
     args: &VerifyArgs,
@@ -230,9 +230,24 @@ pub(super) fn enable(
     out: &mut impl Write,
 ) -> Result<(), AccountError> {
     let dir = host_paths(dirs)?.accounts_dir();
-    for (key, _) in logins(&dir, &args.login)? {
-        let seen = lifecycle::statuses(&dir)?.seen(&key);
-        if !verify_one(&dir, &key, args.yes, terminal, out)? {
+    let mut enabled = false;
+    let result = enable_each(&dir, args, terminal, out, &mut enabled);
+    if enabled {
+        apply(dirs, out)?;
+    }
+    result
+}
+
+fn enable_each(
+    dir: &Path,
+    args: &VerifyArgs,
+    terminal: bool,
+    out: &mut impl Write,
+    enabled: &mut bool,
+) -> Result<(), AccountError> {
+    for (key, _) in logins(dir, &args.login)? {
+        let seen = lifecycle::statuses(dir)?.seen(&key);
+        if !verify_one(dir, &key, args.yes, terminal, out)? {
             return Err(FoldError::new(
                 fold_core::codes::ACCOUNT_DISABLED,
                 format!(
@@ -249,7 +264,7 @@ pub(super) fn enable(
         }
         // A drain or a disable that came during the check wins over this enable.
         if let Err(state) =
-            lifecycle::set_state_if(&dir, &key, seen, LoginState::Active, SystemClock.now())?
+            lifecycle::set_state_if(dir, &key, seen, LoginState::Active, SystemClock.now())?
         {
             return Err(fold_core::accounts::login_refused(
                 state,
@@ -264,12 +279,13 @@ pub(super) fn enable(
             )
             .into());
         }
+        *enabled = true;
         output::line(
             out,
             &format!("the {} {} is active", label(key.runtime), key.name),
         )?;
     }
-    apply(dirs, out)
+    Ok(())
 }
 
 /// Tells a running daemon to apply the host's login states now, and prints what changed. Without a daemon no agent runs, and the next start applies them. A daemon that cannot be told is a warning, since the host's state changed already.

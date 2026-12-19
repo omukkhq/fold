@@ -38,6 +38,9 @@ struct Record {
     state: LoginState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     state_at: Option<Timestamp>,
+    /// How many times a drain, a disable or an enable set the state, also to the state it had: an enable compares it across its check, so a disable again during the check is never lost.
+    #[serde(default)]
+    changes: u64,
     /// The registration time of the login that the latest verification covered: a new token or a new sign-in has a later one, so it is not verified until it is checked again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verified_stamp: Option<Timestamp>,
@@ -54,6 +57,7 @@ impl Record {
             key,
             state: LoginState::Active,
             state_at: None,
+            changes: 0,
             verified_stamp: None,
             verified_at: None,
             identity: None,
@@ -117,13 +121,13 @@ impl Statuses {
             .unwrap_or_default()
     }
 
-    /// The state of `key` and the time it last changed, which [`set_state_if`] compares.
-    pub fn seen(&self, key: &LoginKey) -> (LoginState, Option<Timestamp>) {
+    /// The state of `key` and how many times it was set, which [`set_state_if`] compares.
+    pub fn seen(&self, key: &LoginKey) -> (LoginState, u64) {
         self.0
             .iter()
             .find(|record| record.key == *key)
-            .map_or((LoginState::Active, None), |record| {
-                (record.state, record.state_at)
+            .map_or((LoginState::Active, 0), |record| {
+                (record.state, record.changes)
             })
     }
 
@@ -182,6 +186,7 @@ pub fn set_state(
     let mut old = LoginState::Active;
     change_locked(dir, key, |record| {
         old = record.state;
+        record.changes = record.changes.saturating_add(1);
         if record.state != state {
             record.state = state;
             record.state_at = Some(now);
@@ -198,7 +203,7 @@ pub fn set_state(
 pub fn set_state_if(
     dir: &Path,
     key: &LoginKey,
-    seen: (LoginState, Option<Timestamp>),
+    seen: (LoginState, u64),
     state: LoginState,
     now: Timestamp,
 ) -> Result<Result<(), LoginState>, FoldError> {
@@ -208,6 +213,7 @@ pub fn set_state_if(
         return Ok(Err(current.0));
     }
     change_locked(dir, key, |record| {
+        record.changes = record.changes.saturating_add(1);
         if record.state != state {
             record.state = state;
             record.state_at = Some(now);
@@ -390,13 +396,12 @@ mod tests {
         let work = key("work-a");
         set_state(&dir, &work, LoginState::Disabled, at(3)).unwrap();
         let seen = statuses(&dir).unwrap().seen(&work);
-        assert_eq!(seen, (LoginState::Disabled, Some(at(3))));
-        set_state(&dir, &work, LoginState::Draining, at(4)).unwrap();
-        set_state(&dir, &work, LoginState::Disabled, at(5)).unwrap();
+        assert_eq!(seen, (LoginState::Disabled, 1));
+        set_state(&dir, &work, LoginState::Disabled, at(3)).unwrap();
         assert_eq!(
             set_state_if(&dir, &work, seen, LoginState::Active, at(6)).unwrap(),
             Err(LoginState::Disabled),
-            "a new disable during the check"
+            "a disable again during the check, even in the same millisecond"
         );
         assert_eq!(statuses(&dir).unwrap().state(&work), LoginState::Disabled);
         let seen = statuses(&dir).unwrap().seen(&work);
@@ -404,10 +409,33 @@ mod tests {
             set_state_if(&dir, &work, seen, LoginState::Active, at(7)).unwrap(),
             Ok(())
         );
+        assert_eq!(status(&dir, &work, at(1)).unwrap().state_at, Some(at(7)));
+        assert_eq!(statuses(&dir).unwrap().seen(&work), (LoginState::Active, 3));
+        let fresh = key("work-b");
+        let unset = statuses(&dir).unwrap().seen(&fresh);
+        set_state(&dir, &fresh, LoginState::Draining, at(8)).unwrap();
         assert_eq!(
-            statuses(&dir).unwrap().seen(&work),
-            (LoginState::Active, Some(at(7)))
+            set_state_if(&dir, &fresh, unset, LoginState::Active, at(9)).unwrap(),
+            Err(LoginState::Draining),
+            "a drain of a login with no record yet"
         );
+    }
+
+    #[test]
+    fn the_enable_step_reads_as_a_step_for_a_person_and_for_an_agent() {
+        use fold_core::policy::{Starter, account_step};
+        let step = enable_step(&AccountName::parse("work-a").unwrap());
+        assert!(
+            account_step(&Starter::Human, &step)
+                .starts_with("run `fld account enable work-a` on the host")
+        );
+        for agent in [Starter::MainAgent, Starter::ReviewLead] {
+            assert!(
+                account_step(&agent, &step)
+                    .starts_with("ask a human to run `fld account enable work-a` on the host"),
+                "{agent:?}"
+            );
+        }
     }
 
     #[test]
