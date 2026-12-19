@@ -16,8 +16,8 @@ use crate::worker_resume::{until_runs, until_state, worker};
 use crate::workers_support::FakeClaude;
 
 const MAIN: &str = "frontend";
-const LEAD: &str = "web-lead";
-const WORKER: &str = "web-worker";
+pub(crate) const LEAD: &str = "web-lead";
+pub(crate) const WORKER: &str = "web-worker";
 const BASE: &str = "/api/v1/projects/demo";
 
 fn outline(outcome: &str, proof: &str) -> Value {
@@ -75,7 +75,11 @@ fn plan(goal: &str, milestone: &str, titles: &[&str]) -> Value {
 }
 
 /// Area `web` with two places for task workers. G-1 owns a task for each title of `first`, from T-1, and G-2 one for each title of `second` after them. `web-worker` works on `T-1` in its workspace, which holds one unrecorded file.
-async fn two_goals(fake: &FakeClaude, first: &[&str], second: &[&str]) -> (Harness, Work) {
+pub(crate) async fn two_goals(
+    fake: &FakeClaude,
+    first: &[&str],
+    second: &[&str],
+) -> (Harness, Work) {
     let mut h = Harness::start_with_launcher(fake.launcher.clone()).await;
     h.make_main(MAIN).await;
     std::fs::write(
@@ -141,7 +145,12 @@ fn running_task_workers(h: &Harness, names: &[&str]) -> usize {
         .count()
 }
 
-async fn control(h: &Harness, goal: &str, action: &str, body: Value) -> (StatusCode, Value) {
+pub(crate) async fn control(
+    h: &Harness,
+    goal: &str,
+    action: &str,
+    body: Value,
+) -> (StatusCode, Value) {
     h.http(
         Method::POST,
         &format!("{BASE}/goals/{goal}/{action}"),

@@ -3,16 +3,22 @@
 use axum::http::{Method, StatusCode};
 use fold_core::turn_waits::{LIMIT_RERUN_TURN, RESET_MARGIN};
 use fold_core::{AgentName, Timestamp, WorkerState};
-use fold_daemon::services::agents::{PAUSE_TURN, RESTART_TURN, UNREAD_AFTER_RESTART};
+use fold_daemon::services::agents::{
+    GOAL_PAUSE_TURN, PAUSE_TURN, RESTART_TURN, UNREAD_AFTER_RESTART,
+};
 use fold_store::testing::eventually;
 use serde_json::json;
 use tempfile::TempDir;
 
+use crate::acceptance_110_a_paused_goal_starts_nothing_until_a_person_resumes_it::{
+    LEAD, WORKER, control, two_goals,
+};
 use crate::common::acceptance::{Harness, WAIT};
 use crate::turn_waits::{
     areas, fake_with_turn, limit_turn, read_fixture, set_turn, start_lead, until_idle, until_turns,
     worker,
 };
+use crate::worker_resume::until_state;
 use crate::workers_support::FakeClaude;
 
 pub const MAIN: &str = "frontend";
@@ -177,6 +183,53 @@ async fn a_message_queued_before_a_pause_waits_unread_for_the_turn_of_the_resume
     assert_eq!(carried(&fake, &lead), [1, 0], "the body went to stdin once");
     assert_eq!(runs.len(), 2);
     assert_eq!(harness.inbox(&lead).await, [message]);
+}
+
+/// The pause of a goal stops its task worker before the model answered the turn that a message's notice started: the message stays unread, and the turn that the goal's resume runs tells the worker to check its inbox, where it reads the message once.
+#[tokio::test]
+async fn a_message_whose_turn_a_goal_pause_stopped_waits_unread_for_the_turn_of_the_goals_resume() {
+    let dir = TempDir::new().unwrap();
+    let (fake, turn) = fake_with_turn(&dir, &read_fixture("result"));
+    let (harness, _work) = two_goals(&fake, &["Store drafts"], &["Index notes"]).await;
+    set_turn(&turn, &read_fixture("init"));
+    let message = harness.send(LEAD, &[WORKER], BODY).await;
+    eventually(WAIT, async || {
+        let row = worker(&harness, WORKER).await;
+        let seen = carried(&fake, WORKER);
+        if seen == [1] && row.state == WorkerState::Working {
+            Ok(())
+        } else {
+            Err((seen, row.state))
+        }
+    })
+    .await;
+
+    let (status, body) = control(
+        &harness,
+        "G-1",
+        "pause",
+        json!({"request_key": "pause-1", "reason": "Wait for the storage review."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    until_state(&harness, WORKER, WorkerState::Stopped).await;
+    set_turn(&turn, &read_fixture("result"));
+    let (status, body) = control(
+        &harness,
+        "G-1",
+        "resume",
+        json!({"request_key": "resume-1", "reason": "Go on."}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let runs = until_turns(&fake, WORKER, GOAL_PAUSE_TURN, 1).await;
+    assert_eq!(runs.len(), 2);
+    assert_eq!(
+        carried(&fake, WORKER),
+        [1, 0],
+        "the body went to stdin once"
+    );
+    assert_eq!(harness.inbox(WORKER).await, [message]);
 }
 
 /// The model's first answer in the turn that a notice queued has read the notice: the message is read before the turn ends, so the Stop hook of that turn finds nothing unread and keeps no turn going for it.
