@@ -38,6 +38,7 @@ import {
   ompModelOptions,
   parseEffort,
   settingsFailure,
+  shownEffort,
 } from "./agentModel";
 import { useAnyAccountPending } from "./useAccountSelection";
 
@@ -67,7 +68,7 @@ function RoleRow({
   }
   const runtime = draft?.runtime ?? entry.runtime;
   const model = draft ? draft.model : entry.model;
-  const effort = draft ? draft.effort : entry.effort;
+  const effort = shownEffort(entry, draft);
   const entryOf = modelEntry(list, runtime);
   const reviewer = entry.role === "reviewer";
   const blocked = blockedRole(list, entry, runtime, model);

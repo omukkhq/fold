@@ -31,7 +31,6 @@ define_names!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum ExperimentState {
         Running = "running",
-        Stopped = "stopped",
         Decided = "decided",
     }
 );
@@ -73,8 +72,11 @@ impl Variable {
         }
     }
 
-    /// The setting `value` stands for, `None` for a value the variable does not take on `runtime`.
+    /// The setting `value` stands for, `None` for a value the variable does not take on `runtime` and on a runtime the variable does not [apply](Self::applies) to.
     pub fn setting(self, value: &str, runtime: Runtime) -> Option<Setting> {
+        if !self.applies(runtime) {
+            return None;
+        }
         match self {
             Self::Effort if value == RUNTIME_DEFAULT => Some(Setting::Effort(None)),
             Self::Effort => Effort::parse(value)
@@ -157,6 +159,53 @@ pub fn check_start(
     Ok(())
 }
 
+/// The efforts among an experiment's two values that the launch's omp model must list: omp lowers a level its model does not list without an error, so that arm would run like the other. Empty off omp, for another variable and for `default`.
+pub fn listed_efforts(variable: Variable, runtime: Runtime, values: [&str; 2]) -> Vec<Effort> {
+    if variable != Variable::Effort || runtime != Runtime::Omp {
+        return Vec::new();
+    }
+    values
+        .into_iter()
+        .filter_map(|value| match variable.setting(value, runtime) {
+            Some(Setting::Effort(Some(effort))) => Some(effort),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Refuses an experiment of an omp role whose `model` does not list each effort of [`listed_efforts`]. `levels` is what omp lists for the model, `None` when omp lists no such model.
+pub fn check_listed(
+    variable: Variable,
+    runtime: Runtime,
+    values: [&str; 2],
+    model: &str,
+    levels: Option<&[String]>,
+) -> Result<(), FoldError> {
+    let Some(effort) = listed_efforts(variable, runtime, values)
+        .into_iter()
+        .find(|effort| !levels.is_some_and(|levels| effort.listed(levels)))
+    else {
+        return Ok(());
+    };
+    let Some(levels) = levels else {
+        return Err(FoldError::new(
+            codes::OMP_MODEL_NOT_LISTED,
+            format!("omp lists no model {model} for the role's login"),
+        )
+        .with_hint("choose a model that omp lists for the role in Settings → Agents, or sign omp in to its provider, then start the experiment"));
+    };
+    let runs = if levels.is_empty() {
+        "no thinking level".to_owned()
+    } else {
+        levels.join(", ")
+    };
+    Err(FoldError::new(
+        codes::OMP_EFFORT_NOT_LISTED,
+        format!("omp runs {model} at {runs}, so it cannot run the arm at effort {effort}"),
+    )
+    .with_hint("use efforts that `omp models --json` lists for the role's model, or default, as the control and the treatment"))
+}
+
 /// The arm of the next task of a stratum that already has `control` and `treatment` tasks: the arm with fewer, the control on a tie, so the arms alternate in the order their tasks first launch.
 pub fn next_arm(control: u64, treatment: u64) -> Arm {
     if control <= treatment {
@@ -176,8 +225,16 @@ pub fn adoption_diff(
     let mut removed = Vec::new();
     let mut added = Vec::new();
     let current = section.cloned().unwrap_or_default();
-    match variable.setting(treatment, current.runtime.unwrap_or_default()) {
-        Some(Setting::Effort(effort)) => {
+    let runtime = current.runtime.unwrap_or_default();
+    let header = format!("[roles.{role}]");
+    let Some(setting) = variable.setting(treatment, runtime) else {
+        return format!(
+            "{header} runs on {} now, which takes no {variable} {treatment}; nothing to change until the role's runtime takes it\n",
+            runtime.label()
+        );
+    };
+    match setting {
+        Setting::Effort(effort) => {
             if current.effort != effort {
                 if let Some(old) = current.effort {
                     removed.push(format!("effort = \"{old}\""));
@@ -187,7 +244,7 @@ pub fn adoption_diff(
                 }
             }
         }
-        Some(Setting::CacheTtl(ttl)) => {
+        Setting::CacheTtl(ttl) => {
             if current.cache_ttl != Some(ttl) {
                 if let Some(old) = current.cache_ttl {
                     removed.push(format!("cache_ttl = \"{}\"", old.as_str()));
@@ -195,7 +252,7 @@ pub fn adoption_diff(
                 added.push(format!("cache_ttl = \"{}\"", ttl.as_str()));
             }
         }
-        Some(Setting::Advisor(false)) => {
+        Setting::Advisor(false) => {
             if let Some(advisor) = &current.advisor {
                 removed.push(format!("advisor = \"{advisor}\""));
             }
@@ -206,18 +263,22 @@ pub fn adoption_diff(
                 added.push("advisor_enabled = false".to_owned());
             }
         }
-        Some(Setting::Advisor(true)) if current.advisor_enabled == Some(false) => {
+        Setting::Advisor(true) if current.advisor_enabled == Some(false) => {
             removed.push("advisor_enabled = false".to_owned());
         }
-        Some(Setting::Advisor(true)) | None => {}
+        Setting::Advisor(true) => {}
     }
-    let header = format!("[roles.{role}]");
     if removed.is_empty() && added.is_empty() {
         return format!(
             "{header} already launches with {variable} {treatment}; nothing to change\n"
         );
     }
-    let mut diff = format!(" {header}\n");
+    // A file without the section gets it, so the header is part of the change.
+    let mut diff = if section.is_some() {
+        format!(" {header}\n")
+    } else {
+        format!("+{header}\n")
+    };
     for line in removed {
         let _ = writeln!(diff, "-{line}");
     }
@@ -250,9 +311,15 @@ pub struct ArmTask {
     pub tokens_unknown_turns: u64,
     /// The input, cache read and cache write tokens of the arm's first turn of the task, `None` when it did not report them.
     pub first_request_tokens: Option<u64>,
+    /// The task's proposal versions from the arm's start: for a task worker those made since the assignment, for a reviewer also the version it found under review.
     pub versions: u64,
     pub failed_check_runs: u64,
     pub request_changes: u64,
+    /// Turns that the arm's launches ran on another task or on no task, such as a reviewer's later proposal of another task. They ran with this arm's value but belong to no task of it, so they stay out of every number above.
+    pub outside_turns: u64,
+    /// The cost of those turns that reported one.
+    pub outside_cost_micro_usd: u64,
+    pub outside_cost_unknown_turns: u64,
 }
 
 impl ArmTask {
@@ -313,6 +380,10 @@ pub struct ArmReport {
     pub failed_check_runs: u64,
     pub request_changes: u64,
     pub time_to_integration_ms: Option<Spread>,
+    /// Turns of the arm's launches outside its tasks, in no number above; see [`ArmTask::outside_turns`].
+    pub outside_turns: u64,
+    pub outside_cost_micro_usd: u64,
+    pub outside_cost_unknown_turns: u64,
 }
 
 /// The treatment against the control, in thousandths: 1000 is equal.
@@ -378,6 +449,9 @@ fn arm_report(arm: Arm, rows: &[&ArmTask]) -> ArmReport {
                 })
                 .collect(),
         ),
+        outside_turns: sum(|row| row.outside_turns),
+        outside_cost_micro_usd: sum(|row| row.outside_cost_micro_usd),
+        outside_cost_unknown_turns: sum(|row| row.outside_cost_unknown_turns),
     }
 }
 
@@ -445,6 +519,9 @@ mod tests {
             versions: 1,
             failed_check_runs: 0,
             request_changes: 0,
+            outside_turns: 0,
+            outside_cost_micro_usd: 0,
+            outside_cost_unknown_turns: 0,
         }
     }
 
@@ -655,13 +732,100 @@ mod tests {
             adoption_diff(Role::TaskWorker, Variable::Advisor, "off", Some(&section)),
             " [roles.task_worker]\n-advisor = \"opus\"\n+advisor_enabled = false\n"
         );
+        // A file without the role's section gets the header too.
         assert_eq!(
             adoption_diff(Role::Reviewer, Variable::CacheTtl, "1h", None),
-            " [roles.reviewer]\n+cache_ttl = \"1h\"\n"
+            "+[roles.reviewer]\n+cache_ttl = \"1h\"\n"
         );
         assert_eq!(
             adoption_diff(Role::Reviewer, Variable::Advisor, "on", None),
             "[roles.reviewer] already launches with advisor on; nothing to change\n"
+        );
+    }
+
+    #[test]
+    fn adoption_never_claims_a_treatment_the_role_runtime_does_not_take() {
+        let omp = RoleConfig {
+            runtime: Some(Runtime::Omp),
+            model: Some("anthropic/claude-haiku-4-5".to_owned()),
+            ..RoleConfig::default()
+        };
+        let claude = RoleConfig::default();
+        assert_eq!(
+            adoption_diff(Role::Reviewer, Variable::Effort, "minimal", Some(&claude)),
+            "[roles.reviewer] runs on Claude Code now, which takes no effort minimal; nothing to change until the role's runtime takes it\n"
+        );
+        assert!(
+            adoption_diff(Role::Reviewer, Variable::CacheTtl, "1h", Some(&omp))
+                .contains("runs on omp now, which takes no cache_ttl 1h")
+        );
+        assert_eq!(
+            adoption_diff(Role::Reviewer, Variable::Effort, "minimal", Some(&omp)),
+            " [roles.reviewer]\n+effort = \"minimal\"\n"
+        );
+    }
+
+    #[test]
+    fn an_omp_effort_arm_needs_a_level_the_model_lists() {
+        let levels = ["low".to_owned(), "medium".to_owned(), "high".to_owned()];
+        assert_eq!(
+            listed_efforts(Variable::Effort, Runtime::Omp, ["default", "max"]),
+            [Effort::Max]
+        );
+        assert!(listed_efforts(Variable::Effort, Runtime::Claude, ["high", "max"]).is_empty());
+        assert!(listed_efforts(Variable::CacheTtl, Runtime::Omp, ["1h", "5m"]).is_empty());
+        let model = "anthropic/claude-haiku-4-5";
+        let check =
+            |values, levels| check_listed(Variable::Effort, Runtime::Omp, values, model, levels);
+        assert!(check(["low", "high"], Some(&levels[..])).is_ok());
+        assert!(check(["default", "medium"], Some(&levels[..])).is_ok());
+        let over = check(["default", "max"], Some(&levels[..])).unwrap_err();
+        assert_eq!(over.code(), codes::OMP_EFFORT_NOT_LISTED);
+        assert!(
+            over.message()
+                .contains("omp runs anthropic/claude-haiku-4-5 at low, medium, high, so it cannot run the arm at effort max"),
+            "{}",
+            over.message()
+        );
+        let unlisted = check(["low", "high"], None).unwrap_err();
+        // No effort makes a model omp does not list run, so the step names the model.
+        assert_eq!(unlisted.code(), codes::OMP_MODEL_NOT_LISTED);
+        assert!(unlisted.hint().unwrap().contains("choose a model"));
+        let none = check(["minimal", "low"], Some(&[])).unwrap_err();
+        assert!(
+            none.message().contains("at no thinking level"),
+            "{}",
+            none.message()
+        );
+        // Claude Code takes every effort of its list on every model.
+        assert!(
+            check_listed(
+                Variable::Effort,
+                Runtime::Claude,
+                ["low", "max"],
+                "opus",
+                None
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn turns_outside_the_arm_tasks_are_counted_apart() {
+        let mut row = task(Arm::Treatment, 100);
+        row.outside_turns = 3;
+        row.outside_cost_micro_usd = 900;
+        row.outside_cost_unknown_turns = 1;
+        let report = experiment_report(&[row, task(Arm::Treatment, 100)], 1);
+        assert_eq!(report.treatment.cost_micro_usd, 200);
+        assert_eq!(report.treatment.cost_per_verified_micro_usd, Some(100));
+        assert_eq!(
+            (
+                report.treatment.outside_turns,
+                report.treatment.outside_cost_micro_usd,
+                report.treatment.outside_cost_unknown_turns
+            ),
+            (3, 900, 1)
         );
     }
 }

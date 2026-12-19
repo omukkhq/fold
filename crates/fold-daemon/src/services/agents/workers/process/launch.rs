@@ -21,6 +21,7 @@ use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, watch};
 
 use super::claude::{self, FilesError};
+use super::experiment;
 use super::omp;
 use super::stderr::StderrTail;
 use super::{Control, Input, Launcher, Process, Running, StartWatch, Supervisor, lock, own_binary};
@@ -64,13 +65,9 @@ impl Supervisor {
             None
         };
         // New role settings apply to a new assignment, not to an automatic resumption.
-        let mut role_settings = config.role(row.role);
+        let configured = config.role(row.role);
+        let mut role_settings = configured.clone();
         let runtime = row.planned_runtime;
-        role_settings.effort = fold_core::effort::for_assignment(
-            &role_settings,
-            runtime,
-            row.planned_model.as_deref(),
-        );
         role_settings.runtime = runtime;
         role_settings.model.clone_from(&row.planned_model);
         let mut settings = role_settings.clone();
@@ -129,8 +126,23 @@ impl Supervisor {
             return Ok(None);
         }
         let launcher = lock(&self.inner.launcher).clone();
+        // The role's effort was checked against its own runtime and, for omp, its model, so a launch on another one, such as an area's model, runs at its runtime's default.
+        let role_effort = fold_core::effort::for_assignment(&configured, runtime, model);
+        let advisor_possible = {
+            let mut on = role_settings.clone();
+            on.advisor_enabled = true;
+            matches!(
+                launch_advisor(row.role, model, area_profile.as_ref(), &on),
+                LaunchAdvisor::Model(_)
+            )
+        };
+        let arm_launch = experiment::ArmLaunch {
+            runtime,
+            model,
+            advisor_possible,
+        };
         let launch_arm = match self
-            .launch_arm(row, &launcher, runtime, model, self.inner.clock.now())
+            .launch_arm(row, &config, &launcher, &arm_launch, self.inner.clock.now())
             .await
         {
             Ok(arm) => arm,
@@ -142,6 +154,7 @@ impl Supervisor {
         };
         // The arm's value applies to this launch only; the project's config stays as it is.
         let mut arm_settings = role_settings.clone();
+        arm_settings.effort = role_effort;
         match launch_arm
             .as_ref()
             .and_then(|arm| arm.variable.setting(&arm.value, runtime))

@@ -21,7 +21,7 @@ use super::super::error::{ApiError, ApiJson, ErrorEnvelope, fold};
 use super::super::{Project, Transport};
 use crate::daemon::AppState;
 use crate::services::agents::workers::account::{
-    AccountChoice, ProviderAccounts, RoleChange, SettingsChange,
+    AccountChoice, EffortChange, ProviderAccounts, RoleChange, SettingsChange,
 };
 use crate::services::agents::{
     PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor, WorkerFacts, peers,
@@ -464,21 +464,30 @@ pub struct RoleSettingsChange {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required = true)]
     pub model: Option<String>,
-    /// Null passes no effort, so the runtime's own default applies.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[schema(required = true)]
-    pub effort: Option<WorkerEffort>,
+    /// Null passes no effort, so the runtime's own default applies. Left out together with `expected_effort`, the role keeps the effort the file has.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<WorkerEffort>, required = false)]
+    pub effort: Option<Option<WorkerEffort>>,
     pub expected_runtime: WorkerRuntime,
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required = true)]
     pub expected_model: Option<String>,
-    /// The role's effort when the change was previewed; a save refuses with `stale_version` when the file holds another.
-    #[serde(deserialize_with = "Option::deserialize")]
-    #[schema(required = true)]
-    pub expected_effort: Option<WorkerEffort>,
+    /// The role's effort when the change was previewed; a save refuses with `stale_version` when the file holds another. Required with `effort`, and left out only with it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<WorkerEffort>, required = false)]
+    pub expected_effort: Option<Option<WorkerEffort>>,
     /// The selected account of the destination provider when the change was previewed. Required for a provider change, including `default` for Claude Code's own login.
     #[serde(default)]
     pub expected_account: Option<String>,
+}
+
+/// A field that is there, null included, as `Some`; a missing one stays `None` through `#[serde(default)]`.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// Explicit consent to move one assignment, not a bulk change to running work.
@@ -1515,17 +1524,30 @@ pub async fn set_agent_settings(
     let roles = body
         .roles
         .into_iter()
-        .map(|row| RoleChange {
-            role: row.role.into(),
-            runtime: row.runtime.into(),
-            model: row.model,
-            effort: row.effort.map(Into::into),
-            expected_runtime: row.expected_runtime.into(),
-            expected_model: row.expected_model,
-            expected_effort: row.expected_effort.map(Into::into),
-            expected_account: row.expected_account,
+        .map(|row| {
+            let effort = match (row.effort, row.expected_effort) {
+                (None, None) => None,
+                (Some(effort), Some(expected)) => Some(EffortChange {
+                    effort: effort.map(Into::into),
+                    expected: expected.map(Into::into),
+                }),
+                _ => {
+                    return Err(ApiError::invalid_request(
+                        "effort and expected_effort go together: give both, or leave both out to keep the role's effort",
+                    ));
+                }
+            };
+            Ok(RoleChange {
+                role: row.role.into(),
+                runtime: row.runtime.into(),
+                model: row.model,
+                effort,
+                expected_runtime: row.expected_runtime.into(),
+                expected_model: row.expected_model,
+                expected_account: row.expected_account,
+            })
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let change = SettingsChange::Roles {
         roles,
         confirm_provider_change: body.confirm_provider_change,

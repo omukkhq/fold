@@ -10,6 +10,8 @@ export interface ArmLine {
   cost: string;
   tokens: string;
   retries: string;
+  /** The turns the arm's launches ran on another task or on no task, which no number above holds; null when there were none. */
+  outside: string | null;
 }
 
 /** A thousandth as a percent with one decimal: 853 is 85.3%. */
@@ -43,6 +45,10 @@ export function armLine(
     cost: `${costText(arm.cost_micro_usd)}${unknownTurns(arm.cost_unknown_turns, "cost")} · per verified task ${perVerified} · per task ${perTask}`,
     tokens: `${tokensText(arm.input_tokens)} in · ${tokensText(arm.output_tokens)} out · ${tokensText(arm.cache_read_tokens)} cache read · ${tokensText(arm.cache_write_tokens)} cache write${unknownTurns(arm.tokens_unknown_turns, "tokens")}`,
     retries: `${String(arm.extra_versions)} extra versions · ${String(arm.failed_check_runs)} failed check runs · ${String(arm.request_changes)} change requests`,
+    outside:
+      arm.outside_turns === 0
+        ? null
+        : `Not counted above: ${String(arm.outside_turns)} ${arm.outside_turns === 1 ? "turn" : "turns"} on other tasks or on no task, ${costText(arm.outside_cost_micro_usd)}${unknownTurns(arm.outside_cost_unknown_turns, "cost")}`,
   };
 }
 

@@ -4450,7 +4450,7 @@ export interface components {
             cost_unknown_turns: number;
             /**
              * Format: int64
-             * @description Proposal versions after each task's first.
+             * @description Proposal versions after each task's first: for a reviewer, after the version it found under review.
              */
             extra_versions: number;
             /** Format: int64 */
@@ -4464,6 +4464,18 @@ export interface components {
             interrupted_turns: number;
             /** Format: int64 */
             output_tokens: number;
+            /**
+             * Format: int64
+             * @description The cost of those turns that reported one.
+             */
+            outside_cost_micro_usd: number;
+            /** Format: int64 */
+            outside_cost_unknown_turns: number;
+            /**
+             * Format: int64
+             * @description Turns that the arm's launches ran on another task or on no task, such as a reviewer's later proposal of another task. They ran with this arm's value but are in none of the numbers above.
+             */
+            outside_turns: number;
             /** Format: int64 */
             request_changes: number;
             /** Format: int64 */
@@ -4528,7 +4540,7 @@ export interface components {
             experiments: components["schemas"]["ExperimentEntry"][];
         };
         /** @enum {string} */
-        ExperimentStatus: "running" | "stopped" | "decided";
+        ExperimentStatus: "running" | "decided";
         /**
          * @description The launch setting an experiment varies. Only `advisor`, `effort` and `cache_ttl` can start.
          * @enum {string}
@@ -7835,10 +7847,10 @@ export interface components {
             runtime: components["schemas"]["WorkerRuntime"];
         };
         RoleSettingsChange: {
-            effort: components["schemas"]["WorkerEffort"] | null;
+            effort?: components["schemas"]["WorkerEffort"] | null;
             /** @description The selected account of the destination provider when the change was previewed. Required for a provider change, including `default` for Claude Code's own login. */
             expected_account?: string | null;
-            expected_effort: components["schemas"]["WorkerEffort"] | null;
+            expected_effort?: components["schemas"]["WorkerEffort"] | null;
             expected_model: string | null;
             expected_runtime: components["schemas"]["WorkerRuntime"];
             /** @description Null clears the role's model rather than pinning a specific model. */
@@ -13305,7 +13317,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `project_not_found` */
+            /** @description `project_not_found`, or `account_not_found` when omp cannot list the models of the omp role's login */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -13314,7 +13326,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `experiment_running` while another experiment of the role runs */
+            /** @description `experiment_running` while another experiment of the role runs, `omp_model_not_listed` when omp lists no such model for an omp role's login, `omp_effort_not_listed` when that model does not list an arm's effort, or `invalid_config` when the omp role names no usable model */
             409: {
                 headers: {
                     [name: string]: unknown;

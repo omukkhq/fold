@@ -100,6 +100,9 @@ struct ArmView {
     extra_versions: u64,
     failed_check_runs: u64,
     request_changes: u64,
+    outside_turns: u64,
+    outside_cost_micro_usd: u64,
+    outside_cost_unknown_turns: u64,
 }
 
 #[derive(Deserialize)]
@@ -143,13 +146,7 @@ fn percent(permille: u64) -> String {
 }
 
 fn arm_lines(name: &str, value: &str, arm: &ArmView) -> Vec<String> {
-    let mut cost = dollars(arm.cost_micro_usd);
-    if arm.cost_unknown_turns > 0 {
-        cost.push_str(&format!(
-            " and {} turns of unknown cost",
-            arm.cost_unknown_turns
-        ));
-    }
+    let cost = known_cost(arm.cost_micro_usd, arm.cost_unknown_turns);
     let per_verified = arm
         .cost_per_verified_micro_usd
         .map_or_else(|| "unknown".to_owned(), dollars);
@@ -177,7 +174,7 @@ fn arm_lines(name: &str, value: &str, arm: &ArmView) -> Vec<String> {
             arm.tokens_unknown_turns
         ));
     }
-    vec![
+    let mut lines = vec![
         format!(
             "  {name} ({}): {} tasks, {} verified · {} turns, {} failed, {} interrupted",
             escape_control(value),
@@ -195,7 +192,24 @@ fn arm_lines(name: &str, value: &str, arm: &ArmView) -> Vec<String> {
             "    {} extra proposal versions, {} failed check runs, {} change requests",
             arm.extra_versions, arm.failed_check_runs, arm.request_changes
         ),
-    ]
+    ];
+    if arm.outside_turns > 0 {
+        lines.push(format!(
+            "    not counted above: {} turns on other tasks or on no task, cost {}",
+            arm.outside_turns,
+            known_cost(arm.outside_cost_micro_usd, arm.outside_cost_unknown_turns)
+        ));
+    }
+    lines
+}
+
+/// A cost sum that names the turns it lacks.
+fn known_cost(micro_usd: u64, unknown_turns: u64) -> String {
+    let mut cost = dollars(micro_usd);
+    if unknown_turns > 0 {
+        cost.push_str(&format!(" and {unknown_turns} turns of unknown cost"));
+    }
+    cost
 }
 
 fn entry_lines(entry: &Entry) -> Vec<String> {
@@ -334,17 +348,22 @@ mod tests {
             "cache_read_tokens": 0, "cache_write_tokens": 0, "tokens_unknown_turns": 0,
             "first_request_tokens": null, "extra_versions": 1, "failed_check_runs": 0,
             "request_changes": 2, "time_to_integration_ms": null,
+            "outside_turns": 0, "outside_cost_micro_usd": 0, "outside_cost_unknown_turns": 0,
         })
     }
 
     #[test]
     fn adoption_prints_the_diff_for_the_human_to_apply_and_unknown_cost_stays_unknown() {
+        let mut outside = arm(2, 2_000_000, 0);
+        outside["outside_turns"] = json!(3);
+        outside["outside_cost_micro_usd"] = json!(500_000);
+        outside["outside_cost_unknown_turns"] = json!(1);
         let decided: Decided = serde_json::from_value(json!({
             "experiment": {
                 "id": "X-3", "role": "task_worker", "variable": "effort", "control": "high",
                 "treatment": "medium", "min_tasks": 2, "state": "decided", "decision": "adopt",
                 "decided_by": "ana", "reason": "cheaper", "started_by": "ana", "started_at": 1,
-                "ended_at": 2, "control_arm": arm(2, 4_000_000, 1), "treatment_arm": arm(2, 2_000_000, 0),
+                "ended_at": 2, "control_arm": arm(2, 4_000_000, 1), "treatment_arm": outside,
                 "comparison": {
                     "control_verified_permille": 1000, "treatment_verified_permille": 500,
                     "cost_per_verified_permille": null, "median_cost_per_task_permille": null,
@@ -369,6 +388,17 @@ mod tests {
             lines
                 .iter()
                 .any(|line| line == "  decided: adopt by ana · cheaper")
+        );
+        // Only the arm whose launches worked outside its tasks says so, with what that cost.
+        let outside: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("not counted above"))
+            .collect();
+        assert_eq!(
+            outside,
+            [
+                "    not counted above: 3 turns on other tasks or on no task, cost $0.50 and 1 turns of unknown cost"
+            ]
         );
         let tail: Vec<_> = lines.iter().rev().take(4).rev().cloned().collect();
         assert_eq!(

@@ -1,4 +1,4 @@
--- A human's test of one launch setting of one role: control and treatment are the two values the role's workers launch with. Only one experiment of a role runs at a time, so one variable changes at a time. A decision records whether the owner adopts the treatment; it never changes the project's config.
+-- A human's test of one launch setting of one role: control and treatment are the two values the role's workers launch with. Only one experiment of a role runs at a time, so one variable changes at a time. It runs until a human decides it; the decision records whether the owner adopts the treatment and never changes the project's config.
 CREATE TABLE experiments (
     id INTEGER PRIMARY KEY,
     number INTEGER NOT NULL UNIQUE CHECK (number > 0),
@@ -8,7 +8,7 @@ CREATE TABLE experiments (
     treatment TEXT NOT NULL CHECK (length(CAST(treatment AS BLOB)) BETWEEN 1 AND 128),
     -- The tasks each arm needs before the report compares the arms.
     min_tasks INTEGER NOT NULL CHECK (min_tasks >= 1),
-    state TEXT NOT NULL CHECK (state IN ('running', 'stopped', 'decided')),
+    state TEXT NOT NULL CHECK (state IN ('running', 'decided')),
     decision TEXT CHECK (decision IN ('adopt', 'reject')),
     decided_by TEXT CHECK (decided_by <> ''),
     reason TEXT CHECK (trim(reason) <> ''),
@@ -37,9 +37,8 @@ WHEN OLD.state = 'decided'
     OR NEW.control IS NOT OLD.control OR NEW.treatment IS NOT OLD.treatment
     OR NEW.min_tasks IS NOT OLD.min_tasks OR NEW.started_by IS NOT OLD.started_by
     OR NEW.started_at IS NOT OLD.started_at
-    OR (OLD.state = 'stopped' AND NEW.state = 'running')
 BEGIN
-    SELECT RAISE(ABORT, 'experiments change only from running to stopped to decided');
+    SELECT RAISE(ABORT, 'experiments change only from running to decided');
 END;
 
 -- The arm of one task in one experiment, assigned at the first launch of the task's worker and kept. The stratum is what the alternation and the report match on: the area, the task's kind and human review mark, and the runtime and model of that launch.
@@ -67,6 +66,13 @@ END;
 CREATE TRIGGER experiment_arms_no_delete BEFORE DELETE ON experiment_arms
 BEGIN
     SELECT RAISE(ABORT, 'experiment_arms is append-only');
+END;
+
+-- A decided experiment changes no launch, so it takes no new task.
+CREATE TRIGGER experiment_arms_only_while_running BEFORE INSERT ON experiment_arms
+WHEN (SELECT state FROM experiments WHERE id = NEW.experiment_id) IS NOT 'running'
+BEGIN
+    SELECT RAISE(ABORT, 'an experiment takes arms only while it runs');
 END;
 
 -- The arm a launch ran in, NULL outside every experiment, and the blake3 of the prompt file the launch wrote, NULL for a launch that writes none, so a turn joins to its arm and the exact prompt it ran with.

@@ -29,6 +29,9 @@ function arm(fields: Partial<ExperimentArm> = {}): ExperimentArm {
     failed_check_runs: 2,
     request_changes: 1,
     time_to_integration_ms: null,
+    outside_turns: 0,
+    outside_cost_micro_usd: 0,
+    outside_cost_unknown_turns: 0,
     ...fields,
   };
 }
@@ -86,6 +89,31 @@ describe("experiments", () => {
       "$3.00 and 1 turn of unknown cost · per verified task unknown · per task unknown",
     );
     expect(unknown.tokens.endsWith("and 2 turns of unknown tokens")).toBe(true);
+    expect(line.outside).toBeNull();
+  });
+
+  it("names the turns of an arm's launches outside its tasks apart from its numbers", () => {
+    const one = armLine(
+      "Treatment",
+      "1h",
+      arm({ outside_turns: 1, outside_cost_micro_usd: 500_000 }),
+    );
+    expect(one.outside).toBe(
+      "Not counted above: 1 turn on other tasks or on no task, $0.50",
+    );
+    const unknown = armLine(
+      "Treatment",
+      "1h",
+      arm({
+        outside_turns: 3,
+        outside_cost_micro_usd: 500_000,
+        outside_cost_unknown_turns: 2,
+      }),
+    );
+    expect(unknown.outside).toBe(
+      "Not counted above: 3 turns on other tasks or on no task, $0.50 and 2 turns of unknown cost",
+    );
+    expect(unknown.cost.startsWith("$3.00 ·")).toBe(true);
   });
 
   it("compares only once both arms have the minimum and shows the decision", () => {

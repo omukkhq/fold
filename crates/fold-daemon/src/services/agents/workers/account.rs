@@ -51,11 +51,18 @@ pub(crate) struct RoleChange {
     pub role: Role,
     pub runtime: Runtime,
     pub model: Option<String>,
-    pub effort: Option<Effort>,
+    /// `None` keeps the effort the file has, for a client that does not know efforts.
+    pub effort: Option<EffortChange>,
     pub expected_runtime: Runtime,
     pub expected_model: Option<String>,
-    pub expected_effort: Option<Effort>,
     pub expected_account: Option<String>,
+}
+
+/// A role's new effort and the effort the human saw, which the file must still hold. `None` is the runtime's own default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EffortChange {
+    pub effort: Option<Effort>,
+    pub expected: Option<Effort>,
 }
 
 pub(crate) enum SettingsChange {
@@ -191,6 +198,13 @@ fn edit_roles(
         let runtime = section.and_then(|s| s.runtime).unwrap_or_default();
         let model = section.and_then(|s| s.model.as_deref());
         let effort = section.and_then(|s| s.effort);
+        let EffortChange {
+            effort: new_effort,
+            expected: expected_effort,
+        } = row.effort.unwrap_or(EffortChange {
+            effort,
+            expected: effort,
+        });
         if model.is_some_and(|model| !runtime.admits_model(model)) {
             return Err(
                 FoldError::new(codes::INVALID_CONFIG, "the role has an unsupported model")
@@ -199,12 +213,12 @@ fn edit_roles(
         }
         if runtime != row.expected_runtime
             || model != row.expected_model.as_deref()
-            || effort != row.expected_effort
+            || effort != expected_effort
         {
             return Err(stale());
         }
         let moved = runtime != row.runtime || model != row.model.as_deref();
-        if !moved && effort == row.effort {
+        if !moved && effort == new_effort {
             continue;
         }
         if row.role == Role::Main && !config.main.supervised {
@@ -213,7 +227,7 @@ fn edit_roles(
                 "the personal main session is not managed by fold",
             ));
         }
-        if let Some(new) = row.effort.filter(|new| !new.accepted(row.runtime)) {
+        if let Some(new) = new_effort.filter(|new| !new.accepted(row.runtime)) {
             return Err(FoldError::new(
                 codes::INVALID_CONFIG,
                 format!(
@@ -255,7 +269,7 @@ fn edit_roles(
             (Runtime::Omp, Some(model)) => {
                 check
                     .omp
-                    .push((provider.to_owned(), model.to_owned(), row.effort));
+                    .push((provider.to_owned(), model.to_owned(), new_effort));
             }
             _ => check.claude = true,
         }
@@ -266,13 +280,13 @@ fn edit_roles(
         if model != row.model.as_deref() {
             set_text(table, "model", row.model.as_deref());
         }
-        if effort != row.effort {
-            set_text(table, "effort", row.effort.map(Effort::as_str));
+        if effort != new_effort {
+            set_text(table, "effort", new_effort.map(Effort::as_str));
         }
         changes.push(json!({
             "role": row.role.as_str(),
             "old": { "runtime": runtime, "model": model, "effort": effort },
-            "new": { "runtime": row.runtime, "model": row.model, "effort": row.effort },
+            "new": { "runtime": row.runtime, "model": row.model, "effort": new_effort },
         }));
     }
     Ok((!changes.is_empty()).then(|| json!({ "roles": changes })))
@@ -485,6 +499,25 @@ async fn index_mark(dir: Option<&Path>) -> Option<IndexMark> {
     Some((meta.ino(), meta.modified().ok()?))
 }
 
+/// The thinking levels omp lists for `model` under the login of `profile`; `None` when omp lists no such model. A miss lists the login again, as a save does.
+pub(super) async fn omp_levels(
+    dir: Option<&Path>,
+    profile: Option<&str>,
+    model: &str,
+) -> Result<Option<Vec<String>>, FoldError> {
+    let index = index_mark(dir).await;
+    let find = |listed: Vec<accounts::omp::CatalogModel>| {
+        listed
+            .into_iter()
+            .find(|found| found.selector == model)
+            .map(|found| found.thinking)
+    };
+    Ok(match find(CATALOGS.of(profile, index, false).await?) {
+        Some(levels) => Some(levels),
+        None => find(CATALOGS.of(profile, index, true).await?),
+    })
+}
+
 fn not_listed(model: &str, provider: &str) -> FoldError {
     FoldError::new(
         codes::OMP_MODEL_NOT_LISTED,
@@ -618,6 +651,21 @@ impl AgentService {
                 }
             })
             .collect()
+    }
+
+    /// The thinking levels omp lists for an omp role's `model` under the login the project selects for its provider; `None` when omp lists no such model. The login itself is checked when a save selects it and when a worker starts on it.
+    pub(crate) async fn omp_model_levels(
+        &self,
+        config: &ProjectConfig,
+        model: &str,
+    ) -> Result<Option<Vec<String>>, AgentError> {
+        let binding = self.supervisor()?.omp_binding(config, Some(model)).await?;
+        Ok(omp_levels(
+            self.accounts_dir().as_deref(),
+            binding.profile.as_deref(),
+            model,
+        )
+        .await?)
     }
 
     /// The chat models omp lists for omp's own login and for each registered omp login, each login's models only of its own provider. A login whose models cannot be read lists none.
@@ -947,7 +995,6 @@ mod tests {
                 effort: None,
                 expected_runtime: Runtime::Claude,
                 expected_model: Some("opus".to_owned()),
-                expected_effort: None,
                 expected_account: Some("codex".to_owned()),
             }],
             confirm_provider_change: true,
@@ -977,7 +1024,6 @@ mod tests {
                 effort: None,
                 expected_runtime: Runtime::Claude,
                 expected_model: Some("opus".to_owned()),
-                expected_effort: None,
                 expected_account: expected.map(str::to_owned),
             }],
             confirm_provider_change: confirm,
@@ -1009,10 +1055,9 @@ mod tests {
                 role: Role::TaskWorker,
                 runtime: Runtime::Claude,
                 model: Some("sonnet".to_owned()),
-                effort,
+                effort: Some(EffortChange { effort, expected }),
                 expected_runtime: Runtime::Claude,
                 expected_model: Some("sonnet".to_owned()),
-                expected_effort: expected,
                 expected_account: None,
             }],
             confirm_provider_change: false,
@@ -1038,6 +1083,37 @@ mod tests {
     }
 
     #[test]
+    fn a_change_without_an_effort_keeps_the_file_effort_and_checks_it_on_the_new_route() {
+        let original = "[roles.reviewer]\nmodel = \"opus\"\neffort = \"max\"\n";
+        let change = |runtime: Runtime, model: &str| SettingsChange::Roles {
+            roles: vec![RoleChange {
+                role: Role::Reviewer,
+                runtime,
+                model: Some(model.to_owned()),
+                effort: None,
+                expected_runtime: Runtime::Claude,
+                expected_model: Some("opus".to_owned()),
+                expected_account: Some("default".to_owned()),
+            }],
+            confirm_provider_change: true,
+        };
+        let planned = plan(Some(original), &change(Runtime::Claude, "sonnet")).unwrap();
+        let (text, data) = planned.write.unwrap();
+        assert_eq!(text, original.replace("opus", "sonnet"));
+        assert_eq!(data["roles"][0]["new"]["effort"], "max");
+        // A move to omp keeps the effort, so the save checks that omp's model lists it.
+        let planned = plan(Some(original), &change(Runtime::Omp, ASTRA)).unwrap();
+        assert_eq!(
+            planned.check.omp,
+            vec![(
+                "openai-codex".to_owned(),
+                ASTRA.to_owned(),
+                Some(Effort::Max)
+            )]
+        );
+    }
+
+    #[test]
     fn an_omp_role_effort_is_checked_against_its_model_with_the_login() {
         let original =
             "[roles.reviewer]\nruntime = \"omp\"\nmodel = \"openai-codex/gpt-6.3-astra\"\n";
@@ -1046,10 +1122,12 @@ mod tests {
                 role: Role::Reviewer,
                 runtime: Runtime::Omp,
                 model: Some(ASTRA.to_owned()),
-                effort: Some(Effort::Minimal),
+                effort: Some(EffortChange {
+                    effort: Some(Effort::Minimal),
+                    expected: None,
+                }),
                 expected_runtime: Runtime::Omp,
                 expected_model: Some(ASTRA.to_owned()),
-                expected_effort: None,
                 expected_account: None,
             }],
             confirm_provider_change: false,

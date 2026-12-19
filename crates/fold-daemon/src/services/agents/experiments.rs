@@ -53,20 +53,23 @@ fn human_name(actor: &Actor) -> Result<String, FoldError> {
 }
 
 impl AgentService {
-    /// Starts an experiment of `start.role` on the runtime the role's config names now. Refused while another experiment of the role runs, so one variable changes at a time.
+    async fn may_run_experiments(&self, actor: &Actor) -> Result<(), AgentError> {
+        let starter = self.starter(actor).await?;
+        policy::can_run_experiments(&starter).map_err(FoldError::from)?;
+        Ok(())
+    }
+
+    /// Starts an experiment of `start.role` on the runtime the role's config names now. Refused while another experiment of the role runs, so one variable changes at a time, and for an omp role while its model does not list an arm's effort.
     pub async fn start_experiment(
         &self,
         actor: &Actor,
         start: StartExperiment<'_>,
     ) -> Result<ExperimentView, AgentError> {
-        policy::can_run_experiments(actor).map_err(FoldError::from)?;
+        self.may_run_experiments(actor).await?;
         let by = human_name(actor)?;
-        let runtime = self
-            .worker_config()
-            .await
-            .unwrap_or_default()
-            .role(start.role)
-            .runtime;
+        let config = self.worker_config().await.unwrap_or_default();
+        let role = config.role(start.role);
+        let runtime = role.runtime;
         let min_tasks = start.min_tasks.unwrap_or(experiments::DEFAULT_MIN_TASKS);
         check_start(
             start.role,
@@ -76,6 +79,12 @@ impl AgentService {
             start.treatment,
             min_tasks,
         )?;
+        let values = [start.control, start.treatment];
+        if !experiments::listed_efforts(start.variable, runtime, values).is_empty() {
+            let model = role.model.as_deref().unwrap_or_default();
+            let levels = self.omp_model_levels(&config, model).await?;
+            experiments::check_listed(start.variable, runtime, values, model, levels.as_deref())?;
+        }
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         let row = self
@@ -122,7 +131,7 @@ impl AgentService {
 
     /// Every experiment of the project with its report, newest first.
     pub async fn experiments(&self, actor: &Actor) -> Result<Vec<ExperimentView>, AgentError> {
-        policy::can_run_experiments(actor).map_err(FoldError::from)?;
+        self.may_run_experiments(actor).await?;
         let rows = store::list(self.store.read()).await?;
         let mut views = Vec::with_capacity(rows.len());
         for row in rows {
@@ -136,7 +145,7 @@ impl AgentService {
         actor: &Actor,
         number: ExperimentId,
     ) -> Result<ExperimentView, AgentError> {
-        policy::can_run_experiments(actor).map_err(FoldError::from)?;
+        self.may_run_experiments(actor).await?;
         let row = store::find(self.store.read(), number)
             .await?
             .ok_or_else(|| not_found(number))?;
@@ -157,7 +166,7 @@ impl AgentService {
         decision: Decision,
         reason: &str,
     ) -> Result<Decided, AgentError> {
-        policy::can_run_experiments(actor).map_err(FoldError::from)?;
+        self.may_run_experiments(actor).await?;
         let by = human_name(actor)?;
         if reason.trim().is_empty() {
             return Err(FoldError::new(

@@ -18,6 +18,7 @@ import {
   ompModelOptions,
   parseEffort,
   settingsFailure,
+  shownEffort,
 } from "./agentModel";
 
 const reviewer: RoleEntry = {
@@ -152,6 +153,14 @@ describe("agentModel", () => {
     expect(parseEffort(list(), "auto")).toBeNull();
     expect(effortText("medium")).toBe("Effort medium");
     expect(effortText(null)).toBe("Runtime default effort");
+  });
+
+  it("shows a draft's effort, the runtime default included, and else the saved one", () => {
+    const saved = { effort: "high" as const };
+    expect(shownEffort(saved, undefined)).toBe("high");
+    expect(shownEffort(saved, {})).toBe("high");
+    expect(shownEffort(saved, { effort: null })).toBeNull();
+    expect(shownEffort(saved, { effort: "low" })).toBe("low");
   });
 
   it("treats an effort-only edit as a change and a stale effort as a conflict", () => {

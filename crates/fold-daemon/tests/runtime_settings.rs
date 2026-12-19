@@ -704,4 +704,38 @@ async fn an_effort_saves_alone_into_the_role_section_and_a_runtime_that_does_not
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], codes::STALE_VERSION);
+
+    // A client that knows no effort leaves both fields out and keeps the role's effort.
+    let mut old = change("task_worker", "opus");
+    old["expected_model"] = json!("sonnet");
+    let object = old.as_object_mut().unwrap();
+    object.remove("effort");
+    object.remove("expected_effort");
+    let (status, roles) = harness
+        .http(Method::PUT, SETTINGS, Some(&request(&old)), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{roles}");
+    assert_eq!(role(&roles, "task_worker")["effort"], "medium");
+    assert_eq!(
+        fs::read_to_string(&config).unwrap(),
+        format!(
+            "{}effort = \"medium\"\n",
+            original.replace("sonnet", "opus")
+        )
+    );
+    // One of the two alone is refused, so a change never skips the guard of the effort it sets.
+    let mut half = change("task_worker", "sonnet");
+    half["expected_model"] = json!("opus");
+    half.as_object_mut().unwrap().remove("expected_effort");
+    half["effort"] = json!("low");
+    let (status, body) = harness
+        .http(Method::PUT, SETTINGS, Some(&request(&half)), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], codes::INVALID_REQUEST);
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("model = \"opus\"")
+    );
 }

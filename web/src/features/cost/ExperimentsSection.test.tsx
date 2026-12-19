@@ -43,6 +43,9 @@ const arm = {
   failed_check_runs: 0,
   request_changes: 0,
   time_to_integration_ms: null,
+  outside_turns: 0,
+  outside_cost_micro_usd: 0,
+  outside_cost_unknown_turns: 0,
 };
 
 describe("ExperimentsSection", () => {

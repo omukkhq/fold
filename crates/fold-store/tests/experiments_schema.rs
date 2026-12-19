@@ -1,14 +1,27 @@
 #![cfg(test)]
 
+use fold_core::config::Runtime;
+use fold_core::experiments::Arm;
 use fold_core::experiments::{Decision, ExperimentState, Variable};
 use fold_core::{Role, Timestamp};
-use fold_store::agents::experiments::{self, NewExperiment};
+use fold_store::agents::experiments::{self, ArmSubject, NewExperiment};
 use fold_store::{Store, StoreError};
 
 use crate::common::{exec, open};
 
 fn at(millis: i64) -> Timestamp {
     Timestamp::from_millis(millis).unwrap()
+}
+
+fn subject(task_id: i64) -> ArmSubject {
+    ArmSubject {
+        task_id,
+        task_kind: "proposal".to_owned(),
+        human_review: false,
+        area: None,
+        runtime: Runtime::Claude,
+        model: Some("sonnet".to_owned()),
+    }
 }
 
 async fn start(store: &Store, role: Role) -> Result<experiments::ExperimentRow, StoreError> {
@@ -135,6 +148,68 @@ async fn an_arm_is_append_only() {
     assert_eq!((tasks[0].turns, tasks[0].completed_at), (0, None));
 }
 
+#[tokio::test]
+async fn the_arms_alternate_by_task_and_a_decided_experiment_takes_no_new_one() {
+    let (_dir, _, store) = open().await;
+    let experiment = start(&store, Role::TaskWorker).await.unwrap();
+    exec(
+        &store,
+        "INSERT INTO tasks (id, number, title, created_by, created_at, updated_at) VALUES (7, 7, 'one', 'fold', 0, 0), (8, 8, 'two', 'fold', 0, 0), (9, 9, 'three', 'fold', 0, 0)",
+    )
+    .await
+    .unwrap();
+    let assign = async |task: i64| {
+        store
+            .write(async |tx| experiments::assign(tx, &experiment, &subject(task), at(20)).await)
+            .await
+            .unwrap()
+            .map(|arm| arm.arm)
+    };
+    assert_eq!(assign(7).await, Some(Arm::Control));
+    assert_eq!(assign(8).await, Some(Arm::Treatment));
+    // A task keeps the arm it has.
+    assert_eq!(assign(7).await, Some(Arm::Control));
+    store
+        .write(async |tx| {
+            experiments::decide(
+                tx,
+                experiment.id,
+                Decision::Reject,
+                "ana",
+                "no saving",
+                at(30),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+    // A launch that read the experiment as running before the decision takes no arm.
+    assert_eq!(assign(9).await, None);
+    let insert = exec(
+        &store,
+        &format!(
+            "INSERT INTO experiment_arms (experiment_id, task_id, arm, task_kind, human_review, runtime, assigned_at)
+             VALUES ({}, 9, 'control', 'proposal', 0, 'claude', 40)",
+            experiment.id
+        ),
+    )
+    .await;
+    assert!(insert.is_err(), "a decided experiment takes no arm");
+    // An experiment runs until it is decided; there is no other state.
+    let running = start(&store, Role::Reviewer).await.unwrap();
+    assert!(
+        exec(
+            &store,
+            &format!(
+                "UPDATE experiments SET state = 'stopped', ended_at = 1 WHERE id = {}",
+                running.id
+            )
+        )
+        .await
+        .is_err()
+    );
+}
+
 /// Two tasks, `T-1` with proposal `P-1` v1, a task worker whose one launch ran in T-1's treatment arm and worked on both tasks, and T-1's integration.
 const RUN: &str = r#"
 INSERT INTO agents (id, name, created_at) VALUES (1, 'builder', 0);
@@ -194,6 +269,14 @@ async fn a_task_counts_only_its_own_turns_and_is_verified_by_passed_integration_
     assert_eq!((task.cost_micro_usd, task.cost_unknown_turns), (500, 1));
     assert_eq!((task.input_tokens, task.tokens_unknown_turns), (11, 1));
     assert_eq!(task.first_request_tokens, Some(130));
+    assert_eq!(
+        (
+            task.outside_turns,
+            task.outside_cost_micro_usd,
+            task.outside_cost_unknown_turns
+        ),
+        (1, 9000, 0)
+    );
     assert_eq!(task.versions, 1);
     assert_eq!(task.completed_at, Some(at(30)));
     assert_eq!(task.checks_passed, Some(true));
@@ -209,4 +292,38 @@ async fn a_task_counts_only_its_own_turns_and_is_verified_by_passed_integration_
     let tasks = experiments::arm_tasks(store.read(), id).await.unwrap();
     assert_eq!(tasks[0].reopened_at, Some(at(40)));
     assert!(!tasks[0].verified());
+}
+
+#[tokio::test]
+async fn a_reviewer_arm_counts_the_version_it_found_under_review() {
+    let (_dir, _, store) = open().await;
+    for statement in RUN.lines().filter(|line| !line.is_empty()) {
+        exec(&store, statement).await.unwrap();
+    }
+    exec(
+        &store,
+        "INSERT INTO proposal_versions (id, proposal_id, version, base_revision_id, tree_hash, head_changeset_id, created_by, created_at) VALUES (2, 1, 2, 1, '0808080808080808080808080808080808080808080808080808080808080808', 1, 'builder', 40)",
+    )
+    .await
+    .unwrap();
+    // Both arms start after v1 and before v2: the reviewer found v1 under review, while a task worker that starts then makes v2 as its first.
+    for (role, versions, extra) in [(Role::Reviewer, 2, 1), (Role::TaskWorker, 1, 0)] {
+        let experiment = start(&store, role).await.unwrap();
+        exec(
+            &store,
+            &format!(
+                "INSERT INTO experiment_arms (experiment_id, task_id, arm, task_kind, human_review, runtime, assigned_at)
+                 VALUES ({}, 1, 'control', 'proposal', 0, 'claude', 25)",
+                experiment.id
+            ),
+        )
+        .await
+        .unwrap();
+        let tasks = experiments::arm_tasks(store.read(), experiment.id)
+            .await
+            .unwrap();
+        assert_eq!(tasks[0].versions, versions, "{role}");
+        let report = fold_core::experiments::experiment_report(&tasks, 1);
+        assert_eq!(report.control.extra_versions, extra, "{role}");
+    }
 }

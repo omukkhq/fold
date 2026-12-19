@@ -1,0 +1,188 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH arm_turns AS (\n               SELECT a.id AS arm_id, t.id AS turn_id, t.failed, t.interrupted, t.cost_micro_usd,\n                      COALESCE(t.cost_reported, t.cost_micro_usd > 0) AS cost_known,\n                      (1 - t.interrupted) * COALESCE(t.tokens_reported,\n                          t.input_tokens > 0 OR t.output_tokens > 0 OR t.cache_read_tokens > 0 OR t.cache_write_tokens > 0)\n                          AS tokens_known,\n                      t.input_tokens, t.output_tokens, t.cache_read_tokens, t.cache_write_tokens\n               FROM experiment_arms a\n               JOIN worker_session_routes r ON r.experiment_arm_id = a.id\n               JOIN worker_turns t ON t.launch_id = r.id\n               WHERE a.experiment_id = ?1\n                 AND (t.task_id = a.task_id\n                      OR t.proposal_id IN (SELECT p.id FROM proposals p WHERE p.task_id = a.task_id))\n           ),\n           outside AS (\n               SELECT a.id AS arm_id, t.cost_micro_usd, COALESCE(t.cost_reported, t.cost_micro_usd > 0) AS cost_known\n               FROM experiment_arms a\n               JOIN worker_session_routes r ON r.experiment_arm_id = a.id\n               JOIN worker_turns t ON t.launch_id = r.id\n               WHERE a.experiment_id = ?1\n                 AND NOT COALESCE(t.task_id = a.task_id\n                      OR t.proposal_id IN (SELECT p.id FROM proposals p WHERE p.task_id = a.task_id), 0)\n           ),\n           first_done AS (\n               SELECT a.id AS arm_id, (\n                   SELECT c.id FROM completions c\n                   WHERE c.task_id = a.task_id AND c.kind = 'integration' AND c.created_at >= a.assigned_at\n                   ORDER BY c.id LIMIT 1\n               ) AS completion_id\n               FROM experiment_arms a WHERE a.experiment_id = ?1\n           )\n           SELECT a.arm, a.assigned_at,\n                  c.created_at AS \"completed_at?: i64\",\n                  (SELECT r.created_at FROM task_reopens r WHERE r.completion_id = c.id) AS \"reopened_at?: i64\",\n                  (SELECT MAX(k.state = 'passed') FROM check_runs k JOIN integrations i ON i.version_id = k.version_id\n                   WHERE i.id = c.integration_id AND k.stage = 'integration'\n                     AND k.state IN ('passed', 'failed')) AS \"checks_passed?: bool\",\n                  (SELECT COUNT(*) FROM arm_turns x WHERE x.arm_id = a.id) AS \"turns!: i64\",\n                  (SELECT COUNT(*) FROM arm_turns x WHERE x.arm_id = a.id AND x.failed AND NOT x.interrupted) AS \"failed_turns!: i64\",\n                  (SELECT COUNT(*) FROM arm_turns x WHERE x.arm_id = a.id AND x.interrupted) AS \"interrupted_turns!: i64\",\n                  (SELECT COALESCE(SUM(x.cost_micro_usd), 0) FROM arm_turns x WHERE x.arm_id = a.id AND x.cost_known) AS \"cost!: i64\",\n                  (SELECT COUNT(*) FROM arm_turns x WHERE x.arm_id = a.id AND NOT x.cost_known) AS \"cost_unknown!: i64\",\n                  (SELECT COALESCE(SUM(x.input_tokens), 0) FROM arm_turns x WHERE x.arm_id = a.id AND x.tokens_known) AS \"input!: i64\",\n                  (SELECT COALESCE(SUM(x.output_tokens), 0) FROM arm_turns x WHERE x.arm_id = a.id AND x.tokens_known) AS \"output!: i64\",\n                  (SELECT COALESCE(SUM(x.cache_read_tokens), 0) FROM arm_turns x WHERE x.arm_id = a.id AND x.tokens_known) AS \"cache_read!: i64\",\n                  (SELECT COALESCE(SUM(x.cache_write_tokens), 0) FROM arm_turns x WHERE x.arm_id = a.id AND x.tokens_known) AS \"cache_write!: i64\",\n                  (SELECT COUNT(*) FROM arm_turns x WHERE x.arm_id = a.id AND NOT x.tokens_known) AS \"tokens_unknown!: i64\",\n                  (SELECT CASE WHEN x.tokens_known THEN x.input_tokens + x.cache_read_tokens + x.cache_write_tokens END\n                   FROM arm_turns x WHERE x.arm_id = a.id ORDER BY x.turn_id LIMIT 1) AS \"first_request?: i64\",\n                  (SELECT COUNT(*) FROM proposal_versions v JOIN proposals p ON p.id = v.proposal_id\n                   WHERE p.task_id = a.task_id AND v.created_at >= a.assigned_at)\n                  + (e.role = 'reviewer' AND EXISTS (\n                       SELECT 1 FROM proposal_versions v JOIN proposals p ON p.id = v.proposal_id\n                       WHERE p.task_id = a.task_id AND v.created_at < a.assigned_at)) AS \"versions!: i64\",\n                  (SELECT COUNT(*) FROM check_runs k\n                   WHERE k.task_id = a.task_id AND k.stage = 'proposal' AND k.state = 'failed'\n                     AND k.created_at >= a.assigned_at) AS \"failed_checks!: i64\",\n                  (SELECT COUNT(*) FROM reviews w JOIN proposal_versions v ON v.id = w.version_id\n                   JOIN proposals p ON p.id = v.proposal_id\n                   WHERE p.task_id = a.task_id AND w.verdict = 'request_changes' AND w.kept_from_review_id IS NULL\n                     AND w.created_at >= a.assigned_at) AS \"request_changes!: i64\",\n                  (SELECT COUNT(*) FROM outside o WHERE o.arm_id = a.id) AS \"outside!: i64\",\n                  (SELECT COALESCE(SUM(o.cost_micro_usd), 0) FROM outside o WHERE o.arm_id = a.id AND o.cost_known) AS \"outside_cost!: i64\",\n                  (SELECT COUNT(*) FROM outside o WHERE o.arm_id = a.id AND NOT o.cost_known) AS \"outside_cost_unknown!: i64\"\n           FROM experiment_arms a\n           JOIN experiments e ON e.id = a.experiment_id\n           JOIN first_done f ON f.arm_id = a.id\n           LEFT JOIN completions c ON c.id = f.completion_id\n           WHERE a.experiment_id = ?1\n           ORDER BY a.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "arm",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "experiment_arms",
+            "name": "arm"
+          }
+        }
+      },
+      {
+        "name": "assigned_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "experiment_arms",
+            "name": "assigned_at"
+          }
+        }
+      },
+      {
+        "name": "completed_at?: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "completions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "reopened_at?: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "task_reopens",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "checks_passed?: bool",
+        "ordinal": 4,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "turns!: i64",
+        "ordinal": 5,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "failed_turns!: i64",
+        "ordinal": 6,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "interrupted_turns!: i64",
+        "ordinal": 7,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "cost!: i64",
+        "ordinal": 8,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "cost_unknown!: i64",
+        "ordinal": 9,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "input!: i64",
+        "ordinal": 10,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "output!: i64",
+        "ordinal": 11,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "cache_read!: i64",
+        "ordinal": 12,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "cache_write!: i64",
+        "ordinal": 13,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "tokens_unknown!: i64",
+        "ordinal": 14,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "first_request?: i64",
+        "ordinal": 15,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "versions!: i64",
+        "ordinal": 16,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "failed_checks!: i64",
+        "ordinal": 17,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "request_changes!: i64",
+        "ordinal": 18,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "outside!: i64",
+        "ordinal": 19,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "outside_cost!: i64",
+        "ordinal": 20,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "outside_cost_unknown!: i64",
+        "ordinal": 21,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "29ea644241818d88bcf9ec9d05102fa0e093872f8e9e3dbf02c9e0b4f44bd45e"
+}

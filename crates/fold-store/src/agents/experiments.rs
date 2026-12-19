@@ -171,8 +171,8 @@ pub async fn decide(
     let at = now.as_millis();
     let result = sqlx::query!(
         "UPDATE experiments
-         SET state = 'decided', decision = ?, decided_by = ?, reason = ?, ended_at = COALESCE(ended_at, ?)
-         WHERE id = ? AND state <> 'decided'",
+         SET state = 'decided', decision = ?, decided_by = ?, reason = ?, ended_at = ?
+         WHERE id = ? AND state = 'running'",
         decision,
         by,
         reason,
@@ -306,13 +306,19 @@ pub async fn proposal_subject(
     .map(|row| (row.id, row.kind, row.human_review)))
 }
 
-/// The arm of the subject's task in `experiment`: the one it has, else the next of its stratum by [`next_arm`]. Runs in the project's single writer, so two launches of one stratum never take the same turn of the alternation.
+/// The arm of the subject's task in `experiment`: the one it has, else the next of its stratum by [`next_arm`]. Runs in the project's single writer, so two launches of one stratum never take the same turn of the alternation. `None` once the experiment is decided, which a human can do between the launch's read and this write.
 pub async fn assign(
     tx: &mut WriteTx,
     experiment: &ExperimentRow,
     subject: &ArmSubject,
     now: Timestamp,
-) -> Result<LaunchArm, StoreError> {
+) -> Result<Option<LaunchArm>, StoreError> {
+    let state = sqlx::query_scalar!("SELECT state FROM experiments WHERE id = ?", experiment.id)
+        .fetch_one(tx.conn())
+        .await?;
+    if state != ExperimentState::Running.as_str() {
+        return Ok(None);
+    }
     let area = match &subject.area {
         Some(name) => {
             let name = name.as_str();
@@ -378,10 +384,10 @@ pub async fn assign(
     )
     .fetch_one(tx.conn())
     .await?;
-    row.decode()
+    row.decode().map(Some)
 }
 
-/// Each task of `experiment` with what its arm's launches did, for [`fold_core::experiments::experiment_report`]. A turn counts for the task when a launch in the task's arm ran it on that task or on one of its proposals, failed and interrupted ones too; a turn on another task of the same worker, or on no task, counts for none.
+/// Each task of `experiment` with what its arm's launches did, for [`fold_core::experiments::experiment_report`]. A turn counts for the task when a launch in the task's arm ran it on that task or on one of its proposals, failed and interrupted ones too; a turn of such a launch on another task, or on no task, counts apart as outside the arm's tasks. A reviewer's arm starts with a version already under review, so its versions include the newest one made before the assignment.
 pub async fn arm_tasks(
     executor: impl SqliteExecutor<'_>,
     experiment: i64,
@@ -400,6 +406,15 @@ pub async fn arm_tasks(
                WHERE a.experiment_id = ?1
                  AND (t.task_id = a.task_id
                       OR t.proposal_id IN (SELECT p.id FROM proposals p WHERE p.task_id = a.task_id))
+           ),
+           outside AS (
+               SELECT a.id AS arm_id, t.cost_micro_usd, COALESCE(t.cost_reported, t.cost_micro_usd > 0) AS cost_known
+               FROM experiment_arms a
+               JOIN worker_session_routes r ON r.experiment_arm_id = a.id
+               JOIN worker_turns t ON t.launch_id = r.id
+               WHERE a.experiment_id = ?1
+                 AND NOT COALESCE(t.task_id = a.task_id
+                      OR t.proposal_id IN (SELECT p.id FROM proposals p WHERE p.task_id = a.task_id), 0)
            ),
            first_done AS (
                SELECT a.id AS arm_id, (
@@ -428,15 +443,22 @@ pub async fn arm_tasks(
                   (SELECT CASE WHEN x.tokens_known THEN x.input_tokens + x.cache_read_tokens + x.cache_write_tokens END
                    FROM arm_turns x WHERE x.arm_id = a.id ORDER BY x.turn_id LIMIT 1) AS "first_request?: i64",
                   (SELECT COUNT(*) FROM proposal_versions v JOIN proposals p ON p.id = v.proposal_id
-                   WHERE p.task_id = a.task_id AND v.created_at >= a.assigned_at) AS "versions!: i64",
+                   WHERE p.task_id = a.task_id AND v.created_at >= a.assigned_at)
+                  + (e.role = 'reviewer' AND EXISTS (
+                       SELECT 1 FROM proposal_versions v JOIN proposals p ON p.id = v.proposal_id
+                       WHERE p.task_id = a.task_id AND v.created_at < a.assigned_at)) AS "versions!: i64",
                   (SELECT COUNT(*) FROM check_runs k
                    WHERE k.task_id = a.task_id AND k.stage = 'proposal' AND k.state = 'failed'
                      AND k.created_at >= a.assigned_at) AS "failed_checks!: i64",
                   (SELECT COUNT(*) FROM reviews w JOIN proposal_versions v ON v.id = w.version_id
                    JOIN proposals p ON p.id = v.proposal_id
                    WHERE p.task_id = a.task_id AND w.verdict = 'request_changes' AND w.kept_from_review_id IS NULL
-                     AND w.created_at >= a.assigned_at) AS "request_changes!: i64"
+                     AND w.created_at >= a.assigned_at) AS "request_changes!: i64",
+                  (SELECT COUNT(*) FROM outside o WHERE o.arm_id = a.id) AS "outside!: i64",
+                  (SELECT COALESCE(SUM(o.cost_micro_usd), 0) FROM outside o WHERE o.arm_id = a.id AND o.cost_known) AS "outside_cost!: i64",
+                  (SELECT COUNT(*) FROM outside o WHERE o.arm_id = a.id AND NOT o.cost_known) AS "outside_cost_unknown!: i64"
            FROM experiment_arms a
+           JOIN experiments e ON e.id = a.experiment_id
            JOIN first_done f ON f.arm_id = a.id
            LEFT JOIN completions c ON c.id = f.completion_id
            WHERE a.experiment_id = ?1
@@ -473,6 +495,12 @@ pub async fn arm_tasks(
                 versions: count(row.versions, "proposal_versions")?,
                 failed_check_runs: count(row.failed_checks, "check_runs")?,
                 request_changes: count(row.request_changes, "reviews")?,
+                outside_turns: count(row.outside, "worker_turns")?,
+                outside_cost_micro_usd: count(row.outside_cost, "worker_turns.cost_micro_usd")?,
+                outside_cost_unknown_turns: count(
+                    row.outside_cost_unknown,
+                    "worker_turns.cost_reported",
+                )?,
             })
         })
         .collect()

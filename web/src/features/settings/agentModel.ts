@@ -101,6 +101,14 @@ export function effortOnRuntime(
   return effort && efforts.includes(effort) ? effort : null;
 }
 
+/** The effort a role row shows: the draft's, null included, else the saved one; a change without `effort` keeps the role's effort. */
+export function shownEffort(
+  entry: Pick<RoleEntry, "effort">,
+  draft: Pick<RoleSettingsChange, "effort"> | undefined,
+): WorkerEffort | null {
+  return draft?.effort === undefined ? entry.effort : draft.effort;
+}
+
 /** The text an effort select value stands for: an empty value is the runtime default. */
 export function parseEffort(
   list: Pick<WorkerList, "runtimes">,

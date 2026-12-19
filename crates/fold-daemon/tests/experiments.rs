@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::common::acceptance::Harness;
 use crate::worker_models::{
-    LEAD, lead_after_its_turn, project, until_runs, until_state, worker, write_config,
+    LEAD, advisor_of, lead_after_its_turn, project, until_runs, until_state, worker, write_config,
 };
 
 fn code(error: &AgentError) -> &'static str {
@@ -65,8 +65,24 @@ async fn arm_of(h: &Harness, agent: &str) -> Option<i64> {
         .experiment_arm
 }
 
+/// The lead stops `agent`, and a human resumes it in the same session.
+async fn resume(h: &Harness, agent: &str) {
+    h.call(LEAD, "stop_worker", json!({"name": agent})).await;
+    until_state(h, agent, WorkerState::Stopped).await;
+    h.handle
+        .agents()
+        .resume_worker(
+            &human(),
+            &AgentName::parse(agent).unwrap(),
+            "Go on with the task.".to_owned(),
+        )
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
-async fn the_arms_alternate_by_task_apply_only_to_the_launch_and_a_restart_keeps_its_arm() {
+async fn the_arms_alternate_by_task_apply_only_to_the_launch_and_a_restart_or_resume_keeps_its_arm()
+{
     let (fake, mut h) = project(Some(ClaudeVersion::new(2, 1, 352))).await;
     let config = Path::new(h.root()).join(".fold/config.toml");
     write_config(&h, "[roles.task_worker]\neffort = \"medium\"\n");
@@ -97,6 +113,13 @@ async fn the_arms_alternate_by_task_apply_only_to_the_launch_and_a_restart_keeps
         .await;
     let runs = until_runs(&fake, &second, 2).await;
     assert_eq!(runs[1].flag("--effort"), Some("low"));
+    until_state(&h, &second, WorkerState::Idle).await;
+    assert_eq!(arm_of(&h, &second).await, treatment_arm);
+    // A resume of the same session keeps the arm too.
+    resume(&h, &second).await;
+    let runs = until_runs(&fake, &second, 3).await;
+    assert!(runs[2].has("--resume"));
+    assert_eq!(runs[2].flag("--effort"), Some("low"));
     until_state(&h, &second, WorkerState::Idle).await;
     assert_eq!(arm_of(&h, &second).await, treatment_arm);
 
@@ -142,6 +165,13 @@ async fn the_arms_alternate_by_task_apply_only_to_the_launch_and_a_restart_keeps
     assert_eq!(run.flag("--effort"), Some("medium"));
     until_state(&h, &third, WorkerState::Idle).await;
     assert_eq!(arm_of(&h, &third).await, None);
+    // Once decided, the treatment's own worker resumes with the config's effort and in no arm.
+    resume(&h, &second).await;
+    let runs = until_runs(&fake, &second, 4).await;
+    assert!(runs[3].has("--resume"));
+    assert_eq!(runs[3].flag("--effort"), Some("medium"));
+    until_state(&h, &second, WorkerState::Idle).await;
+    assert_eq!(arm_of(&h, &second).await, None);
     let again = agents
         .decide_experiment(&human(), started.row.number, Decision::Reject, "no")
         .await
@@ -241,4 +271,42 @@ async fn the_routes_start_show_and_decide_and_adoption_leaves_the_config_alone()
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], codes::EXPERIMENT_DECIDED);
+}
+
+#[tokio::test]
+async fn an_advisor_experiment_skips_a_launch_that_gets_no_advisor_either_way() {
+    use fold_core::roles::{DEFAULT_ADVISOR, DEFAULT_TASK_WORKER_MODEL};
+
+    let (fake, mut h) = project(Some(ClaudeVersion::new(2, 1, 352))).await;
+    write_config(
+        &h,
+        &format!("[roles.task_worker]\nmodel = \"{DEFAULT_ADVISOR}\"\n"),
+    );
+    h.handle
+        .agents()
+        .start_experiment(
+            &human(),
+            StartExperiment {
+                role: Role::TaskWorker,
+                variable: Variable::Advisor,
+                control: "on",
+                treatment: "off",
+                min_tasks: None,
+            },
+        )
+        .await
+        .unwrap();
+    lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
+    // A worker on its advisor's model runs without one in both arms, so it takes none.
+    let same = task_worker(&h, "T-1").await;
+    until_runs(&fake, &same, 1).await;
+    until_state(&h, &same, WorkerState::Idle).await;
+    assert_eq!(arm_of(&h, &same).await, None);
+    crate::worker_models::set_task_model(&h, 2, DEFAULT_TASK_WORKER_MODEL).await;
+    let weaker = task_worker(&h, "T-2").await;
+    let run = until_runs(&fake, &weaker, 1).await.remove(0);
+    assert_eq!(run.flag("--model"), Some(DEFAULT_TASK_WORKER_MODEL));
+    assert_eq!(advisor_of(&run).as_deref(), Some(DEFAULT_ADVISOR));
+    until_state(&h, &weaker, WorkerState::Idle).await;
+    assert!(arm_of(&h, &weaker).await.is_some());
 }

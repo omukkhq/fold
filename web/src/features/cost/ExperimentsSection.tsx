@@ -76,6 +76,7 @@ export function ExperimentsSection({ slug }: { slug: string }) {
                     <p>{line.cost}</p>
                     <p>{line.tokens}</p>
                     <p>{line.retries}</p>
+                    {line.outside === null ? null : <p>{line.outside}</p>}
                   </div>
                 ))}
                 {experimentSummary(experiment).map((line) => (

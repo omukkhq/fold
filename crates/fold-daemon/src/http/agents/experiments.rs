@@ -80,7 +80,6 @@ impl From<Arm> for ExperimentArm {
 #[serde(rename_all = "snake_case")]
 pub enum ExperimentStatus {
     Running,
-    Stopped,
     Decided,
 }
 
@@ -88,7 +87,6 @@ impl From<ExperimentState> for ExperimentStatus {
     fn from(state: ExperimentState) -> Self {
         match state {
             ExperimentState::Running => Self::Running,
-            ExperimentState::Stopped => Self::Stopped,
             ExperimentState::Decided => Self::Decided,
         }
     }
@@ -163,13 +161,18 @@ pub struct ExperimentArmView {
     /// The input and cache tokens of each task's first turn in the arm.
     #[schema(required = true)]
     pub first_request_tokens: Option<SpreadView>,
-    /// Proposal versions after each task's first.
+    /// Proposal versions after each task's first: for a reviewer, after the version it found under review.
     pub extra_versions: u64,
     pub failed_check_runs: u64,
     pub request_changes: u64,
     /// From the arm's assignment to the task's completion.
     #[schema(required = true)]
     pub time_to_integration_ms: Option<SpreadView>,
+    /// Turns that the arm's launches ran on another task or on no task, such as a reviewer's later proposal of another task. They ran with this arm's value but are in none of the numbers above.
+    pub outside_turns: u64,
+    /// The cost of those turns that reported one.
+    pub outside_cost_micro_usd: u64,
+    pub outside_cost_unknown_turns: u64,
 }
 
 impl From<ArmReport> for ExperimentArmView {
@@ -195,6 +198,9 @@ impl From<ArmReport> for ExperimentArmView {
             failed_check_runs: report.failed_check_runs,
             request_changes: report.request_changes,
             time_to_integration_ms: report.time_to_integration_ms.map(Into::into),
+            outside_turns: report.outside_turns,
+            outside_cost_micro_usd: report.outside_cost_micro_usd,
+            outside_cost_unknown_turns: report.outside_cost_unknown_turns,
         }
     }
 }
@@ -353,8 +359,8 @@ pub async fn list_experiments(
         (status = 201, description = "The running experiment", body = ExperimentEntry),
         (status = 400, description = "`invalid_request`: a role without tasks, a variable fold cannot apply, or a value the role's runtime does not take", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
-        (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`experiment_running` while another experiment of the role runs", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found`, or `account_not_found` when omp cannot list the models of the omp role's login", body = ErrorEnvelope),
+        (status = 409, description = "`experiment_running` while another experiment of the role runs, `omp_model_not_listed` when omp lists no such model for an omp role's login, `omp_effort_not_listed` when that model does not list an arm's effort, or `invalid_config` when the omp role names no usable model", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )
