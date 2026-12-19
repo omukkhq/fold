@@ -351,9 +351,15 @@ async fn a_private_review_wakes_only_for_its_inbox_and_no_pointer_acknowledges_a
         let (sender, mut posted) = mpsc::unbounded_channel();
         targets.register_stdin(
             &review,
-            Arc::new(move |text: &str, _: Option<fold_daemon::push::Receipt>| {
-                sender.send(text.to_owned()).is_ok()
-            }),
+            Arc::new(
+                move |text: &str, receipt: Option<fold_daemon::push::Receipt>| {
+                    // The turn stands for one whose answer is still to come.
+                    if let Some(receipt) = receipt {
+                        receipt.forget();
+                    }
+                    sender.send(text.to_owned()).is_ok()
+                },
+            ),
         );
         let message = |proposal, body: &str| SendMessage {
             to: Address::parse_all(&["review"]).unwrap(),
@@ -1656,10 +1662,16 @@ async fn a_notice_that_gets_through_records_its_push_time_on_the_agents_rows() {
     let sink = Arc::clone(&posted);
     fixture.targets.register_stdin(
         &name("docs"),
-        Arc::new(move |text: &str, _: Option<fold_daemon::push::Receipt>| {
-            sink.lock().unwrap().push(text.to_owned());
-            true
-        }),
+        Arc::new(
+            move |text: &str, receipt: Option<fold_daemon::push::Receipt>| {
+                // The turn stands for one whose answer is still to come.
+                if let Some(receipt) = receipt {
+                    receipt.forget();
+                }
+                sink.lock().unwrap().push(text.to_owned());
+                true
+            },
+        ),
     );
     fixture.targets.register_stdin(
         &name("frontend"),

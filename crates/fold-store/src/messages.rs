@@ -756,6 +756,42 @@ pub async fn mark_pushed(
     Ok(done.rows_affected())
 }
 
+/// Takes back the marks that one notice to `agent` wrote at `at` and that no read has settled since: `delivered_at` on the rows `carried`, and `pushed_at` on `agent`'s rows of each of `pushed`. A row with another time, or one the worker has acknowledged, keeps its marks. Returns how many rows changed.
+pub async fn unmark_pushed(
+    tx: &mut WriteTx,
+    agent: &AgentName,
+    pushed: &[MessageId],
+    carried: &[i64],
+    at: Timestamp,
+) -> Result<u64, StoreError> {
+    let rows = id_list(carried)?;
+    let numbers: Vec<i64> = pushed.iter().map(|id| id.to_db()).collect();
+    let numbers = id_list(&numbers)?;
+    let agent = agent.as_str();
+    let at = at.as_millis();
+    let delivered = sqlx::query!(
+        "UPDATE message_recipients SET delivered_at = NULL
+         WHERE id IN (SELECT value FROM json_each(?1)) AND delivered_at = ?2 AND acked_at IS NULL",
+        rows,
+        at
+    )
+    .execute(tx.conn())
+    .await?;
+    let pushed = sqlx::query!(
+        "UPDATE message_recipients SET pushed_at = NULL
+         WHERE pushed_at = ?1 AND acked_at IS NULL
+           AND message_id IN (SELECT id FROM messages WHERE number IN (SELECT value FROM json_each(?2)))
+           AND worker_id IN (SELECT w.id FROM workers w JOIN agents a ON a.id = w.agent_id
+                             WHERE a.name = ?3)",
+        at,
+        numbers,
+        agent
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(delivered.rows_affected() + pushed.rows_affected())
+}
+
 /// A message to a stopped or failed worker that it has not read, that no notice reached and that fold has not settled by sending it on: the worker must start again to answer it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwedMessage {

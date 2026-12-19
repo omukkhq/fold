@@ -13,7 +13,7 @@ use fold_store::agents::{self, ProcessEnd};
 use serde_json::json;
 
 use super::stop::stopped_event;
-use super::{Process, Supervisor, lock, stdin_sink};
+use super::{HeldTurn, Process, Supervisor, lock, stdin_sink};
 use crate::push::{Receipt, StdinSink};
 use crate::services::agents::workers::code_of;
 use crate::services::agents::{AgentError, accounts};
@@ -329,7 +329,12 @@ impl Supervisor {
     }
 
     /// Notices received after a selection must not enter the old account's input queue, even while its final turn is running.
-    pub(super) async fn holds_for_switch(&self, process: &Process, text: String) -> Option<String> {
+    pub(super) async fn holds_for_switch(
+        &self,
+        process: &Process,
+        text: String,
+        receipt: Option<Receipt>,
+    ) -> Option<HeldTurn> {
         let agent = &process.agent;
         {
             // The switch removes the worker from `switching` before it takes the turns that waited, so a turn kept under this guard is always among them.
@@ -338,7 +343,7 @@ impl Supervisor {
                 lock(&self.inner.switch_turns)
                     .entry(agent.clone())
                     .or_default()
-                    .push(text);
+                    .push((text, receipt));
                 return None;
             }
         }
@@ -352,12 +357,12 @@ impl Supervisor {
             .current_account(process.runtime, process.model.as_deref())
             .await
         {
-            Ok(current) if current == account => Some(text),
+            Ok(current) if current == account => Some((text, receipt)),
             _ => {
                 let first = {
                     let mut turns = lock(&self.inner.switch_turns);
                     let held = turns.entry(agent.clone()).or_default();
-                    held.push(text);
+                    held.push((text, receipt));
                     held.len() == 1
                 };
                 if first {
@@ -395,13 +400,12 @@ impl Supervisor {
         }
         if !ran && target.is_some() {
             if !texts.is_empty() {
-                self.send_turn(agent, &texts.join("\n\n"));
+                self.send_held(agent, texts);
             }
             return Err(moved());
         }
         if !texts.is_empty() {
-            let text = texts.join("\n\n");
-            self.send_turn(agent, &text);
+            self.send_held(agent, texts);
         }
         Ok(())
     }
@@ -423,7 +427,7 @@ impl Supervisor {
         relogin: Option<u64>,
         sent_turn: &mut bool,
         target: Option<&MoveTo>,
-    ) -> Result<Option<(bool, Vec<String>)>, AgentError> {
+    ) -> Result<Option<(bool, Vec<HeldTurn>)>, AgentError> {
         let none = || Ok(Some((false, Vec::new())));
         let Some(run) = lock(&self.inner.running).get(agent).cloned() else {
             return none();
@@ -504,12 +508,12 @@ impl Supervisor {
             return Ok(None);
         }
         lock(&self.inner.switching).insert(agent.clone());
-        let held: Arc<Mutex<Vec<String>>> = Arc::default();
+        let held: Arc<Mutex<Vec<HeldTurn>>> = Arc::default();
         let sink: StdinSink = {
             let held = Arc::clone(&held);
-            // The receipt goes: the held text reaches the next process in another turn, and its messages stay unread until the inbox shows them.
-            Arc::new(move |text: &str, _: Option<Receipt>| {
-                lock(&held).push(text.to_owned());
+            // The receipt goes with the text, so the answer of the turn that takes it reads its messages.
+            Arc::new(move |text: &str, receipt: Option<Receipt>| {
+                lock(&held).push((text.to_owned(), receipt));
                 true
             })
         };
@@ -529,6 +533,10 @@ impl Supervisor {
         if !matches!(switched, Ok(true)) {
             self.forget_answering(agent);
             self.inner.push.clear_stdin(agent);
+            // No process takes the held notices: their messages become owed again.
+            let dropped = std::mem::take(&mut *lock(&held));
+            self.drop_receipts(dropped.into_iter().filter_map(|(_, receipt)| receipt))
+                .await;
             return switched.map(|_| Some((false, Vec::new())));
         }
         // Unlike ordinary notices, direct sends that arrived during the

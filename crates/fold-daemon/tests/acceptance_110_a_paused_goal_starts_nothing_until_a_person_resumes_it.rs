@@ -209,7 +209,7 @@ async fn until_waiting(h: &Harness, expected: Vec<(Value, Value)>) {
     .await;
 }
 
-fn agent_actor(worker: &str) -> Actor {
+pub(crate) fn agent_actor(worker: &str) -> Actor {
     let worker = WorkerName::parse(worker).unwrap();
     Actor::Agent(AgentActor {
         agent: worker.agent(),

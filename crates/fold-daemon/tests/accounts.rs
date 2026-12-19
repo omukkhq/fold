@@ -249,18 +249,12 @@ async fn a_notice_that_comes_while_the_process_changes_reaches_the_new_one() {
     let (_accounts, dir) = accounts_with_two(&clock);
     let mut fake = FakeClaude::new("result").stubborn();
     host_accounts(&mut fake, &dir, true);
-    let harness = lead_running(&fake, WorkerState::Idle).await;
+    let mut harness = lead_running(&fake, WorkerState::Idle).await;
     assert_eq!(choose(&harness, Some("work-a")).await.0, StatusCode::OK);
     // The stand-in ignores the closed stdin and SIGINT, so its process lives on until the project's clock reaches SIGTERM.
     let first = fake.runs_of(LEAD).remove(0);
     eventually(WAIT, async || fake.saw_eof(&first).then_some(()).ok_or(())).await;
-    harness
-        .call(
-            MAIN,
-            "send_message",
-            json!({"to": [LEAD], "body": "look at T-1"}),
-        )
-        .await;
+    let message = harness.send(MAIN, &[LEAD], "look at T-1").await;
     let project_clock = harness.project.clock().clone();
     let runs = eventually(WAIT, async || {
         let runs = fake.runs_of(LEAD);
@@ -284,6 +278,14 @@ async fn a_notice_that_comes_while_the_process_changes_reaches_the_new_one() {
         first.stdin.len(),
         "the old process never got it"
     );
+    // The held notice kept its receipt, so the new process's answer read the message and no Stop hook keeps the turn going for it.
+    harness.connect(LEAD).await;
+    eventually(WAIT, async || {
+        let inbox = harness.inbox(LEAD).await;
+        if inbox.is_empty() { Ok(()) } else { Err(inbox) }
+    })
+    .await;
+    assert!(!message.is_empty());
 }
 
 #[tokio::test]

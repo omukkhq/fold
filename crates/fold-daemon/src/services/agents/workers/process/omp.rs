@@ -276,7 +276,7 @@ impl Supervisor {
             lock(&self.inner.switch_turns)
                 .entry(process.agent.clone())
                 .or_default()
-                .push(text);
+                .push((text, None));
             self.owed_turns_changed();
             return None;
         }

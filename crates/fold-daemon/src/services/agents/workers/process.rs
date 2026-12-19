@@ -226,6 +226,9 @@ enum Input {
     Close,
 }
 
+/// A turn held for an account switch, with the receipt of its notice.
+type HeldTurn = (String, Option<Receipt>);
+
 /// The stdin target of a running process: each notice goes into its input as a user turn, with its receipt.
 fn stdin_sink(input: mpsc::UnboundedSender<Input>) -> StdinSink {
     Arc::new(move |text: &str, receipt: Option<Receipt>| {
@@ -331,8 +334,8 @@ struct Inner {
     streams: Arc<WorkerStreams>,
     /// The workers that continue in their own session with another account, whose notices wait for the new process meanwhile.
     switching: Mutex<HashSet<AgentName>>,
-    /// The turns that came for idle processes that run with another account than the project's, by worker, which the switch gives the new process, or the old one when no switch happens.
-    switch_turns: Mutex<HashMap<AgentName, Vec<String>>>,
+    /// The turns that came for idle processes that run with another account than the project's, by worker, each with the receipt of its notice, which the switch gives the new process, or the old one when no switch happens.
+    switch_turns: Mutex<HashMap<AgentName, Vec<HeldTurn>>>,
     /// The turns that reached an omp reviewer's process while fold finished it (see [`Supervisor::spawn_stop`]).
     finishing_turns: Mutex<omp::FinishingTurns>,
     /// The turns fold owes workers whose last turn ended for a cause outside them.

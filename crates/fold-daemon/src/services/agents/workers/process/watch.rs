@@ -22,6 +22,7 @@ use super::lines::Lines;
 use super::resume;
 use super::stop::stopped_event;
 use super::{Control, Inner, Input, Process, Supervisor, lock};
+use crate::push::Receipt;
 use crate::services::agents::AgentError;
 use crate::services::agents::workers::code_of;
 use crate::services::events::{BusMessage, EventBuffer};
@@ -73,6 +74,15 @@ impl Supervisor {
         self.inner
             .tool_windows
             .close_all(&process.agent, file_clock_now());
+        // The notices whose turns the process never answered go back to the wakes before its exit is recorded, so the exit's serving of owed messages finds them. A process that the daemon's stop let go of keeps their marks: the next start points the worker to its inbox.
+        let unanswered: Vec<Receipt> = lock(&process.receipts).drain(..).flatten().collect();
+        if detached.load(Ordering::SeqCst) {
+            unanswered.into_iter().for_each(Receipt::forget);
+        } else {
+            for receipt in unanswered {
+                receipt.dropped().await;
+            }
+        }
         let code = status.ok().and_then(exit_code);
         if let Err(error) = self
             .on_exit(&process, code, detached.load(Ordering::SeqCst))
@@ -90,7 +100,16 @@ impl Supervisor {
             lock(&self.inner.replays).remove(&process.agent);
             if !lock(&self.inner.switching).contains(&process.agent) {
                 self.forget_answering(&process.agent);
-                lock(&self.inner.switch_turns).remove(&process.agent);
+                let held = lock(&self.inner.switch_turns).remove(&process.agent);
+                let receipts = held
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(_, receipt)| receipt);
+                if detached.load(Ordering::SeqCst) {
+                    receipts.for_each(Receipt::forget);
+                } else {
+                    self.drop_receipts(receipts).await;
+                }
             }
             lock(&self.inner.kept_waiting).remove(&process.agent);
         }
@@ -275,14 +294,17 @@ impl Supervisor {
                     error.text = "Claude Code reported an error on the named native login. Check the account on the host.".to_owned();
                 }
                 ended = Some(windows);
-                // A turn that ended well without a reported context still read its notice; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread.
+                // A turn that ended well without a reported context still read its notice; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread. A turn that never reached the model, or waits, gives its messages back to the wakes.
                 let receipt = lock(&process.receipts).pop_front().flatten();
-                if let Some(receipt) = receipt
-                    && error
+                if let Some(receipt) = receipt {
+                    if error
                         .as_ref()
                         .is_none_or(|error| error.reached_model && error.wait.is_none())
-                {
-                    receipt.taken().await;
+                    {
+                        receipt.taken().await;
+                    } else {
+                        receipt.dropped().await;
+                    }
                 }
                 let _ =
                     process

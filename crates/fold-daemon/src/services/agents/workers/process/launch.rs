@@ -748,7 +748,7 @@ impl Supervisor {
         mut fresh: Option<String>,
     ) {
         while let Some(input) = inputs.recv().await {
-            let (input, receipt) = match input {
+            let (input, mut receipt) = match input {
                 Input::Notice(text, receipt) => (Input::Turn(text), Some(receipt)),
                 input => (input, None),
             };
@@ -758,9 +758,12 @@ impl Supervisor {
                 }
                 Input::Control(control) => (claude::control(control), None),
                 Input::Turn(text) => {
-                    let Some(text) = self.holds_for_switch(&process, text).await else {
+                    let Some((text, kept)) =
+                        self.holds_for_switch(&process, text, receipt.take()).await
+                    else {
                         continue;
                     };
+                    receipt = kept;
                     // A switch never starts a paid turn by itself, even when the new login needs a fresh session.
                     let noted = update.take();
                     let prefix = fresh.take();
