@@ -251,8 +251,12 @@ export interface TeamRow {
   session: SessionView | null;
   handoff: {
     body: ApplyRoleSettingsBody;
+    /** The route the assignment keeps until the move: its planned runtime and model with the login it runs on, or the login its provider's selection names. */
+    source: string;
     destination: string;
     blocked: string | null;
+    /** The assignment has no process: the move pins the settings for its next start. */
+    atRest: boolean;
   } | null;
   /** The main agent that fold runs as a supervised worker, with no terminal. */
   supervised: boolean;
@@ -411,11 +415,11 @@ function roleHandoff(
 ): TeamRow["handoff"] {
   const list = input.workers;
   const entry = list.roles.find((row) => row.role === worker.role);
+  const atRest = worker.state === "stopped" || worker.state === "failed";
   if (
     !entry ||
     !list.limits ||
-    !isRunning(worker.state) ||
-    !worker.route?.running
+    !(atRest || (isRunning(worker.state) && worker.route?.running))
   )
     return null;
   const runtime = entry.runtime;
@@ -451,10 +455,19 @@ function roleHandoff(
   ) {
     blocked = "omp requires one proposal outside a review batch.";
   } else if (asks) blocked = "Answer the permission request first.";
-  else if (worker.state !== "idle") blocked = "Wait until the worker is idle.";
+  else if (!atRest && worker.state !== "idle")
+    blocked = "Wait until the worker is idle.";
+  const planned = worker.planned_model ?? null;
+  const from =
+    worker.route?.runtime === worker.planned_runtime
+      ? worker.route.account
+      : (roleAccount(list, worker.planned_runtime, planned)?.account ??
+        "default");
   return {
+    source: destination(list, worker.planned_runtime, planned, from),
     destination: destination(list, runtime, entry.model, account),
     blocked,
+    atRest,
     body: {
       expected_session: worker.session_id,
       expected_runtime: runtime,

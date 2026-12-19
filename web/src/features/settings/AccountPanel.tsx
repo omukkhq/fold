@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, RotateCcw, Undo2 } from "lucide-react";
 import { apiErrorCode } from "@/api/errors";
 import { workersQuery } from "@/api/queries";
 import type { AccountProvider, WorkerList } from "@/api/workers";
@@ -15,14 +15,18 @@ import {
   accountHint,
   accountOptions,
   loginUsed,
+  outcomeLine,
   projectAccount,
   providerName,
   providerOf,
   providers,
+  retryTargets,
   runtimeNames,
   shownValue,
+  switchBackTarget,
+  switchSummary,
 } from "./accountModel";
-import { useAccountSelection } from "./useAccountSelection";
+import { useAccountRetry, useAccountSelection } from "./useAccountSelection";
 
 function AccountChoice({
   slug,
@@ -41,7 +45,13 @@ function AccountChoice({
     provider,
     view?.account ?? "",
   );
+  const retry = useAccountRetry(slug, provider, view?.account ?? "");
   if (!view) return null;
+  const summary = switchSummary(view);
+  const failed = retryTargets(view);
+  const back = switchBackTarget(view);
+  const busy =
+    disabled || reconnecting || pending !== undefined || retry.pending;
   const value = shownValue(view, pending);
   const roles = list.roles.filter(
     (entry) =>
@@ -101,10 +111,53 @@ function AccountChoice({
           : "No roles selected"}{" "}
         · {active} running
       </p>
+      {summary && view.switch ? (
+        <div className="flex flex-col gap-4">
+          <p className="text-13 text-text">{summary}</p>
+          {view.switch.agents.length ? (
+            <ul className="flex flex-col gap-2 text-13 text-text-2">
+              {view.switch.agents.map((agent) => (
+                <li key={agent.name}>{outcomeLine(agent)}</li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="flex flex-wrap gap-8">
+            {failed.length ? (
+              <Button
+                size="sm"
+                icon={<RotateCcw aria-hidden="true" size={14} />}
+                disabled={busy}
+                pending={retry.pending}
+                pendingLabel="Retrying the failed agents…"
+                onClick={() => {
+                  retry.retry(failed);
+                }}
+              >
+                Retry failed
+              </Button>
+            ) : null}
+            {back ? (
+              <Button
+                size="sm"
+                icon={<Undo2 aria-hidden="true" size={14} />}
+                disabled={busy}
+                pending={pending === back}
+                pendingLabel={`Switching back to ${back}…`}
+                onClick={() => {
+                  select(back);
+                }}
+              >
+                Switch back to {back}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       <span className="sr-only" role="status">
         {pending ? `Selecting ${name} login ${pending}…` : null}
       </span>
       {failure ? <ErrorNote failure={failure} /> : null}
+      {retry.failure ? <ErrorNote failure={retry.failure} /> : null}
     </div>
   );
 }

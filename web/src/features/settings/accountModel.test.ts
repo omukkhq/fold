@@ -8,13 +8,17 @@ import {
   accountHint,
   accountOptions,
   loginUsed,
+  outcomeLine,
   projectAccount,
   providerName,
   providerOf,
   providers,
+  retryTargets,
   roleAccount,
   runtimesOf,
   shownValue,
+  switchBackTarget,
+  switchSummary,
   waitingProviders,
 } from "./accountModel";
 
@@ -223,5 +227,75 @@ describe("accountModel", () => {
     expect(
       waitingProviders(workerList({ workers: list.workers.slice(2) })).size,
     ).toBe(0);
+  });
+
+  describe("the outcome of a saved selection", () => {
+    const moved = (
+      result: "pending" | "applied" | "partially_applied" | "failed",
+      agents: {
+        name: string;
+        outcome: "pending" | "applied" | "failed";
+        reason?: string;
+      }[],
+      previous: string | null = "work-a",
+    ) =>
+      view({
+        account: "work-b",
+        switch: {
+          previous,
+          by: "human:ana",
+          selected_at: 1_760_000_000_000,
+          result,
+          agents: agents.map((agent) => ({ reason: null, ...agent })),
+        },
+      });
+
+    it("names a partial result and retries only the failed agents", () => {
+      const partial = moved("partially_applied", [
+        { name: "review-1", outcome: "failed", reason: "spawn" },
+        { name: "web-lead", outcome: "applied" },
+        { name: "web-worker", outcome: "pending" },
+      ]);
+      expect(switchSummary(partial)).toBe(
+        "Partially applied · 1 of 3 running on work-b · 1 at the next safe boundary · 1 failed",
+      );
+      expect(retryTargets(partial)).toEqual(["review-1"]);
+      expect(partial.switch?.agents.map(outcomeLine)).toEqual([
+        "@review-1: Failed (spawn)",
+        "@web-lead: Running on it",
+        "@web-worker: Pending",
+      ]);
+    });
+
+    it("claims nothing without a saved selection and counts no agent as moved before it runs", () => {
+      expect(switchSummary(view())).toBeNull();
+      expect(retryTargets(view())).toEqual([]);
+      expect(
+        switchSummary(
+          moved("pending", [{ name: "web-lead", outcome: "pending" }]),
+        ),
+      ).toBe(
+        "Pending · 0 of 1 running on work-b · 1 at the next safe boundary",
+      );
+      expect(switchSummary(moved("applied", []))).toBe(
+        "Applied · no managed agent uses Anthropic",
+      );
+      expect(
+        outcomeLine({ name: "web-lead", outcome: "failed", reason: null }),
+      ).toBe("@web-lead: Failed");
+    });
+
+    it("offers Switch back only to a previous login that is still a usable choice", () => {
+      expect(switchBackTarget(moved("applied", []))).toBe("work-a");
+      expect(switchBackTarget(view())).toBeNull();
+      expect(switchBackTarget(moved("applied", [], null))).toBeNull();
+      expect(switchBackTarget(moved("applied", [], "work-b"))).toBeNull();
+      expect(
+        switchBackTarget({
+          ...moved("applied", []),
+          accounts: ["default", "work-b"],
+        }),
+      ).toBeNull();
+    });
   });
 });

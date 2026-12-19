@@ -1056,6 +1056,11 @@ const SPECS: Record<EventType, Spec> = {
       return `launched ${workerOf(event)} with ${runtime ?? "a runtime"}${binding}${session}`;
     },
   },
+  "worker.route_planned": {
+    icon: Bot,
+    text: (e) =>
+      `pinned the current role settings to ${workerOf(e)} for its next start`,
+  },
   "worker.stopped": { icon: Bot, text: (e) => `stopped ${workerOf(e)}` },
   "worker.failed": {
     icon: TriangleAlert,

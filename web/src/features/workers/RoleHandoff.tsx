@@ -39,6 +39,7 @@ export function RoleHandoff({
   });
   return (
     <div className="mx-16 mb-10 flex flex-wrap items-center gap-8 text-14 wrap-anywhere text-text-2">
+      <span>Now: {handoff.source}</span>
       <span>Saved role: {handoff.destination}</span>
       {handoff.blocked ? <span>{handoff.blocked}</span> : null}
       {canWrite && (!handoff.blocked || open) ? (
@@ -59,7 +60,11 @@ export function RoleHandoff({
             </Button>
           }
           title={`Move @${name} to the saved role settings?`}
-          description="This starts a fresh session for the same assignment. Fold keeps its work and messages. Private provider conversations are not transferred."
+          description={
+            handoff.atRest
+              ? "The assignment has no process. Fold keeps it stopped and uses these settings when a person resumes it, in a fresh session when the runtime or login changes. Fold keeps its work and messages."
+              : "This starts a fresh session for the same assignment. Fold keeps its work and messages. Private provider conversations are not transferred."
+          }
           footer={
             <div className="flex flex-wrap justify-end gap-8">
               <Button
@@ -85,9 +90,17 @@ export function RoleHandoff({
           }
         >
           <p className="max-w-measure text-15 wrap-anywhere text-text">
-            Send the assignment{assignment ? ` (${assignment})` : ""} and its
-            current fold context to {handoff.destination}.
+            {handoff.atRest ? "Pin" : "Send"} the assignment
+            {assignment ? ` (${assignment})` : ""} and its current fold context
+            {handoff.atRest ? " for its next start on " : " to "}
+            {handoff.destination}.
           </p>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-8 gap-y-2 text-14 wrap-anywhere">
+            <dt className="text-text-2">From</dt>
+            <dd className="text-text">{handoff.source}</dd>
+            <dt className="text-text-2">To</dt>
+            <dd className="text-text">{handoff.destination}</dd>
+          </dl>
           {handoff.blocked ? (
             <p role="status" className="text-14 text-warn">
               {handoff.blocked}
@@ -99,7 +112,11 @@ export function RoleHandoff({
         </Dialog>
       ) : null}
       {move.isSuccess ? (
-        <span role="status">Handoff accepted. Check the next launch.</span>
+        <span role="status">
+          {handoff.atRest
+            ? "Settings pinned. They apply when the assignment resumes."
+            : "Handoff accepted. Check the next launch."}
+        </span>
       ) : null}
     </div>
   );

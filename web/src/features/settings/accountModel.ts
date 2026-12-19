@@ -1,7 +1,9 @@
 import { apiErrorCode } from "@/api/errors";
 import type {
   AccountProvider,
+  AccountSwitch,
   ProviderAccount,
+  SwitchOutcome,
   WorkerList,
   WorkerRuntime,
 } from "@/api/workers";
@@ -248,4 +250,57 @@ export function accountFailure(
     default:
       return { code, text: failureText(error) };
   }
+}
+
+/** The outcome of one agent, in words. */
+export const outcomeNames: Record<SwitchOutcome, string> = {
+  pending: "Pending",
+  applied: "Running on it",
+  failed: "Failed",
+};
+
+const resultNames: Record<AccountSwitch["result"], string> = {
+  pending: "Pending",
+  applied: "Applied",
+  partially_applied: "Partially applied",
+  failed: "Failed",
+};
+
+/** What the provider's latest saved selection achieved: the result's name and the agents that run on the selection out of those it concerns. Null without a saved selection in force. */
+export function switchSummary(view: ProviderAccount): string | null {
+  const change = view.switch;
+  if (!change) return null;
+  const total = change.agents.length;
+  if (total === 0)
+    return `${resultNames[change.result]} · no managed agent uses ${providerName(view.provider)}`;
+  const count = (outcome: SwitchOutcome) =>
+    change.agents.filter((agent) => agent.outcome === outcome).length;
+  const parts = [
+    `${String(count("applied"))} of ${String(total)} running on ${view.account}`,
+  ];
+  if (count("pending") > 0)
+    parts.push(`${String(count("pending"))} at the next safe boundary`);
+  if (count("failed") > 0) parts.push(`${String(count("failed"))} failed`);
+  return `${resultNames[change.result]} · ${parts.join(" · ")}`;
+}
+
+/** The agents a retry starts again: only those that failed after the selection. */
+export function retryTargets(view: ProviderAccount): string[] {
+  return (view.switch?.agents ?? [])
+    .filter((agent) => agent.outcome === "failed")
+    .map((agent) => agent.name);
+}
+
+/** The login Switch back selects: the one the latest saved selection replaced, while it is still a usable choice and not the current one. */
+export function switchBackTarget(view: ProviderAccount): string | null {
+  const previous = view.switch?.previous ?? null;
+  if (previous === null || previous === view.account) return null;
+  return view.accounts.includes(previous) ? previous : null;
+}
+
+/** One agent's line: its name, its outcome and, for a failure, the reason the daemon stored. */
+export function outcomeLine(agent: AccountSwitch["agents"][number]): string {
+  const reason =
+    agent.outcome === "failed" && agent.reason ? ` (${agent.reason})` : "";
+  return `@${agent.name}: ${outcomeNames[agent.outcome]}${reason}`;
 }

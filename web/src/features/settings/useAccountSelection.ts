@@ -4,7 +4,11 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { keys } from "@/api/keys";
-import { type AccountProvider, setProjectAccount } from "@/api/workers";
+import {
+  type AccountProvider,
+  retryAccountSwitch,
+  setProjectAccount,
+} from "@/api/workers";
 import { useLiveStatus } from "@/live/status";
 import { accountFailure } from "./accountModel";
 
@@ -61,4 +65,32 @@ export function useAccountSelection(
       ]),
   });
   return { ...status, reconnecting, select: write.mutate };
+}
+
+/** A retry of the agents that failed on the provider's selection; it stays pending until the daemon answers and the list is read again. */
+export function useAccountRetry(
+  slug: string,
+  provider: AccountProvider,
+  expected: string,
+) {
+  const client = useQueryClient();
+  const retry = useMutation({
+    mutationKey: ["account-retry", slug, provider],
+    mutationFn: (agents: string[]) =>
+      retryAccountSwitch(slug, {
+        provider,
+        expected_account: expected,
+        agents,
+      }),
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: keys.workers(slug) }),
+        client.invalidateQueries({ queryKey: keys.needsYou(slug) }),
+      ]),
+  });
+  return {
+    pending: retry.isPending,
+    failure: retry.isError ? accountFailure(retry.error, provider) : null,
+    retry: retry.mutate,
+  };
 }

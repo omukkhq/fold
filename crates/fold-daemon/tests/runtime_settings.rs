@@ -248,6 +248,71 @@ async fn changed_rows_commit_together_without_moving_an_existing_assignment() {
 }
 
 #[tokio::test]
+async fn a_stopped_assignment_takes_the_role_settings_for_its_next_start_and_stays_stopped() {
+    let (_accounts, dir) = accounts_with_two(&ManualClock::new());
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = lead_running(&fake, WorkerState::Idle).await;
+    let (status, body) = harness
+        .http(Method::POST, &format!("{WORKERS}/{LEAD}/stop"), None, HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stopped = crate::worker_resume::until_state(&harness, LEAD, WorkerState::Stopped).await;
+    let request = json!({"roles":[change("area_lead", "haiku")], "confirm_provider_change":false});
+    let (status, body) = harness
+        .http(Method::PUT, SETTINGS, Some(&request), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        worker(&harness, LEAD).await.planned_model,
+        None,
+        "no silent move"
+    );
+
+    let apply = format!("{WORKERS}/{LEAD}/apply-settings");
+    let confirmed = json!({
+        "expected_session": stopped.session_id, "expected_runtime":"claude",
+        "expected_model":"haiku", "expected_account":"default",
+    });
+    let (status, body) = harness
+        .http(Method::POST, &apply, Some(&confirmed), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let row = worker(&harness, LEAD).await;
+    assert_eq!(row.state, WorkerState::Stopped, "it stays stopped");
+    assert_eq!(row.planned_model.as_deref(), Some("haiku"));
+    assert_eq!(row.session_id, stopped.session_id);
+    assert_eq!(fake.runs_of(LEAD).len(), 1, "nothing started");
+    let planned: Vec<_> = harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|e| e.kind == "worker.route_planned")
+        .collect();
+    assert_eq!(planned.len(), 1);
+    assert_eq!(
+        planned[0].data,
+        json!({"agent": LEAD, "role": "area_lead",
+            "old": {"runtime": "claude", "model": null},
+            "new": {"runtime": "claude", "model": "haiku"}})
+    );
+    // A confirmation sent again finds the settings in place.
+    let (status, _) = harness
+        .http(Method::POST, &apply, Some(&confirmed), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        harness
+            .events()
+            .await
+            .iter()
+            .filter(|e| e.kind == "worker.route_planned")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_login() {
     let (_accounts, dir) = accounts_with_two(&ManualClock::new());
     let mut fake = FakeClaude::new("result");
@@ -363,12 +428,17 @@ async fn a_missing_omp_login_does_not_prevent_a_confirmed_return_to_claude() {
         .http(Method::PUT, ACCOUNT, Some(&clear), HUMAN)
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let mut body = body;
+    let switch = body.as_object_mut().unwrap().remove("switch").unwrap();
     assert_eq!(
         body,
         json!({"provider":"openai-codex", "account":"default", "runtimes":[],
                "choices":[{"name":"default", "runtimes":[], "usable":true}],
                "accounts":["default"]})
     );
+    assert_eq!(switch["previous"], "gone");
+    assert_eq!(switch["result"], "applied", "no agent uses the provider");
+    assert_eq!(switch["agents"], json!([]));
     let text = fs::read_to_string(config).unwrap();
     assert!(text.contains("# keep"));
     assert!(!text.contains("[accounts]"), "{text}");

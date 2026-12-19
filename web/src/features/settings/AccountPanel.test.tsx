@@ -39,6 +39,82 @@ function select(): HTMLSelectElement {
 }
 
 describe("AccountPanel", () => {
+  it("shows a partial switch, retries only the failed agent and switches back, each pending until the daemon answers", async () => {
+    const accounts = ["default", "work-a", "work-b"];
+    let failed = true;
+    let selected = "work-b";
+    let answerRetry: () => void = () => {};
+    const retried = new Promise<void>((resolve) => {
+      answerRetry = resolve;
+    });
+    const view = () => ({
+      ...providerAccount("anthropic", selected, accounts),
+      switch: {
+        previous: selected === "work-b" ? "work-a" : "work-b",
+        by: "human:ana",
+        selected_at: 1_760_000_000_000,
+        result: failed ? ("partially_applied" as const) : ("applied" as const),
+        agents: [
+          {
+            name: "reviews",
+            outcome: failed ? ("failed" as const) : ("applied" as const),
+            reason: failed ? "spawn" : null,
+          },
+          { name: "web-lead", outcome: "applied" as const, reason: null },
+        ],
+      },
+    });
+    const calls = stubFetch({
+      [WORKERS]: () => ({ body: workerList({ providers: [view()] }) }),
+      "POST /api/v1/projects/demo/account/retry": async () => {
+        await retried;
+        failed = false;
+        return { body: view() };
+      },
+      [CHOOSE]: () => {
+        selected = "work-a";
+        return { body: view() };
+      },
+    });
+    show();
+    expect(
+      await screen.findByText(
+        "Partially applied · 1 of 2 running on work-b · 1 failed",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("@reviews: Failed (spawn)")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Retry failed" }));
+    expect(
+      await screen.findByRole("button", {
+        name: "Retrying the failed agents…",
+      }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Applied · 2 of 2 running on work-b")).toBeNull();
+    answerRetry();
+    expect(
+      await screen.findByText("Applied · 2 of 2 running on work-b"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry failed" })).toBeNull();
+    expect(
+      calls.find((call) => call.path.endsWith("/account/retry"))?.body,
+    ).toEqual({
+      provider: "anthropic",
+      expected_account: "work-b",
+      agents: ["reviews"],
+    });
+    await userEvent.click(
+      screen.getByRole("button", { name: "Switch back to work-a" }),
+    );
+    await waitFor(() => {
+      expect(select().value).toBe("work-a");
+    });
+    expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
+      provider: "anthropic",
+      account: "work-a",
+      expected_account: "work-b",
+    });
+  });
+
   it("chooses an account and stays pending until the daemon answers", async () => {
     let chosen = "default";
     let answer: () => void = () => {};

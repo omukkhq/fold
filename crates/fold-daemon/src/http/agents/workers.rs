@@ -2,7 +2,9 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
-use fold_core::accounts::AccountName;
+use std::collections::BTreeMap;
+
+use fold_core::accounts::{AccountName, SwitchOutcome, SwitchResult};
 use fold_core::config::{RoleConfig, Runtime};
 use fold_core::effort::Effort;
 use fold_core::profiles::looks_like_credential;
@@ -24,7 +26,8 @@ use crate::services::agents::workers::account::{
     AccountChoice, EffortChange, ProviderAccounts, RoleChange, SettingsChange,
 };
 use crate::services::agents::{
-    PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor, WorkerFacts, peers,
+    AccountSwitch, PauseState, ProjectAccount, QueueEntry, StartWorker, WaitingFor, WorkerFacts,
+    peers,
 };
 use crate::socket::SocketPeer;
 
@@ -39,6 +42,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(pause_project))
         .routes(routes!(resume_project))
         .routes(routes!(set_project_account))
+        .routes(routes!(retry_account_switch))
         .routes(routes!(set_agent_settings))
         .routes(routes!(apply_role_settings))
         .routes(routes!(list_omp_models))
@@ -232,11 +236,119 @@ pub struct ProviderAccountsEntry {
     pub accounts: Vec<String>,
     /// The runtimes of the roles whose model goes to this provider now.
     pub runtimes: Vec<WorkerRuntime>,
+    /// What the latest selection a person saved for this provider achieved; left out without a saved selection, and when the project selects another account than the latest saved one, as after a hand edit of the config.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub switch: Option<AccountSwitchEntry>,
+}
+
+/// Where one managed agent stands in the move to the selected account.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchOutcomeEntry {
+    /// Runs on another login and moves at its next safe boundary, or waits for a login it can bind.
+    Pending,
+    /// Its latest launch bound the selected account; an idle lead with no work keeps no process until work comes.
+    Applied,
+    /// Failed after the selection; a retry starts it again.
+    Failed,
+}
+
+impl From<SwitchOutcome> for SwitchOutcomeEntry {
+    fn from(outcome: SwitchOutcome) -> Self {
+        match outcome {
+            SwitchOutcome::Pending => Self::Pending,
+            SwitchOutcome::Applied => Self::Applied,
+            SwitchOutcome::Failed => Self::Failed,
+        }
+    }
+}
+
+/// What a selection achieved over every agent it concerns: `partially_applied` while some agents run on it and some failed.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchResultEntry {
+    Pending,
+    Applied,
+    PartiallyApplied,
+    Failed,
+}
+
+impl From<SwitchResult> for SwitchResultEntry {
+    fn from(result: SwitchResult) -> Self {
+        match result {
+            SwitchResult::Pending => Self::Pending,
+            SwitchResult::Applied => Self::Applied,
+            SwitchResult::PartiallyApplied => Self::PartiallyApplied,
+            SwitchResult::Failed => Self::Failed,
+        }
+    }
+}
+
+/// One managed agent whose model goes to the provider.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SwitchAgentEntry {
+    #[schema(example = "web-worker")]
+    pub name: String,
+    pub outcome: SwitchOutcomeEntry,
+    /// Why a failed agent failed, such as `spawn` or `account_not_found`; null otherwise.
+    #[schema(required = true)]
+    pub reason: Option<String>,
+}
+
+/// The latest selection a person saved for a provider and where each agent on the provider stands. The selection is no proof that each agent moved: only `applied` agents run on it.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct AccountSwitchEntry {
+    /// The account the selection replaced, which Switch back selects again; null when it was no account name.
+    #[schema(required = true, example = "work-a")]
+    pub previous: Option<String>,
+    /// Who saved the selection, such as `human:ana`.
+    pub by: String,
+    /// UTC milliseconds of the selection.
+    #[schema(value_type = i64)]
+    pub selected_at: Timestamp,
+    pub result: SwitchResultEntry,
+    /// The managed agents on the provider in name order; a stopped agent and one that failed before the selection are left out.
+    pub agents: Vec<SwitchAgentEntry>,
+}
+
+impl From<AccountSwitch> for AccountSwitchEntry {
+    fn from(switch: AccountSwitch) -> Self {
+        Self {
+            previous: switch
+                .previous
+                .filter(|name| !looks_like_credential(name.as_str()))
+                .map(|name| name.to_string()),
+            by: switch.by,
+            selected_at: switch.selected_at,
+            result: switch.result.into(),
+            agents: switch
+                .agents
+                .into_iter()
+                .map(|agent| SwitchAgentEntry {
+                    name: agent.agent.to_string(),
+                    outcome: agent.outcome.into(),
+                    reason: agent.reason,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl ProviderAccountsEntry {
+    fn with_switch(view: ProviderAccounts, switches: &mut BTreeMap<String, AccountSwitch>) -> Self {
+        let switch = switches.remove(&view.provider).map(Into::into);
+        Self {
+            switch,
+            ..view.into()
+        }
+    }
 }
 
 impl From<ProviderAccounts> for ProviderAccountsEntry {
     fn from(view: ProviderAccounts) -> Self {
         Self {
+            switch: None,
             provider: view.provider,
             account: account_label(&view.account),
             accounts: account_choices(
@@ -327,9 +439,24 @@ pub struct SetProjectAccountBody {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required = true, example = "work-a")]
     pub account: Option<String>,
-    /// Reject changes since this selection was seen. Empty string means none.
+    /// The provider's selection the person saw. While the project selects another account, a change to a third one is refused with `stale_version`; a request for the account already selected changes nothing. An empty string stands for `default`. Clients that leave it out are not checked.
     #[serde(default)]
     pub expected_account: Option<String>,
+}
+
+/// The agents a person starts again after they failed on the provider's selected account.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RetryAccountSwitchBody {
+    /// The provider id as omp names it.
+    #[schema(example = "anthropic")]
+    pub provider: String,
+    /// The provider's selection the person saw; a different selection now refuses the retry with `stale_version`. An empty string stands for `default`.
+    #[schema(example = "work-b")]
+    pub expected_account: String,
+    /// The failed agents to start again. An agent that is no longer failed, as after a retry whose answer was lost, is left as it is.
+    #[schema(example = json!(["web-worker"]))]
+    pub agents: Vec<String>,
 }
 
 /// Whether the project's agents are paused. While paused, fold runs no worker process; a worker that was working, idle or starting keeps that state and runs again in its own session at the resume.
@@ -1084,6 +1211,10 @@ pub async fn list_workers(
         false
     };
     let transcripts = facts.transcripts(&workers, native_paths).await;
+    let mut switches = match &config {
+        Some(config) => agents.switches_of(config, &workers, &facts).await?,
+        None => BTreeMap::new(),
+    };
     Ok(Json(WorkerList {
         areas: areas.into_iter().map(AreaEntry::from).collect(),
         main_label: fold_core::MAIN_AREA.to_owned(),
@@ -1100,7 +1231,10 @@ pub async fn list_workers(
         pause: agents.pause_state().await?.into(),
         main_supervised: config.as_ref().is_some_and(|config| config.main.supervised),
         account: account.into(),
-        providers: providers.into_iter().map(Into::into).collect(),
+        providers: providers
+            .into_iter()
+            .map(|view| ProviderAccountsEntry::with_switch(view, &mut switches))
+            .collect(),
         runtimes: runtime_entries(),
         queue: Some(
             agents
@@ -1446,18 +1580,67 @@ pub async fn set_project_account(
             },
         )
         .await?;
+    Ok(Json(selection_of(&agents, &config, &body.provider).await?))
+}
+
+/// Start again, each in its own session, the agents that failed after the provider's latest saved selection. The other agents keep their processes. The answer confirms the starts, not that the agents now run on the account.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/account/retry",
+    operation_id = "retry_account_switch",
+    params(("slug" = String, Path, description = "The project slug")),
+    request_body = RetryAccountSwitchBody,
+    responses(
+        (status = 200, description = "The provider's selection and what it achieved after the starts", body = ProviderAccountsEntry),
+        (status = 400, description = "`invalid_request` when no saved selection of the provider is in force, or `invalid_name`", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`stale_version` when the provider's selection changed, or the refusal of a start, such as `worker_limit_reached`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn retry_account_switch(
+    human: Human,
+    project: Project,
+    ApiJson(body): ApiJson<RetryAccountSwitchBody>,
+) -> Result<Json<ProviderAccountsEntry>, ApiError> {
+    let names = body
+        .agents
+        .iter()
+        .map(|name| fold(AgentName::parse(name)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let agents = project.0.agents();
+    let config = agents
+        .retry_switch(
+            &human.actor(),
+            &body.provider,
+            &body.expected_account,
+            &names,
+        )
+        .await?;
+    Ok(Json(selection_of(&agents, &config, &body.provider).await?))
+}
+
+/// The provider's selection under `config`, with what the latest saved selection achieved so far.
+async fn selection_of(
+    agents: &crate::services::agents::AgentService,
+    config: &ProjectConfig,
+    provider: &str,
+) -> Result<ProviderAccountsEntry, ApiError> {
     let selected = agents
-        .provider_accounts_with(Some(&config), Some(&body.provider))
+        .provider_accounts_with(Some(config), Some(provider))
         .await
         .into_iter()
-        .find(|view| view.provider == body.provider)
+        .find(|view| view.provider == provider)
         .ok_or_else(|| {
             FoldError::new(
                 fold_core::codes::INTERNAL_ERROR,
                 "the provider's selection is gone",
             )
         })?;
-    Ok(Json(selected.into()))
+    let mut switches = agents.current_switches(config).await?;
+    Ok(ProviderAccountsEntry::with_switch(selected, &mut switches))
 }
 
 /// The chat models omp lists for its own login and for each omp login registered on the host, which an omp role can name. Read offline from omp's own catalog and kept for a few minutes.
@@ -1560,7 +1743,7 @@ pub async fn set_agent_settings(
     Ok(Json(role_entries(&config)))
 }
 
-/// Explicitly continue one assignment with the role settings a human confirmed.
+/// Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A stopped or failed one keeps no process: the settings apply when a person resumes it.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/workers/{name}/apply-settings",
@@ -1575,7 +1758,7 @@ pub async fn set_agent_settings(
         (status = 400, description = "`invalid_request` or `invalid_name`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found`, `worker_process_not_found` or `account_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`worker_busy` when the assignment, selection, pause or idle state changed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config`", body = ErrorEnvelope),
+        (status = 409, description = "`worker_busy` when the assignment, selection or pause changed or the worker is neither idle, stopped nor failed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )

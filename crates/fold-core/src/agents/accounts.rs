@@ -310,6 +310,68 @@ pub fn token_rejected(name: &AccountName, update: bool) -> FoldError {
     .with_details([("account", serde_json::json!(name.as_str()))])
 }
 
+/// Where one managed agent stands after a person selected another account for its provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchOutcome {
+    /// The agent runs on another login and moves at its next safe boundary, or waits for a login it can bind.
+    Pending,
+    /// The agent's latest launch bound the selected account.
+    Applied,
+    /// The agent failed after the selection and needs a retry.
+    Failed,
+}
+
+/// What a selection achieved over all agents it affects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitchResult {
+    Pending,
+    Applied,
+    /// Some agents run on the selected account and some failed: the previous selection no longer holds for the provider, and only the failures need a retry.
+    PartiallyApplied,
+    Failed,
+}
+
+/// The outcome of one agent of the provider, read from its state, the time it stopped or failed, and the account of its latest launch in its session; `None` for an agent the selection no longer concerns: one that is stopping or stopped, or one that failed before the selection.
+pub fn switch_outcome(
+    state: crate::WorkerState,
+    stopped_at: Option<Timestamp>,
+    launched_on: Option<&AccountName>,
+    selected: &AccountName,
+    selected_at: Timestamp,
+) -> Option<SwitchOutcome> {
+    use crate::WorkerState as S;
+    match state {
+        S::Stopping | S::Stopped => None,
+        S::Failed => stopped_at
+            .is_some_and(|at| at >= selected_at)
+            .then_some(SwitchOutcome::Failed),
+        S::Starting | S::Idle | S::Working if launched_on == Some(selected) => {
+            Some(SwitchOutcome::Applied)
+        }
+        S::Starting | S::Idle | S::Working => Some(SwitchOutcome::Pending),
+    }
+}
+
+/// The result of the outcomes of every agent a selection concerns; a selection that concerns none is applied.
+pub fn switch_result(outcomes: impl IntoIterator<Item = SwitchOutcome>) -> SwitchResult {
+    let (mut pending, mut applied, mut failed) = (false, false, false);
+    for outcome in outcomes {
+        match outcome {
+            SwitchOutcome::Pending => pending = true,
+            SwitchOutcome::Applied => applied = true,
+            SwitchOutcome::Failed => failed = true,
+        }
+    }
+    match (failed, applied, pending) {
+        (true, true, _) => SwitchResult::PartiallyApplied,
+        (true, false, _) => SwitchResult::Failed,
+        (false, _, true) => SwitchResult::Pending,
+        (false, _, false) => SwitchResult::Applied,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,5 +574,56 @@ mod tests {
                 .contains("`fld account update work-a`")
         );
         assert_eq!(updated.details().unwrap()["account"], "work-a");
+    }
+
+    #[test]
+    fn an_agent_is_applied_only_while_its_process_runs_on_the_selection() {
+        use crate::WorkerState as S;
+        let (a, b) = (
+            AccountName::parse("work-a").unwrap(),
+            AccountName::parse("work-b").unwrap(),
+        );
+        let at = Timestamp::from_millis(1_000).unwrap();
+        let before = Some(Timestamp::from_millis(999).unwrap());
+        let after = Some(at);
+        for state in [S::Starting, S::Idle, S::Working] {
+            assert_eq!(
+                switch_outcome(state, None, Some(&b), &b, at),
+                Some(SwitchOutcome::Applied)
+            );
+            assert_eq!(
+                switch_outcome(state, None, Some(&a), &b, at),
+                Some(SwitchOutcome::Pending)
+            );
+            assert_eq!(
+                switch_outcome(state, None, None, &b, at),
+                Some(SwitchOutcome::Pending)
+            );
+        }
+        assert_eq!(
+            switch_outcome(S::Failed, after, Some(&b), &b, at),
+            Some(SwitchOutcome::Failed)
+        );
+        assert_eq!(switch_outcome(S::Failed, before, None, &b, at), None);
+        assert_eq!(switch_outcome(S::Failed, None, None, &b, at), None);
+        assert_eq!(switch_outcome(S::Stopped, after, None, &b, at), None);
+        assert_eq!(switch_outcome(S::Stopping, None, Some(&a), &b, at), None);
+    }
+
+    #[test]
+    fn a_failure_beside_a_move_is_a_partial_result() {
+        use SwitchOutcome::{Applied, Failed, Pending};
+        assert_eq!(switch_result([]), SwitchResult::Applied);
+        assert_eq!(switch_result([Applied, Applied]), SwitchResult::Applied);
+        assert_eq!(switch_result([Applied, Pending]), SwitchResult::Pending);
+        assert_eq!(
+            switch_result([Applied, Failed]),
+            SwitchResult::PartiallyApplied
+        );
+        assert_eq!(
+            switch_result([Pending, Failed, Applied]),
+            SwitchResult::PartiallyApplied
+        );
+        assert_eq!(switch_result([Failed, Pending]), SwitchResult::Failed);
     }
 }

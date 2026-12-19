@@ -417,6 +417,9 @@ describe("eventLine", () => {
       line("experiment.decided", { experiment: "X-2", decision: "reject" }),
     ).toBe("decided to reject the treatment of X-2");
     expect(line("experiment.decided", {})).toBe("decided an experiment");
+    expect(line("worker.route_planned", { agent: "review-1" })).toBe(
+      "pinned the current role settings to review-1 for its next start",
+    );
     expect(line("project.paused")).toBe("paused every agent of the project");
     expect(line("project.resumed")).toBe("resumed the agents of the project");
     expect(line("task.reported")).toBe(

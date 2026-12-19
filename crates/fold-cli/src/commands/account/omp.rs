@@ -152,13 +152,11 @@ pub(super) fn select(
             "the daemon did not report the providers' accounts; update the daemon before selecting a login for another provider",
         ));
     };
-    let expected = providers
-        .iter()
-        .find(|entry| entry["provider"] == provider)
-        .and_then(|entry| entry["account"].as_str())
-        .unwrap_or(fold_core::accounts::DEFAULT_ACCOUNT);
-    let body =
-        json!({ "provider": provider, "account": name.as_str(), "expected_account": expected });
+    let mut body = super::selection_body(provider, name, &current.body);
+    // A provider the daemon does not list has no selection yet: its own login.
+    if !providers.iter().any(|entry| entry["provider"] == provider) {
+        body["expected_account"] = json!(fold_core::accounts::DEFAULT_ACCOUNT);
+    }
     let selected = request(Method::PUT, "account", Some(&body))?;
     refusal(&selected)?;
     if selected.body["account"] != name.as_str() {

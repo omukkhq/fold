@@ -43,7 +43,7 @@ mod queue;
 mod resume_groups;
 mod streams;
 
-pub use account::ProjectAccount;
+pub use account::{AccountSwitch, ProjectAccount, SwitchAgent};
 pub use back_to_todo::SentBackToTodo;
 pub use limits::WorkerLimitsChanged;
 pub use park_waits::{MAX_PARK_TASKS, follow_park_waits};
@@ -129,7 +129,14 @@ impl WorkerFacts<'_> {
 
     /// The launch of this session, and whether the same process was attached throughout the read. An interrupted resume can leave the last launch but no running process.
     pub fn take_route(&mut self, row: &WorkerProcessRow) -> Option<(Route, bool)> {
+        let running = self.route_of(row)?.1;
         let route = self.routes.remove(&row.session_id)?;
+        Some((route, running))
+    }
+
+    /// [`WorkerFacts::take_route`] that leaves the route for a later take.
+    pub fn route_of(&self, row: &WorkerProcessRow) -> Option<(&Route, bool)> {
+        let route = self.routes.get(&row.session_id)?;
         if route.started_at > row.started_at {
             return None;
         }

@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.provider AS \"provider!\", s.old_account, s.new_account AS \"new_account!\",\n                  s.actor AS \"actor!\", s.selected_at AS \"selected_at!\"\n           FROM account_selections s\n           WHERE s.id = (SELECT max(id) FROM account_selections WHERE provider = s.provider)\n           ORDER BY s.provider",
+  "describe": {
+    "columns": [
+      {
+        "name": "provider!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_selections",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "name": "old_account",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_selections",
+            "name": "old_account"
+          }
+        }
+      },
+      {
+        "name": "new_account!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_selections",
+            "name": "new_account"
+          }
+        }
+      },
+      {
+        "name": "actor!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_selections",
+            "name": "actor"
+          }
+        }
+      },
+      {
+        "name": "selected_at!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "account_selections",
+            "name": "selected_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3902f56e28f406daafa080dd374aa99ff3f02352526f833ba82fd8765a3c1257"
+}

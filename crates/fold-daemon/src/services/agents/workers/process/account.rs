@@ -6,9 +6,13 @@ use crate::services::agents::AgentService;
 use crate::services::agents::workers::limits::REWRITE;
 use fold_core::accounts::AccountStamp;
 use fold_core::config::Runtime;
-use fold_core::{Actor, AgentName, FoldError, Role, WorkerState, codes, policy};
+use fold_core::events::types;
+use fold_core::{
+    Actor, AgentName, EventActor, FoldError, NewEvent, Role, WorkerState, codes, policy,
+};
 use fold_store::StoreError;
 use fold_store::agents::{self, ProcessEnd};
+use serde_json::json;
 
 use super::stop::stopped_event;
 use super::{Input, Process, Supervisor, lock};
@@ -49,8 +53,10 @@ impl AgentService {
         let row = self.get_worker(agent).await?;
         let config = load_config(supervisor.paths()).await?;
         let settings = config.role(row.role);
+        // A stopped or failed assignment takes the settings for its next start and stays as it is until a person resumes it.
+        let at_rest = matches!(row.state, WorkerState::Stopped | WorkerState::Failed);
         if row.session_id != expected_session
-            || row.state != WorkerState::Idle
+            || !(row.state == WorkerState::Idle || at_rest)
             || row.requested_model.is_some()
             || settings.runtime.as_str() != expected_runtime
             || settings.model.as_deref() != expected_model
@@ -85,7 +91,10 @@ impl AgentService {
                 .await?;
         }
         let _guard = REWRITE.lock().await;
-        if load_config(supervisor.paths()).await? != config || supervisor.is_paused().await? {
+        // A pause holds processes, and a stopped or failed assignment has none to hold.
+        if load_config(supervisor.paths()).await? != config
+            || (!at_rest && supervisor.is_paused().await?)
+        {
             return Err(moved());
         }
         let targets = settings.model.as_deref();
@@ -143,6 +152,11 @@ impl AgentService {
                 }
             }
         }
+        if at_rest {
+            return self
+                .plan_at_rest(&row, settings.runtime, settings.model)
+                .await;
+        }
         let destination = MoveTo {
             session: expected_session.to_owned(),
             runtime: settings.runtime,
@@ -151,6 +165,48 @@ impl AgentService {
         supervisor
             .switch_account(agent, None, Some(&destination))
             .await
+    }
+
+    /// Pins the role settings to a stopped or failed assignment that is still the row the person confirmed, with the event in the same transaction. Its next start launches them; a change of runtime or login starts a new session there.
+    async fn plan_at_rest(
+        &self,
+        row: &agents::WorkerProcessRow,
+        runtime: Runtime,
+        model: Option<String>,
+    ) -> Result<(), AgentError> {
+        let event =
+            NewEvent::new(types::WORKER_ROUTE_PLANNED, EventActor::fold())?.data(json!({
+                "agent": row.agent.as_str(), "role": row.role.as_str(),
+                "old": { "runtime": row.planned_runtime, "model": row.planned_model },
+                "new": { "runtime": runtime, "model": model },
+            }))?;
+        let now = self.clock.now();
+        let mut buffer = EventBuffer::new();
+        let planned = self
+            .store
+            .write(async |tx| {
+                let Some(current) = agents::find_worker_process(tx.conn(), &row.agent).await?
+                else {
+                    return Ok::<_, AgentError>(false);
+                };
+                if current.id != row.id
+                    || current.session_id != row.session_id
+                    || current.state != row.state
+                    || current.planned_runtime != row.planned_runtime
+                    || current.planned_model != row.planned_model
+                {
+                    return Ok(false);
+                }
+                agents::routes::plan(tx, current.id, runtime, model.as_deref()).await?;
+                buffer.append(tx, &event, now).await?;
+                Ok(true)
+            })
+            .await?;
+        if !planned {
+            return Err(moved());
+        }
+        self.bus.publish(buffer);
+        Ok(())
     }
 }
 
@@ -539,6 +595,12 @@ impl Supervisor {
         let kept = BTreeSet::from([agent.clone()]);
         let turn = self.with_catch_up(&current, None, &kept).await;
         *sent_turn = turn.is_some();
+        // Stands for a process that cannot start on the new account, as a failed spawn leaves it.
+        #[cfg(feature = "failpoints")]
+        if fail::eval("account_switch_launch", |_| ()).is_some() {
+            self.fail(current.id, agent, "spawn").await?;
+            return Ok(false);
+        }
         let Some(watch) = self.launch(&current, true, turn).await? else {
             return Ok(false);
         };

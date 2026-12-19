@@ -20,6 +20,7 @@ mod pause;
 mod previous_sessions;
 mod questions;
 pub mod routes;
+mod selections;
 mod start_queue;
 mod tool_schemas;
 mod turns;
@@ -43,6 +44,7 @@ pub use questions::{
     last_answers_by_agent, open_ask_of_thread, open_questions, overdue_tool_questions,
     question_by_id, question_messages, questions_of_worker,
 };
+pub use selections::{AccountSelectionRow, latest_selections, record_selection};
 pub use start_queue::{
     DropReason, NewQueuedStart, QueueEnd, QueuedStartRow, drop_queued_start, insert_queued_start,
     last_queued_starts_by_area, mark_queued_start_started, merge_into_queued_start, queued_start,

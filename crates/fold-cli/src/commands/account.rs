@@ -317,14 +317,19 @@ pub fn run(
         }
         AccountCommand::Use(args) => {
             let name = AccountName::parse(&args.account.name)?;
-            let body = json!({ "account": name.as_str() });
-            let response = request_project_with(
-                args.socket.as_deref(),
-                args.project.as_deref(),
-                Method::PUT,
-                "account",
-                Some(&body),
-            )?;
+            let request = |method, action, body| {
+                request_project_with(
+                    args.socket.as_deref(),
+                    args.project.as_deref(),
+                    method,
+                    action,
+                    body,
+                )
+            };
+            let current = request(Method::GET, "workers", None)?;
+            refusal(&current)?;
+            let body = selection_body(ANTHROPIC, &name, &current.body);
+            let response = request(Method::PUT, "account", Some(&body))?;
             refusal(&response)?;
             output::line(out, &use_line(&name))?;
         }
@@ -636,6 +641,26 @@ fn read_token(input: &mut impl Read, terminal: bool) -> Result<String, AccountEr
     }
 }
 
+/// The selection of `name` for `provider`, with the selection the daemon reported in `workers` as `expected_account`, so a change made since is refused as stale. A daemon that reports no `providers` reports Anthropic's selection as `account`; a label that is no account name, as a redacted one, sends no expectation.
+fn selection_body(
+    provider: &str,
+    name: &AccountName,
+    workers: &serde_json::Value,
+) -> serde_json::Value {
+    let reported = workers["providers"]
+        .as_array()
+        .and_then(|providers| providers.iter().find(|entry| entry["provider"] == provider))
+        .map(|entry| &entry["account"])
+        .or_else(|| (provider == ANTHROPIC).then(|| &workers["account"]["account"]))
+        .and_then(serde_json::Value::as_str)
+        .filter(|label| AccountName::parse(label).is_ok());
+    let mut body = json!({ "provider": provider, "account": name.as_str() });
+    if let Some(expected) = reported {
+        body["expected_account"] = json!(expected);
+    }
+    body
+}
+
 fn use_line(name: &AccountName) -> String {
     format!(
         "the project uses account {name}: workers switch between turns. A change of native login starts a new session with the same assignment. A running `fld claude` keeps its account until you start it again."
@@ -742,6 +767,40 @@ mod tests {
             "default Claude Code's own login used by app"
         );
         assert!(use_line(&name("work-b")).contains("fld claude"));
+    }
+
+    #[test]
+    fn a_selection_expects_the_reported_selection_of_its_provider() {
+        let view = json!({
+            "account": {"account": "work-a"},
+            "providers": [
+                {"provider": "anthropic", "account": "work-a"},
+                {"provider": "openai-codex", "account": "default"},
+            ],
+        });
+        assert_eq!(
+            selection_body(ANTHROPIC, &name("work-b"), &view),
+            json!({"provider": "anthropic", "account": "work-b", "expected_account": "work-a"})
+        );
+        assert_eq!(
+            selection_body("openai-codex", &name("codex"), &view)["expected_account"],
+            "default"
+        );
+        let older = json!({"account": {"account": "default"}});
+        assert_eq!(
+            selection_body(ANTHROPIC, &name("work-b"), &older)["expected_account"],
+            "default"
+        );
+        let redacted = json!({"account": {"account": "[redacted]"}});
+        assert_eq!(
+            selection_body(ANTHROPIC, &name("work-b"), &redacted),
+            json!({"provider": "anthropic", "account": "work-b"})
+        );
+        assert!(
+            selection_body("openai-codex", &name("codex"), &older)
+                .get("expected_account")
+                .is_none()
+        );
     }
 
     #[test]

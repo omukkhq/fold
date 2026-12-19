@@ -1,20 +1,25 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-use fold_core::accounts::{AccountName, DEFAULT_ACCOUNT};
+use fold_core::accounts::{
+    AccountName, DEFAULT_ACCOUNT, SwitchOutcome, SwitchResult, switch_result,
+};
 use fold_core::config::{
     ACCOUNT_KEY, ACCOUNTS_SECTION, ANTHROPIC, ROLES_SECTION, Runtime, is_provider,
 };
 use fold_core::effort::Effort;
 use fold_core::events::types;
 use fold_core::profiles::looks_like_credential;
-use fold_core::{Actor, FoldError, NewEvent, ProjectConfig, Role, Timestamp, codes, policy};
-use fold_store::agents;
+use fold_core::{
+    Actor, AgentName, FoldError, NewEvent, ProjectConfig, Role, Timestamp, codes, policy,
+};
+use fold_store::agents::{self, WorkerProcessRow};
 use fold_vcs::atomic::EditLock;
 use serde_json::{Value, json};
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, value};
 
 use super::super::{AgentError, AgentService, accounts};
+use super::WorkerFacts;
 use super::limits::{REWRITE, joined, replace, restore};
 use crate::services::events::EventBuffer;
 use crate::support::config_io;
@@ -45,6 +50,92 @@ pub struct ProviderAccounts {
     pub choices: Vec<AccountChoice>,
     /// The runtimes of the roles whose model goes to this provider.
     pub runtimes: Vec<Runtime>,
+}
+
+/// The first turn of a worker that a person started again after it failed on the project's new account.
+pub const SWITCH_RETRY_TURN: &str = "fold started you again after the project's account changed and your earlier start failed. Check your claims, your inbox and your workspace, then continue your work.";
+
+/// One agent that a provider's latest saved selection concerns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchAgent {
+    pub agent: AgentName,
+    pub outcome: SwitchOutcome,
+    /// Why a failed agent failed, as its row keeps it.
+    pub reason: Option<String>,
+}
+
+/// What the latest selection a person saved for a provider achieved, while the project still selects that account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountSwitch {
+    /// The account the selection replaced; `None` when it was no account name.
+    pub previous: Option<AccountName>,
+    pub by: String,
+    pub selected_at: Timestamp,
+    pub result: SwitchResult,
+    /// The managed agents on the provider, in name order.
+    pub agents: Vec<SwitchAgent>,
+}
+
+/// The provider of a worker's latest launch in its session, or the one its assignment plans before a launch.
+fn worker_provider(row: &WorkerProcessRow, facts: &WorkerFacts<'_>) -> Option<String> {
+    match facts.route_of(row) {
+        Some((route, _)) => route.runtime.provider_of(route.model.as_deref()),
+        None => row
+            .planned_runtime
+            .provider_of(row.planned_model.as_deref()),
+    }
+    .map(str::to_owned)
+}
+
+/// Each provider's [`AccountSwitch`], read from its latest saved selection and the workers' rows and launches. A provider whose config names another account than its latest saved selection, as after a hand edit, has none.
+pub(crate) fn account_switches(
+    config: &ProjectConfig,
+    selections: Vec<agents::AccountSelectionRow>,
+    workers: &[WorkerProcessRow],
+    facts: &WorkerFacts<'_>,
+) -> BTreeMap<String, AccountSwitch> {
+    let mut switches = BTreeMap::new();
+    for selection in selections {
+        if account_name(config, &selection.provider) != selection.new_account.as_str() {
+            continue;
+        }
+        let mut members: Vec<SwitchAgent> = workers
+            .iter()
+            .filter(|row| {
+                worker_provider(row, facts).as_deref() == Some(selection.provider.as_str())
+            })
+            .filter_map(|row| {
+                // An idle lead with no work keeps no process; its latest launch still names the login it moved to.
+                let launched_on = facts.route_of(row).map(|(route, _)| &route.account);
+                let outcome = fold_core::accounts::switch_outcome(
+                    row.state,
+                    row.stopped_at,
+                    launched_on,
+                    &selection.new_account,
+                    selection.selected_at,
+                )?;
+                Some(SwitchAgent {
+                    agent: row.agent.clone(),
+                    reason: (outcome == SwitchOutcome::Failed)
+                        .then(|| row.failed_reason.clone())
+                        .flatten(),
+                    outcome,
+                })
+            })
+            .collect();
+        members.sort_by(|a, b| a.agent.cmp(&b.agent));
+        switches.insert(
+            selection.provider,
+            AccountSwitch {
+                previous: selection.old_account,
+                by: selection.actor,
+                selected_at: selection.selected_at,
+                result: switch_result(members.iter().map(|member| member.outcome)),
+                agents: members,
+            },
+        );
+    }
+    switches
 }
 
 pub(crate) struct RoleChange {
@@ -93,6 +184,8 @@ struct Planned {
     config: ProjectConfig,
     write: Option<(String, Value)>,
     check: Destinations,
+    /// The provider, the replaced account when it is a name, and the new account of a changed account selection.
+    selection: Option<(String, Option<AccountName>, AccountName)>,
 }
 
 fn stale() -> FoldError {
@@ -306,16 +399,19 @@ fn edit_account(
             "a provider is an id as omp names it, such as anthropic or openai-codex",
         ));
     }
-    check_selection(config, provider, expected_account)?;
+    let old = account_name(config, provider);
+    let name = account.map(AccountName::as_str);
+    let selected = name.unwrap_or(DEFAULT_ACCOUNT);
+    // A request whose answer was lost finds its own selection in place: it changes nothing, so it is no conflict.
+    if old != selected {
+        check_selection(config, provider, expected_account)?;
+    }
     if account.is_some_and(|name| looks_like_credential(name.as_str()) || name.is_default()) {
         return Err(FoldError::new(
             codes::INVALID_ACCOUNT_NAME,
             "choose a named account for this provider, or default",
         ));
     }
-    let old = account_name(config, provider);
-    let name = account.map(AccountName::as_str);
-    let selected = name.unwrap_or(DEFAULT_ACCOUNT);
     // Even a re-selection must report a login that its roles cannot use.
     for role in Role::ALL {
         let settings = config.role(role);
@@ -397,6 +493,18 @@ fn plan(original: Option<&str>, change: &SettingsChange) -> Result<Planned, Fold
             &mut check,
         )?,
     };
+    let selection = match change {
+        SettingsChange::Account {
+            provider, account, ..
+        } if data.is_some() => {
+            let old = AccountName::parse(account_name(&config, provider))
+                .ok()
+                .filter(|name| !looks_like_credential(name.as_str()));
+            let new = account.clone().unwrap_or_else(AccountName::default_account);
+            Some((provider.clone(), old, new))
+        }
+        _ => None,
+    };
     let write = if let Some(data) = data {
         let text = document.to_string();
         config = ProjectConfig::from_toml(&text)?;
@@ -408,6 +516,7 @@ fn plan(original: Option<&str>, change: &SettingsChange) -> Result<Planned, Fold
         config,
         write,
         check,
+        selection,
     })
 }
 
@@ -534,6 +643,75 @@ struct CheckedOmp {
 }
 
 impl AgentService {
+    /// [`account_switches`] of the saved selections.
+    pub(crate) async fn switches_of(
+        &self,
+        config: &ProjectConfig,
+        workers: &[WorkerProcessRow],
+        facts: &WorkerFacts<'_>,
+    ) -> Result<BTreeMap<String, AccountSwitch>, AgentError> {
+        let selections = agents::latest_selections(self.store.read()).await?;
+        Ok(account_switches(config, selections, workers, facts))
+    }
+
+    /// Starts again, in its own session, each of `agents` that failed after the provider's latest saved selection, which must still be `expected_account`; an agent that is no longer failed, as after a retry whose answer was lost, is left as it is. Each start reads the selection again, so an agent whose login is still broken fails again and stays in the list.
+    pub(crate) async fn retry_switch(
+        &self,
+        actor: &Actor,
+        provider: &str,
+        expected_account: &str,
+        agents: &[AgentName],
+    ) -> Result<ProjectConfig, AgentError> {
+        policy::can_set_account(&self.starter(actor).await?).map_err(FoldError::from)?;
+        let paths = self.config_paths().ok_or_else(|| {
+            FoldError::new(
+                codes::INTERNAL_ERROR,
+                "this service knows no project folder",
+            )
+        })?;
+        let config = crate::services::projects::load_config(paths).await?;
+        check_selection(&config, provider, Some(expected_account))?;
+        let switches = self.current_switches(&config).await?;
+        let switch = switches.get(provider).ok_or_else(|| {
+            FoldError::new(
+                codes::INVALID_REQUEST,
+                "no saved selection of this provider is in force",
+            )
+            .with_hint("select the account in Settings → Accounts")
+        })?;
+        let mut first_error = None;
+        for agent in agents {
+            let failed = switch
+                .agents
+                .iter()
+                .any(|member| &member.agent == agent && member.outcome == SwitchOutcome::Failed);
+            if !failed {
+                continue;
+            }
+            if let Err(error) = self
+                .resume_worker(actor, agent, SWITCH_RETRY_TURN.to_owned())
+                .await
+            {
+                tracing::warn!(%agent, code = super::code_of(&error), "could not start a worker again on the selected account");
+                first_error.get_or_insert(error);
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(config),
+        }
+    }
+
+    /// [`AgentService::switches_of`] the current workers.
+    pub(crate) async fn current_switches(
+        &self,
+        config: &ProjectConfig,
+    ) -> Result<BTreeMap<String, AccountSwitch>, AgentError> {
+        let workers = self.list_current_workers().await?;
+        let facts = self.worker_facts(&workers).await?;
+        self.switches_of(config, &workers, &facts).await
+    }
+
     fn accounts_dir(&self) -> Option<PathBuf> {
         self.workers.as_ref()?.accounts_dir()
     }
@@ -924,6 +1102,17 @@ impl AgentService {
             .store
             .write(async |tx| {
                 buffer.append(tx, &event, now).await?;
+                if let Some((provider, old, new)) = &planned.selection {
+                    agents::record_selection(
+                        tx,
+                        provider,
+                        old.as_ref(),
+                        new,
+                        actor.event_actor().as_str(),
+                        now,
+                    )
+                    .await?;
+                }
                 let path = path.clone();
                 joined(tokio::task::spawn_blocking(move || replace(&path, &text)).await)?;
                 renamed = true;

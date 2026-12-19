@@ -23,6 +23,8 @@ export type WorkerOutput = Schemas["WorkerOutput"];
 export type ProjectAccount = Schemas["ProjectAccountEntry"];
 export type ProviderAccount = Schemas["ProviderAccountsEntry"];
 export type AccountChoice = Schemas["AccountChoiceEntry"];
+export type AccountSwitch = Schemas["AccountSwitchEntry"];
+export type SwitchOutcome = Schemas["SwitchOutcomeEntry"];
 /** A provider id as omp names it, such as `anthropic` or `openai-codex`. */
 export type AccountProvider = string;
 export type OmpModel = Schemas["OmpModelEntry"];
@@ -67,6 +69,19 @@ export function setProjectAccount(
 ): Promise<ProviderAccount> {
   return unwrap(
     api.PUT("/api/v1/projects/{slug}/account", {
+      params: { path: { slug } },
+      body,
+    }),
+  );
+}
+
+/** Starts again only the named agents that failed after the provider's latest saved selection; one that is no longer failed is left as it is. */
+export function retryAccountSwitch(
+  slug: string,
+  body: Schemas["RetryAccountSwitchBody"],
+): Promise<ProviderAccount> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/account/retry", {
       params: { path: { slug } },
       body,
     }),

@@ -190,6 +190,7 @@ fn all_equals_the_plans_event_types() {
         "goal.delegation_revoked",
         "experiment.started",
         "experiment.decided",
+        "worker.route_planned",
     ]);
     assert_eq!(declared, expected);
 }

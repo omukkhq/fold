@@ -638,6 +638,96 @@ async fn a_claude_code_author_and_an_omp_reviewer_each_run_on_their_own_login_of
     );
 }
 
+/// An omp reviewer waits on omp's own login while a Claude Code account is selected and usable. fold moves it to no other runtime or login by itself; a person changes the reviewer role, and only Continue with current role settings moves the waiting assignment, in a fresh Claude Code session that keeps its review claim.
+#[tokio::test]
+async fn a_waiting_omp_reviewer_moves_to_claude_code_only_when_a_person_continues_it() {
+    let run = assigned_on("omp/19.8.2", Login::Own).await;
+    let waits = |view: &Value| {
+        view["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["name"] == "inspector" && w["waits_for"] == "login")
+    };
+    let view = eventually(WAIT, async || {
+        let view = get(&run.api, "/workers").await;
+        if waits(&view) { Ok(view) } else { Err(view) }
+    })
+    .await;
+    let waiting = worker(&view, "inspector").clone();
+    let session = waiting["session_id"].as_str().unwrap().to_owned();
+    assert_eq!(waiting["route"]["runtime"], "omp");
+    let prompts = fs::read_to_string(run.home.join("prompts")).unwrap_or_default();
+    // The selected Claude Code account is an alternative, but no switch happens without a person.
+    assert_eq!(view["account"]["account"], "writer");
+    script(&run.home.join("app"), "inspector", &json!([]));
+
+    let request = async |method: Method, path: &str, body: Value| {
+        run.api
+            .request(method, &format!("/api/v1/projects/app{path}"), Some(&body))
+            .await
+            .unwrap()
+    };
+    let roles = request(
+        Method::PUT,
+        "/agent-settings",
+        json!({"roles": [{
+            "role": "reviewer", "runtime": "claude", "model": "fold-dev-stub",
+            "expected_runtime": "omp", "expected_model": MODEL, "expected_account": "writer",
+        }], "confirm_provider_change": true}),
+    )
+    .await;
+    assert!(roles.is_success(), "{roles:?}");
+    let view = get(&run.api, "/workers").await;
+    let kept = worker(&view, "inspector");
+    assert_eq!(
+        kept["planned_runtime"], "omp",
+        "a role change moves no assignment"
+    );
+    assert_eq!(kept["session_id"], session.as_str());
+    assert!(waits(&view), "{view}");
+
+    let moved = request(
+        Method::POST,
+        "/workers/inspector/apply-settings",
+        json!({
+            "expected_session": session, "expected_runtime": "claude",
+            "expected_model": "fold-dev-stub", "expected_account": "writer",
+        }),
+    )
+    .await;
+    assert!(moved.is_success(), "{moved:?}");
+    let view = eventually(WAIT, async || {
+        let view = get(&run.api, "/workers").await;
+        let row = worker(&view, "inspector");
+        assert_ne!(row["state"], "failed", "{view}");
+        if row["route"]["runtime"] == "claude" && row["route"]["running"] == true {
+            Ok(view)
+        } else {
+            Err(view)
+        }
+    })
+    .await;
+    let row = worker(&view, "inspector");
+    assert_eq!(row["planned_runtime"], "claude");
+    assert_eq!(row["route"]["account"], "writer");
+    assert_ne!(row["session_id"], session.as_str(), "a fresh session");
+    let previous = row["previous_sessions"].as_array().unwrap();
+    assert_eq!(previous.last().unwrap()["session_id"], session.as_str());
+    assert_eq!(previous.last().unwrap()["runtime"], "omp");
+    let proposal = get(&run.api, &format!("/proposals/{}", run.proposal)).await;
+    assert_eq!(
+        proposal["review_claim"]["holder"], "inspector",
+        "{proposal}"
+    );
+    assert_eq!(proposal["reviews"], json!([]), "no verdict was repeated");
+    assert_eq!(
+        fs::read_to_string(run.home.join("prompts")).unwrap_or_default(),
+        prompts,
+        "omp got no further turn"
+    );
+}
+
 #[tokio::test]
 async fn an_omp_older_than_the_minimum_never_reviews() {
     let run = assigned("omp/19.8.1").await;

@@ -549,6 +549,83 @@ describe("steps", () => {
     ).toBeNull();
   });
 
+  it("offers a stopped or failed assignment the saved settings with its old and new route", () => {
+    const route = {
+      runtime: "omp" as const,
+      account: "gpt-1",
+      model: "openai-codex/gpt-6.3-astra",
+      running: false,
+      native: false,
+    };
+    const reviewer = workerProcess("review-3", {
+      role: "reviewer",
+      area: null,
+      state: "stopped",
+      proposals: ["P-3"],
+      planned_runtime: "omp",
+      planned_model: "openai-codex/gpt-6.3-astra",
+      route,
+    });
+    const data = input({
+      human: "ana",
+      workers: workerList({
+        workers: [reviewer],
+        providers: [
+          providerAccount("anthropic", "work-a", ["default", "work-a"]),
+          providerAccount("openai-codex", "gpt-1", ["gpt-1"]),
+        ],
+        roles: [
+          {
+            role: "reviewer",
+            runtime: "claude",
+            model: "opus",
+            cache_ttl: "1h",
+          },
+        ],
+      }),
+    });
+    const handoff = (worker: typeof reviewer) =>
+      teamGroups({
+        ...data,
+        workers: { ...data.workers, workers: [worker] },
+      }).find((group) => group.kind === "review")?.rows[0]?.handoff;
+    const stopped = handoff(reviewer);
+    expect(stopped?.atRest).toBe(true);
+    expect(stopped?.blocked).toBeNull();
+    expect(stopped?.source).toBe(
+      "omp · openai-codex/gpt-6.3-astra · OpenAI Codex · gpt-1 (omp)",
+    );
+    expect(stopped?.destination).toBe(
+      "Claude Code · opus · Anthropic · work-a (Claude Code)",
+    );
+    expect(stopped?.body).toEqual({
+      expected_session: reviewer.session_id,
+      expected_runtime: "claude",
+      expected_model: "opus",
+      expected_account: "work-a",
+    });
+    const failed = handoff({ ...reviewer, state: "failed", route: null });
+    expect(failed?.atRest).toBe(true);
+    expect(failed?.source).toBe(
+      "omp · openai-codex/gpt-6.3-astra · OpenAI Codex · gpt-1 (omp)",
+    );
+    // A running worker without its attached process keeps waiting for the daemon's facts.
+    expect(
+      handoff({
+        ...reviewer,
+        state: "idle",
+        route: { ...route, running: false },
+      }),
+    ).toBeNull();
+    const working = handoff({
+      ...reviewer,
+      state: "working",
+      route: { ...route, running: true },
+    });
+    expect(working?.atRest).toBe(false);
+    expect(working?.blocked).toBe("Wait until the worker is idle.");
+  });
+
   it("shows where omp sends an assignment's requests once omp reported it", () => {
     const reviewer = (planned_destination?: {
       api: string;
