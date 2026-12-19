@@ -832,6 +832,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+    use fold_core::accounts::IdentityCheck;
 
     const TOKEN_A: &str = "sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const TOKEN_B: &str = "sk-ant-oat01-bbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -1137,6 +1138,105 @@ mod tests {
         );
         let replacement = prepare_native(&dir, &account).unwrap();
         assert_ne!(native_key(&replacement), Some(key));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_sign_in_with_another_identity_never_silently_takes_over_the_login() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("accounts");
+        let account = name("studio");
+        let key = LoginKey::new(Runtime::Claude, ANTHROPIC, &account);
+        let (ana, bo) = ("a".repeat(64), "b".repeat(64));
+        let home = prepare_native(&dir, &account).unwrap();
+        write_private_here(&home, CREDENTIALS_FILE, b"first").unwrap();
+        register_native(&dir, &account, &home, Some(ana.clone()), at(1)).unwrap();
+        lifecycle::mark_verified(&dir, &key, at(1), at(2), None).unwrap();
+        assert!(
+            prepare_relogin(&dir, &name("other")).is_err(),
+            "only an existing login"
+        );
+
+        let staging = prepare_relogin(&dir, &account).unwrap();
+        assert_ne!(staging, home);
+        write_private_here(&staging, CREDENTIALS_FILE, b"second").unwrap();
+        let refused =
+            replace_native(&dir, &account, &staging, Some(bo.clone()), false, at(3)).unwrap_err();
+        assert_eq!(refused.code(), codes::ACCOUNT_IDENTITY_CHANGED);
+        assert!(refused.message().contains("different identity"));
+        assert!(!staging.exists(), "the refused sign-in is gone");
+        let (stamp, kept) = binding(&dir, &account).unwrap().unwrap();
+        assert_eq!(stamp.added_at, at(1), "nothing changed");
+        assert_eq!(kept.native_dir(), Some(home.as_path()));
+        assert_eq!(
+            std::fs::read(home.join(CREDENTIALS_FILE)).unwrap(),
+            b"first"
+        );
+        assert!(
+            lifecycle::status(&dir, &key, at(1))
+                .unwrap()
+                .verified_at
+                .is_some()
+        );
+
+        let same = prepare_relogin(&dir, &account).unwrap();
+        write_private_here(&same, CREDENTIALS_FILE, b"refreshed").unwrap();
+        assert_eq!(
+            replace_native(&dir, &account, &same, Some(ana.clone()), false, at(1)).unwrap(),
+            IdentityCheck::Same
+        );
+        let (stamp, kept) = binding(&dir, &account).unwrap().unwrap();
+        assert_eq!(
+            kept.native_dir(),
+            Some(home.as_path()),
+            "the same folder and its sessions"
+        );
+        assert_eq!(
+            stamp.added_at,
+            at(2),
+            "a new registration time even without a clock step"
+        );
+        assert_eq!(
+            std::fs::read(home.join(CREDENTIALS_FILE)).unwrap(),
+            b"refreshed"
+        );
+        assert!(!same.exists());
+        assert_eq!(
+            lifecycle::status(&dir, &key, stamp.added_at)
+                .unwrap()
+                .verified_at,
+            None,
+            "a new sign-in is Not verified"
+        );
+
+        let other = prepare_relogin(&dir, &account).unwrap();
+        write_private_here(&other, CREDENTIALS_FILE, b"other").unwrap();
+        assert_eq!(
+            replace_native(&dir, &account, &other, Some(bo.clone()), true, at(9)).unwrap(),
+            IdentityCheck::Different
+        );
+        let (stamp, moved) = binding(&dir, &account).unwrap().unwrap();
+        assert_eq!(
+            moved.native_dir(),
+            Some(other.as_path()),
+            "a new folder, so new sessions"
+        );
+        assert_eq!(stamp.added_at, at(9));
+        assert_eq!(lifecycle::identity(&dir, &key).unwrap(), Some(bo));
+        assert_eq!(
+            std::fs::read(home.join(CREDENTIALS_FILE)).unwrap(),
+            b"refreshed",
+            "the old login stays with Claude Code"
+        );
+        let unknown = prepare_relogin(&dir, &account).unwrap();
+        write_private_here(&unknown, CREDENTIALS_FILE, b"unknown").unwrap();
+        assert_eq!(
+            replace_native(&dir, &account, &unknown, None, false, at(10))
+                .unwrap_err()
+                .code(),
+            codes::ACCOUNT_IDENTITY_CHANGED,
+            "a sign-in fold cannot match needs a confirmation"
+        );
     }
 
     #[cfg(target_os = "linux")]
