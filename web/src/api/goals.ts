@@ -48,6 +48,36 @@ export const goalsQuery = (slug: string) =>
     staleTime: Infinity,
   });
 
+/** Every goal whose latest version waits for a person's approval, across every page, so the Inbox counts all of them. Under the goal list, so every goal event reads it again. */
+export const pendingGoalsQuery = (slug: string) =>
+  queryOptions({
+    queryKey: [...keys.goals(slug), "pending"],
+    queryFn: async ({ signal }) => {
+      const goals: GoalPage["goals"] = [];
+      let after: string | null = null;
+      do {
+        const page: GoalPage = await unwrap<GoalPage>(
+          api.GET("/api/v1/projects/{slug}/goals", {
+            signal,
+            params: {
+              path: { slug },
+              query: { after: after ?? undefined, limit: 100 },
+            },
+          }),
+        );
+        goals.push(...page.goals.filter(awaitsApproval));
+        after = page.next;
+      } while (after !== null);
+      return goals;
+    },
+    staleTime: Infinity,
+  });
+
+/** A goal's latest version was submitted and no person decided it yet. */
+export function awaitsApproval({ review }: GoalPage["goals"][number]): boolean {
+  return review.submitted_at !== null && review.decision === null;
+}
+
 export const goalQuery = (slug: string, goal: string, version?: number) =>
   queryOptions({
     queryKey:

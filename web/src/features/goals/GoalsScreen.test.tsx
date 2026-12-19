@@ -538,7 +538,10 @@ describe("goal drafts", () => {
     ).toBe("/p/demo/goals/G-7");
     expect(
       calls
-        .filter((call) => call.path === `${base}/goals`)
+        // The Inbox reads every page for the approvals that wait, 100 at a time.
+        .filter(
+          (call) => call.path === `${base}/goals` && !call.search.has("limit"),
+        )
         .map((call) => call.search.get("after")),
     ).toEqual([null, "G-7"]);
     expect(screen.queryByRole("button", { name: "More goals" })).toBeNull();

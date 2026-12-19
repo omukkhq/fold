@@ -25,6 +25,7 @@ import {
   OctagonAlert,
   SearchX,
   ShieldAlert,
+  Target,
   Unplug,
   UserRound,
   Wrench,
@@ -32,6 +33,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { pendingGoalsQuery } from "@/api/goals";
 import { pendingPlansQuery } from "@/api/planCandidates";
 import {
   needsYouPeopleQuery,
@@ -40,6 +42,10 @@ import {
 } from "@/api/queries";
 import type { NeedsYouKind } from "@/api/workers";
 import { Count } from "@/components/badge/Chip";
+import {
+  goalDecisionLines,
+  type GoalDecisionLine,
+} from "@/features/goals/decisions";
 import { PlanRows } from "@/features/plan-reviews/PlanRows";
 import { ChecksFileChip } from "@/features/proposals/ChecksFileChip";
 import { Mono } from "@/components/mono/Mono";
@@ -126,6 +132,58 @@ const MINUTE_MS = 60_000;
 /** One row's frame: the icon, the words that may wrap, the time that stays on one line, and the chevron of a row that opens something. */
 const ROW = "flex items-start gap-10 rounded-s px-10 py-8";
 const ID = `${ID_CLASSES} font-semibold`;
+
+/** A goal version that waits for a person's approval, opening that exact version. */
+function GoalLine({
+  line,
+  now,
+  onOpen,
+}: {
+  line: GoalDecisionLine;
+  now: number;
+  onOpen: () => void;
+}) {
+  return (
+    <li>
+      <HrefLink
+        href={line.href}
+        onClick={onOpen}
+        className={cn(ROW, "hover:bg-sunken", insetFocusRing)}
+      >
+        <Target
+          aria-hidden="true"
+          size={16}
+          className="mt-2 shrink-0 text-text-2"
+        />
+        <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-10 gap-y-2">
+          <span className="min-w-0 grow basis-2/3 text-14 wrap-anywhere text-text">
+            {line.title}
+            {line.replaces !== null
+              ? ` · replaces active v${String(line.replaces)}`
+              : null}
+          </span>
+          <span className="shrink-0 text-13 whitespace-nowrap text-text-2 tabular-nums">
+            {formatAsOfMinute(now, line.since)}
+          </span>
+          <span className="line-clamp-2 min-w-0 basis-full text-13 wrap-anywhere text-text-2">
+            {line.outcome}
+            {line.submittedBy ? (
+              <>
+                {" · submitted by "}
+                <PersonName name={line.submittedBy} />
+              </>
+            ) : null}
+          </span>
+        </div>
+        <ChevronRight
+          aria-hidden="true"
+          size={16}
+          className="mt-2 shrink-0 text-text-2"
+        />
+      </HrefLink>
+    </li>
+  );
+}
 
 /** `5 files: README.md and 4 more`, with the path in the path face. */
 function FilesWords({ files }: { files: FilesSummary }) {
@@ -372,6 +430,7 @@ function tabClasses(current: boolean): string {
 export function Inbox({ slug }: { slug: string }) {
   const needs = useQuery(needsYouQuery(slug));
   const plans = useQuery(pendingPlansQuery(slug));
+  const goals = useQuery(pendingGoalsQuery(slug));
   const session = useQuery(sessionQuery());
   const feed = useFeed(slug);
   const status = useLiveStatus();
@@ -390,7 +449,8 @@ export function Inbox({ slug }: { slug: string }) {
     useQuery(needsYouPeopleQuery(slug)).data ?? [],
     now,
   );
-  const pending = plans.data?.length ?? 0;
+  const approvals = goalDecisionLines(slug, goals.data ?? []);
+  const pending = (plans.data?.length ?? 0) + approvals.length;
   const count = items.length + pending;
   const note = listNote(listState(needs), groups.length, {
     loading: "Loading what waits for you",
@@ -522,7 +582,31 @@ export function Inbox({ slug }: { slug: string }) {
                   className="px-10 py-12"
                 />
               ) : null}
-              {plans.data && pending > 0 ? (
+              {goals.isError ? (
+                <PanelNote
+                  note={{ failed: true, text: "Goal approvals could not load." }}
+                  onRetry={() => void goals.refetch()}
+                  className="px-10 py-12"
+                />
+              ) : null}
+              {approvals.length > 0 ? (
+                <section aria-label="Goal approvals">
+                  <h3 className="px-10 pt-12 pb-4 font-title text-13 font-semibold text-text-2">
+                    Goal approvals
+                  </h3>
+                  <ul>
+                    {approvals.map((line) => (
+                      <GoalLine
+                        key={line.key}
+                        line={line}
+                        now={now}
+                        onOpen={close}
+                      />
+                    ))}
+                  </ul>
+                </section>
+              ) : null}
+              {plans.data && plans.data.length > 0 ? (
                 <section aria-label="Plan reviews">
                   <h3 className="px-10 pt-12 pb-4 font-title text-13 font-semibold text-text-2">
                     Plan reviews
@@ -532,7 +616,11 @@ export function Inbox({ slug }: { slug: string }) {
               ) : null}
               {note &&
               (note.failed ||
-                (!pending && !plans.isError && !plans.isPending)) ? (
+                (!pending &&
+                  !plans.isError &&
+                  !plans.isPending &&
+                  !goals.isError &&
+                  !goals.isPending)) ? (
                 <PanelNote
                   note={note}
                   onRetry={() => void needs.refetch()}

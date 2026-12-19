@@ -90,7 +90,7 @@ export function errorReply(status: number, code: string): StubReply {
 }
 
 /**
- * The routes every screen inside the project shell reads besides its own: the session, the project list, each project, its agents, its messages and what needs a human.
+ * The routes every screen inside the project shell reads besides its own: the session, the project list, each project, its agents, its messages, what needs a human and the goals that wait for an approval.
  */
 export function shellRoutes(slugs: readonly string[]): Record<string, Route> {
   const projects = slugs.map((slug) => ({
@@ -115,6 +115,7 @@ export function shellRoutes(slugs: readonly string[]): Record<string, Route> {
     };
     routes[`GET ${base}/needs-you`] = { body: { items: [] } };
     routes[`GET ${base}/main/plans`] = { body: { plans: [], next: null } };
+    routes[`GET ${base}/goals`] = { body: { goals: [], next: null } };
   }
   return routes;
 }
