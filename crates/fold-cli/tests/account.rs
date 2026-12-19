@@ -6,7 +6,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use fold_core::ProjectConfig;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tempfile::TempDir;
 
 const TOKEN_A: &str = "sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -843,7 +843,7 @@ fn an_anthropic_account_holds_one_login_of_each_harness_and_loses_one_at_a_time(
     let account = &host.preview(None)["projects"][0]["account"];
     assert_eq!(
         (&account["kind"], &account["omp_login"]),
-        (&json!("omp"), &json!(true))
+        (&serde_json::json!("omp"), &serde_json::json!(true))
     );
     let joined = host.fold_with_input(&["account", "add", "solo"], TOKEN_B);
     assert!(joined.status.success(), "{}", stderr(&joined));
@@ -855,7 +855,7 @@ fn an_anthropic_account_holds_one_login_of_each_harness_and_loses_one_at_a_time(
     let account = &host.preview(None)["projects"][0]["account"];
     assert_eq!(
         (&account["kind"], &account["omp_login"]),
-        (&json!("named"), &json!(true))
+        (&serde_json::json!("named"), &serde_json::json!(true))
     );
     assert!(
         stdout(&host.fold(&["account", "preview"])).contains(
