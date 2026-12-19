@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/errors";
-import type { ProviderAccount } from "@/api/workers";
+import type { ChoiceLogin, ProviderAccount } from "@/api/workers";
 import { workerList, workerProcess } from "@/test/workers";
 import {
   DEFAULT_ACCOUNT,
   accountFailure,
   accountHint,
   accountOptions,
+  canVerify,
+  loginBadges,
+  loginRows,
   loginUsed,
   outcomeLine,
+  paidCheckText,
   projectAccount,
   providerName,
   providerOf,
@@ -19,8 +23,21 @@ import {
   shownValue,
   switchBackTarget,
   switchSummary,
+  verifyBody,
+  verifyLabel,
+  verifyResult,
   waitingProviders,
 } from "./accountModel";
+
+function login(fields: Partial<ChoiceLogin> = {}): ChoiceLogin {
+  return {
+    runtime: "claude",
+    kind: "setup_token",
+    paid_check: true,
+    status: { state: "active", state_since: null, verified_at: null },
+    ...fields,
+  };
+}
 
 function view(fields: Partial<ProviderAccount> = {}): ProviderAccount {
   const accounts = fields.accounts ?? [DEFAULT_ACCOUNT, "work-a", "work-b"];
@@ -32,6 +49,7 @@ function view(fields: Partial<ProviderAccount> = {}): ProviderAccount {
       name,
       runtimes: name === DEFAULT_ACCOUNT ? [] : ["claude" as const],
       usable: true,
+      logins: [],
     })),
     runtimes: ["claude"],
     ...fields,
@@ -43,8 +61,8 @@ const CODEX: ProviderAccount = {
   account: "gpt-1",
   accounts: [DEFAULT_ACCOUNT, "gpt-1"],
   choices: [
-    { name: DEFAULT_ACCOUNT, runtimes: [], usable: true },
-    { name: "gpt-1", runtimes: ["omp"], usable: true },
+    { name: DEFAULT_ACCOUNT, runtimes: [], usable: true, logins: [] },
+    { name: "gpt-1", runtimes: ["omp"], usable: true, logins: [] },
   ],
   runtimes: ["omp"],
 };
@@ -70,10 +88,10 @@ describe("accountModel", () => {
     const mixed = view({
       accounts: [DEFAULT_ACCOUNT, "work-a", "omp-a", "both"],
       choices: [
-        { name: DEFAULT_ACCOUNT, runtimes: [], usable: true },
-        { name: "work-a", runtimes: ["claude"], usable: true },
-        { name: "omp-a", runtimes: ["omp"], usable: true },
-        { name: "both", runtimes: ["claude", "omp"], usable: true },
+        { name: DEFAULT_ACCOUNT, runtimes: [], usable: true, logins: [] },
+        { name: "work-a", runtimes: ["claude"], usable: true, logins: [] },
+        { name: "omp-a", runtimes: ["omp"], usable: true, logins: [] },
+        { name: "both", runtimes: ["claude", "omp"], usable: true, logins: [] },
       ],
     });
     expect(accountOptions(mixed).map((option) => option.label)).toEqual([
@@ -132,7 +150,9 @@ describe("accountModel", () => {
     );
     const other = view({
       account: "omp-a",
-      choices: [{ name: "omp-a", runtimes: ["omp"], usable: false }],
+      choices: [
+        { name: "omp-a", runtimes: ["omp"], usable: false, logins: [] },
+      ],
     });
     expect(accountHint(other, false)).toBe(
       "omp-a has no Claude Code login, which a role on Anthropic runs on. Add one with fld account login omp-a on the host, or choose default.",
@@ -140,7 +160,9 @@ describe("accountModel", () => {
     const claudeOnly = view({
       account: "work-a",
       runtimes: ["claude", "omp"],
-      choices: [{ name: "work-a", runtimes: ["claude"], usable: false }],
+      choices: [
+        { name: "work-a", runtimes: ["claude"], usable: false, logins: [] },
+      ],
     });
     expect(accountHint(claudeOnly, false)).toBe(
       "work-a has no omp login, which a role on Anthropic runs on. Add one with fld account login work-a --provider anthropic --runtime omp on the host, or choose default.",
@@ -295,5 +317,121 @@ describe("accountModel", () => {
         }),
       ).toBeNull();
     });
+  });
+});
+
+describe("the lifecycle of a login", () => {
+  it("lists each login of the named choices and leaves default out", () => {
+    const both = {
+      ...view(),
+      choices: [
+        { name: DEFAULT_ACCOUNT, runtimes: [], usable: true, logins: [] },
+        {
+          name: "both",
+          runtimes: ["claude" as const, "omp" as const],
+          usable: true,
+          logins: [
+            login(),
+            login({ runtime: "omp", kind: "omp", paid_check: false }),
+          ],
+        },
+      ],
+    };
+    expect(loginRows(both).map((row) => row.key)).toEqual([
+      "both:claude",
+      "both:omp",
+    ]);
+  });
+
+  it("marks a login fold has not verified for a person, and a disabled one as refused", () => {
+    expect(loginBadges(login())).toEqual([
+      { text: "Not verified", tone: "warn" },
+    ]);
+    const verified = login({
+      status: { state: "draining", state_since: 5, verified_at: 4 },
+    });
+    expect(loginBadges(verified)).toEqual([
+      { text: "Verified", tone: "ok" },
+      { text: "Draining", tone: "warn" },
+    ]);
+    const disabled = login({
+      status: { state: "disabled", state_since: 5, verified_at: null },
+    });
+    expect(loginBadges(disabled)).toEqual([
+      { text: "Not verified", tone: "warn" },
+      { text: "Disabled", tone: "bad" },
+    ]);
+    expect(canVerify(disabled)).toBe(false);
+    expect(canVerify(verified)).toBe(true);
+    expect(verifyLabel(login())).toBe("Verify");
+    expect(verifyLabel(verified)).toBe("Verify again");
+  });
+
+  it("asks before a paid check only, and sends the confirmation only for one", () => {
+    expect(paidCheckText("work-a", login())).toContain(
+      "paid from that login's subscription",
+    );
+    const omp = login({ runtime: "omp", kind: "omp", paid_check: false });
+    expect(paidCheckText("omp-a", omp)).toBeNull();
+    expect(
+      verifyBody(
+        "anthropic",
+        { key: "k", account: "work-a", login: login() },
+        true,
+      ),
+    ).toEqual({
+      provider: "anthropic",
+      account: "work-a",
+      runtime: "claude",
+      confirm_paid: true,
+    });
+    expect(
+      verifyBody(
+        "openai-codex",
+        { key: "k", account: "omp-a", login: omp },
+        true,
+      ).confirm_paid,
+    ).toBe(false);
+  });
+
+  it("says what a check showed", () => {
+    const status = {
+      state: "active" as const,
+      state_since: null,
+      verified_at: 9,
+    };
+    expect(verifyResult("work-a", { status, unchecked: null })).toBe(
+      "work-a is verified.",
+    );
+    expect(
+      verifyResult("work-a", {
+        status: { ...status, verified_at: null },
+        unchecked: "Claude Code could not reach the model",
+      }),
+    ).toBe(
+      "work-a is still Not verified: Claude Code could not reach the model.",
+    );
+    expect(
+      verifyResult("work-a", {
+        status: { ...status, verified_at: null },
+        unchecked: null,
+      }),
+    ).toBe("work-a is still Not verified.");
+  });
+
+  it("names the step for each refusal of the lifecycle", () => {
+    for (const code of [
+      "account_disabled",
+      "account_draining",
+      "account_token_rejected",
+      "paid_check_unconfirmed",
+    ]) {
+      const failure = accountFailure(refused(code));
+      expect(failure.code).toBe(code);
+      expect(failure.text.length).toBeGreaterThan(0);
+    }
+    expect(accountFailure(refused("account_disabled")).text).toContain(
+      "fld account enable",
+    );
   });
 });

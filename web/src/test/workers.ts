@@ -87,6 +87,7 @@ export function providerAccount(
       name,
       runtimes: name === "default" ? [] : [runtime],
       usable: true,
+      logins: [],
     })),
     runtimes: [runtime],
   };

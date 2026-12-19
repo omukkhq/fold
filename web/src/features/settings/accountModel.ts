@@ -2,11 +2,15 @@ import { apiErrorCode } from "@/api/errors";
 import type {
   AccountProvider,
   AccountSwitch,
+  ChoiceLogin,
   ProviderAccount,
   SwitchOutcome,
+  VerifiedLogin,
+  VerifyLoginBody,
   WorkerList,
   WorkerRuntime,
 } from "@/api/workers";
+import type { ChipTone } from "@/components/badge/chips";
 import { failureText } from "@/format/failure";
 import type { Failure } from "../workers/startLead";
 
@@ -235,6 +239,26 @@ export function accountFailure(
       };
     case "invalid_account_name":
       return { code, text: "The daemon refused the account's name." };
+    case "account_disabled":
+      return {
+        code,
+        text: "The host disabled that login. Choose another login, or ask the host operator to run fld account enable after a check.",
+      };
+    case "account_draining":
+      return {
+        code,
+        text: "The host drains that login, so nothing new starts on it. Choose another login.",
+      };
+    case "account_token_rejected":
+      return {
+        code,
+        text: "The provider refused the login. Sign in again on the host, or give it a new token, then verify it again.",
+      };
+    case "paid_check_unconfirmed":
+      return {
+        code,
+        text: "The check of a Claude Code login is a paid turn. Confirm it to verify the login.",
+      };
     case "invalid_config":
       return {
         code,
@@ -303,4 +327,90 @@ export function outcomeLine(agent: AccountSwitch["agents"][number]): string {
   const reason =
     agent.outcome === "failed" && agent.reason ? ` (${agent.reason})` : "";
   return `@${agent.name}: ${outcomeNames[agent.outcome]}${reason}`;
+}
+
+/** How fold holds each kind of login, in the words Settings shows. */
+export const loginKindNames: Record<ChoiceLogin["kind"], string> = {
+  setup_token: "Stored setup token",
+  native: "Claude Code login",
+  omp: "omp login",
+};
+
+export interface LoginRow {
+  /** Unique within the provider: the account name and the harness. */
+  key: string;
+  account: string;
+  login: ChoiceLogin;
+}
+
+/** Each login of the provider's named choices, in choice order; `default` has no registration fold verifies. */
+export function loginRows(view: ProviderAccount): LoginRow[] {
+  return view.choices.flatMap((choice) =>
+    choice.logins.map((login) => ({
+      key: `${choice.name}:${login.runtime}`,
+      account: choice.name,
+      login,
+    })),
+  );
+}
+
+export interface LoginBadge {
+  text: string;
+  tone: ChipTone;
+}
+
+/** The state of a login: gold where a person must act, such as a login fold has not verified, red when fold makes no call with it. */
+export function loginBadges(login: ChoiceLogin): LoginBadge[] {
+  const badges: LoginBadge[] = [
+    login.status.verified_at === null
+      ? { text: "Not verified", tone: "warn" }
+      : { text: "Verified", tone: "ok" },
+  ];
+  if (login.status.state === "draining") {
+    badges.push({ text: "Draining", tone: "warn" });
+  } else if (login.status.state === "disabled") {
+    badges.push({ text: "Disabled", tone: "bad" });
+  }
+  return badges;
+}
+
+/** A disabled login comes back only through `fld account enable` on the host, which checks it first. */
+export function canVerify(login: ChoiceLogin): boolean {
+  return login.status.state !== "disabled";
+}
+
+export function verifyLabel(login: ChoiceLogin): string {
+  return login.status.verified_at === null ? "Verify" : "Verify again";
+}
+
+/** What the person confirms before a paid check; `null` for a check that sends no prompt. */
+export function paidCheckText(
+  account: string,
+  login: ChoiceLogin,
+): string | null {
+  if (!login.paid_check) return null;
+  return `fold checks ${account} with one small Claude Code turn. The turn is paid from that login's subscription. A passed check shows that the provider answered, not that the login has capacity left.`;
+}
+
+export function verifyBody(
+  provider: AccountProvider,
+  row: LoginRow,
+  confirmed: boolean,
+): VerifyLoginBody {
+  return {
+    provider,
+    account: row.account,
+    runtime: row.login.runtime,
+    confirm_paid: confirmed && row.login.paid_check,
+  };
+}
+
+/** The line after a check: why it could not tell, or that it passed. */
+export function verifyResult(account: string, result: VerifiedLogin): string {
+  if (result.unchecked !== null) {
+    return `${account} is still Not verified: ${result.unchecked}.`;
+  }
+  return result.status.verified_at === null
+    ? `${account} is still Not verified.`
+    : `${account} is verified.`;
 }

@@ -1,11 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
-import { RefreshCw, RotateCcw, Undo2 } from "lucide-react";
+import { RefreshCw, RotateCcw, ShieldCheck, Undo2 } from "lucide-react";
+import { useState } from "react";
 import { apiErrorCode } from "@/api/errors";
 import { workersQuery } from "@/api/queries";
 import type { AccountProvider, WorkerList } from "@/api/workers";
+import { Chip } from "@/components/badge/Chip";
 import { Button } from "@/components/button/Button";
 import { FieldHintClass, SENTENCE_HINT } from "@/components/form/Field";
 import { Select } from "@/components/form/controls";
+import { Dialog } from "@/components/overlay/Dialog";
 import { FailurePanel } from "@/components/states/FailurePanel";
 import { Skeleton } from "@/components/states/Skeleton";
 import { ErrorNote } from "../workers/parts";
@@ -14,8 +17,14 @@ import {
   accountFailure,
   accountHint,
   accountOptions,
+  canVerify,
+  type LoginRow,
+  loginBadges,
+  loginKindNames,
+  loginRows,
   loginUsed,
   outcomeLine,
+  paidCheckText,
   projectAccount,
   providerName,
   providerOf,
@@ -25,8 +34,115 @@ import {
   shownValue,
   switchBackTarget,
   switchSummary,
+  verifyBody,
+  verifyLabel,
+  verifyResult,
 } from "./accountModel";
-import { useAccountRetry, useAccountSelection } from "./useAccountSelection";
+import {
+  useAccountRetry,
+  useAccountSelection,
+  useLoginVerify,
+} from "./useAccountSelection";
+
+/** Each named login with how fold holds it and whether fold verified it. A Verify of a Claude Code login asks first, because its check is a paid turn. */
+function LoginList({
+  slug,
+  provider,
+  rows,
+  disabled,
+}: {
+  slug: string;
+  provider: AccountProvider;
+  rows: LoginRow[];
+  disabled: boolean;
+}) {
+  const check = useLoginVerify(slug, provider);
+  const [asking, setAsking] = useState<LoginRow | null>(null);
+  if (!rows.length) return null;
+  const busy = disabled || check.pending !== undefined;
+  const askText = asking ? paidCheckText(asking.account, asking.login) : null;
+  return (
+    <div className="flex flex-col gap-4">
+      <h4 className="text-13 font-semibold text-text">Logins</h4>
+      <ul className="flex flex-col gap-4">
+        {rows.map((row) => (
+          <li
+            key={row.key}
+            className="flex flex-wrap items-center gap-8 text-13 text-text-2"
+          >
+            <span className="font-medium text-text">{row.account}</span>
+            <span>
+              {runtimeNames[row.login.runtime]} ·{" "}
+              {loginKindNames[row.login.kind]}
+            </span>
+            {loginBadges(row.login).map((badge) => (
+              <Chip key={badge.text} tone={badge.tone}>
+                {badge.text}
+              </Chip>
+            ))}
+            {canVerify(row.login) ? (
+              <Button
+                size="sm"
+                icon={<ShieldCheck aria-hidden="true" size={14} />}
+                disabled={busy}
+                pending={
+                  check.pending?.account === row.account &&
+                  check.pending.runtime === row.login.runtime
+                }
+                pendingLabel={`Checking ${row.account}…`}
+                onClick={() => {
+                  if (paidCheckText(row.account, row.login) === null) {
+                    check.verify(verifyBody(provider, row, false));
+                  } else {
+                    setAsking(row);
+                  }
+                }}
+              >
+                {verifyLabel(row.login)}
+              </Button>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {check.result && check.done ? (
+        <p role="status" className="text-13 text-text-2">
+          {verifyResult(check.done.account, check.result)}
+        </p>
+      ) : null}
+      {check.failure ? <ErrorNote failure={check.failure} /> : null}
+      <Dialog
+        open={asking !== null}
+        onOpenChange={(open) => {
+          if (!open) setAsking(null);
+        }}
+        title={asking ? `Verify ${asking.account}?` : "Verify the login?"}
+        description={askText ?? undefined}
+        footer={
+          <div className="flex justify-end gap-8">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setAsking(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              icon={<ShieldCheck aria-hidden="true" size={15} />}
+              onClick={() => {
+                if (asking) check.verify(verifyBody(provider, asking, true));
+                setAsking(null);
+              }}
+            >
+              Run the paid check
+            </Button>
+          </div>
+        }
+      />
+    </div>
+  );
+}
 
 function AccountChoice({
   slug,
@@ -153,6 +269,12 @@ function AccountChoice({
           </div>
         </div>
       ) : null}
+      <LoginList
+        slug={slug}
+        provider={provider}
+        rows={loginRows(view)}
+        disabled={disabled || reconnecting}
+      />
       <span className="sr-only" role="status">
         {pending ? `Selecting ${name} login ${pending}…` : null}
       </span>

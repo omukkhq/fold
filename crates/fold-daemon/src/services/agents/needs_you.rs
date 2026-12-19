@@ -11,8 +11,9 @@ use fold_core::turn_waits::{
     LIMIT_WAIT_HINT, LimitKind, NETWORK_WAIT_HINT, WaitReason, login_wait_hint, shows_wait,
 };
 use fold_core::{
-    AddressedAs, AgentName, CheckRunId, Choice, HumanName, MessageId, PermissionQuestionId,
-    ProposalId, RequestId, ReviewBatchId, Sender, Target, TaskId, Timestamp, WorkerState, codes,
+    AddressedAs, AgentName, CheckRunId, Choice, FoldError, HumanName, MessageId,
+    PermissionQuestionId, ProposalId, RequestId, ReviewBatchId, Sender, Target, TaskId, Timestamp,
+    WorkerState, codes,
 };
 use fold_store::agents::{self, QuestionKind};
 use fold_store::reviews;
@@ -440,7 +441,7 @@ pub struct NeedsYouItem {
     pub log: Option<String>,
     /// The folder of a `CleanupFailed`: a workspace id, or `checks` for fold's check folder.
     pub folder: Option<String>,
-    /// The stable code of a `CleanupFailed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`.
+    /// The stable code of a `CleanupFailed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; of a `LoginRefused` that fold holds because the host disabled or drains the login: `account_disabled` or `account_draining`.
     pub code: Option<&'static str>,
     /// The proposal version of an `IntegrationBlocked`.
     pub version: Option<u32>,
@@ -1071,13 +1072,49 @@ fn wait_items(
         .into_values()
         .map(|(mut item, _)| {
             item.agents.sort_unstable();
+            held_login(&mut item);
             item
         })
         .collect()
 }
 
+/// A login wait that fold itself holds because the host drains or disabled the login names that cause and its step, not a sign-in.
+fn held_login(item: &mut NeedsYouItem) {
+    let code = match item.title.as_deref() {
+        Some(codes::ACCOUNT_DISABLED) => codes::ACCOUNT_DISABLED,
+        Some(codes::ACCOUNT_DRAINING) => codes::ACCOUNT_DRAINING,
+        _ => return,
+    };
+    item.code = Some(code);
+    if let Some(refused) = item.held_refusal() {
+        item.title = Some(refused.message().to_owned());
+        item.reason = refused.hint().map(str::to_owned);
+    }
+}
 impl NeedsYouItem {
+    /// The refusal of a login wait that fold holds because the host disabled or drains the login.
+    fn held_refusal(&self) -> Option<FoldError> {
+        let state = match self.code {
+            Some(codes::ACCOUNT_DISABLED) => fold_core::accounts::LoginState::Disabled,
+            Some(codes::ACCOUNT_DRAINING) => fold_core::accounts::LoginState::Draining,
+            _ => return None,
+        };
+        let name = self.account.as_ref()?;
+        Some(fold_core::accounts::login_refused(
+            state,
+            self.provider.as_deref().unwrap_or("its provider"),
+            name,
+            &crate::services::agents::accounts::lifecycle::enable_step(name),
+        ))
+    }
+
     pub(crate) fn login_hint(&self, can_switch: bool) -> String {
+        if let Some(hint) = self
+            .held_refusal()
+            .and_then(|refused| refused.hint().map(str::to_owned))
+        {
+            return hint;
+        }
         if self.runtime != Some(Runtime::Omp) {
             return login_wait_hint(self.account.as_ref(), can_switch);
         }

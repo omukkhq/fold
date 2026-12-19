@@ -27,6 +27,10 @@ export type ProviderAccount = Schemas["ProviderAccountsEntry"];
 export type AccountChoice = Schemas["AccountChoiceEntry"];
 export type AccountSwitch = Schemas["AccountSwitchEntry"];
 export type SwitchOutcome = Schemas["SwitchOutcomeEntry"];
+export type ChoiceLogin = Schemas["ChoiceLoginEntry"];
+export type LoginState = Schemas["LoginStateEntry"];
+export type VerifyLoginBody = Schemas["VerifyLoginBody"];
+export type VerifiedLogin = Schemas["VerifiedLoginEntry"];
 /** A provider id as omp names it, such as `anthropic` or `openai-codex`. */
 export type AccountProvider = string;
 export type OmpModel = Schemas["OmpModelEntry"];
@@ -84,6 +88,19 @@ export function retryAccountSwitch(
 ): Promise<ProviderAccount> {
   return unwrap(
     api.POST("/api/v1/projects/{slug}/account/retry", {
+      params: { path: { slug } },
+      body,
+    }),
+  );
+}
+
+/** Checks one login now; a Claude Code check is a paid model turn, so the body carries the person's confirmation. The answer comes after the check. */
+export function verifyLogin(
+  slug: string,
+  body: VerifyLoginBody,
+): Promise<VerifiedLogin> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/account/verify", {
       params: { path: { slug } },
       body,
     }),

@@ -8,6 +8,8 @@ import {
   type AccountProvider,
   retryAccountSwitch,
   setProjectAccount,
+  type VerifyLoginBody,
+  verifyLogin,
 } from "@/api/workers";
 import { useLiveStatus } from "@/live/status";
 import { accountFailure } from "./accountModel";
@@ -92,5 +94,22 @@ export function useAccountRetry(
     pending: retry.isPending,
     failure: retry.isError ? accountFailure(retry.error, provider) : null,
     retry: retry.mutate,
+  };
+}
+
+/** A person's check of one login; it stays pending until the daemon answers, which can take up to a minute, and the list is read again. */
+export function useLoginVerify(slug: string, provider: AccountProvider) {
+  const client = useQueryClient();
+  const verify = useMutation({
+    mutationKey: ["login-verify", slug, provider],
+    mutationFn: (body: VerifyLoginBody) => verifyLogin(slug, body),
+    onSettled: () => client.invalidateQueries({ queryKey: keys.workers(slug) }),
+  });
+  return {
+    pending: verify.isPending ? verify.variables : undefined,
+    result: verify.isSuccess ? verify.data : undefined,
+    done: verify.isSuccess ? verify.variables : undefined,
+    failure: verify.isError ? accountFailure(verify.error, provider) : null,
+    verify: verify.mutate,
   };
 }

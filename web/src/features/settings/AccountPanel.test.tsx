@@ -356,4 +356,137 @@ describe("AccountPanel", () => {
       await screen.findByText("Could not load the project's account"),
     ).toBeTruthy();
   });
+
+  it("verifies a Claude Code login only after the person confirms the paid check, pending until the daemon answers", async () => {
+    let verifiedAt: number | null = null;
+    let answer: () => void = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const view = () => {
+      const base = providerAccount("anthropic", "work-a", [
+        "default",
+        "work-a",
+        "omp-a",
+      ]);
+      return {
+        ...base,
+        choices: base.choices.map((choice) =>
+          choice.name === "default"
+            ? choice
+            : {
+                ...choice,
+                logins: [
+                  choice.name === "work-a"
+                    ? {
+                        runtime: "claude" as const,
+                        kind: "setup_token" as const,
+                        paid_check: true,
+                        status: {
+                          state: "active" as const,
+                          state_since: null,
+                          verified_at: verifiedAt,
+                        },
+                      }
+                    : {
+                        runtime: "omp" as const,
+                        kind: "omp" as const,
+                        paid_check: false,
+                        status: {
+                          state: "disabled" as const,
+                          state_since: 1_760_000_000_000,
+                          verified_at: null,
+                        },
+                      },
+                ],
+              },
+        ),
+      };
+    };
+    const calls = stubFetch({
+      [WORKERS]: () => ({ body: workerList({ providers: [view()] }) }),
+      "POST /api/v1/projects/demo/account/verify": async () => {
+        await answered;
+        verifiedAt = 1_760_000_000_000;
+        return {
+          body: {
+            status: {
+              state: "active",
+              state_since: null,
+              verified_at: verifiedAt,
+            },
+            unchecked: null,
+          },
+        };
+      },
+    });
+    show();
+    expect(await screen.findAllByText("Not verified")).toHaveLength(2);
+    expect(screen.getByText("Disabled")).toBeTruthy();
+    expect(screen.getByText("Claude Code · Stored setup token")).toBeTruthy();
+    expect(
+      screen.getAllByRole("button", { name: /^Verify/ }),
+      "a disabled login comes back only through the host",
+    ).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Verify" }));
+    expect(
+      await screen.findByText(/one small Claude Code turn\. The turn is paid/),
+    ).toBeTruthy();
+    expect(calls.some((call) => call.path.endsWith("/verify"))).toBe(false);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Run the paid check" }),
+    );
+    expect(
+      await screen.findByRole("button", { name: "Checking work-a…" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("work-a is verified.")).toBeNull();
+    answer();
+    expect(await screen.findByText("work-a is verified.")).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Verify again" }),
+    ).toBeTruthy();
+    expect(calls.find((call) => call.path.endsWith("/verify"))?.body).toEqual({
+      provider: "anthropic",
+      account: "work-a",
+      runtime: "claude",
+      confirm_paid: true,
+    });
+  });
+
+  it("a cancelled paid check sends nothing", async () => {
+    const base = providerAccount("anthropic", "work-a", ["default", "work-a"]);
+    const view = {
+      ...base,
+      choices: base.choices.map((choice) =>
+        choice.name === "default"
+          ? choice
+          : {
+              ...choice,
+              logins: [
+                {
+                  runtime: "claude" as const,
+                  kind: "native" as const,
+                  paid_check: true,
+                  status: {
+                    state: "draining" as const,
+                    state_since: 1_760_000_000_000,
+                    verified_at: 1_760_000_000_000,
+                  },
+                },
+              ],
+            },
+      ),
+    };
+    const calls = stubFetch({
+      [WORKERS]: () => ({ body: workerList({ providers: [view] }) }),
+    });
+    show();
+    expect(await screen.findByText("Draining")).toBeTruthy();
+    expect(screen.getByText("Verified")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Verify again" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Cancel" }),
+    );
+    expect(calls.some((call) => call.path.endsWith("/verify"))).toBe(false);
+  });
 });

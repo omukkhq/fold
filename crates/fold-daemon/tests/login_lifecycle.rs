@@ -93,6 +93,32 @@ async fn acceptance_ac07_an_emergency_disable_parks_the_agents_and_never_falls_b
     );
     let (_, used) = harness.socket(Method::GET, USE, None).await;
     assert_eq!(used["uses"][0]["waiting"], json!([LEAD]));
+    let (status, needs) = harness
+        .http(Method::GET, "/api/v1/projects/demo/needs-you", None, HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{needs}");
+    let item = needs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "login_refused")
+        .unwrap_or_else(|| panic!("no login wait in {needs}"));
+    assert_eq!(item["agents"], json!([LEAD]));
+    assert!(
+        item["title"]
+            .as_str()
+            .unwrap()
+            .contains("work-a is disabled"),
+        "{item}"
+    );
+    assert!(
+        item["reason"]
+            .as_str()
+            .unwrap()
+            .contains("fld account enable work-a"),
+        "{item}"
+    );
+    holds_no_token("Needs you", &needs.to_string());
     assert_eq!(used["uses"][0]["running"], json!([]));
 
     // Another apply, a selection of the disabled login and a new selection all keep the lead from any other login.
