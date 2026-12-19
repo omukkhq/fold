@@ -19,6 +19,7 @@ pub mod remote;
 pub mod reset;
 pub mod share;
 pub mod stash;
+pub mod team;
 pub mod transcript;
 pub mod untrack;
 pub mod web;

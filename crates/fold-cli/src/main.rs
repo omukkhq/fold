@@ -121,6 +121,10 @@ enum Command {
     Cost(commands::cost::CostArgs),
     /// Run an experiment on one launch setting of a role, show each arm's numbers, and record the decision; adopting prints the config change for you to apply
     Experiment(commands::experiments::ExperimentArgs),
+    /// Show or choose who starts the project's task workers: standard (the area leads) or compact (also the main agent, for a task whose area has no lead)
+    TeamMode(commands::team::TeamModeArgs),
+    /// Show, or turn on or off, the project's knowledge: the lessons and proposed rules the agents search and record
+    Knowledge(commands::team::KnowledgeArgs),
     /// Print the path of an agent's Claude Code transcript, the file of its current session; --tail N prints the file's last N lines instead
     Transcript(commands::transcript::TranscriptArgs),
     /// Development helpers
@@ -178,6 +182,8 @@ fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
         Command::Milestone(args) => ("milestone", args.project()),
         Command::Plan(args) => ("plan", args.project()),
         Command::Experiment(args) => ("experiment", args.project()),
+        Command::TeamMode(args) => ("team-mode", args.project()),
+        Command::Knowledge(args) => ("knowledge", args.project()),
         _ => return None,
     })
 }
@@ -311,6 +317,8 @@ fn run_as(
         }
         Some(Command::Cost(args)) => commands::cost::run_cost(&args, out).map_err(Failure::Remote),
         Some(Command::Experiment(args)) => args.run(out).map_err(Failure::Remote),
+        Some(Command::TeamMode(args)) => args.run(out).map_err(Failure::Remote),
+        Some(Command::Knowledge(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Transcript(args)) => {
             commands::transcript::run_transcript(&args, out).map_err(Failure::Remote)
         }
@@ -617,8 +625,21 @@ mod tests {
     #[test]
     fn the_host_commands_are_the_ones_only_the_owner_runs() {
         for name in [
-            "init", "serve", "mcp", "restart", "setup", "gc", "claude", "new", "pause", "resume",
-            "remote", "push", "pull",
+            "init",
+            "serve",
+            "mcp",
+            "restart",
+            "setup",
+            "gc",
+            "claude",
+            "new",
+            "pause",
+            "resume",
+            "remote",
+            "push",
+            "pull",
+            "team-mode",
+            "knowledge",
         ] {
             let command = parsed(&["fld", name]);
             assert_eq!(host_command(&command), Some((name, None)), "{name}");

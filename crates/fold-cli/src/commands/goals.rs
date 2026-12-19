@@ -394,6 +394,18 @@ impl Options {
         } else {
             Method::GET
         };
+        self.request_with(method, action, body, out, human)
+    }
+
+    /// [`Options::request`] with the method named.
+    pub(super) fn request_with<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        action: &str,
+        body: Option<&Value>,
+        out: &mut impl Write,
+        human: impl FnOnce(T) -> Result<Vec<String>, RemoteError>,
+    ) -> Result<(), RemoteError> {
         let response = request_project_with(
             self.socket.as_deref(),
             self.project.as_deref(),
