@@ -1133,8 +1133,8 @@ describe("AgentsScreen", () => {
     );
     await userEvent.click(panel.getByRole("button", { name: "Milestone" }));
     expect(
-      panel.getByRole("link", { name: /G-2 v3 · MS-5/ }).getAttribute("href"),
-    ).toBe("/p/demo/goals/G-2?version=3&milestone=MS-5");
+      panel.getByRole("link", { name: /G-2 · MS-5/ }).getAttribute("href"),
+    ).toBe("/p/demo/milestones/MS-5");
     expect(panel.getByText("Shared")).toBeTruthy();
     expect(panel.getByText("Unattributed")).toBeTruthy();
     await userEvent.click(panel.getByRole("button", { name: "Proposal" }));
