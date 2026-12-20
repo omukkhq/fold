@@ -369,33 +369,32 @@ fn locate(scope: &Scope, own: &[Vec<PathBuf>], path: &Path) -> Result<Located, F
     .with_hint(READ_HINT))
 }
 
-/// `rest` as a path below its folder; `None` when it is the folder itself. `.`, `..`, `.fold` and `.git` are refused at any depth.
+/// `rest` as a path below its folder; `None` when it is the folder itself. `.`, `..`, `.fold` and `.git` are refused at any depth, `.fold` and `.git` in any case, because a file system that ignores case, as macOS's does by default, opens `.fold` for `.FOLD`.
 fn repo_path(rest: &Path, path: &Path) -> Result<Option<RepoPath>, FoldError> {
     if rest.as_os_str().is_empty() {
         return Ok(None);
     }
+    if rest
+        .iter()
+        .any(|name| fold_vcs::paths::is_reserved_name(&name.as_bytes().to_ascii_lowercase()))
+    {
+        return Err(FoldError::new(
+            codes::INVALID_PATH,
+            format!(
+                "{} is in fold's data or Git's metadata, which the file tools never read",
+                path.display()
+            ),
+        )
+        .with_hint(READ_HINT));
+    }
     RepoPath::parse(rest.as_os_str().as_bytes())
         .map(Some)
         .map_err(|_| {
-            if rest
-                .iter()
-                .any(|name| fold_vcs::paths::is_reserved_name(name.as_bytes()))
-            {
-                FoldError::new(
-                    codes::INVALID_PATH,
-                    format!(
-                        "{} is in fold's data or Git's metadata, which the file tools never read",
-                        path.display()
-                    ),
-                )
-                .with_hint(READ_HINT)
-            } else {
-                FoldError::new(
-                    codes::INVALID_PATH,
-                    format!("{} is not a normalised path", path.display()),
-                )
-                .with_hint("give the path without `.` or `..` parts")
-            }
+            FoldError::new(
+                codes::INVALID_PATH,
+                format!("{} is not a normalised path", path.display()),
+            )
+            .with_hint("give the path without `.` or `..` parts")
         })
 }
 
@@ -770,18 +769,26 @@ fn writable(
     let refusal = guard::decide(&request, |root, workspace| {
         let answer = ask(root, workspace);
         if matches!(answer, Ok(None)) {
-            checkout = Some(root.join(workspace));
+            checkout = Some((root.join(workspace), workspace.to_owned()));
         }
         answer
     });
     if let Some(reason) = refusal {
         return Err(FoldError::new(codes::FILE_NOT_EDITABLE, reason).with_hint(WRITE_HINT));
     }
+    // The guard names the checkout below the canonical project folder, and the path can name it below the project folder as given.
     let roots = own
         .iter()
         .flatten()
         .cloned()
-        .chain(checkout.into_iter().flat_map(|checkout| forms(&checkout)));
+        .chain(checkout.into_iter().flat_map(|(checkout, workspace)| {
+            scope
+                .main
+                .iter()
+                .map(move |main| main.join(&workspace))
+                .chain(forms(&checkout))
+                .collect::<Vec<_>>()
+        }));
     for root in roots {
         if let Ok(rest) = path.strip_prefix(&root) {
             return match repo_path(rest, path)? {
@@ -1028,12 +1035,19 @@ mod tests {
                 "{rel}"
             );
         }
-        assert!(
-            error(&read(fixture.path(".fold/config.toml")))["message"]
-                .as_str()
-                .unwrap()
-                .contains("fold's data")
-        );
+        for rel in [
+            ".fold/config.toml",
+            ".FOLD/config.toml",
+            ".fold/ws/t-1/.Git/config",
+        ] {
+            assert!(
+                error(&read(fixture.path(rel)))["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("fold's data"),
+                "{rel}"
+            );
+        }
         assert_eq!(
             error(&read("relative/path".to_owned()))["code"],
             codes::INVALID_PATH
@@ -1229,6 +1243,20 @@ mod tests {
             |_: &Path, _: &str| Ok(Some("another reviewer holds it".to_owned())),
         );
         assert_eq!(error(&refused)["message"], "another reviewer holds it");
+
+        // The guard names the checkout by the real project folder; a path through the folder's link is the same checkout.
+        let alias = fixture.dir.path().join("alias");
+        symlink(&fixture.main, &alias).unwrap();
+        let through = alias.join(".fold/ws/review-p-1/fix.rs");
+        let result = handle(
+            &Scope::new(&alias, &alias.join(".fold/workers/web/start")),
+            WRITE_FILE,
+            json!({"path": through, "content": "again"}),
+            &[],
+            |_: &Path, _: &str| Ok(None),
+        );
+        text(&result);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "again");
     }
 
     #[tokio::test(flavor = "multi_thread")]
