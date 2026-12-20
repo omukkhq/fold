@@ -510,6 +510,8 @@ fn review_tool(tool: &str) -> bool {
         tool,
         reviews::GET_PROPOSAL
             | reviews::GET_PROPOSAL_DIFF
+            | reviews::CREATE_REVIEW_CHECKOUT
+            | reviews::SUBMIT_REVIEW_FIX
             | reviews::SUBMIT_REVIEW
             | messages::GET_INBOX
             | messages::ACKNOWLEDGE_MESSAGE

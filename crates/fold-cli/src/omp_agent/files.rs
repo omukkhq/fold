@@ -60,6 +60,16 @@ pub(super) fn daemon(socket: PathBuf) -> Daemon {
     Arc::new(move |body| Box::pin(post(socket.clone(), guard::EDIT_ROUTE, body)))
 }
 
+/// The socket of the daemon that supervises the worker, as the daemon gave it in the adapter's environment.
+pub(super) fn socket() -> Option<PathBuf> {
+    let flag = std::env::var_os(crate::serve::SOCKET_ENV)
+        .filter(|socket| !socket.is_empty())
+        .map(PathBuf::from);
+    crate::serve::socket_path(flag.as_deref(), &crate::serve::Dirs::from_env())
+        .ok()
+        .flatten()
+}
+
 /// Posts `body` to `route` of the running daemon at `socket` and gives its answer, or the error code when it has none.
 pub(super) async fn post(socket: PathBuf, route: &str, body: Value) -> Result<Value, String> {
     let human = crate::fold_name::known(&crate::serve::Dirs::from_env())

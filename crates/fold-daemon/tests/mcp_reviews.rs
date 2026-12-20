@@ -819,11 +819,13 @@ async fn an_existing_unbound_adapter_cannot_inherit_an_omp_assignment() {
         names,
         [
             "acknowledge_message",
+            "create_review_checkout",
             "get_inbox",
             "get_proposal",
             "get_proposal_diff",
             "send_message",
             "submit_review",
+            "submit_review_fix",
         ]
     );
     for (tool, args) in [

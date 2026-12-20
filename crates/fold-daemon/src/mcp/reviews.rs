@@ -305,9 +305,15 @@ pub struct CloseProposalInput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct ProposalIdInput {
+pub struct CreateReviewCheckoutInput {
     /// The proposal, such as P-3.
     pub id: String,
+    /// The current version, such as 2 for v2, which a supervised reviewer passes with reviewer_session. Leave it out for an ordinary checkout: it holds the current version.
+    #[serde(default, deserialize_with = "super::args::optional_version")]
+    pub version: Option<u32>,
+    /// Pin the checkout to your supervised reviewer session and its single pending review. Pass the current version explicitly and require reviewer_bound: true in the result. Omit for an ordinary checkout.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -485,6 +491,9 @@ pub struct SubmitReviewFixInput {
     /// The version your review checkout holds and you fixed, such as 2 for v2. When the current version is another one, nothing is written and the error is stale_version.
     #[serde(deserialize_with = "super::args::version")]
     pub version: u32,
+    /// Pin the fix to your supervised reviewer session and its single pending review. Require reviewer_bound: true in the result. Omit for an ordinary fix.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
     /// Every file that differs from that version in your checkout, each once with its reason, and no other file: at most 50 entries. Empty only in a checkout merged onto a newer main whose files you left as they were, such as a lane refresh that gives the same files: the new version then only moves onto that main.
     pub fixes: Vec<ReviewFixInput>,
     /// The commands you ran on the fixed files, such as the narrow tests of each fix, the build and the required checks, with their results.
@@ -539,7 +548,7 @@ pub fn tools() -> Vec<Tool> {
         Tool::new(
             CREATE_REVIEW_CHECKOUT,
             "Get a copy of the current version of a proposal you hold the review claim of, to read, build and test it, and to fix what you find in the task's scope; submit_review_fix makes the fix the next version. When the version conflicted with main at integration, the copy holds it merged onto the current main, with conflict markers in each conflicted text file and main's side of each other conflict as <path>.fold-main: you fix the conflict there, not the author. The call waits for the [setup] of fold-checks.toml in the new folder, when its for holds the folder's kind: setup is passed, failed, timed_out or none (no setup to run); a failure does not refuse the call, and setup_failure gives its code (workspace_setup_failed or workspace_setup_timed_out), exit_code, the end of its log and a hint. When the checkout closes, fold runs the [cleanup] of its version's tree before it removes the folder. The review lead never reviews and gets review_lead_delegates.",
-            schema_for_type::<ProposalIdInput>(),
+            schema_for_type::<CreateReviewCheckoutInput>(),
         ),
         Tool::new(
             SUBMIT_REVIEW,
@@ -608,13 +617,15 @@ pub async fn call(
         SET_REVIEW_SCOPE => set_review_scope(reviews, &actor, arguments).await?,
         CLAIM_REVIEW => claim_review(reviews, &actor, arguments).await?,
         RELEASE_REVIEW => release_review(reviews, &actor, arguments).await?,
-        CREATE_REVIEW_CHECKOUT => create_review_checkout(reviews, &actor, arguments).await?,
+        CREATE_REVIEW_CHECKOUT => {
+            create_review_checkout(server, reviews, &actor, arguments).await?
+        }
         SUBMIT_REVIEW => submit_review(server, reviews, &actor, arguments).await?,
         GET_REVIEW_COMMENTS => get_review_comments(reviews, arguments).await?,
         INTEGRATE_PROPOSAL => integrate_proposal(reviews, &actor, arguments).await?,
         REQUIRE_HUMAN_REVIEW => require_human_review(reviews, &actor, arguments).await?,
         CLEAR_HUMAN_REVIEW => clear_human_review(reviews, &actor, arguments).await?,
-        SUBMIT_REVIEW_FIX => submit_review_fix(reviews, &actor, arguments).await?,
+        SUBMIT_REVIEW_FIX => submit_review_fix(server, reviews, &actor, arguments).await?,
         _ => match batches::run(reviews, tool, &actor, arguments).await? {
             Some(value) => value,
             None => match plans::run(reviews, tool, &actor, arguments).await? {
@@ -1352,13 +1363,22 @@ async fn release_review(
 }
 
 async fn create_review_checkout(
+    server: &FoldServer,
     reviews: &ReviewService,
     actor: &Actor,
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
-    let input: ProposalIdInput = parse(arguments)?;
+    let input: CreateReviewCheckoutInput = parse(arguments)?;
+    let proposal = proposal_id(&input.id)?;
+    server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            Some(proposal),
+            input.version,
+        )
+        .await?;
     let checkout = reviews
-        .create_review_checkout(actor, proposal_id(&input.id)?)
+        .create_review_checkout(actor, proposal)
         .await
         .map_err(from_review)?;
     let mut result = json!({
@@ -1371,11 +1391,20 @@ async fn create_review_checkout(
 }
 
 async fn submit_review_fix(
+    server: &FoldServer,
     reviews: &ReviewService,
     actor: &Actor,
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: SubmitReviewFixInput = parse(arguments)?;
+    let proposal = proposal_id(&input.id)?;
+    server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            Some(proposal),
+            Some(input.version),
+        )
+        .await?;
     let fixes: Vec<ReviewFix> = input
         .fixes
         .into_iter()
@@ -1387,7 +1416,7 @@ async fn submit_review_fix(
     let fixed = reviews
         .submit_review_fix(
             actor,
-            proposal_id(&input.id)?,
+            proposal,
             input.version,
             &fixes,
             &input.checks,

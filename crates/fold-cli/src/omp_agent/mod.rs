@@ -28,18 +28,18 @@ mod shell;
 mod worker;
 
 const STARTUP: Duration = Duration::from_secs(24);
-/// The longest turn of a reviewer. The turn of a task worker or an area lead has no limit of its own: each of its shell commands and fold calls has one.
+/// The longest turn of a reviewer. The turn of a task worker or a lead has no limit of its own: each of its shell commands and fold calls has one.
 const TURN: Duration = Duration::from_secs(15 * 60);
 /// The most tool calls one process of a reviewer answers.
 const REVIEW_CALLS: usize = 1024;
-/// The most tool calls one process of a task worker or an area lead answers, enough for a long build or a long watch in one session.
+/// The most tool calls one process of a task worker or a lead answers, enough for a long build or a long watch in one session.
 const WORKER_CALLS: usize = 1 << 20;
 const DRAIN: Duration = Duration::from_secs(2);
 
 /// The role an omp worker serves, with that role's tools. A seat brings the system prompt, the tools and the text of each turn; the process, login, route and usage around them are the same for every seat.
 enum Seat {
     Reviewer(Box<review::Tools>),
-    /// The tools of a task worker or an area lead and the file of its system prompt.
+    /// The tools of a task worker or a lead and the file of its system prompt.
     Worker(Box<worker::Tools>, PathBuf),
 }
 
@@ -49,6 +49,7 @@ enum SeatKind {
     Reviewer,
     TaskWorker,
     AreaLead,
+    ReviewLead,
 }
 
 impl SeatKind {
@@ -58,6 +59,7 @@ impl SeatKind {
             Self::Reviewer => None,
             Self::TaskWorker => Some(Role::TaskWorker),
             Self::AreaLead => Some(Role::AreaLead),
+            Self::ReviewLead => Some(Role::ReviewLead),
         }
     }
 }
@@ -144,7 +146,7 @@ impl Seat {
         }
     }
 
-    /// Whether the turn reached the end the seat needs, such as a review's verdict or a question to the humans. The turn of a task worker or an area lead ends where it ends it.
+    /// Whether the turn reached the end the seat needs, such as a review's verdict or a question to the humans. The turn of a task worker or a lead ends where it ends it.
     fn completed(&self) -> bool {
         match self {
             Self::Reviewer(tools) => tools.completed(),
@@ -152,7 +154,7 @@ impl Seat {
         }
     }
 
-    /// The reason to keep a settled turn going once, with the body that marks its messages delivered: the unread messages of a task worker or an area lead, as Claude Code's Stop hook finds them; a reviewer's turn ends at its verdict or question.
+    /// The reason to keep a settled turn going once, with the body that marks its messages delivered: the unread messages of a task worker or a lead, as Claude Code's Stop hook finds them; a reviewer's turn ends at its verdict or question.
     async fn unread(&self) -> Option<(String, Option<serde_json::Value>)> {
         match self {
             Self::Reviewer(_) => None,
@@ -195,10 +197,10 @@ pub(crate) struct Args {
     #[arg(long, required_if_eq("seat", "reviewer"))]
     version: Option<u32>,
     /// The tag of this process of the worker, unique on the host, which every shell command of the worker carries as `FOLD_WORKER_RUN`
-    #[arg(long, required_if_eq_any([("seat", "task-worker"), ("seat", "area-lead")]))]
+    #[arg(long, required_if_eq_any([("seat", "task-worker"), ("seat", "area-lead"), ("seat", "review-lead")]))]
     run_tag: Option<String>,
     /// The file of the role's prompt, which the daemon composed for this launch
-    #[arg(long, required_if_eq_any([("seat", "task-worker"), ("seat", "area-lead")]))]
+    #[arg(long, required_if_eq_any([("seat", "task-worker"), ("seat", "area-lead"), ("seat", "review-lead")]))]
     launch_prompt: Option<PathBuf>,
     /// A `Bash(...)` rule of the role's denied commands; repeated
     #[arg(long = "deny-command")]
@@ -808,10 +810,11 @@ pub(crate) async fn run(args: Args) -> io::Result<()> {
 }
 
 async fn supervise(args: &Args) -> io::Result<()> {
-    // The turn of a task worker or an area lead can run long, and each notice that comes meanwhile waits as a turn of its own.
-    let queue = match args.seat {
-        SeatKind::Reviewer => 16,
-        SeatKind::TaskWorker | SeatKind::AreaLead => 1024,
+    // The turn of a task worker or a lead can run long, and each notice that comes meanwhile waits as a turn of its own.
+    let queue = if args.seat == SeatKind::Reviewer {
+        16
+    } else {
+        1024
     };
     let (tx, mut rx) = mpsc::channel(queue);
     let (close, stop) = oneshot::channel();
@@ -899,8 +902,12 @@ mod tests {
     }
 
     #[test]
-    fn the_turn_of_a_task_worker_or_an_area_lead_carries_no_version() {
-        for seat in [SeatKind::TaskWorker, SeatKind::AreaLead] {
+    fn the_turn_of_a_task_worker_or_a_lead_carries_no_version() {
+        for seat in [
+            SeatKind::TaskWorker,
+            SeatKind::AreaLead,
+            SeatKind::ReviewLead,
+        ] {
             let (tx, mut rx) = mpsc::channel(2);
             let pinned = b"{\"type\":\"turn\",\"version\":1,\"text\":\"build\"}\n";
             assert!(read_input(&pinned[..], &tx, seat).is_err());

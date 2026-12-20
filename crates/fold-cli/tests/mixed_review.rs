@@ -209,6 +209,37 @@ def review(message):
     assistant('stop', dict(type='text', text='Submitted.'))
     return 'completed'
 
+def fix_review(message):
+    # The review that the omp review lead's reviewer makes: it fixes v1 in its own checkout and approves the fixed v2.
+    proposal, number = re.match(r'fold review: (P-\d+) version (\d+)\.', message).groups()
+    target = dict(id=proposal, version=int(number))
+    detail = tool('get_proposal', target)
+    for changed in detail['files']:
+        diff = tool('get_proposal_diff', dict(target, path=changed['path']))
+    if number == '2':
+        assert 'Hello, fold!' in json.dumps(diff['hunks']), diff
+        tool('submit_review', dict(target, verdict='approve', body='The fix greets fold.'))
+        assistant('stop', dict(type='text', text='Approved.'))
+        return 'completed'
+    app = home / 'app'
+    record('batch_edit', refused('edit_file', dict(path=str(app / '.fold/ws/review-rb-1/greeting.txt'),
+                                                   old='world', new='fold')))
+    record('main_edit', refused('write_file', dict(path=str(app / 'greeting.txt'), content='x')))
+    made = tool('create_review_checkout', target)
+    checkout = str(app / made['path'])
+    record('checkout_read', host('read_file', dict(path=checkout + '/greeting.txt'))[0])
+    text, error = host('edit_file', dict(path=checkout + '/greeting.txt', old='world', new='fold'))
+    assert not error, text
+    fixed = tool('submit_review_fix', dict(target, checks='No command run: fold runs the checks.',
+        fixes=[dict(path='greeting.txt', reason='The task greets fold, not world.')],
+        intent=dict(summary='Greet fold.', parts=[dict(name='Greeting', does='Say hello to fold.',
+                                                      files=['greeting.txt'])])))
+    record('fixed', fixed['version'])
+    # The fix ends the turn: fold gives the fixed version in a turn of its own.
+    record('after_fix', tool('submit_review', dict(target, verdict='approve', body='Done.'), denied=True)['error']['hint'])
+    assistant('stop', dict(type='text', text='Fixed.'))
+    return 'completed'
+
 # A task worker's omp gets its system prompt as a file to append, a reviewer's as text.
 worker = '--append-system-prompt' in args
 
@@ -386,11 +417,19 @@ def handshake(name):
         answer = json.loads(connection.makefile().readline())
     return 'accepted' if answer['ok'] else answer['error']['code']
 
+def assign():
+    # The review lead gives each open proposal that nobody reviews to the reviewer inspector.
+    for proposal in fold('list_proposals', dict(unclaimed=True))['proposals']:
+        fold('start_worker', dict(role='reviewer', name='inspector', proposals=[proposal['id']]))
+
 def lead_work(message):
     assert message.startswith('fold:\n'), message
     mode = (home / 'worker-mode').read_text().strip()
     try:
-        if 'Call write_handoff now' in message:
+        if mode == 'review-lead':
+            inbox()
+            assign()
+        elif 'Call write_handoff now' in message:
             fold('write_handoff', dict(text='Lead note: the greeting task waits for its worker.'))
             if mode != 'lead-refull':
                 # The next session's requests no longer fill the context.
@@ -426,8 +465,9 @@ if worker:
     prompt = Path(option('--append-system-prompt')).read_text()
     root = Path(re.search(r'The project folder, fold main, is `([^`]+)`', prompt).group(1))
     assert root.is_absolute() and '# Your folders' in prompt
-# An area lead's prompt starts with its role's launch prompt.
-lead = worker and prompt.startswith('# Area lead')
+# A lead's prompt starts with its role's launch prompt.
+review_lead = worker and prompt.startswith('# Review lead')
+lead = review_lead or (worker and prompt.startswith('# Area lead'))
 
 send('ready', protocolVersion=1, supportedProtocolVersions=[1, 2],
      maxFrameBytes=1 << 20, maxReassembledFrameBytes=64 << 20)
@@ -454,7 +494,13 @@ while True:
     elif cmd == 'set_host_tools':
         tools = req['tools']
         names = [t['name'] for t in tools]
-        if lead:
+        if review_lead:
+            assert {'read_file', 'glob', 'grep', 'bash', 'list_proposals', 'start_worker',
+                    'wait_for_events', 'write_handoff', 'get_inbox', 'send_message',
+                    'acknowledge_message'} <= set(names), names
+            assert not {'write_file', 'edit_file', 'register_agent', 'create_proposal',
+                        'create_workspace', 'create_task_plan', 'task', 'eval', 'lsp'} & set(names), names
+        elif lead:
             assert {'read_file', 'glob', 'grep', 'bash', 'create_task_plan', 'start_worker',
                     'wait_for_events', 'write_handoff', 'get_inbox', 'send_message',
                     'acknowledge_message'} <= set(names), names
@@ -466,8 +512,10 @@ while True:
                     'update_proposal', 'get_task'} <= set(names), names
             assert not {'register_agent', 'task', 'eval', 'lsp'} & set(names), names
         else:
-            assert set(names) == {'get_proposal', 'get_proposal_diff', 'submit_review',
-                                  'get_inbox', 'send_message', 'acknowledge_message'}
+            assert set(names) == {'get_proposal', 'get_proposal_diff', 'create_review_checkout',
+                                  'submit_review_fix', 'submit_review', 'get_inbox', 'send_message',
+                                  'acknowledge_message', 'read_file', 'glob', 'grep', 'write_file',
+                                  'edit_file'}, names
             assert all('reviewer_session' not in t['parameters']['properties'] for t in tools)
         respond(req, toolNames=names)
     elif cmd == 'get_state':
@@ -501,7 +549,9 @@ while True:
             prompts.write(' '.join(re.match(r'fold review: (P-\d+) version (\d+)\.', req['message']).groups()
                                    + (session, 'resumed' if resumed else 'fresh')) + '\n')
         respond(req, agentInvoked=True)
-        status = review(req['message'])
+        mode = home / 'worker-mode'
+        fixing = mode.exists() and mode.read_text().strip() == 'review-lead'
+        status = fix_review(req['message']) if fixing else review(req['message'])
         send('prompt_result', id=req['id'], agentInvoked=True, status=status)
         send('session_settled')
     else:

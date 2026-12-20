@@ -20,12 +20,12 @@ use serde_json::{Value, json};
 use super::fold_tools::{self, Connection, Error, deliverable, reply};
 use super::{files, prompt, shell};
 
-/// The longest a fold tool call of a task worker or an area lead may take: long enough for the slowest command, such as recording a large workspace.
+/// The longest a fold tool call of a task worker or a lead may take: long enough for the slowest command, such as recording a large workspace.
 const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
-/// The longest `wait_for_events` call: its longest wait, 1500 seconds, and a minute more. An area lead spends most of its turns in this wait, which runs the whole 1500 seconds under the one-hour prompt cache that a lead's role has by default.
+/// The longest `wait_for_events` call: its longest wait, 1500 seconds, and a minute more. A lead spends most of its turns in this wait, which runs the whole 1500 seconds under the one-hour prompt cache that a lead's role has by default.
 const WAIT_LIMIT: Duration = Duration::from_secs(1500 + 60);
 
-/// The tools of the seat of a task worker or an area lead: the daemon's fold tools that its role uses, the file tools and the shell, all bound to the worker's own workspaces, which the daemon gives again for each call. An area lead writes no code, so it gets no file tool that writes; it holds no workspace in its usual work, so it reads the project folder and its skill copies, and its shell runs in its start folder.
+/// The tools of the seat of a task worker or a lead: the daemon's fold tools that its role uses, the file tools and the shell, all bound to the worker's own workspaces, which the daemon gives again for each call. A lead writes no code, so it gets no file tool that writes; it holds no workspace in its usual work, so it reads the project folder and its skill copies, and its shell runs in its start folder.
 pub(super) struct Tools {
     role: Role,
     fold: Connection,
@@ -40,7 +40,7 @@ pub(super) struct Tools {
     paths: HashMap<String, PathBuf>,
 }
 
-/// What the seat of a task worker or an area lead needs from the adapter's arguments.
+/// What the seat of a task worker or a lead needs from the adapter's arguments.
 pub(super) struct Launch<'a> {
     pub role: Role,
     pub agent: &'a str,
@@ -60,13 +60,7 @@ impl Tools {
         let agent = AgentName::parse(launch.agent).map_err(|_| Error)?;
         let paths = ProjectPaths::new(&root);
         let tmp = paths.worker_dir(&agent).join("tmp");
-        let flag = std::env::var_os(crate::serve::SOCKET_ENV)
-            .filter(|socket| !socket.is_empty())
-            .map(PathBuf::from);
-        let socket = crate::serve::socket_path(flag.as_deref(), &crate::serve::Dirs::from_env())
-            .ok()
-            .flatten()
-            .ok_or(Error)?;
+        let socket = files::socket().ok_or(Error)?;
         let role = launch.role;
         let launch_file = launch.launch_prompt.to_path_buf();
         let at = start.clone();
@@ -198,7 +192,7 @@ impl Tools {
                     .await
                     .ok()
                     .and_then(|result| body(&result))
-                    .and_then(|view| workspace_dir(&self.root, &view))
+                    .and_then(|view| workspace_dir(&self.root, view["path"].as_str()?))
                     .ok_or_else(unknown)?;
                 self.paths.insert(id.clone(), path);
             }
@@ -208,17 +202,18 @@ impl Tools {
     }
 }
 
-/// Whether a worker of `role` has the file tool `name`. An area lead plans and starts the workers who write the code, so it only reads and searches.
+/// Whether a worker of `role` has the file tool `name`. Only a task worker writes code; a lead plans and starts the workers who write it, or who review it, so it only reads and searches.
 fn has_file_tool(role: Role, name: &str) -> bool {
     files::offers(name)
-        && (role != Role::AreaLead || !matches!(name, files::WRITE_FILE | files::EDIT_FILE))
+        && (role == Role::TaskWorker || !matches!(name, files::WRITE_FILE | files::EDIT_FILE))
 }
 
-/// Whether the call of `name` with `args` is one of the consequential acts of a worker of `role`, so its login is checked before the call too: a task worker's proposal, an area lead's plan or worker start, and a question to the humans. A plain message is not.
+/// Whether the call of `name` with `args` is one of the consequential acts of a worker of `role`, so its login is checked before the call too: a task worker's proposal, an area lead's plan, a lead's worker start, and a question to the humans. A plain message is not.
 pub(super) fn writes(role: Role, name: &str, args: &Value) -> bool {
     match name {
         CREATE_PROPOSAL | UPDATE_PROPOSAL => role == Role::TaskWorker,
-        CREATE_TASK_PLAN | START_WORKER => role == Role::AreaLead,
+        CREATE_TASK_PLAN => role == Role::AreaLead,
+        START_WORKER => matches!(role, Role::AreaLead | Role::ReviewLead),
         SEND_MESSAGE => args["asks_human"] == true,
         _ => false,
     }
@@ -245,9 +240,9 @@ fn names(text: &str, name: &str) -> bool {
         .any(|(at, _)| !text[..at].ends_with(word) && !text[at + name.len()..].starts_with(word))
 }
 
-/// The workspace's folder: the project folder joined with the relative `path` of a `get_workspace` result.
-fn workspace_dir(root: &Path, view: &Value) -> Option<PathBuf> {
-    let path = Path::new(view["path"].as_str()?);
+/// The folder of a workspace or a review checkout: the project folder joined with the relative `path` that fold gives for it.
+pub(super) fn workspace_dir(root: &Path, path: &str) -> Option<PathBuf> {
+    let path = Path::new(path);
     (path.components().next().is_some()
         && path
             .components()
@@ -339,7 +334,7 @@ mod tests {
 
     #[test]
     fn every_always_loaded_tool_of_the_role_is_offered() {
-        for role in [Role::TaskWorker, Role::AreaLead] {
+        for role in [Role::TaskWorker, Role::AreaLead, Role::ReviewLead] {
             let always = always_loaded(Seat::Role(role));
             let offered = offered(role, always.iter().map(|name| tool(name)).collect());
             assert_eq!(offered.len(), always.len(), "{role}");
@@ -384,13 +379,15 @@ mod tests {
     }
 
     #[test]
-    fn an_area_lead_reads_and_searches_files_and_writes_none() {
+    fn a_lead_reads_and_searches_files_and_writes_none() {
         for name in [files::READ_FILE, files::GLOB, files::GREP] {
-            assert!(has_file_tool(Role::AreaLead, name), "{name}");
-            assert!(has_file_tool(Role::TaskWorker, name), "{name}");
+            for role in [Role::TaskWorker, Role::AreaLead, Role::ReviewLead] {
+                assert!(has_file_tool(role, name), "{role} {name}");
+            }
         }
         for name in [files::WRITE_FILE, files::EDIT_FILE] {
             assert!(!has_file_tool(Role::AreaLead, name), "{name}");
+            assert!(!has_file_tool(Role::ReviewLead, name), "{name}");
             assert!(has_file_tool(Role::TaskWorker, name), "{name}");
         }
         assert!(!has_file_tool(Role::TaskWorker, shell::BASH));
@@ -420,6 +417,48 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_start_and_a_question_to_the_humans_check_the_review_leads_login_first() {
+        let lead = |name, args| writes(Role::ReviewLead, name, &args);
+        assert!(lead(START_WORKER, json!({"role": "reviewer"})));
+        assert!(lead(SEND_MESSAGE, json!({"asks_human": true})));
+        assert!(!lead(SEND_MESSAGE, json!({"to": "main"})));
+        assert!(!lead(CREATE_TASK_PLAN, json!({})));
+        assert!(!lead("list_proposals", json!({})));
+    }
+
+    #[test]
+    fn the_review_lead_gets_the_tools_its_role_names_and_never_register_agent() {
+        let listed = [
+            "list_proposals",
+            "start_worker",
+            "create_review_plan",
+            "wait_for_events",
+            "write_handoff",
+            "register_agent",
+            "create_proposal",
+            "create_workspace",
+            "define_area",
+        ];
+        let offered: Vec<String> = offered(
+            Role::ReviewLead,
+            listed.iter().map(|name| tool(name)).collect(),
+        )
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .collect();
+        assert_eq!(
+            offered,
+            [
+                "list_proposals",
+                "start_worker",
+                "create_review_plan",
+                "wait_for_events",
+                "write_handoff"
+            ]
+        );
+    }
+
+    #[test]
     fn a_name_counts_only_as_a_word_of_its_own() {
         assert!(names("call `run_checks` now", "run_checks"));
         assert!(names("run_checks(task)", "run_checks"));
@@ -431,15 +470,11 @@ mod tests {
     fn a_workspace_folder_is_below_the_project_folder() {
         let root = Path::new("/srv/app");
         assert_eq!(
-            workspace_dir(root, &json!({"path": ".fold/ws/t-1"})),
+            workspace_dir(root, ".fold/ws/t-1"),
             Some(PathBuf::from("/srv/app/.fold/ws/t-1"))
         );
         for path in ["/etc", "../x", ".fold/ws/../../x", ""] {
-            assert_eq!(
-                workspace_dir(root, &json!({ "path": path })),
-                None,
-                "{path}"
-            );
+            assert_eq!(workspace_dir(root, path), None, "{path}");
         }
     }
 }

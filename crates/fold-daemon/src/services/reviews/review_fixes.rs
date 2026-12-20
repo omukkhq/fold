@@ -190,7 +190,18 @@ impl ReviewService {
             .store
             .write(async |tx| {
                 let version_at = crate::services::start_ordered_now(tx, clock).await?;
-                fix_in_tx(tx, &mut buffer, &input, version_at).await
+                let written = fix_in_tx(tx, &mut buffer, &input, version_at).await?;
+                // An omp reviewer reviews one pinned version in each turn, so the fixed version reaches it in a turn that fold's message starts; a Claude Code reviewer goes on in its own turn.
+                if let FixWrite::Made(made) = &written
+                    && agents::routes::is_omp_reviewer(tx.conn(), &reviewer.agent).await?
+                {
+                    let body = format!(
+                        "fold made your review fix of v{} of {proposal} as v{}; review and approve it with submit_review.",
+                        made.from_version, made.version
+                    );
+                    tell_reviewer(tx, &mut buffer, &worker.name, row.task, proposal, &body, version_at).await?;
+                }
+                Ok::<_, ReviewError>(written)
             })
             .await?;
         drop(fixed);
