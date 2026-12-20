@@ -120,20 +120,44 @@ impl ShellRun {
     }
 }
 
-/// The folders the build tools of a shell command write to: `$CARGO_HOME` (default `~/.cargo`) and `${XDG_CACHE_HOME:-~/.cache}`, which holds the sccache and bun caches. `var` reads one variable; a relative value counts as unset.
+/// The cache folders the build tools of a shell command write to: cargo's downloaded crates and git checkouts, `registry` and `git` of `$CARGO_HOME` (default `~/.cargo`), the sccache cache, `$SCCACHE_DIR` (default `sccache` of `${XDG_CACHE_HOME:-~/.cache}`), and bun's install cache, `$BUN_INSTALL_CACHE_DIR` (default `~/.bun/install/cache`). Never a whole folder that also holds programs or settings, such as `$CARGO_HOME` with its `bin`, `config.toml` and credentials, or `~/.cache`: a command could leave there what a person's own tools run later without confinement. `var` reads one variable; a relative value counts as unset.
 pub fn tool_cache_dirs(
     home: Option<&Path>,
     var: impl Fn(&str) -> Option<OsString>,
 ) -> Vec<PathBuf> {
-    let dir = |name: &str, below_home: &str| {
+    let set = |name: &str| {
         var(name)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
-            .or_else(|| home.map(|home| home.join(below_home)))
     };
-    [dir("CARGO_HOME", ".cargo"), dir("XDG_CACHE_HOME", ".cache")]
-        .into_iter()
-        .flatten()
+    let below_home = |path: &str| home.map(|home| home.join(path));
+    let cargo = set("CARGO_HOME").or_else(|| below_home(".cargo"));
+    let sccache = set("SCCACHE_DIR").or_else(|| {
+        set("XDG_CACHE_HOME")
+            .or_else(|| below_home(".cache"))
+            .map(|cache| cache.join("sccache"))
+    });
+    [
+        cargo.as_ref().map(|cargo| cargo.join("registry")),
+        cargo.as_ref().map(|cargo| cargo.join("git")),
+        sccache,
+        set("BUN_INSTALL_CACHE_DIR").or_else(|| below_home(".bun/install/cache")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The folders of `dirs` that a command can be given as writable now: each one that is a folder, after the runner made a missing one whose parent folder exists, as the tool would on its first use, which the command itself may not do. Landlock refuses a rule for a path that is not there. Blocking.
+pub fn ready_cache_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    dirs.iter()
+        .filter(|dir| {
+            if !dir.exists() && dir.parent().is_some_and(Path::is_dir) {
+                let _ = std::fs::create_dir(dir);
+            }
+            dir.is_dir()
+        })
+        .cloned()
         .collect()
 }
 
@@ -248,6 +272,7 @@ pub async fn run(
                 marker: Some(&marker),
                 group,
                 strays_except: Some(&before),
+                strays_before: None,
                 spare: &owned(),
             });
         })
@@ -269,6 +294,7 @@ pub fn kill_run(run_tag: &str) {
         marker: Some(&format!("{RUN_TAG_ENV}={run_tag}")),
         group: None,
         strays_except: None,
+        strays_before: None,
         spare: &owned(),
     });
 }
@@ -279,6 +305,7 @@ pub fn end_run(run_tag: &str) {
         marker: Some(&format!("{RUN_TAG_ENV}={run_tag}")),
         group: None,
         strays_except: Some(&BTreeSet::new()),
+        strays_before: None,
         spare: &owned(),
     });
 }
@@ -328,6 +355,8 @@ impl Drop for Leftovers {
         // `sh` itself is tokio's child, which tokio reaps.
         let sh = group.map(Pid::as_raw_nonzero).map(i32::from);
         let before = std::mem::take(&mut self.before);
+        // The sweep runs beside the runner, which may start a child meanwhile, such as the next command's shell; without a clock it takes no stray.
+        let until = sweep::now_ticks().unwrap_or(0);
         let _ = std::thread::Builder::new()
             .name("fold-shell-sweep".to_owned())
             .spawn(move || {
@@ -337,6 +366,7 @@ impl Drop for Leftovers {
                     marker: Some(&marker),
                     group: sh,
                     strays_except: Some(&before),
+                    strays_before: Some(until),
                     spare: &spare,
                 });
             });

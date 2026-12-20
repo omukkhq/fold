@@ -694,7 +694,7 @@ impl Supervisor {
         Ok(Some((session, context)))
     }
 
-    /// Records a worker whose process could not start. A row that another start replaced, or that has ended already, is left as it is. A worker that failed before its first turn gives its claims back, unless it failed because it cannot reach fold: then it keeps them, as in a pause, for the daemon start that resumes it. An omp worker also keeps them when its failure shows Needs you, such as its login, an omp too old, a model omp does not list or a changed destination: the person's step resumes it on its own work.
+    /// Records a worker whose process could not start. A row that another start replaced, or that has ended already, is left as it is. A worker that failed before its first turn gives its claims back, unless it failed because it cannot reach fold: then it keeps them, as in a pause, for the daemon start that resumes it. An omp worker also keeps them when its failure shows Needs you, such as its login, an omp too old, a model or an effort omp does not list, or a changed destination: the person's step resumes it on its own work.
     pub(super) async fn fail(
         &self,
         id: i64,

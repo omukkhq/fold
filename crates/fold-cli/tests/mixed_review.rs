@@ -331,7 +331,7 @@ def work(message):
                  usage=usage(1), stopReason='error', content=[],
                  errorMessage='prompt is too long: 250000 tokens > 200000 maximum'))
             return 'error'
-        if mode in ('full', 'overflow'):
+        if mode in ('full', 'refull', 'overflow'):
             assistant('stop', dict(type='text', text='Done.'))
             return 'completed'
         if mode == 'unread' and not (home / 'unread-waiting').exists():
@@ -1471,6 +1471,48 @@ async fn a_message_during_an_omp_task_workers_turn_keeps_the_turn_going_once() {
             .unwrap()
             .contains("unread fold messages"),
         "{second}"
+    );
+}
+
+/// A new session that fold started for a full context, and whose first turn began past the hand-off point, as every process of the fake omp's `refull` mode does, stops for a person: another new session would begin the same way. fold starts exactly one new session.
+#[tokio::test]
+async fn an_omp_task_workers_new_session_that_begins_full_stops_for_a_person() {
+    let run = building_with("refull", &[("omp-window", "1000"), ("omp-scale", "450")]).await;
+    let builder = eventually(WAIT, async || {
+        let errors = run.errors();
+        assert!(errors.is_empty(), "{errors}");
+        let view = get(&run.api, "/workers").await;
+        let builder = view["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "builder")
+            .filter(|row| {
+                row["last_error"]
+                    .as_str()
+                    .is_some_and(|error| error.contains("began past its hand-off point"))
+            })
+            .cloned();
+        builder.ok_or(view)
+    })
+    .await;
+    let items = get(&run.api, "/needs-you").await;
+    let item = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "context_exhausted")
+        .unwrap_or_else(|| panic!("{items}"));
+    assert_eq!(item["agents"], json!(["builder"]));
+    let prompts = fs::read_to_string(run.home.join("prompts")).unwrap();
+    let sessions: std::collections::BTreeSet<String> = prompts
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["session"].to_string())
+        .collect();
+    assert_eq!(sessions.len(), 2, "{prompts}");
+    assert!(
+        sessions.contains(&builder["session_id"].to_string()),
+        "{builder}"
     );
 }
 

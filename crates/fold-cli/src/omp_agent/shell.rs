@@ -51,7 +51,7 @@ pub(super) struct Shell {
     deny: Vec<String>,
     /// The worker's environment, which each command gets whole.
     env: Vec<(OsString, OsString)>,
-    /// The build tools' caches, writable for every command.
+    /// The build tools' caches, writable for every command that finds them there.
     caches: Vec<PathBuf>,
     /// Whether the session was told that its commands run unconfined.
     warned: bool,
@@ -112,17 +112,20 @@ impl Shell {
         let command = args.command.clone();
         let deny = self.deny.clone();
         let checked = own.clone();
-        let cwd =
-            tokio::task::spawn_blocking(move || refusal(&start, &checked, &cwd, &command, &deny))
-                .await
-                .map_err(|_| stopped())??;
+        let caches = self.caches.clone();
+        let (cwd, caches) = tokio::task::spawn_blocking(move || {
+            refusal(&start, &checked, &cwd, &command, &deny)
+                .map(|cwd| (cwd, confine::ready_cache_dirs(&caches)))
+        })
+        .await
+        .map_err(|_| stopped())??;
         let timeout = args.timeout.unwrap_or(MOST_SECONDS).clamp(1, MOST_SECONDS);
         let mut spec = ShellRun::new(args.command, cwd, self.tmp.clone(), self.run_tag.clone());
         spec.env.clone_from(&self.env);
         spec.writable = own
             .into_iter()
             .chain([self.start.clone()])
-            .chain(self.caches.iter().cloned())
+            .chain(caches)
             .collect();
         spec.timeout = Duration::from_secs(timeout);
         spec.output_limit = OUTPUT_LIMIT;

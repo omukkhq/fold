@@ -311,6 +311,26 @@ fn home() -> Result<PathBuf, FoldError> {
         .ok_or_else(unsafe_source)
 }
 
+/// The omp program of this process, once [`pin_program`] found it.
+static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Makes every later omp command of this process run the `omp` that PATH names now, by its absolute path: an omp worker's adapter pins it at its start, before any shell command of the worker runs, so no folder that a command can change later decides which program runs with the login. Every check of the adapter and its omp then run the same program. The daemon pins none and looks omp up at each command, so a newer omp that a person installs serves the next launch. Without an omp on PATH nothing is pinned, and each command looks omp up on PATH and fails there.
+pub fn pin_program() {
+    if let Some(program) = std::env::var_os("PATH").and_then(|path| find_program(&path)) {
+        let _ = PROGRAM.set(program);
+    }
+}
+
+/// The absolute path of the first executable `omp` file in a folder of `path`, a PATH value. Blocking.
+fn find_program(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("omp"))
+        .find(|program| {
+            fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
+        })
+}
+
 /// The program that every omp command of fold runs, with only the variables the caller adds and PATH: never a key, broker, gateway, provider override, agent directory or XDG redirect of the person.
 fn bare(profile: Option<&str>) -> Result<Command, FoldError> {
     let path = std::env::var_os("PATH").ok_or_else(|| {
@@ -321,7 +341,11 @@ fn bare(profile: Option<&str>) -> Result<Command, FoldError> {
         return Err(FoldError::new(codes::ACCOUNTS_IO, "omp needs an absolute host PATH")
             .with_hint("remove relative or empty PATH entries so the reviewer and identity check run the same program"));
     }
-    let mut command = Command::new("omp");
+    let mut command = Command::new(
+        PROGRAM
+            .get()
+            .map_or_else(|| Path::new("omp"), PathBuf::as_path),
+    );
     command
         .env_clear()
         .env("PATH", path)
@@ -1113,4 +1137,29 @@ pub(super) fn remove_locked(
         _ => (),
     }
     write_index(dir, &index)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn the_pinned_omp_is_the_first_executable_one_of_an_absolute_path_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let [plain, first, second] = ["plain", "first", "second"].map(|name| {
+            let dir = root.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("omp"), "").unwrap();
+            dir
+        });
+        for dir in [&first, &second] {
+            fs::set_permissions(dir.join("omp"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::join_paths([Path::new("relative"), &plain, &first, &second]).unwrap();
+        assert_eq!(find_program(&path), Some(first.join("omp")));
+        let none = std::env::join_paths([&plain]).unwrap();
+        assert_eq!(find_program(&none), None);
+    }
 }

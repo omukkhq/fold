@@ -94,6 +94,7 @@ pub(in crate::services::agents::workers) fn decode(
             retry_after_ms,
             resets_at,
             context_tokens,
+            opening_context_tokens,
             context_window,
         } => {
             let reached = input != 0 || output != 0 || cache_read != 0 || cache_write != 0;
@@ -150,6 +151,7 @@ pub(in crate::services::agents::workers) fn decode(
                         .map(|(window, model)| vec![(model.to_owned(), window)])
                         .unwrap_or_default(),
                     context: context_tokens,
+                    opening: opening_context_tokens,
                 },
                 request: None,
                 input: false,
@@ -225,6 +227,7 @@ mod tests {
             retry_after_ms: None,
             resets_at: None,
             context_tokens: Some(35),
+            opening_context_tokens: Some(20),
             context_window: Some(200),
         };
         let (_, effect) = decode(
@@ -238,12 +241,13 @@ mod tests {
             totals,
             error,
             context,
+            opening,
             windows,
         } = effect.change
         else {
             panic!("missing result")
         };
-        assert_eq!(context, Some(35));
+        assert_eq!((context, opening), (Some(35), Some(20)));
         assert_eq!(windows, [("openai-codex/gpt-6.4".to_owned(), 200)]);
         assert!(totals.tokens_reported && totals.waited && totals.failed);
         assert!(!totals.cost_reported);
@@ -280,6 +284,7 @@ mod tests {
             retry_after_ms,
             resets_at,
             context_tokens: None,
+            opening_context_tokens: None,
             context_window: None,
         };
         let (_, effect) =

@@ -256,6 +256,9 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
         codes::OMP_MODEL_NOT_LISTED => Some(
             "omp lists no such model for the selected login: choose a model that `omp models` lists in Settings → Agents, then message the worker to resume it",
         ),
+        codes::OMP_EFFORT_NOT_LISTED => Some(
+            "omp does not run the role's model at the role's effort for the selected login: choose an effort that `omp models` lists for the model, or another model, in Settings → Agents, then message the worker to resume it",
+        ),
         OMP_UNSUPPORTED => Some(
             "install omp 19.8.2 or later on the host PATH, then message the worker to resume it",
         ),
@@ -713,6 +716,12 @@ mod tests {
                 .is_some_and(|hint| hint.contains("fld restart") && hint.contains("fld doctor"))
         );
         assert_eq!(restart_hint("exited"), None);
+        for reason in [codes::OMP_MODEL_NOT_LISTED, codes::OMP_EFFORT_NOT_LISTED] {
+            assert!(
+                restart_hint(reason).is_some_and(|hint| hint.contains("Settings → Agents")),
+                "{reason}"
+            );
+        }
         assert!(
             restart_hint(codes::ACCOUNT_RUNTIME_MISMATCH).is_some_and(|hint| hint.starts_with(
                 "the project's account for the role's provider has no login of the role's harness"

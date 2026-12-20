@@ -252,6 +252,27 @@ for i in $(seq $((n + 1)) $((n + 20))); do ln -s '{}' \"$TMPDIR/shell-$pid-$i.ou
     assert!(!next.output.file.is_symlink());
 }
 
+/// The sweep of a dropped command runs beside the runner, so it never takes a child that the runner started after the drop, such as the next command's shell.
+#[tokio::test]
+async fn the_sweep_of_a_dropped_command_spares_a_child_started_after_it() {
+    let d = dirs();
+    let started = d.work.join("started");
+    let running = run(spec(format!("touch '{}'; sleep 30", started.display()), &d));
+    tokio::select! {
+        _ = running => panic!("the command ended"),
+        () = file_appears(&started) => {}
+    }
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    // Long enough for the sweep of the dropped command to read the processes many times.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(child.try_wait().unwrap(), None);
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
 #[tokio::test]
 async fn a_long_output_keeps_its_head_and_tail_and_the_whole_file() {
     let d = dirs();
@@ -274,21 +295,54 @@ async fn a_long_output_keeps_its_head_and_tail_and_the_whole_file() {
 }
 
 #[test]
-fn the_tool_caches_come_from_cargo_home_and_xdg_cache_home_or_the_home_folder() {
+fn the_tool_caches_are_the_cache_folders_of_cargo_sccache_and_bun_only() {
     let home = Path::new("/home/ana");
     let none = |_: &str| None;
     assert_eq!(
         confine::tool_cache_dirs(Some(home), none),
-        [home.join(".cargo"), home.join(".cache")]
+        [
+            home.join(".cargo/registry"),
+            home.join(".cargo/git"),
+            home.join(".cache/sccache"),
+            home.join(".bun/install/cache"),
+        ]
     );
     let set = |name: &str| match name {
         "CARGO_HOME" => Some("/opt/cargo".into()),
-        "XDG_CACHE_HOME" => Some("relative".into()),
+        "XDG_CACHE_HOME" => Some("/var/cache/ana".into()),
+        "BUN_INSTALL_CACHE_DIR" => Some("relative".into()),
         _ => None,
     };
     assert_eq!(
         confine::tool_cache_dirs(Some(home), set),
-        [PathBuf::from("/opt/cargo"), home.join(".cache")]
+        [
+            PathBuf::from("/opt/cargo/registry"),
+            PathBuf::from("/opt/cargo/git"),
+            PathBuf::from("/var/cache/ana/sccache"),
+            home.join(".bun/install/cache"),
+        ]
+    );
+    let sccache = |name: &str| (name == "SCCACHE_DIR").then(|| "/srv/sccache".into());
+    assert_eq!(
+        confine::tool_cache_dirs(Some(home), sccache)[2],
+        PathBuf::from("/srv/sccache")
     );
     assert!(confine::tool_cache_dirs(None, none).is_empty());
+}
+
+#[test]
+fn a_missing_cache_folder_is_made_only_below_an_existing_folder() {
+    let d = dirs();
+    let cargo = d.outside.join("cargo");
+    std::fs::create_dir_all(cargo.join("registry")).unwrap();
+    let dirs = [
+        cargo.join("registry"),
+        cargo.join("git"),
+        d.outside.join("absent/sccache"),
+    ];
+    assert_eq!(
+        confine::ready_cache_dirs(&dirs),
+        [cargo.join("registry"), cargo.join("git")]
+    );
+    assert!(!d.outside.join("absent").exists());
 }

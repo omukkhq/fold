@@ -44,6 +44,9 @@ pub enum WorkerEvent {
         /// The context of the turn's latest request that the model answered, its input read from the cache or not; absent when no request was answered.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_tokens: Option<u64>,
+        /// The context of the turn's first request that the model answered: what the session held as the turn began; absent when no request was answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opening_context_tokens: Option<u64>,
         /// The model's context window as omp's catalog lists it; absent when it lists none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_window: Option<u64>,

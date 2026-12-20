@@ -302,12 +302,18 @@ impl Supervisor {
                 windows,
                 mut error,
                 context,
+                opening,
             } => {
+                // The opening context counts only for the session's first measured turn: no turn of the session recorded a context before.
+                let mut first = None;
                 // A runtime that reports the context only at the turn's end records it before the end, as Claude Code's answers record theirs during the turn.
-                if let Some(tokens) = context
-                    && let Err(error) = self.record_context(process, tokens, None).await
-                {
-                    tracing::warn!(agent = %process.agent, code = code_of(&error), "could not record a worker's context");
+                if let Some(tokens) = context {
+                    if opening.is_some() && !self.context_measured(process).await {
+                        first = opening;
+                    }
+                    if let Err(error) = self.record_context(process, tokens, None).await {
+                        tracing::warn!(agent = %process.agent, code = code_of(&error), "could not record a worker's context");
+                    }
                 }
                 if process.native
                     && process.runtime == Runtime::Claude
@@ -315,7 +321,7 @@ impl Supervisor {
                 {
                     error.text = "Claude Code reported an error on the named native login. Check the account on the host.".to_owned();
                 }
-                ended = Some(windows);
+                ended = Some((windows, first));
                 // A turn that ended well and reached the model read the notices it showed the model, even without a reported context; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread. A turn that never reached the model, waits, or ended in an interrupt or error gives the messages it did not settle back to the wakes.
                 let settled = process
                     .turns
@@ -347,11 +353,11 @@ impl Supervisor {
             self.inner.bus.publish_live(event);
         }
         // A turn that waits asks for no hand-off and is no answer: fold owes the worker the turn.
-        if let Some(windows) = ended
+        if let Some((windows, opening)) = ended
             && written.is_ok()
             && !waits
         {
-            self.after_turn(&process.agent, &windows).await;
+            self.after_turn(&process.agent, &windows, opening).await;
             if !process.confined {
                 tokio::spawn(self.clone().offer_main_message());
             }
@@ -376,6 +382,22 @@ impl Supervisor {
                 ToolEvent::Closed { id } => windows.close(agent, id, file_clock_now()),
             }
         }
+    }
+
+    /// Whether the row of `process` holds a context that a turn of its current session recorded. A row that fold cannot read, or that another process or session owns now, counts as measured.
+    async fn context_measured(&self, process: &Process) -> bool {
+        let Ok(mut conn) = self.inner.store.read().acquire().await else {
+            return true;
+        };
+        agents::find_worker_process(&mut conn, &process.agent)
+            .await
+            .ok()
+            .flatten()
+            .is_none_or(|row| {
+                row.id != process.id
+                    || row.session_id != process.session_id
+                    || row.context_tokens > 0
+            })
     }
 
     /// Records the context size of a request the model answered. A model that answers ends the worker's wait for the network, a usage limit or a working login at once, with the wait's error and with `worker.wait_ended`, and releases the turns that wait for the same cause, so the turn that runs again shows as work while it works.

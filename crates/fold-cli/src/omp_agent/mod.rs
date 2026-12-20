@@ -562,6 +562,7 @@ impl Native {
                 retry_after_ms,
                 resets_at,
                 context_tokens,
+                opening_context_tokens,
                 context_window,
                 ..
             } if !self.priced => Event::Finished {
@@ -576,6 +577,7 @@ impl Native {
                 retry_after_ms,
                 resets_at,
                 context_tokens,
+                opening_context_tokens,
                 context_window,
             },
             other => other,
@@ -797,6 +799,7 @@ pub(crate) async fn run(args: Args) -> io::Result<()> {
     if args.seat == SeatKind::TaskWorker {
         fold_cli::confine::close_inherited_on_exec();
     }
+    omp::pin_program();
     let result = supervise(&args).await;
     // Nothing that the worker's commands started outlives it, also what cleared its environment and came back to this process.
     if let Some(tag) = args.run_tag.clone() {

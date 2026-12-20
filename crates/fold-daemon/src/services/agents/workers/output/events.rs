@@ -86,6 +86,8 @@ pub enum RowChange {
         error: Option<Box<TurnError>>,
         /// The context of the turn's latest request, for a runtime that reports it only at the turn's end.
         context: Option<u64>,
+        /// The context of the turn's first request, which such a runtime reports with it: what the session held as the turn began.
+        opening: Option<u64>,
     },
 }
 

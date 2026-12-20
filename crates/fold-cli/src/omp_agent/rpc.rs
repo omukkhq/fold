@@ -438,7 +438,11 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
         if after.cost < before.cost || tokens.since(&turn.tokens).is_err() {
             return Err(Failure::Protocol);
         }
-        Ok(tokens.event(Some((before.cost, after.cost)), Some(error), turn.context))
+        Ok(tokens.event(
+            Some((before.cost, after.cost)),
+            Some(error),
+            (turn.opening, turn.context),
+        ))
     }
 
     pub(super) async fn close(mut self, abort: bool) {
@@ -485,7 +489,7 @@ impl Tokens {
         &self,
         measured: Option<(f64, f64)>,
         error: Option<&str>,
-        context_tokens: Option<u64>,
+        (opening_context_tokens, context_tokens): (Option<u64>, Option<u64>),
     ) -> Event {
         Event::Finished {
             input: self.input,
@@ -499,6 +503,7 @@ impl Tokens {
             retry_after_ms: None,
             resets_at: None,
             context_tokens,
+            opening_context_tokens,
             context_window: None,
         }
     }
@@ -549,6 +554,8 @@ pub(super) struct Turn {
     reset: Option<ResetHint>,
     /// The context of the turn's latest request that the model answered.
     context: Option<u64>,
+    /// The context of the turn's first request that the model answered.
+    opening: Option<u64>,
 }
 
 impl Turn {
@@ -564,6 +571,7 @@ impl Turn {
     pub(super) fn continues(&mut self, earlier: &mut Self) {
         self.tokens = std::mem::take(&mut earlier.tokens);
         self.context = earlier.context;
+        self.opening = earlier.opening;
         self.reset = earlier.reset;
     }
 
@@ -607,6 +615,7 @@ impl Turn {
             .context()
             .filter(|tokens| *tokens > 0)
             .or(self.context);
+        self.opening = self.opening.or(self.context);
         match message["stopReason"].as_str() {
             Some("stop") => self.final_message = true,
             Some("toolUse") => (),
@@ -762,12 +771,15 @@ impl Turn {
         Ok(self.with_reset(self.tokens.event(
             Some((before.cost, after.cost)),
             self.error,
-            self.context,
+            (self.opening, self.context),
         )))
     }
 
     pub(super) fn partial(&self, error: &str) -> Event {
-        self.with_reset(self.tokens.event(None, Some(error), self.context))
+        self.with_reset(
+            self.tokens
+                .event(None, Some(error), (self.opening, self.context)),
+        )
     }
 
     /// The class of a failed request, noting the reset its message names when it is a usage limit. Only the reset leaves the process, never the provider's text.

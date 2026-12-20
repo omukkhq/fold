@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 #[cfg(target_os = "linux")]
-pub(super) use linux::{become_subreaper, children, sweep};
+pub(super) use linux::{become_subreaper, children, now_ticks, sweep};
 
 /// What one sweep kills, with every process below each.
 pub(super) struct Targets<'a> {
@@ -11,6 +11,8 @@ pub(super) struct Targets<'a> {
     pub(super) group: Option<i32>,
     /// With a set, every child of this process that the set does not hold: the processes that came back to the child subreaper, such as one that left its group and cleared its environment.
     pub(super) strays_except: Option<&'a BTreeSet<i32>>,
+    /// With a tick of [`now_ticks`], only the strays that started before it: a sweep that runs beside the runner, after a dropped command, never takes a child that the runner started since.
+    pub(super) strays_before: Option<u64>,
     /// Processes killed but never waited for, and never taken as strays: the children tokio owns, which tokio reaps.
     pub(super) spare: &'a BTreeSet<i32>,
 }
@@ -27,6 +29,11 @@ pub(super) fn sweep(_targets: &Targets<'_>) {}
 #[cfg(not(target_os = "linux"))]
 pub(super) fn children() -> BTreeSet<i32> {
     BTreeSet::new()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn now_ticks() -> Option<u64> {
+    None
 }
 
 #[cfg(target_os = "linux")]
@@ -50,6 +57,25 @@ mod linux {
     struct Entry {
         ppid: i32,
         pgid: i32,
+        /// When the process started, in clock ticks since boot.
+        start: u64,
+    }
+
+    /// The time since boot in the clock ticks that `/proc/<pid>/stat` gives a process's start in.
+    pub(in crate::confine) fn now_ticks() -> Option<u64> {
+        // SAFETY: `sysconf` only reads a constant of the system.
+        let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `clock_gettime` writes only the `timespec` it gets, which lives for the whole call.
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut now) } != 0 {
+            return None;
+        }
+        let seconds = u64::try_from(now.tv_sec).ok()?;
+        let nanos = u64::try_from(now.tv_nsec).ok()?;
+        Some(seconds * hz + nanos * hz / 1_000_000_000)
     }
 
     /// The children of this process now.
@@ -80,6 +106,7 @@ mod linux {
                             entry.ppid == me
                                 && !keep.contains(*pid)
                                 && !targets.spare.contains(*pid)
+                                && targets.strays_before.is_none_or(|tick| entry.start < tick)
                         })
                 })
                 .map(|(pid, _)| *pid)
@@ -136,14 +163,16 @@ mod linux {
             .collect()
     }
 
-    /// The parent and process group of `pid` from `/proc/<pid>/stat`, read after the command name, which may hold spaces and parentheses.
+    /// The parent, process group and start of `pid` from `/proc/<pid>/stat`, read after the command name, which may hold spaces and parentheses.
     fn entry(pid: i32) -> Option<Entry> {
         let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         let after_name = stat.get(stat.rfind(')')? + 1..)?;
         let mut fields = after_name.split_whitespace().skip(1);
         let ppid = fields.next()?.parse().ok()?;
         let pgid = fields.next()?.parse().ok()?;
-        Some(Entry { ppid, pgid })
+        // The start is the 22nd field of the line, the 17th after the process group.
+        let start = fields.nth(16)?.parse().ok()?;
+        Some(Entry { ppid, pgid, start })
     }
 
     /// Whether the environment `pid` started with holds the entry `marker`; false when it cannot be read, as for another user's process or a zombie.
