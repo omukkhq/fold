@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 136] = [
+const FOLD_TOOLS: [&str; 137] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -128,6 +128,7 @@ const FOLD_TOOLS: [&str; 136] = [
     "list_goals",
     "get_milestone",
     "get_goal_cost",
+    "transfer_task",
     "get_adoption_preview",
     "get_task_ownership",
     "create_task",
@@ -231,7 +232,7 @@ const FOLD_TOOLS: [&str; 136] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 2] = ["get_replan", "get_adoption_preview"];
+const PENDING_TOOLS: [&str; 1] = ["get_replan"];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 252] = [
@@ -493,7 +494,7 @@ const FOLD_ERROR_CODES: [&str; 252] = [
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 55] = [
+const INVALID_REQUEST_REASONS: [&str; 56] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -549,9 +550,10 @@ const INVALID_REQUEST_REASONS: [&str; 55] = [
     "corrective_placement",
     "operation_not_for_kind",
     "adoption_shape",
+    "preview_required",
 ];
 
-const NON_TOOL_NAMES: [&str; 167] = [
+const NON_TOOL_NAMES: [&str; 169] = [
     "awaiting_approval",
     "preview_changed",
     "check_run",
@@ -719,6 +721,8 @@ const NON_TOOL_NAMES: [&str; 167] = [
     "timed_out",
     "exit_code",
     "cleanup_failed",
+    "expected_plan_revision",
+    "preview_digest",
 ];
 
 /// The sections of the index before the shared ones.
@@ -2297,7 +2301,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 78] = [
+const REFERENCE_NAMES: [&str; 79] = [
     "in_progress",
     "turns_without_cost",
     "owned_micro_usd",
@@ -2376,6 +2380,7 @@ const REFERENCE_NAMES: [&str; 78] = [
     "max_spend_micro_usd",
     "external_resources",
     "spend_micro_usd",
+    "task_transferred",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.

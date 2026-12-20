@@ -631,12 +631,24 @@ fn shape(reason: &'static str, hint: &'static str) -> FoldError {
 }
 
 /// Each way the change goes beyond the granted terms, in the order of the command. An empty list means main may publish it under the delegation.
+///
+/// An adoption creates no task and changes no published work, so the standing grant covers it whatever operations, areas and limits the terms name; only the criteria it serves and what it declares bringing in are bounded, as for every change.
 pub fn covered(d: &Delegation, change: &ChangeFacts, usage: &DelegationUsage) -> Vec<Escalation> {
     use EscalationReason as R;
     let mut out = Vec::new();
     let Some(milestone) = change.milestone else {
         return vec![Escalation::whole(R::StandalonePlan)];
     };
+    if change.kind == CandidateKind::Adoption {
+        if change.operations.is_empty() {
+            out.push(Escalation::whole(R::OperationNotPermitted));
+        }
+        if outside_milestone(change) {
+            out.push(Escalation::whole(R::CriterionOutsideMilestone));
+        }
+        out.extend(boundaries(d, change, usage));
+        return out;
+    }
     if change.kind == CandidateKind::Plan {
         if !d.permits(DelegatedOp::Publish) {
             out.push(Escalation::whole(R::OperationNotPermitted));
@@ -716,18 +728,18 @@ pub fn covered(d: &Delegation, change: &ChangeFacts, usage: &DelegationUsage) ->
     if usage.revisions >= d.limits.max_revisions {
         out.push(Escalation::whole(R::RevisionLimit));
     }
-    if change
-        .criteria
-        .iter()
-        .any(|criterion| !change.milestone_criteria.contains(criterion))
-    {
+    if outside_milestone(change) {
         out.push(Escalation::whole(R::CriterionOutsideMilestone));
-    }
-    if change.kind == CandidateKind::Adoption && change.operations.is_empty() {
-        out.push(Escalation::whole(R::OperationNotPermitted));
     }
     out.extend(boundaries(d, change, usage));
     out
+}
+
+fn outside_milestone(change: &ChangeFacts) -> bool {
+    change
+        .criteria
+        .iter()
+        .any(|criterion| !change.milestone_criteria.contains(criterion))
 }
 
 /// The boundaries a delegation never stretches: a provider, payer or external resource the terms do not list, or spending past the ceiling. Model fallback never stands in for a provider the terms leave out, so each model's provider counts as named.

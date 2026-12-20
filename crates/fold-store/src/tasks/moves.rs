@@ -9,9 +9,9 @@ use crate::{StoreError, WriteTx};
 pub enum RecordKind {
     /// The milestone revision that created the task.
     Receipt,
-    /// A person adopted the existing task into the milestone.
+    /// The existing task was adopted into the milestone.
     Adoption,
-    /// A person moved the task from the milestone that owned it.
+    /// The task was moved from the milestone that owned it.
     Transfer,
 }
 
@@ -36,7 +36,7 @@ pub struct OwnerRecord {
     pub plan_revision: u32,
     /// The milestone revision that made the record, for a receipt or an adoption.
     pub plan: Option<(String, u32)>,
-    /// The person, reason and time of a transfer.
+    /// Who moved the task, why and when, for a transfer.
     pub transfer: Option<TransferFacts>,
 }
 
@@ -55,7 +55,7 @@ pub struct Ownership {
     pub current: bool,
 }
 
-/// A person's move of a task to another milestone, as stored.
+/// A move of a task to another milestone, as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Transfer {
     pub task: TaskId,
@@ -68,6 +68,43 @@ pub struct Transfer {
     pub reason: String,
     pub request_key: String,
     pub at: Timestamp,
+    pub grounds: Grounds,
+}
+
+/// Why an actor may make a move: a person on their own authority; the main agent with the user's words for it, or under the target goal's granted delegation, named by its digest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Grounds {
+    Person,
+    UserWords(String),
+    Delegation(String),
+}
+
+impl Grounds {
+    /// The `route` of the move in events and history: as for a milestone revision.
+    pub fn route(&self) -> &'static str {
+        match self {
+            Self::Person => "human",
+            Self::UserWords(_) => "terminal",
+            Self::Delegation(_) => "delegated",
+        }
+    }
+
+    fn columns(&self) -> (Option<&str>, Option<&str>) {
+        match self {
+            Self::Person => (None, None),
+            Self::UserWords(words) => (Some(words), None),
+            Self::Delegation(digest) => (None, Some(digest)),
+        }
+    }
+
+    fn from_columns(approval: Option<String>, digest: Option<String>) -> Result<Self, StoreError> {
+        match (approval, digest) {
+            (None, None) => Ok(Self::Person),
+            (Some(words), None) => Ok(Self::UserWords(words)),
+            (None, Some(digest)) => Ok(Self::Delegation(digest)),
+            (Some(_), Some(_)) => Err(StoreError::Corrupt("milestone_task_moves.approval")),
+        }
+    }
 }
 
 pub struct NewTransfer<'a> {
@@ -80,6 +117,7 @@ pub struct NewTransfer<'a> {
     pub reason: &'a str,
     pub request_key: &'a str,
     pub now: Timestamp,
+    pub grounds: &'a Grounds,
 }
 
 fn milestone(number: i64) -> Result<MilestoneId, StoreError> {
@@ -90,7 +128,7 @@ fn goal(number: i64) -> Result<GoalId, StoreError> {
     GoalId::try_from_db(number).ok_or(StoreError::Corrupt("goals.number"))
 }
 
-/// Records the transfer; the database refuses one whose `from` is not the task's current owner or whose target is not a milestone of the active version of a goal that runs or is paused.
+/// Records the transfer; the database refuses one whose `from` is not the task's current owner, whose target is not a milestone of the active version of a goal that runs or is paused, or whose delegation digest names no standing grant of that version.
 pub async fn insert_transfer(
     tx: &mut WriteTx,
     new: &NewTransfer<'_>,
@@ -100,11 +138,12 @@ pub async fn insert_transfer(
     let version = i64::from(new.goal_version);
     let revision = i64::from(new.plan_revision);
     let at = new.now.as_millis();
+    let (approval, digest) = new.grounds.columns();
     sqlx::query!(
         "INSERT INTO milestone_task_moves
              (task_number, kind, milestone_number, goal_version, from_milestone_number, plan_revision,
-              actor, reason, request_key, created_at)
-         VALUES (?, 'transfer', ?, ?, ?, ?, ?, ?, ?, ?)",
+              actor, reason, request_key, created_at, approval, delegation_digest)
+         VALUES (?, 'transfer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         task,
         to,
         version,
@@ -113,7 +152,9 @@ pub async fn insert_transfer(
         new.actor,
         new.reason,
         new.request_key,
-        at
+        at,
+        approval,
+        digest
     )
     .execute(tx.conn())
     .await?;
@@ -132,7 +173,7 @@ pub async fn transfer_receipt(
         r#"SELECT v.task_number, v.milestone_number AS "to!: i64", v.from_milestone_number AS "from!: i64",
                   g.number AS goal, v.goal_version AS "goal_version!: i64", v.plan_revision AS "plan_revision!: i64",
                   v.actor AS "actor!: String", v.reason AS "reason!: String", v.request_key AS "request_key!: String",
-                  v.created_at AS "at!: i64"
+                  v.created_at AS "at!: i64", v.approval, v.delegation_digest
            FROM milestone_task_moves v JOIN milestones m ON m.number = v.milestone_number
            JOIN goals g ON g.id = m.goal_id
            WHERE v.kind = 'transfer' AND v.actor = ? AND v.request_key = ?"#,
@@ -156,6 +197,7 @@ pub async fn transfer_receipt(
         reason: row.reason,
         request_key: row.request_key,
         at: time(row.at, "milestone_task_moves.created_at")?,
+        grounds: Grounds::from_columns(row.approval, row.delegation_digest)?,
     }))
 }
 

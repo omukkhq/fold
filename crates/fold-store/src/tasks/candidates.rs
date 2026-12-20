@@ -789,7 +789,7 @@ pub async fn decide(
     Ok(())
 }
 
-/// The delegated revisions of one goal version and, for each failure subject, the retries they published.
+/// The delegated revisions of one goal version, adoptions left out since the revision limit does not bound them, and, for each failure subject, the retries they published.
 pub async fn delegation_usage(
     conn: &mut SqliteConnection,
     goal: GoalId,
@@ -801,7 +801,7 @@ pub async fn delegation_usage(
         r#"SELECT COUNT(*) AS "count!: i64" FROM plan_decisions d
            JOIN plan_candidates c ON c.name = d.name AND c.version = d.version
            JOIN goals g ON g.id = c.goal_id
-           WHERE d.action = 'delegated' AND g.number = ? AND c.goal_version = ?"#,
+           WHERE d.action = 'delegated' AND c.kind <> 'adoption' AND g.number = ? AND c.goal_version = ?"#,
         number,
         version
     )

@@ -541,7 +541,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             PROPOSE_REPLAN,
-            "Main agent only. Change a milestone's published work with named operations: split an unstarted task into linked children, order two unstarted tasks, add a prerequisite, or retry the latest failure of a criterion or a feature's flow test with a corrective task. Give the reason and the criteria served. Under a goal delegation that covers the change, fold publishes it (route delegated); otherwise it waits for a person (state awaiting_approval, with escalations), or personal main passes the user's words as approval. A started target is refused. With only adopt operations and no tasks it stages an adoption of existing tasks from get_adoption_preview, which a person always decides. Use dry_run true to see the route first.",
+            "Main agent only. Change a milestone's published work with named operations: split an unstarted task into linked children, order two unstarted tasks, add a prerequisite, or retry the latest failure of a criterion or a feature's flow test with a corrective task. Give the reason and the criteria served. Under a goal delegation that covers the change, fold publishes it (route delegated); otherwise it waits for a person (state awaiting_approval, with escalations), or personal main passes the user's words as approval. A started target is refused. With only adopt operations, no tasks and preview_digest from get_adoption_preview it adopts existing tasks by the same route. Use dry_run true to see the route first.",
             schema_for_type::<candidates::ProposeReplanInput>(),
         ),
         Tool::new(

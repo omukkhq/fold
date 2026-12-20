@@ -7585,7 +7585,7 @@ export interface components {
              * @description UTC milliseconds of a transfer.
              */
             at: number | null;
-            /** @description The person who moved the task, for a transfer. */
+            /** @description Who moved the task, for a transfer: a person or the main agent. */
             by: string | null;
             /** @description The milestone a transfer moved the task from. */
             from: string | null;
@@ -10173,7 +10173,7 @@ export interface components {
              * @description UTC milliseconds of the move.
              */
             at: number;
-            /** @description The person who moved the task. */
+            /** @description Who moved the task: a person, or the main agent with the user's words or under the goal's delegation. */
             by: string;
             /** @description The milestone that owned the task before the move. */
             from: string;

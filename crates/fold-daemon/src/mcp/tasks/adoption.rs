@@ -38,7 +38,7 @@ pub(super) struct GetTaskOwnershipInput {
 pub(super) fn ownership_tool() -> Tool {
     Tool::new(
         GET_TASK_OWNERSHIP,
-        "Read which milestone owns a task now and which owned it before, oldest first: the milestone revision that created it (receipt), an adoption, or a person's move to another milestone (transfer) with its reason. The newest record owns the task unless a person cancelled its goal; then milestone and goal are null and the task is a normal task. Turns keep the owner they were recorded with. Reads only. Only a person moves a task, in Goals or with fld goal transfer: the main agent asks a person, an area lead or the review lead calls send_message to ask the main agent, and a task worker or reviewer asks its lead.",
+        "Read which milestone owns a task now and which owned it before, oldest first: the milestone revision that created it (receipt), an adoption, or a move to another milestone (transfer) with who made it and its reason. The newest record owns the task unless a person cancelled its goal; then milestone and goal are null and the task is a normal task. Turns keep the owner they were recorded with. Reads only. A person moves a task in Goals or with fld goal transfer, and the main agent with transfer_task; an area lead or the review lead calls send_message to ask the main agent, and a task worker or reviewer asks its lead.",
         schema_for_type::<GetTaskOwnershipInput>(),
     )
 }
@@ -56,7 +56,7 @@ pub(super) async fn ownership(
 pub(super) fn tool() -> Tool {
     Tool::new(
         GET_ADOPTION_PREVIEW,
-        "Main agent only. Preview the adoption of existing tasks into a milestone of a goal's active version: every task that no milestone owns, also a task of a stand-alone plan, in groups by feature or root parent and by needs, with mixed areas and open proposals flagged, and for the listed tasks their status, area, claim, open proposal and the cost of their turns so far. Reads only. To adopt, call propose_replan with only adopt operations and expected_plan_revision set to revision; a person always decides an adoption. Existing work joins any milestone of the active version, also before its prerequisite milestones are verified, if its needs keep the milestone order. It changes no status, claim or completion, and earlier turns keep the owner they were recorded with, often none.",
+        "Main agent only. Preview the adoption of existing tasks into a milestone of a goal's active version: every task that no milestone owns, also a task of a stand-alone plan, in groups by feature or root parent and by needs, with mixed areas and open proposals flagged, and for the listed tasks their status, area, claim, open proposal and the cost of their turns so far. Reads only. To adopt, call propose_replan with only adopt operations, expected_plan_revision set to revision and preview_digest set to digest of a preview of exactly those tasks: fold adopts them under the goal's granted delegation, or for personal main with the user's words as approval, and otherwise stages the adoption for a person. Existing work joins any milestone of the active version, also before its prerequisite milestones are verified, if its needs keep the milestone order. It changes no status, claim or completion, and earlier turns keep the owner they were recorded with, often none.",
         schema_for_type::<GetAdoptionPreviewInput>(),
     )
 }

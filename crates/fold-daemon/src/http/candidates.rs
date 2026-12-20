@@ -754,7 +754,7 @@ pub enum GoalHistoryKind {
     PlanReturned,
     Achieved,
     Regression,
-    /// A person moved a task into or out of one of the goal's milestones; `transfer` names both sides.
+    /// A person or the main agent moved a task into or out of one of the goal's milestones; `transfer` names both sides and `actor` who moved it.
     TaskTransferred,
 }
 

@@ -195,6 +195,50 @@ async fn seal(
     Ok(decision)
 }
 
+/// Main publishes its own adoption, with the user's words or under the goal's delegation, after the route and the milestone's rules let it: it adopts the tasks only as the preview main read showed them.
+pub(super) async fn publish(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    candidate: &PlanCandidate,
+    preview_digest: Option<&str>,
+    decision: PlanDecision,
+) -> Result<PlanDecision, TaskError> {
+    let scope = candidate
+        .scope
+        .ok_or(StoreError::Corrupt("plan_candidates.goal_id"))?;
+    let Some(preview_digest) = preview_digest.filter(|digest| !digest.is_empty()) else {
+        return Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            "an adoption main publishes needs the digest of its preview",
+        )
+        .with_details([("field", json!("preview_digest")), ("reason", json!("preview_required"))])
+        .with_hint("call get_adoption_preview with exactly these tasks and pass its digest as preview_digest")
+        .into());
+    };
+    let tasks: Vec<TaskId> = mapping(&candidate.operations)
+        .into_iter()
+        .map(|(_, task)| task)
+        .collect();
+    let all = rows::rows(tx.conn()).await?;
+    let revision = store::revision(tx.conn(), scope.milestone).await?;
+    let (_, digest) = listed(
+        &all,
+        Some(&tasks),
+        scope.milestone,
+        scope.goal_version,
+        revision,
+    )?;
+    if digest != preview_digest {
+        let conflict = FoldError::new(
+            codes::ADOPTION_CONFLICT,
+            "the tasks changed after the adoption preview",
+        )
+        .with_detail("reason", json!("preview_changed"));
+        return Err(with_actor_hint(conflict, &Starter::MainAgent).into());
+    }
+    seal(tx, buffer, candidate, decision).await
+}
+
 /// A person approves an adoption main staged.
 pub(super) async fn approve(
     tx: &mut WriteTx,

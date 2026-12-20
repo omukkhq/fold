@@ -3,7 +3,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::AreaName;
 use crate::tasks::amendments::tests::{split_of_one, t, wide_terms};
-use crate::tasks::amendments::{Operation, RetrySubject};
+use crate::tasks::amendments::{CandidateKind, Operation, RetrySubject};
 use crate::tasks::delegation::{DelegatedOp, Delegation};
 
 fn all_starters() -> Vec<Starter> {
@@ -290,29 +290,141 @@ fn without_a_delegation_planning_is_plan_by_plan() {
 }
 
 #[test]
-fn an_adoption_always_goes_to_a_person() {
+fn an_adoption_is_direct_under_a_standing_grant_or_the_users_words_and_staged_otherwise() {
     use crate::tasks::amendments::tests::{change, subject};
     let mut unowned = subject(9);
     unowned.owner = None;
     let mut adoption = change(vec![Operation::Adopt { task: t(9) }], vec![], vec![unowned]);
     adoption.kind = CandidateKind::Adoption;
-    for (mode, words, standing) in [
-        (MainMode::Supervised, false, DelegationStanding::Granted),
-        (MainMode::Personal, true, DelegationStanding::Granted),
-        (MainMode::Personal, false, DelegationStanding::None),
+    let paused = vec![Escalation {
+        reason: EscalationReason::GoalPaused,
+        operation: None,
+        task: None,
+    }];
+    let mut narrow = wide_terms();
+    narrow.operations = [DelegatedOp::Retry].into_iter().collect();
+    for (mode, words, standing, goal_paused, want) in [
+        (
+            MainMode::Supervised,
+            false,
+            DelegationStanding::Granted,
+            false,
+            PlanRoute::Delegated,
+        ),
+        (
+            MainMode::Personal,
+            false,
+            DelegationStanding::Granted,
+            false,
+            PlanRoute::Delegated,
+        ),
+        (
+            MainMode::Personal,
+            true,
+            DelegationStanding::Granted,
+            false,
+            PlanRoute::Delegated,
+        ),
+        (
+            MainMode::Supervised,
+            false,
+            DelegationStanding::Granted,
+            true,
+            PlanRoute::Human {
+                escalations: paused.clone(),
+            },
+        ),
+        (
+            MainMode::Personal,
+            true,
+            DelegationStanding::Granted,
+            true,
+            PlanRoute::Terminal,
+        ),
+        (
+            MainMode::Personal,
+            false,
+            DelegationStanding::Granted,
+            true,
+            PlanRoute::Human {
+                escalations: paused.clone(),
+            },
+        ),
+        (
+            MainMode::Supervised,
+            false,
+            DelegationStanding::None,
+            false,
+            human_route(),
+        ),
+        (
+            MainMode::Supervised,
+            true,
+            DelegationStanding::Revoked,
+            false,
+            human_route(),
+        ),
+        (
+            MainMode::Supervised,
+            false,
+            DelegationStanding::Expired,
+            false,
+            human_route(),
+        ),
+        (
+            MainMode::Personal,
+            true,
+            DelegationStanding::None,
+            false,
+            PlanRoute::Terminal,
+        ),
+        (
+            MainMode::Personal,
+            true,
+            DelegationStanding::Revoked,
+            false,
+            PlanRoute::Terminal,
+        ),
+        (
+            MainMode::Personal,
+            false,
+            DelegationStanding::None,
+            false,
+            human_route(),
+        ),
+        (
+            MainMode::Personal,
+            false,
+            DelegationStanding::Expired,
+            false,
+            human_route(),
+        ),
     ] {
         let mut case = Case::granted();
         case.change = adoption.clone();
+        case.terms = narrow.clone();
+        case.usage.revisions = narrow.limits.max_revisions;
         case.mode = mode;
         case.words = words;
         case.standing = standing;
-        let PlanRoute::Human { escalations } = case.route().unwrap() else {
-            panic!("an adoption is staged");
-        };
+        case.paused = goal_paused;
         assert_eq!(
-            escalations[0].reason,
-            EscalationReason::OperationNotPermitted
+            case.route(),
+            Ok(want),
+            "{mode:?} words {words} {standing:?} paused {goal_paused}"
         );
+    }
+    for starter in all_starters() {
+        if starter == Starter::MainAgent {
+            continue;
+        }
+        let mut case = Case::granted();
+        case.change = adoption.clone();
+        case.starter = starter.clone();
+        let refused = case.refused();
+        let denied = can_prepare_plan(&starter).unwrap_err();
+        assert_eq!(refused.code(), denied.code(), "{starter:?}");
+        assert_eq!(refused.hint(), Some(denied.hint()), "{starter:?}");
     }
 }
 
@@ -383,9 +495,9 @@ fn the_amendment_hints_depend_on_the_actor() {
 }
 
 #[test]
-fn only_a_person_grants_withdraws_decides_an_adoption_or_moves_a_task() {
+fn only_a_person_grants_withdraws_or_decides_an_adoption_for_a_person() {
     type Check = fn(&Starter) -> Result<(), PolicyDenied>;
-    let checks: [(Check, &str); 4] = [
+    let checks: [(Check, &str); 3] = [
         (
             can_grant_delegation,
             "ask a person to grant the delegation with Grant delegation in Goals or with fld goal delegation grant",
@@ -397,10 +509,6 @@ fn only_a_person_grants_withdraws_decides_an_adoption_or_moves_a_task() {
         (
             can_decide_adoption,
             "ask a person to decide the adoption in Goals or with fld goal adopt",
-        ),
-        (
-            can_transfer_task,
-            "ask a person to move the task in Goals or with fld goal transfer",
         ),
     ];
     for (check, main_hint) in checks {
@@ -452,7 +560,7 @@ fn every_escalation_has_a_step_for_each_actor_and_mode() {
     for starter in all_starters() {
         for mode in [MainMode::Personal, MainMode::Supervised] {
             for reason in EscalationReason::ALL {
-                let hint = escalation_hint(&starter, mode, CandidateKind::Plan, reason);
+                let hint = escalation_hint(&starter, mode, reason);
                 assert!(!hint.is_empty());
                 match (&starter, mode) {
                     (Starter::MainAgent, MainMode::Supervised) => {
@@ -475,14 +583,7 @@ fn every_escalation_has_a_step_for_each_actor_and_mode() {
     }
     let reasons: std::collections::BTreeSet<&str> = EscalationReason::ALL
         .into_iter()
-        .map(|r| {
-            escalation_hint(
-                &Starter::MainAgent,
-                MainMode::Supervised,
-                CandidateKind::Amendment,
-                r,
-            )
-        })
+        .map(|r| escalation_hint(&Starter::MainAgent, MainMode::Supervised, r))
         .collect();
     assert_eq!(
         reasons.len(),
@@ -492,24 +593,112 @@ fn every_escalation_has_a_step_for_each_actor_and_mode() {
 }
 
 #[test]
-fn an_adoption_is_a_persons_decision_for_every_reason_and_mode() {
+fn a_move_follows_the_route_of_an_adoption_for_each_actor() {
+    let input = |mode, delegated, paused, words| TransferInput {
+        mode,
+        delegated,
+        paused,
+        words,
+    };
     for starter in all_starters() {
         for mode in [MainMode::Personal, MainMode::Supervised] {
-            for reason in EscalationReason::ALL {
-                let hint = escalation_hint(&starter, mode, CandidateKind::Adoption, reason);
-                match &starter {
-                    Starter::MainAgent => assert_eq!(
-                        hint,
-                        "a person decides an adoption in Plan reviews or in Goals; the user's words do not publish it"
-                    ),
-                    Starter::Human => assert_eq!(hint, "approve the adoption or request changes"),
-                    other => assert_eq!(
-                        hint,
-                        escalation_hint(other, mode, CandidateKind::Plan, reason),
-                        "{other:?}"
-                    ),
+            for delegated in [false, true] {
+                for paused in [false, true] {
+                    for words in [false, true] {
+                        let result =
+                            transfer_route(&starter, input(mode, delegated, paused, words));
+                        let at = format!("{starter:?} {mode:?} {delegated} {paused} {words}");
+                        let (code, hint) = match (&starter, mode) {
+                            (Starter::Human, _) => {
+                                assert_eq!(result, Ok(TransferRoute::Human), "{at}");
+                                continue;
+                            }
+                            (Starter::MainAgent, _) if delegated && !paused => {
+                                assert_eq!(result, Ok(TransferRoute::Delegated), "{at}");
+                                continue;
+                            }
+                            (Starter::MainAgent, MainMode::Personal) if words => {
+                                assert_eq!(result, Ok(TransferRoute::Terminal), "{at}");
+                                continue;
+                            }
+                            (Starter::MainAgent, MainMode::Personal) if paused => (
+                                codes::GOAL_PAUSED,
+                                "show the move to the user and pass their words as approval, or ask the user to resume the goal",
+                            ),
+                            (Starter::MainAgent, MainMode::Personal) => (
+                                codes::INVALID_REQUEST,
+                                "show the move to the user and pass their words as approval",
+                            ),
+                            (Starter::MainAgent, MainMode::Supervised) if paused => (
+                                codes::GOAL_PAUSED,
+                                "ask a person to move the task in Goals or with fld goal transfer, or to resume the goal",
+                            ),
+                            (Starter::MainAgent, MainMode::Supervised) => (
+                                codes::HUMAN_REQUIRED,
+                                "ask a person to move the task in Goals or with fld goal transfer, or to grant the goal's delegation",
+                            ),
+                            (Starter::Unsupervised, _) => (
+                                codes::HUMAN_REQUIRED,
+                                "ask the main agent to ask a person in Goals",
+                            ),
+                            (Starter::AreaLead(_) | Starter::ReviewLead, _) => (
+                                codes::HUMAN_REQUIRED,
+                                "call send_message to ask the main agent to ask a person in Goals",
+                            ),
+                            (Starter::ShortLived, _) => (
+                                codes::HUMAN_REQUIRED,
+                                super::super::workers::THROUGH_YOUR_LEAD,
+                            ),
+                            (Starter::System, _) => (
+                                codes::HUMAN_REQUIRED,
+                                "a person decides in Goals or with fld goal",
+                            ),
+                        };
+                        let refused = result.unwrap_err();
+                        assert_eq!(refused.code(), code, "{at}");
+                        assert_eq!(refused.hint(), Some(hint), "{at}");
+                    }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn a_refused_move_names_the_step_of_who_moves_it() {
+    let not_owned = FoldError::new(codes::INVALID_REQUEST, "no milestone owns T-4")
+        .with_detail("reason", json!("not_owned"))
+        .with_hint("person step");
+    let achieved = FoldError::new(codes::MILESTONE_BLOCKED, "achieved")
+        .with_detail("reason", json!("goal_achieved"))
+        .with_hint("person step");
+    let order = FoldError::new(codes::DEPENDENCY_CYCLE, "order").with_hint("person step");
+    let closed = FoldError::new(codes::TASK_CLOSED, "done").with_hint("reopen it first");
+    for starter in all_starters() {
+        let main = starter == Starter::MainAgent;
+        for (error, main_step) in [
+            (
+                not_owned.clone(),
+                "adopt the task instead: call get_adoption_preview, then propose_replan with only adopt operations",
+            ),
+            (
+                achieved.clone(),
+                "draft a successor goal version with draft_goal, and move the task into its milestone once a person approves it",
+            ),
+            (
+                order.clone(),
+                "move the task into a milestone whose order fits the milestones of the tasks it needs and that need it",
+            ),
+            (closed.clone(), "reopen it first"),
+        ] {
+            let own = error.hint().map(str::to_owned);
+            let hinted = transfer_step(&starter, error);
+            let want = if main {
+                Some(main_step)
+            } else {
+                own.as_deref()
+            };
+            assert_eq!(hinted.hint(), want, "{starter:?}");
         }
     }
 }
@@ -589,7 +778,7 @@ fn a_boundary_names_who_may_authorize_it_for_each_actor() {
     {
         for starter in all_starters() {
             for mode in [MainMode::Supervised, MainMode::Personal] {
-                let hint = escalation_hint(&starter, mode, CandidateKind::Plan, reason);
+                let hint = escalation_hint(&starter, mode, reason);
                 let expected: &[&str] = match (&starter, mode) {
                     (Starter::Human, _) => &["only if you may authorize"],
                     (Starter::MainAgent, MainMode::Supervised) => {
@@ -616,7 +805,6 @@ fn a_boundary_names_who_may_authorize_it_for_each_actor() {
         escalation_hint(
             &Starter::MainAgent,
             MainMode::Supervised,
-            CandidateKind::Plan,
             EscalationReason::ProviderNotPermitted
         )
         .contains("a fallback model never stands in for it")

@@ -128,6 +128,21 @@ async fn attempt(store: &Store, sql: &str) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+/// Runs `sql` in a write that never commits, so a later step of the test starts from the same rows.
+async fn accepted(store: &Store, sql: &str) {
+    let error = store
+        .write(async |tx| {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(tx.conn())
+                .await?;
+            Err::<(), _>(StoreError::Invalid("rolled back"))
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("rolled back"), "{error}");
+}
+
 async fn refused(store: &Store, sql: &str, reason: &str) {
     let error = attempt(store, sql).await.unwrap_err();
     assert!(error.contains(reason), "expected {reason}: {error}");
@@ -506,6 +521,22 @@ async fn the_terms_bound_operations_tasks_and_revisions() {
     .await;
     refused(&store, &delegated("r3", 3, 10), "plan_decisions_delegated").await;
     attempt(&store, &approved("r3", 1, 3)).await.unwrap();
+    // An adoption needs no operation flag and neither uses nor counts toward the revision limit.
+    execute(
+        &store,
+        &format!(
+            "{}{}",
+            op("adopt", 1, "adopt", "7, NULL, NULL, NULL, NULL, NULL"),
+            candidate("adopt", 1, "adoption", &[], 4)
+        ),
+    )
+    .await;
+    attempt(
+        &store,
+        &format!("{}{}", adopted("adopt", 1, &[7]), delegated("adopt", 4, 10)),
+    )
+    .await
+    .unwrap();
     let mut conn = store.read().acquire().await.unwrap();
     let (revisions, retries) =
         candidates::delegation_usage(&mut conn, GoalId::from_number(11).unwrap(), 1)
@@ -634,7 +665,7 @@ async fn delegated_retries_stop_at_the_limit_of_each_failure() {
 }
 
 #[tokio::test]
-async fn an_adoption_maps_each_adopted_task_and_needs_a_person() {
+async fn an_adoption_maps_each_adopted_task_and_main_publishes_it_on_grounds() {
     let (_dir, store) = base().await;
     execute(
         &store,
@@ -646,24 +677,33 @@ async fn an_adoption_maps_each_adopted_task_and_needs_a_person() {
         ),
     )
     .await;
-    refused(
+    // Main publishes an adoption under the standing grant or with the user's words, but not after the grant expired.
+    accepted(
         &store,
         &format!(
             "{}{}",
             adopted("adopt", 1, &[4, 5]),
             delegated("adopt", 0, 10)
         ),
-        "plan_decisions_",
     )
     .await;
     refused(
+        &store,
+        &format!(
+            "{}{}",
+            adopted("adopt", 1, &[4, 5]),
+            delegated("adopt", 0, 2000)
+        ),
+        "plan_decisions_delegated",
+    )
+    .await;
+    accepted(
         &store,
         &format!(
             "{}INSERT INTO plan_decisions (name, version, action, actor, created_at, reason, milestone_number, expected_plan_revision)
              VALUES ('adopt', 1, 'terminal_consent', 'main', 10, 'yes', 21, 0);",
             adopted("adopt", 1, &[4, 5])
         ),
-        "plan_decisions_adoption_human",
     )
     .await;
     refused(
@@ -1120,7 +1160,6 @@ async fn the_rebuild_keeps_every_historical_row_and_rule() {
         "trigger plan_candidate_criteria_sealed",
         "trigger plan_candidates_criteria",
         "trigger plan_candidates_operations",
-        "trigger plan_decisions_adoption_human",
         "trigger plan_decisions_delegated",
         "trigger plan_decisions_goal_cancelled",
         "trigger plan_decisions_retry_limit",
