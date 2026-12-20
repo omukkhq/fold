@@ -413,8 +413,7 @@ export function BoardCard({
           <MetaLine card={card} />
           {card.goal ? (
             <p id={ownershipId} className="text-13 text-text-2 tabular-nums">
-              Goal <Id>{card.goal}</Id> v{card.goal_version} · Milestone{" "}
-              <Id>{card.milestone}</Id>
+              Goal <Id>{card.goal}</Id> · Milestone <Id>{card.milestone}</Id>
             </p>
           ) : null}
           {chips.map((chip) => (

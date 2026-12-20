@@ -740,7 +740,7 @@ describe("BoardScreen", () => {
     const href = router.state.location.href;
     const link = screen.getByRole("link", {
       name: "Second release",
-      description: "Goal G-2 v2 · Milestone MS-4",
+      description: "Goal G-2 · Milestone MS-4",
     });
     await userEvent.click(link);
     await screen.findByText("Task dialog");
