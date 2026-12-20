@@ -83,4 +83,4 @@ fld doctor
 fld gc --dry-run
 ```
 
-`fld init` in a folder that already holds a complete `.fold/` registers that project, after it checks that main's revision and every object below it are in the object store. It reports that it finished an init that had stopped before it registered the project. A copy of a paused project stays paused, so no worker starts.
+`fld init` in a folder that already holds a complete `.fold/` registers that project, after it checks that main's revision and every object below it are in the object store. It records no files: it reports that it registered the project with the data its `.fold/` holds, and that main stays at the revision of the copy. A copy of a paused project stays paused, so no worker starts.

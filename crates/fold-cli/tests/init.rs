@@ -516,15 +516,60 @@ fn an_init_the_registry_does_not_know_is_finished_with_its_claude_files() {
     assert_eq!(
         stdout(&second),
         format!(
-            "initialised project again at {}\nfinished an init that had stopped before it registered the project\nr1 keeps the files that the stopped init recorded\n{}\n{}",
+            "registered project again at {} with the data its .fold holds\n{FOUND_LINE}\n{}\n{}",
             project.canonicalize().unwrap().display(),
-            crate::common::r1_line(&project, 0, 0),
+            kept_line(&project, 0, 0),
             machine_warnings(&project)
         )
     );
     assert!(project.join(claude_files::SKILL_FILE).is_file());
     assert!(!project.join(claude_files::MCP_FILE).exists());
     assert!(sandbox.registry_path().is_file());
+}
+
+const FOUND_LINE: &str = "its .fold held a complete project that fold did not know, such as a restored copy or an init that stopped before it registered the project";
+
+/// The line of an init that took the project its `.fold` held: main's `r1`, which holds `files` and `bytes` beside the files init wrote.
+fn kept_line(project: &Path, files: usize, bytes: u64) -> String {
+    let (made, made_bytes) = crate::common::init_files(project);
+    format!(
+        "init recorded no files; main stays at r1, which holds {} files, {} bytes",
+        files + made,
+        bytes + made_bytes
+    )
+}
+
+#[test]
+fn init_in_a_restored_copy_says_it_recorded_no_files() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.path("scratch");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("a.txt"), "kept\n").unwrap();
+    let first = sandbox.fold_in(&project, &["init"], &[]);
+    assert!(first.status.success(), "{first:?}");
+    // A restore rehearsal copies the project folder and runs a daemon with host folders of its own.
+    let copy = sandbox.path("copy");
+    let copied = Command::new("cp")
+        .arg("-a")
+        .arg(&project)
+        .arg(&copy)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    std::fs::remove_dir_all(sandbox.path("data")).unwrap();
+    std::fs::write(copy.join("new.txt"), "not recorded\n").unwrap();
+
+    let output = sandbox.fold_in(&copy, &["init", "--name", "copy"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "registered project copy at {} with the data its .fold holds\n{FOUND_LINE}\n{}\n{}",
+            copy.canonicalize().unwrap().display(),
+            kept_line(&copy, 1, 5),
+            machine_warnings(&copy)
+        )
+    );
 }
 
 #[test]
