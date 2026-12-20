@@ -17,11 +17,11 @@ use fold_daemon::mcp::workspaces::GET_WORKSPACE;
 use rmcp::model::{CallToolResult, JsonObject, Tool};
 use serde_json::{Value, json};
 
-use super::fold_tools::{self, Connection, Error, deliverable, reply};
+use super::fold_tools::{self, Connection, Error, SETUP_CALL_LIMIT, deliverable, reply};
 use super::{files, prompt, shell};
 
-/// The longest a fold tool call of a task worker or a lead may take: long enough for the slowest command, such as recording a large workspace.
-const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// The longest a fold tool call of a task worker or a lead may take: long enough for the slowest command, such as a workspace that waits for its setup or the record of a large workspace.
+const CALL_LIMIT: Duration = SETUP_CALL_LIMIT;
 /// The longest `wait_for_events` call: its longest wait, 1500 seconds, and a minute more. A lead spends most of its turns in this wait, which runs the whole 1500 seconds under the one-hour prompt cache that a lead's role has by default.
 const WAIT_LIMIT: Duration = Duration::from_secs(1500 + 60);
 
@@ -113,7 +113,14 @@ impl Tools {
                 Err(refusal) => return Ok(refusal),
             };
             if name == shell::BASH {
-                return Ok(self.shell.call(args, own).await);
+                // `own` read the worker's activity, which renewed its claims as the command starts; the same read renews them while it runs.
+                let this = &*self;
+                let activity = JsonObject::from_iter([("agent".into(), json!(this.agent))]);
+                let renew = async || {
+                    let _ = this.fold.invoke(GET_ACTIVITY, activity.clone()).await;
+                };
+                let period = shell::project_renewal_period(&this.root).await;
+                return Ok(shell::renewing(period, this.shell.call(args, own), renew).await);
             }
             return Ok(self.files.call(name, args, own).await);
         }
@@ -376,6 +383,16 @@ mod tests {
                 "complete_task"
             ]
         );
+    }
+
+    #[test]
+    fn a_call_that_waits_for_a_setup_outlasts_the_setups_own_limit() {
+        use fold_core::reviews::checks::CHECK_TIMEOUT;
+        // A setup that runs to its limit answers with setup_failure before the adapter gives up on the call.
+        const {
+            assert!(CALL_LIMIT.as_secs() >= CHECK_TIMEOUT.as_secs() + 2 * 60);
+            assert!(SETUP_CALL_LIMIT.as_secs() == CALL_LIMIT.as_secs());
+        }
     }
 
     #[test]

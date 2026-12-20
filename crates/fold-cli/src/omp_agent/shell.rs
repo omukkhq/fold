@@ -21,6 +21,39 @@ const OUTPUT_LIMIT: usize = DELIVERABLE / 8;
 /// The socket of the worker's own sccache server. A server that a command starts carries that command's markers, so the end of the command stops it: a server shared with another worker could stop in the middle of that worker's build.
 const SCCACHE_SOCKET: &str = "sccache.sock";
 
+/// How often a worker's fold call renews its claims while one of its shell commands runs, which makes no fold call: half the project's lease, as fold renews the claims of a holder whose check run goes, and at least ten seconds. Each shell call renews them as it starts, so a chain of long commands keeps them too.
+pub(super) fn renewal_period(lease_minutes: u64) -> Duration {
+    Duration::from_secs(lease_minutes.saturating_mul(30)).max(Duration::from_secs(10))
+}
+
+/// [`renewal_period`] of the project at `root`, with the default lease when its config cannot be read.
+pub(super) async fn project_renewal_period(root: &Path) -> Duration {
+    let lease = fold_daemon::services::projects::load_config(&fold_core::ProjectPaths::new(root))
+        .await
+        .map_or(
+            fold_core::ProjectConfig::default().lease_minutes,
+            |config| config.lease_minutes,
+        );
+    renewal_period(lease)
+}
+
+/// The output of `command`, with `renew` called every `period` while it runs.
+pub(super) async fn renewing<T>(
+    period: Duration,
+    command: impl Future<Output = T>,
+    renew: impl AsyncFn(),
+) -> T {
+    tokio::pin!(command);
+    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            output = &mut command => return output,
+            _ = ticks.tick() => renew().await,
+        }
+    }
+}
+
 /// The host tool definition omp registers for the shell.
 pub(super) fn definition() -> Value {
     json!({"name":BASH, "label":BASH, "loadMode":"essential",
@@ -257,6 +290,43 @@ mod tests {
             refused(&fixture, &fixture.ws, "ls", &["Bash(psql:*)"]),
             None
         );
+    }
+
+    #[test]
+    fn a_command_renews_the_claims_twice_in_each_lease() {
+        assert_eq!(renewal_period(30), Duration::from_secs(15 * 60));
+        assert_eq!(renewal_period(3), Duration::from_secs(90));
+        assert_eq!(renewal_period(0), Duration::from_secs(10));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_long_command_renews_the_claims_while_it_runs() {
+        let renewals = std::sync::atomic::AtomicUsize::new(0);
+        let period = renewal_period(30);
+        // Three test runs of ten minutes each, one after the other.
+        for _ in 0..3 {
+            let command = tokio::time::sleep(Duration::from_secs(MOST_SECONDS));
+            renewing(period, command, async || {
+                renewals.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            })
+            .await;
+        }
+        // A ten-minute command is shorter than the period; the renewal as each call starts keeps the claims.
+        assert_eq!(renewals.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let long = renewing(
+            renewal_period(3),
+            async {
+                tokio::time::sleep(Duration::from_secs(MOST_SECONDS)).await;
+                "done"
+            },
+            async || {
+                renewals.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            },
+        )
+        .await;
+        assert_eq!(long, "done");
+        // A lease of three minutes renews every 90 seconds of a ten-minute command.
+        assert_eq!(renewals.load(std::sync::atomic::Ordering::SeqCst), 6);
     }
 
     #[test]

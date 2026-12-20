@@ -2,6 +2,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use fold_core::layout::{AGENT_ENV, AGENT_TAGS_ENV};
+use fold_core::reviews::checks::CHECK_TIMEOUT;
 use fold_daemon::services::agents::omp::frames::FRAME;
 use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, Tool};
 use rmcp::service::RunningService;
@@ -17,6 +18,8 @@ use crate::mcp::{MESSAGING_SOCKET_ENV, MESSAGING_TOKEN_ENV};
 pub(super) struct Error;
 
 const LIMIT: Duration = Duration::from_secs(30);
+/// The longest a fold call that can wait for the `[setup]` of `fold-checks.toml` in a new folder may take, such as a workspace, a review checkout or a recorded fix: the setup's own limit, [`CHECK_TIMEOUT`] unless the file names another, and two minutes more to make the folder and start the setup. A setup that runs to its limit then answers with its failure, never with the end of the connection.
+pub(super) const SETUP_CALL_LIMIT: Duration = Duration::from_secs(CHECK_TIMEOUT.as_secs() + 2 * 60);
 /// omp refuses an input frame of `FRAME` bytes or more; this leaves room for the host result envelope.
 pub(super) const DELIVERABLE: usize = FRAME - 1024;
 
