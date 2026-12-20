@@ -119,7 +119,7 @@ impl Carried {
         exchange(
             self.config,
             ANSWER_TIMEOUT,
-            "/api/v1/hooks/stop/delivered",
+            STOP_DELIVERED_ROUTE,
             &self.body,
         )
         .map(|_| ())
@@ -367,7 +367,7 @@ fn stop(
     let (decision, delivered) =
         stop_answer(&input()?, agent, shared_project::caller_uid(), |body| {
             let running = ClientConfig::running(socket(options, &Dirs::from_env())?);
-            let answer = exchange(running.clone(), ANSWER_TIMEOUT, "/api/v1/hooks/stop", body);
+            let answer = exchange(running.clone(), ANSWER_TIMEOUT, STOP_ROUTE, body);
             config = Some(running);
             answer
         })?;
@@ -376,6 +376,11 @@ fn stop(
     }
     Ok(decision)
 }
+
+/// The daemon route that answers a stop with the agent's unread messages.
+pub(crate) const STOP_ROUTE: &str = "/api/v1/hooks/stop";
+/// The daemon route that marks the messages a stop's reason carried delivered.
+pub(crate) const STOP_DELIVERED_ROUTE: &str = "/api/v1/hooks/stop/delivered";
 
 /// The command name of the Stop hook in the lines it writes to stderr.
 const STOP_HOOK: &str = "stop";
@@ -408,7 +413,7 @@ fn stop_answer(
 }
 
 /// The reason of the daemon's unread `answer` with the body that marks its messages delivered; `None` without unread messages.
-fn unread_reason(
+pub(crate) fn unread_reason(
     answer: &Value,
     cwd: &str,
     agent: &str,

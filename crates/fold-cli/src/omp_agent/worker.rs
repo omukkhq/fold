@@ -32,6 +32,8 @@ pub(super) struct Tools {
     shell: shell::Shell,
     agent: String,
     root: PathBuf,
+    /// The socket of the daemon that supervises the worker.
+    socket: PathBuf,
     /// The absolute path of each workspace seen so far, by its id; a workspace keeps its folder for its life.
     paths: HashMap<String, PathBuf>,
 }
@@ -61,11 +63,12 @@ impl Tools {
             .ok_or(Error)?;
         let launch_file = launch.launch_prompt.to_path_buf();
         let at = start.clone();
+        let daemon = socket.clone();
         let (files, prompt) = tokio::task::spawn_blocking(move || {
             let text = std::fs::read_to_string(&launch_file).map_err(|_| Error)?;
             let prompt =
                 prompt::write(&paths, &agent, &text, Role::TaskWorker, &at).map_err(|_| Error)?;
-            let files = files::Files::new(paths.root(), &at, agent.as_str(), files::daemon(socket));
+            let files = files::Files::new(paths.root(), &at, agent.as_str(), files::daemon(daemon));
             Ok::<_, Error>((files, prompt))
         })
         .await
@@ -80,6 +83,7 @@ impl Tools {
                 shell,
                 agent: launch.agent.to_owned(),
                 root,
+                socket,
                 paths: HashMap::new(),
             },
             prompt,
@@ -127,6 +131,26 @@ impl Tools {
         };
         let result = self.fold.invoke_within(name, args, limit).await?;
         Ok(deliver(result))
+    }
+
+    /// The reason to keep the worker's settled turn going once, and the body that marks the messages it carries delivered: the unread messages that the stop check of Claude Code's Stop hook finds, `None` when there are none or the daemon does not answer.
+    pub(super) async fn unread(&self) -> Option<(String, Option<Value>)> {
+        let root = self.root.to_str()?;
+        let answer = files::post(
+            self.socket.clone(),
+            crate::hook::STOP_ROUTE,
+            json!({"cwd": root, "agent": self.agent}),
+        )
+        .await
+        .ok()?;
+        crate::hook::unread_reason(&answer, root, &self.agent)
+            .ok()
+            .flatten()
+    }
+
+    /// Marks the messages of a reason that reached omp delivered, as the Stop hook does once Claude Code has its reason.
+    pub(super) async fn delivered(&self, body: Value) {
+        let _ = files::post(self.socket.clone(), crate::hook::STOP_DELIVERED_ROUTE, body).await;
     }
 
     /// The absolute paths of the worker's own live workspaces now, from `get_activity`, with each new workspace's folder from `get_workspace`, which gives it relative to the project folder. A refusal for the model when fold cannot tell.

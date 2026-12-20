@@ -57,28 +57,26 @@ pub(super) type Daemon =
 
 /// The daemon at `socket` as the review checkout check of the write tools sees it. It never starts a daemon: only the daemon that supervises the worker knows whose checkout it is.
 pub(super) fn daemon(socket: PathBuf) -> Daemon {
-    Arc::new(move |body| Box::pin(edit_answer(socket.clone(), body)))
+    Arc::new(move |body| Box::pin(post(socket.clone(), guard::EDIT_ROUTE, body)))
 }
 
-async fn edit_answer(socket: PathBuf, body: Value) -> Result<Value, String> {
+/// Posts `body` to `route` of the running daemon at `socket` and gives its answer, or the error code when it has none.
+pub(super) async fn post(socket: PathBuf, route: &str, body: Value) -> Result<Value, String> {
     let human = crate::fold_name::known(&crate::serve::Dirs::from_env())
         .ok()
         .map(|found| found.name);
     let client = DaemonClient::new(ClientConfig::running(socket), human);
-    let response = tokio::time::timeout(
-        ANSWER,
-        client.request(Method::POST, guard::EDIT_ROUTE, Some(&body)),
-    )
-    .await
-    .map_err(|_| codes::DAEMON_UNREACHABLE.to_owned())?
-    .map_err(|error| {
-        match error {
-            ClientError::HumanUnknown => codes::HUMAN_NAME_REQUIRED,
-            ClientError::HumanInvalid => codes::INVALID_NAME,
-            _ => codes::DAEMON_UNREACHABLE,
-        }
-        .to_owned()
-    })?;
+    let response = tokio::time::timeout(ANSWER, client.request(Method::POST, route, Some(&body)))
+        .await
+        .map_err(|_| codes::DAEMON_UNREACHABLE.to_owned())?
+        .map_err(|error| {
+            match error {
+                ClientError::HumanUnknown => codes::HUMAN_NAME_REQUIRED,
+                ClientError::HumanInvalid => codes::INVALID_NAME,
+                _ => codes::DAEMON_UNREACHABLE,
+            }
+            .to_owned()
+        })?;
     if response.is_success() {
         return Ok(response.body);
     }

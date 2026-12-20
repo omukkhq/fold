@@ -138,6 +138,20 @@ impl Seat {
         }
     }
 
+    /// The reason to keep a settled turn going once, with the body that marks its messages delivered: a task worker's unread messages, as Claude Code's Stop hook finds them; a reviewer's turn ends at its verdict or question.
+    async fn unread(&self) -> Option<(String, Option<serde_json::Value>)> {
+        match self {
+            Self::Reviewer(_) => None,
+            Self::TaskWorker(tools, _) => tools.unread().await,
+        }
+    }
+
+    async fn delivered(&self, body: serde_json::Value) {
+        if let Self::TaskWorker(tools, _) = self {
+            tools.delivered(body).await;
+        }
+    }
+
     /// The longest turn of the seat.
     fn turn_limit(&self) -> Duration {
         match self {
@@ -611,6 +625,21 @@ impl Native {
         *turn = self.rpc.prompt(message).await?;
         emit(Event::Started)?;
         self.dispatch(args, seat, turn).await?;
+        // Messages that came during the turn keep it going once, as Claude Code's Stop hook keeps a turn going at most once; the daemon sees one turn.
+        if turn.error.is_none()
+            && let Some((reason, carried)) = seat.unread().await
+        {
+            let mut next = self
+                .rpc
+                .prompt(seat.message(args, version, &reason))
+                .await?;
+            next.continues(turn);
+            *turn = next;
+            if let Some(body) = carried {
+                seat.delivered(body).await;
+            }
+            self.dispatch(args, seat, turn).await?;
+        }
         turn.require_resolution(seat.completed());
         self.rpc.state(&args.session_id).await?;
         let after = self.rpc.stats(&args.session_id).await?;

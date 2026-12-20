@@ -559,6 +559,13 @@ impl Turn {
         }
     }
 
+    /// Takes over what `earlier` counted, when this turn's prompt continues it within one turn of the supervisor.
+    pub(super) fn continues(&mut self, earlier: &mut Self) {
+        self.tokens = std::mem::take(&mut earlier.tokens);
+        self.context = earlier.context;
+        self.reset = earlier.reset;
+    }
+
     pub(super) fn prompting(&mut self) {
         self.prompted = true;
     }

@@ -265,8 +265,9 @@ def revise():
     proposal = fold('get_task', dict(id=saved['task']))['proposal']['id']
     host('edit_file', dict(path=saved['dir'] + '/greeting.txt', old='world', new='fold'))
     fold('record_changes', dict(ws=saved['ws'], message='Greet fold'))
-    fold('update_proposal', dict(id=proposal, intent=intent('fold'), evidence='Corrected the recipient.'))
+    # Marked before the call: a stop can interrupt the turn while omp still waits for the result of a committed update.
     (home / 'worker-v2').write_text(proposal)
+    fold('update_proposal', dict(id=proposal, intent=intent('fold'), evidence='Corrected the recipient.'))
 
 def wait_for(name):
     deadline = time.monotonic() + 30
@@ -310,11 +311,15 @@ def work(message):
         if mode == 'native':
             foreign()
             return 'aborted'
+        if mode == 'unread' and not (home / 'unread-waiting').exists():
+            # Hold the first turn open until a message has come for the worker.
+            (home / 'unread-waiting').write_text(session)
+            wait_for('unread-go')
         if mode == 'boundary':
             boundary(task.group(0))
         elif 'changes requested' in message:
             revise()
-        elif task and not (home / 'worker-v1').exists():
+        elif task and not (home / 'worker-ws').exists():
             build(task.group(0))
     except Aborted:
         return 'aborted'
@@ -369,6 +374,10 @@ while True:
     elif cmd == 'get_session_stats':
         saved.write_text(str(count))
         respond(req, sessionId=session, tokens=usage(count), cost=count/1000)
+    elif cmd == 'abort' and worker:
+        # A stop between two prompts of one turn finds omp settled.
+        respond(req)
+        send('session_settled')
     elif cmd == 'prompt' and worker:
         with (home / 'prompts').open('a') as prompts:
             prompts.write(json.dumps(dict(session=session, resumed=resumed, process=os.getpid(),
@@ -1385,4 +1394,47 @@ async fn a_person_continues_an_omp_task_worker_with_its_role_settings() {
         .await
         .unwrap();
     assert!(response.is_success(), "{response:?}");
+}
+
+/// A message that comes while the omp task worker's turn runs keeps that turn going once, as Claude Code's Stop hook does: omp gets one more prompt, and fold counts one turn.
+#[tokio::test]
+async fn a_message_during_an_omp_task_workers_turn_keeps_the_turn_going_once() {
+    let run = building("unread").await;
+    eventually(WAIT, async || {
+        fs::read_to_string(run.home.join("unread-waiting")).map_err(|_| ())
+    })
+    .await;
+    run.main
+        .ok(
+            "send_message",
+            json!({"to": ["builder"], "body": "Use blue."}),
+        )
+        .await;
+    fs::write(run.home.join("unread-go"), "").unwrap();
+    // A turn of fold's ends with at most one more prompt of omp's, for the messages the fake never acknowledges.
+    let prompts = eventually(WAIT, async || {
+        let errors = run.errors();
+        assert!(errors.is_empty(), "{errors}");
+        let prompts = fs::read_to_string(run.home.join("prompts")).unwrap_or_default();
+        let view = get(&run.api, "/workers").await;
+        let builder = worker(&view, "builder");
+        let turns = builder["turns"].as_u64().unwrap();
+        let count = prompts.lines().count() as u64;
+        if builder["state"] != "working" && turns >= 1 && count > turns && count <= 2 * turns {
+            Ok(prompts)
+        } else {
+            Err((count, turns, builder["state"].clone()))
+        }
+    })
+    .await;
+    let second: Value = serde_json::from_str(prompts.lines().nth(1).unwrap()).unwrap();
+    let first: Value = serde_json::from_str(prompts.lines().next().unwrap()).unwrap();
+    assert_eq!(second["process"], first["process"]);
+    assert!(
+        second["message"]
+            .as_str()
+            .unwrap()
+            .contains("unread fold messages"),
+        "{second}"
+    );
 }

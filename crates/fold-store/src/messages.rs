@@ -597,7 +597,8 @@ pub struct InboxRow {
 /// The worker inbox, including wakes recovered after a daemon restart, sees
 /// only messages within a private review's current claim. Keep the receipt
 /// predicate identical: a hidden row must not be acknowledged by id or range.
-/// `r` is the recipient and `m` the message. An ordinary worker has no filter.
+/// `r` is the recipient and `m` the message. Any other worker, an omp task
+/// worker among them, has no filter.
 macro_rules! inbox_query {
     ($query:ident, $select:literal, $tail:literal, $($arg:expr),+ $(,)?) => {
         sqlx::$query!(
@@ -605,7 +606,7 @@ macro_rules! inbox_query {
             AND NOT EXISTS (
                 SELECT 1 FROM workers recipient
                 JOIN worker_processes wp ON wp.agent_id = recipient.agent_id
-                WHERE recipient.id = r.worker_id
+                WHERE recipient.id = r.worker_id AND wp.role = 'reviewer'
                   AND (wp.planned_runtime = 'omp' OR (
                       SELECT runtime FROM worker_session_routes
                       WHERE worker_process_id = wp.id AND session_id = wp.session_id

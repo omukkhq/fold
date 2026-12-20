@@ -92,10 +92,16 @@ async fn acceptance_116_an_omp_task_worker_builds_revises_and_integrates() {
     })
     .await;
     assert_eq!(done["proposal"]["id"], proposal.as_str());
-    assert_eq!(
-        fs::read_to_string(run.root.join("greeting.txt")).unwrap(),
-        "Hello, fold!\n"
-    );
+    // The project folder takes the integrated revision right after the integration commits.
+    eventually(WAIT, async || {
+        let main = fs::read_to_string(run.root.join("greeting.txt")).unwrap_or_default();
+        if main == "Hello, fold!\n" {
+            Ok(())
+        } else {
+            Err(main)
+        }
+    })
+    .await;
     assert_eq!(
         fs::read_to_string(run.home.join("worker-v2")).unwrap(),
         proposal
