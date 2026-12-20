@@ -2745,3 +2745,43 @@ fn a_database_without_the_preflight_table_shows_no_preflight_line() {
     assert!(checks.iter().all(|check| check.name != "setup preflight"));
     assert!(checks.iter().any(|check| check.name == "database"));
 }
+
+#[test]
+fn the_confinement_check_names_the_landlock_abi_or_warns_that_omp_builders_run_unconfined() {
+    use fold_cli::confine::{Confinement, Unconfined};
+    let confined = confinement::confinement_check(Confinement::Landlock { abi: 1 });
+    assert_eq!(
+        (confined.status, confined.message.as_str()),
+        (
+            Status::Ok,
+            "Landlock ABI 1: the shell commands of omp builders change files only in their own folders"
+        )
+    );
+    for (reason, start) in [
+        (Unconfined::NotLinux, "Landlock is Linux only, "),
+        (Unconfined::NotInKernel, "this kernel has no Landlock, "),
+        (Unconfined::Disabled, "Landlock is off on this system, "),
+    ] {
+        let check = confinement::confinement_check(Confinement::Unconfined(reason));
+        assert_eq!(check.status, Status::Warn, "{reason:?}");
+        assert!(check.message.starts_with(start), "{}", check.message);
+        assert!(
+            check.message.ends_with("omp builders run their shell commands unconfined and can change any file of your user"),
+            "{}",
+            check.message
+        );
+        assert!(
+            check
+                .fix
+                .as_deref()
+                .is_some_and(|fix| fix.ends_with("or use Claude Code builders"))
+        );
+    }
+    let fixture = Fixture::new();
+    let host = fixture.bare_host();
+    let checks = host_checks(None, &FileConfig::default(), &host);
+    assert_eq!(
+        find(&checks, "confinement"),
+        &confinement::confinement_check(fold_cli::confine::confinement())
+    );
+}

@@ -30,6 +30,8 @@ mod checks_cancel;
 mod checks_clean;
 mod claude_files;
 mod claude_start;
+#[cfg(target_os = "linux")]
+mod confine;
 mod cost;
 #[cfg(feature = "failpoints")]
 mod crash_sigkill;

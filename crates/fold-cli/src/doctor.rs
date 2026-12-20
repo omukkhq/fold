@@ -582,6 +582,7 @@ fn host_checks(socket_flag: Option<&Path>, file: &FileConfig, host: &Host) -> Ve
         unit::service_unit_check(host),
         inotify_limit_check(host),
         inotify::queue_check(host.platform.linux, host.probe.inotify_max_queued_events()),
+        confinement::confinement_check(fold_cli::confine::confinement()),
     ]
 }
 
@@ -1694,6 +1695,7 @@ fn shadowing_checks(root: &Path, home: Option<&Path>) -> Vec<Check> {
 }
 
 mod accounts;
+mod confinement;
 mod context;
 mod daemon;
 mod environment;

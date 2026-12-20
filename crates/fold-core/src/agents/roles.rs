@@ -6,6 +6,7 @@ use crate::ids::{ProposalId, RequestId, ReviewBatchId, ReviewPlanId, TaskId};
 use crate::tasks::{LabelName, define_names};
 
 mod answers;
+mod deny;
 mod handoff;
 mod message_start;
 mod model;
@@ -18,6 +19,7 @@ pub use answers::{
     PermissionAnswer, PermissionBehavior, ask_answer_turn, permission_answer_turn,
     permission_wait_over,
 };
+pub use deny::denied_command;
 pub use handoff::{
     DEFAULT_HANDOFF_LARGE_PERCENT, DEFAULT_HANDOFF_LARGE_WINDOW, DEFAULT_HANDOFF_SMALL_PERCENT,
     HANDOFF_REQUEST, HANDOFF_TURNS, HandoffAt, HandoffChange, MAIN_HANDOFF_NOTE, MAX_HANDOFF_CHARS,
