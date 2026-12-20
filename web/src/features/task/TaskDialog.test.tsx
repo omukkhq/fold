@@ -599,9 +599,7 @@ describe("the task dialog route", () => {
         ]),
       ),
     );
-    const { router } = setup(
-      "/p/demo/board?goal=G-2&goalVersion=3&milestone=MS-7&label=ui",
-    );
+    const { router } = setup("/p/demo/board?goal=G-2&milestone=MS-7&label=ui");
     const link = await screen.findByRole("link", { name: TITLE }, WAIT);
     const todo = () => within(screen.getByRole("region", { name: "To do" }));
     const list = todo().getByRole("list").parentElement;
@@ -611,7 +609,6 @@ describe("the task dialog route", () => {
     const dialog = await screen.findByRole("dialog", {}, WAIT);
     const filters = {
       goal: "G-2",
-      goalVersion: 3,
       milestone: "MS-7",
       label: ["ui"],
     };
@@ -950,9 +947,7 @@ describe("the task dialog route", () => {
           ownership: [owned],
         }),
       );
-      const { router } = setup(
-        "/p/demo/board?goal=G-2&goalVersion=1&milestone=MS-7",
-      );
+      const { router } = setup("/p/demo/board?goal=G-2&milestone=MS-7");
       await screen.findByRole("tab", { name: "Done 1", selected: true }, WAIT);
       await userEvent.click(
         screen.getByRole("button", { name: "Clear filters" }),
@@ -1015,7 +1010,7 @@ describe("the task dialog route", () => {
   }, 15_000);
 
   it("closes back to the board with its filters", async () => {
-    const scope = "goal=G-2&goalVersion=3&milestone=MS-7";
+    const scope = "goal=G-2&milestone=MS-7";
     const router = setup(`/p/demo/t/T-2?${scope}&label=ui`).router;
     const dialog = await screen.findByRole("dialog", {}, WAIT);
     await within(dialog).findByRole("heading", { name: TITLE }, WAIT);
@@ -1038,7 +1033,6 @@ describe("the task dialog route", () => {
     });
     expect(router.state.location.search).toEqual({
       goal: "G-2",
-      goalVersion: 3,
       milestone: "MS-7",
       label: ["ui"],
     });

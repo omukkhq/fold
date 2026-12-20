@@ -774,22 +774,25 @@ describe("reported usage", () => {
     });
   });
 
-  it("keeps versions separate and counts each turn once per grouping", () => {
+  it("adds the goal versions of a goal and a milestone into one row and counts each turn once per grouping", () => {
     const entries = [
       measurement({ goal_version: 2, cost_micro_usd: 700_000 }),
       measurement({ goal_version: 3, cost_micro_usd: 300_000 }),
+      measurement({ milestone: "MS-6", cost_micro_usd: 100_000 }),
     ];
     expect(usageRows("demo", entries, "Goal")).toMatchObject([
-      { label: "G-2", usage: { cost: 1_000_000 } },
+      { label: "G-2", usage: { cost: 1_100_000 } },
     ]);
     expect(usageRows("demo", entries, "Milestone")).toMatchObject([
       {
-        href: "/p/demo/goals/G-2?version=2&milestone=MS-5",
-        usage: { cost: 700_000 },
+        label: "G-2 · MS-5",
+        href: "/p/demo/milestones/MS-5",
+        usage: { cost: 1_000_000, turns: 2 },
       },
       {
-        href: "/p/demo/goals/G-2?version=3&milestone=MS-5",
-        usage: { cost: 300_000 },
+        label: "G-2 · MS-6",
+        href: "/p/demo/milestones/MS-6",
+        usage: { cost: 100_000, turns: 1 },
       },
     ]);
     const { measurements } = projectCost(TODAY);

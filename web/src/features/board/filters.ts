@@ -5,29 +5,23 @@ import type { BoardSearch } from "./search";
 
 export interface GoalOptions {
   goals: string[];
-  versions: number[];
   milestones: string[];
 }
 
-/** Only published work on this board supplies choices. A link can select an absent value without adding it to these lists. */
+/** Only published work on this board supplies choices, the milestones of every version of the chosen goal. A link can select an absent value without adding it to these lists. */
 export function goalOptions(
   ownership: Board["ownership"],
   goal?: string,
-  goalVersion?: number,
 ): GoalOptions {
   const goals = new Set<string>();
-  const versions = new Set<number>();
   const milestones = new Set<string>();
   for (const item of ownership ?? []) {
     goals.add(item.goal);
     if (goal && item.goal !== goal) continue;
-    versions.add(item.goal_version);
-    if (goalVersion && item.goal_version !== goalVersion) continue;
     milestones.add(item.milestone);
   }
   return {
     goals: [...goals].sort(byId),
-    versions: [...versions].sort((a, b) => b - a),
     milestones: [...milestones].sort(byId),
   };
 }

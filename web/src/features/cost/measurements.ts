@@ -1,6 +1,6 @@
 import type { ProjectCost } from "@/api/cost";
 import { detailHref } from "@/features/proposals/view";
-import { goalPath } from "@/routes/paths";
+import { goalPath, idHref } from "@/routes/paths";
 
 type Measurement = ProjectCost["measurements"][number];
 
@@ -244,7 +244,7 @@ export function loginLabel(
   return `${row.account}${added} · ${harness}`;
 }
 
-/** A goal spans versions. A milestone belongs to the goal version recorded at the time of the work. */
+/** A goal and a milestone each span goal versions, so the work of every version adds into one row. A milestone row links to the milestone, which opens the last goal version that holds it. */
 export function usageRows(
   slug: string,
   rows: readonly Measurement[],
@@ -274,7 +274,7 @@ export function usageRows(
       }
       case "Goal":
       case "Milestone": {
-        const { goal, goal_version: version, milestone } = row;
+        const { goal, milestone } = row;
         if (goal === null) {
           return row.phase === "shared" ? "Shared" : "Unattributed";
         }
@@ -282,10 +282,10 @@ export function usageRows(
           if (!links.has(goal)) links.set(goal, goalPath(slug, goal));
           return goal;
         }
-        if (version === null || milestone === null) return "Unattributed";
-        const label = `${goal} v${String(version)} · ${milestone}`;
+        if (milestone === null) return "Unattributed";
+        const label = `${goal} · ${milestone}`;
         if (!links.has(label)) {
-          links.set(label, goalPath(slug, goal, version, milestone));
+          links.set(label, idHref(slug, "milestone", milestone));
         }
         return label;
       }

@@ -700,7 +700,7 @@ describe("BoardScreen", () => {
     expect(tasksIn("In progress")).toEqual(["T-7"]);
   });
 
-  it("combines goal, version and milestone with labels, opens the task and keeps the filters on Back and reload", async () => {
+  it("combines goal and milestone with labels, opens the task and keeps the filters on Back and reload", async () => {
     const { router } = setup(publishedBoard(), "/p/demo/board?label=ui");
     await screen.findByRole("region", { name: "To do" });
     async function choose(trigger: string, option: string) {
@@ -714,12 +714,7 @@ describe("BoardScreen", () => {
       expect(tasksIn("Done")).toEqual(["T-1"]);
     });
     expect(tasksIn("To do")).toEqual(["T-2", "T-3"]);
-    daemon.on(getBoard, ok(publishedBoard("T-2", "T-3")));
-    await choose("Goal version", "v2");
-    await waitFor(() => {
-      expect(tasksIn("To do")).toEqual(["T-2", "T-3"]);
-    });
-    expect(tasksIn("Done")).toEqual([]);
+    expect(screen.queryByRole("button", { name: /^Goal version/ })).toBeNull();
     daemon.on(getBoard, ok(publishedBoard("T-2")));
     await choose("Milestone", "MS-4");
     await waitFor(() => {
@@ -727,13 +722,11 @@ describe("BoardScreen", () => {
     });
     expect(daemon.calls.map((call) => call.path)).toEqual([
       "/api/v1/projects/demo/board?goal=G-2",
-      "/api/v1/projects/demo/board?goal=G-2&goal_version=2",
-      "/api/v1/projects/demo/board?goal=G-2&goal_version=2&milestone=MS-4",
+      "/api/v1/projects/demo/board?goal=G-2&milestone=MS-4",
     ]);
     const selection = {
       label: ["ui"],
       goal: "G-2",
-      goalVersion: 2,
       milestone: "MS-4",
     };
     expect(router.state.location.search).toEqual(selection);
@@ -742,6 +735,16 @@ describe("BoardScreen", () => {
       name: "Second release",
       description: "Goal G-2 · Milestone MS-4",
     });
+    const ownership = document
+      .getElementById(link.getAttribute("aria-describedby") ?? "")
+      ?.cloneNode(true);
+    if (!(ownership instanceof HTMLElement)) throw new Error("No ownership");
+    for (const hidden of ownership.querySelectorAll(".sr-only")) {
+      hidden.remove();
+    }
+    expect(ownership.textContent.replace(/\s+/g, " ").trim()).toBe(
+      "G-2 · MS-4",
+    );
     await userEvent.click(link);
     await screen.findByText("Task dialog");
     expect(router.state.location.pathname).toBe("/p/demo/t/T-2");
@@ -767,7 +770,6 @@ describe("BoardScreen", () => {
       label: ["ui"],
     });
     expect(tasksIn("To do")).toEqual(["T-5"]);
-    expect(screen.queryByRole("button", { name: /^Goal version/ })).toBeNull();
   });
 
   it("offers a historical goal absent from the latest Done cards and uses its scoped total until a local filter is set", async () => {
@@ -808,10 +810,7 @@ describe("BoardScreen", () => {
     if (!visible) throw new Error("Missing Done column");
     visible.total = 24;
     daemon.on("GET /api/v1/projects/demo/board", ok(current));
-    const { client } = setup(
-      publishedBoard(),
-      "/p/demo/board?goal=G-2&goalVersion=1",
-    );
+    const { client } = setup(publishedBoard(), "/p/demo/board?goal=G-2");
     await screen.findByText("24 tasks · 0 ready");
     const refreshed = publishedBoard("T-1");
     const done = refreshed.columns.find((column) => column.status === "done");
@@ -837,9 +836,7 @@ describe("BoardScreen", () => {
     await screen.findByText("25 tasks · 0 ready");
     expect(tasksIn("Done")).toEqual(["T-1"]);
     expect(
-      client.getQueryData(
-        keys.boardScope("demo", { goal: "G-2", goal_version: 1 }),
-      ),
+      client.getQueryData(keys.boardScope("demo", { goal: "G-2" })),
     ).toEqual(refreshed);
     const project = client.getQueryData<Board>(keys.board("demo"));
     expect(
@@ -849,18 +846,19 @@ describe("BoardScreen", () => {
     ).toContain("T-4");
   });
 
-  it("keeps an absent selection visible without advertising it as a published goal", async () => {
+  it("keeps an absent selection visible without advertising it as a published goal, and ignores an older link's goal version", async () => {
     daemon.on("GET /api/v1/projects/demo/board", ok(boardView([])));
     const { router } = setup(
       demoBoard(),
       "/p/demo/board?goal=G-8&goalVersion=2&milestone=MS-4&needs=true",
     );
     await screen.findByRole("region", { name: "No tasks match these filters" });
+    expect(daemon.calls.map((call) => call.path)).toEqual([
+      "/api/v1/projects/demo/board?goal=G-8&milestone=MS-4",
+    ]);
     expect(screen.queryByText("No tasks yet")).toBeNull();
     expect(tasksIn("To do")).toEqual([]);
-    expect(
-      screen.getByRole("button", { name: "Goal version: v2" }),
-    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Goal version/ })).toBeNull();
     expect(
       screen.getByRole("button", { name: "Milestone: MS-4" }),
     ).toBeTruthy();
@@ -1223,28 +1221,30 @@ describe("BoardScreen", () => {
       daemon.on("GET /api/v1/projects/demo/board", ok(publishedBoard("T-1")));
       const { router } = setup(
         publishedBoard(),
-        "/p/demo/board?goal=G-2&goalVersion=1&milestone=MS-4",
+        "/p/demo/board?goal=G-2&milestone=MS-4",
       );
       await screen.findByRole("tab", { name: "Done 1", selected: true });
       expect(tasksIn("Done")).toEqual(["T-1"]);
-      const summary = screen.getByText("v1").parentElement;
-      expect(summary?.textContent).toContain("G-2");
-      expect(summary?.textContent).toContain("MS-4");
+      const summaries = screen
+        .getAllByText("MS-4")
+        .map((id) => id.parentElement?.textContent);
+      expect(summaries).toContain("G-2MS-4");
       await userEvent.click(
-        screen.getByRole("button", { name: /^Filters:.*a filter is set/ }),
+        screen.getByRole("button", {
+          name: "Filters: goal, milestone, labels, owner, blocked only; a filter is set",
+        }),
       );
       await userEvent.click(
-        screen.getByRole("button", { name: "Goal version: v1" }),
+        screen.getByRole("button", { name: "Milestone: MS-4" }),
       );
       daemon.on(
         "GET /api/v1/projects/demo/board",
         ok(publishedBoard("T-2", "T-3")),
       );
-      await userEvent.click(screen.getByRole("menuitem", { name: "v2" }));
-      expect(router.state.location.search).toEqual({
-        goal: "G-2",
-        goalVersion: 2,
-      });
+      await userEvent.click(
+        screen.getByRole("menuitem", { name: "All milestones" }),
+      );
+      expect(router.state.location.search).toEqual({ goal: "G-2" });
       expect(await screen.findByRole("tab", { name: "Done 0" })).toBeTruthy();
       await userEvent.keyboard("{Escape}");
       await userEvent.click(
@@ -1300,7 +1300,7 @@ describe("BoardScreen", () => {
       expect(screen.queryByRole("button", { name: "Blocked only" })).toBeNull();
       await userEvent.click(
         screen.getByRole("button", {
-          name: "Filters: goal, goal version, milestone, labels, owner, blocked only",
+          name: "Filters: goal, milestone, labels, owner, blocked only",
         }),
       );
       await userEvent.click(
@@ -1309,7 +1309,7 @@ describe("BoardScreen", () => {
       expect(router.state.location.search).toEqual({ blocked: true });
       expect(
         screen.getByRole("button", {
-          name: "Filters: goal, goal version, milestone, labels, owner, blocked only; a filter is set",
+          name: "Filters: goal, milestone, labels, owner, blocked only; a filter is set",
         }),
       ).toBeTruthy();
     } finally {
