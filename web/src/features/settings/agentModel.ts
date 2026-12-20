@@ -205,7 +205,7 @@ export function blockedRole(
     return "Main uses your personal session.";
   if (runtime === "omp") {
     if (!entry.runtime_choices.includes("omp"))
-      return "Only reviewers support omp.";
+      return "Only reviewers and task workers support omp.";
     if (entry.omp_blocked) return entry.omp_blocked;
   }
   return loginBlock(list, runtime, model);

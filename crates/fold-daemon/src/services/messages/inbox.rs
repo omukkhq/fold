@@ -447,8 +447,8 @@ pub(crate) async fn record_pushed(
     Ok(store
         .write(async |tx| {
             // The route may have changed since the push was prepared. An omp
-            // pointer is not a receipt, including a restart's message turn.
-            if agents::routes::is_omp(tx.conn(), agent).await? {
+            // reviewer's pointer is not a receipt, including a restart's message turn.
+            if agents::routes::is_omp_reviewer(tx.conn(), agent).await? {
                 return Ok(Vec::new());
             }
             messages::mark_delivered(tx, carried, now).await?;

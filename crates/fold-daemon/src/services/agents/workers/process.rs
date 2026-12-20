@@ -673,6 +673,18 @@ impl Supervisor {
             .map(|run| run.generation)
     }
 
+    /// Whether the live process `pid` of `agent` is an omp adapter, of a reviewer or of a task worker.
+    pub(crate) fn omp_live(&self, agent: &AgentName, pid: u32) -> bool {
+        let running = lock(&self.inner.running);
+        running.get(agent).is_some_and(|run| {
+            run.runtime == Runtime::Omp
+                && run.pid == Some(pid)
+                && !run.detached.load(Ordering::SeqCst)
+                && !run.reaped.load(Ordering::SeqCst)
+                && !*run.exited.borrow()
+        })
+    }
+
     pub(crate) fn omp_review(&self, agent: &AgentName, pid: u32) -> Option<(ProposalId, u32, i64)> {
         let running = lock(&self.inner.running);
         let run = running.get(agent)?;

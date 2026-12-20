@@ -200,6 +200,132 @@ def review(message):
     assistant('stop', dict(type='text', text='Submitted.'))
     return 'completed'
 
+# A task worker's omp gets its system prompt as a file to append, a reviewer's as text.
+worker = '--append-system-prompt' in args
+
+class Aborted(Exception):
+    pass
+
+def host(name, arguments):
+    # One host tool call of the task worker: the result's text and whether it is an error.
+    call = 'call-' + str(count)
+    request = 'req-' + str(count)
+    assistant('toolUse', dict(type='toolCall', id=call, name=name, arguments=arguments))
+    send('tool_execution_start', toolCallId=call, toolName=name)
+    send('host_tool_call', id=request, toolCallId=call, toolName=name, arguments=arguments)
+    reply = receive()
+    if reply['type'] == 'abort':
+        respond(reply)
+        raise Aborted()
+    assert reply['type'] == 'host_tool_result' and reply['id'] == request, reply
+    send('tool_execution_end', toolCallId=call, toolName=name, isError=reply['isError'])
+    return reply['result']['content'][0]['text'], reply['isError']
+
+def fold(name, arguments):
+    text, error = host(name, arguments)
+    assert not error, (name, text)
+    return json.loads(text)
+
+def refused(name, arguments):
+    text, error = host(name, arguments)
+    assert error, (name, text)
+    return json.loads(text)['error']['message']
+
+def shell(command, cwd):
+    text, error = host('bash', dict(command=command, cwd=cwd))
+    assert not error, text
+    return text
+
+def record(name, value):
+    log = home / 'worker-log.json'
+    found = json.loads(log.read_text()) if log.exists() else {}
+    found[name] = value
+    log.write_text(json.dumps(found))
+
+def intent(recipient):
+    return dict(summary='Greet ' + recipient + '.', parts=[dict(
+        name='Greeting', does='Say hello to ' + recipient + '.', files=['greeting.txt'])])
+
+def build(task):
+    made = fold('create_workspace', dict(task=task))
+    ws = str(root / made['path'])
+    (home / 'worker-ws').write_text(json.dumps(dict(ws=made['workspace'], dir=ws, task=task)))
+    assert 'wrote' in host('write_file', dict(path=ws + '/greeting.txt', content='Hello, world!\n'))[0]
+    out = shell('cat greeting.txt', ws)
+    assert out.startswith('exit status 0\n') and 'Hello, world!' in out, out
+    fold('record_changes', dict(ws=made['workspace'], message='Greet world'))
+    fold('run_checks', dict(task=task))
+    fold('wait_for_events', dict(types=['checks.finished'], task=task, timeout_s=60))
+    proposal = fold('create_proposal', dict(task=task, title='Add greeting', intent=intent('world'),
+                                             evidence='Greeting file added.'))
+    (home / 'worker-v1').write_text(proposal['id'] if 'id' in proposal else proposal['proposal'])
+
+def revise():
+    saved = json.loads((home / 'worker-ws').read_text())
+    proposal = fold('get_task', dict(id=saved['task']))['proposal']['id']
+    host('edit_file', dict(path=saved['dir'] + '/greeting.txt', old='world', new='fold'))
+    fold('record_changes', dict(ws=saved['ws'], message='Greet fold'))
+    fold('update_proposal', dict(id=proposal, intent=intent('fold'), evidence='Corrected the recipient.'))
+    (home / 'worker-v2').write_text(proposal)
+
+def wait_for(name):
+    deadline = time.monotonic() + 30
+    while not (home / name).exists():
+        assert time.monotonic() < deadline, name
+        time.sleep(0.01)
+
+def boundary(task):
+    made = fold('create_workspace', dict(task=task))
+    ws = str(root / made['path'])
+    record('main', refused('write_file', dict(path=str(root / 'main.txt'), content='x')))
+    record('other', refused('write_file', dict(path=str(root / '.fold/ws/t-other/x.txt'), content='x')))
+    record('redirect', shell('echo x > ' + str(root / 'redirect.txt'), ws))
+    record('python', shell('python3 -c "open(\'' + str(root / 'python.txt') + '\', \'w\').write(\'x\')"', ws))
+    record('link', shell('ln -s ' + str(root / 'linked.txt') + ' link.txt', ws))
+    record('link_write', refused('write_file', dict(path=ws + '/link.txt', content='x')))
+    record('link_shell', shell('echo x > link.txt', ws))
+    record('own', shell('echo own > own.txt && cat own.txt', ws))
+    # A writer that leaves its group and clears its environment ends with its command.
+    record('late', shell("setsid env -i /bin/sh -c 'sleep 2; echo late > late.txt' > /dev/null 2>&1 &", ws))
+    time.sleep(3)
+    record('late_written', (Path(ws) / 'late.txt').exists())
+    # A writer that outlives a command the stop interrupts ends with the stop.
+    (home / 'boundary-waiting').write_text(ws)
+    shell("setsid env -i /bin/sh -c 'sleep 3; echo late > stopped.txt' > /dev/null 2>&1 & sleep 600", ws)
+
+def foreign():
+    # A call to a native omp tool, which the worker's omp never has.
+    call = 'call-' + str(count)
+    assistant('toolUse', dict(type='toolCall', id=call, name='eval', arguments=dict(code='1')))
+    send('tool_execution_start', toolCallId=call, toolName='eval')
+    reply = receive()
+    (home / 'eval-outcome').write_text(reply['type'])
+    respond(reply)
+
+def work(message):
+    assert message.startswith('fold:\n'), message
+    mode = (home / 'worker-mode').read_text().strip()
+    task = re.search(r'\bT-\d+\b', message)
+    try:
+        if mode == 'native':
+            foreign()
+            return 'aborted'
+        if mode == 'boundary':
+            boundary(task.group(0))
+        elif 'changes requested' in message:
+            revise()
+        elif task and not (home / 'worker-v1').exists():
+            build(task.group(0))
+    except Aborted:
+        return 'aborted'
+    assistant('stop', dict(type='text', text='Done.'))
+    return 'completed'
+
+if worker:
+    prompt = Path(option('--append-system-prompt')).read_text()
+    root = Path(re.search(r'The project folder, fold main, is `([^`]+)`', prompt).group(1))
+    assert root.is_absolute() and '# Your folders' in prompt
+
 send('ready', protocolVersion=1, supportedProtocolVersions=[1, 2],
      maxFrameBytes=1 << 20, maxReassembledFrameBytes=64 << 20)
 while True:
@@ -225,9 +351,15 @@ while True:
     elif cmd == 'set_host_tools':
         tools = req['tools']
         names = [t['name'] for t in tools]
-        assert set(names) == {'get_proposal', 'get_proposal_diff', 'submit_review',
-                              'get_inbox', 'send_message', 'acknowledge_message'}
-        assert all('reviewer_session' not in t['parameters']['properties'] for t in tools)
+        if worker:
+            assert {'read_file', 'glob', 'search', 'write_file', 'edit_file', 'bash', 'create_workspace',
+                    'record_changes', 'run_checks', 'wait_for_events', 'create_proposal',
+                    'update_proposal', 'get_task'} <= set(names), names
+            assert not {'register_agent', 'task', 'eval', 'lsp'} & set(names), names
+        else:
+            assert set(names) == {'get_proposal', 'get_proposal_diff', 'submit_review',
+                                  'get_inbox', 'send_message', 'acknowledge_message'}
+            assert all('reviewer_session' not in t['parameters']['properties'] for t in tools)
         respond(req, toolNames=names)
     elif cmd == 'get_state':
         respond(req, sessionId=session, dumpTools=tools, isSettled=True,
@@ -237,6 +369,14 @@ while True:
     elif cmd == 'get_session_stats':
         saved.write_text(str(count))
         respond(req, sessionId=session, tokens=usage(count), cost=count/1000)
+    elif cmd == 'prompt' and worker:
+        with (home / 'prompts').open('a') as prompts:
+            prompts.write(json.dumps(dict(session=session, resumed=resumed, process=os.getpid(),
+                                          message=req['message'])) + '\n')
+        respond(req, agentInvoked=True)
+        status = work(req['message'])
+        send('prompt_result', id=req['id'], agentInvoked=True, status=status)
+        send('session_settled')
     elif cmd == 'prompt':
         # Every review turn omp receives, so a test can count deliveries across processes.
         with (home / 'prompts').open('a') as prompts:
@@ -985,4 +1125,228 @@ async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_versio
             "{cost}"
         );
     }
+}
+
+const WORKER_CONFIG: &str = r#"
+account = "writer"
+[accounts]
+openai-codex = "checker"
+[roles.area_lead]
+model = "fold-dev-stub"
+[roles.review_lead]
+model = "fold-dev-stub"
+[roles.reviewer]
+model = "fold-dev-stub"
+[roles.task_worker]
+runtime = "omp"
+model = "openai-codex/gpt-review-test"
+"#;
+
+/// The programs the omp task worker's shell commands run: its PATH, like fld's here, is the host's `bin` alone.
+const SHELL_PROGRAMS: [&str; 7] = ["sh", "cat", "ln", "setsid", "env", "sleep", "python3"];
+
+/// A host and project whose area lead has just started the omp task worker `builder` on the task, with the fake omp's worker `mode`: `build` makes and revises the greeting, `boundary` tries the writes fold must refuse.
+pub(crate) struct Building {
+    _daemon: Daemon,
+    pub(crate) _dir: TempDir,
+    pub(crate) home: std::path::PathBuf,
+    pub(crate) root: std::path::PathBuf,
+    pub(crate) api: DaemonClient,
+    pub(crate) main: Session,
+    pub(crate) task: String,
+}
+
+pub(crate) async fn building(mode: &str) -> Building {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    for path in ["bin", "app", "run", "config/fold"] {
+        fs::create_dir_all(home.join(path)).unwrap();
+    }
+    fs::write(
+        home.join("config/fold/daemon.toml"),
+        "listen = '127.0.0.1:0'\n",
+    )
+    .unwrap();
+    fs::write(home.join("worker-mode"), mode).unwrap();
+    for (name, body) in [("omp", OMP), ("claude", CLAUDE)] {
+        let path = home.join("bin").join(name);
+        fs::write(&path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for program in SHELL_PROGRAMS {
+        let found = ["/usr/bin", "/bin"]
+            .iter()
+            .map(|dir| Path::new(dir).join(program))
+            .find(|path| path.exists())
+            .unwrap_or_else(|| panic!("no {program} on this host"));
+        std::os::unix::fs::symlink(found, home.join("bin").join(program)).unwrap();
+    }
+    let mut add = fld(&home)
+        .args(["account", "add", "writer"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    add.stdin
+        .take()
+        .unwrap()
+        .write_all(b"sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n")
+        .unwrap();
+    assert!(add.wait().unwrap().success());
+    let linked = fld(&home)
+        .args([
+            "account",
+            "link",
+            "checker",
+            "--provider",
+            "openai-codex",
+            "--profile",
+            "review",
+        ])
+        .output()
+        .unwrap();
+    assert!(linked.status.success(), "{linked:?}");
+    let socket = home.join("run/fold/fold.sock");
+    let daemon = serve(&home).await;
+    let root = home.join("app");
+    fs::write(root.join("fold-checks.toml"), CHECKS).unwrap();
+    let init = fld(&home).current_dir(&root).arg("init").output().unwrap();
+    assert!(init.status.success(), "{init:?}");
+    fs::write(root.join(".fold/config.toml"), WORKER_CONFIG).unwrap();
+    fs::create_dir(root.join(".fold/dev-stub")).unwrap();
+    let main = Session::connect_main(&socket, &root, "main").await;
+    let api = DaemonClient::new(ClientConfig::running(socket), Some("dev".to_owned()));
+    main.ok("create_label", json!({"name": "web", "color": "slate"}))
+        .await;
+    main.ok("define_area", json!({"name": "web", "label": "web"}))
+        .await;
+    let task = main.ok("create_task", json!({"title": "Greet fold", "description": "Write Hello, fold! to greeting.txt.", "labels": ["web"]})).await;
+    let task = task["id"].as_str().unwrap().to_owned();
+    script(
+        &root,
+        "build-lead",
+        &json!([{"steps": [{"call": {"tool": "start_worker", "arguments": {
+            "role": "task_worker", "name": "builder", "tasks": [&task]
+        }}}]}]),
+    );
+    main.ok(
+        "start_worker",
+        json!({"role": "area_lead", "area": "web", "name": "build-lead"}),
+    )
+    .await;
+    Building {
+        _daemon: daemon,
+        _dir: dir,
+        home,
+        root,
+        api,
+        main,
+        task,
+    }
+}
+
+impl Building {
+    /// What the fake omp found for each named try of the boundary mode, once it found them all.
+    pub(crate) fn log(&self) -> Value {
+        serde_json::from_str(&fs::read_to_string(self.home.join("worker-log.json")).unwrap())
+            .unwrap()
+    }
+
+    /// The errors the fake omp wrote; none while it found what it expects.
+    pub(crate) fn errors(&self) -> String {
+        fs::read_to_string(self.home.join("rpc.errors")).unwrap_or_default()
+    }
+}
+
+/// The omp task worker writes only into its own workspace, whatever tool it uses: fold's file tools refuse the project folder with the reason Claude Code's hook gives, another workspace and a path through a link, and Landlock refuses the same writes from its shell and from a program the shell starts. A writer that leaves its group and clears its environment ends with its command, or with the stop that interrupts it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_omp_task_worker_writes_only_into_its_own_workspace() {
+    assert!(
+        matches!(
+            fold_cli::confine::confinement(),
+            fold_cli::confine::Confinement::Landlock { .. }
+        ),
+        "this test needs Landlock"
+    );
+    let run = building("boundary").await;
+    fs::create_dir_all(run.root.join(".fold/ws/t-other")).unwrap();
+    let ws = eventually(WAIT, async || {
+        let errors = run.errors();
+        assert!(errors.is_empty(), "{errors}");
+        fs::read_to_string(run.home.join("boundary-waiting")).map_err(|_| ())
+    })
+    .await;
+    let log = run.log();
+    assert_eq!(
+        log["main"],
+        "the project folder is fold main and changes only through integration; edit the file in your own workspace under .fold/ws/"
+    );
+    assert!(
+        log["other"]
+            .as_str()
+            .unwrap()
+            .contains("is in another task's workspace"),
+        "{log}"
+    );
+    for key in ["redirect", "python", "link_shell"] {
+        let text = log[key].as_str().unwrap();
+        assert!(!text.starts_with("exit status 0\n"), "{key}: {text}");
+    }
+    assert!(
+        log["python"].as_str().unwrap().contains("PermissionError"),
+        "{log}"
+    );
+    assert!(
+        log["link_write"]
+            .as_str()
+            .unwrap()
+            .contains("symbolic link"),
+        "{log}"
+    );
+    assert_eq!(log["own"], "exit status 0\nown\n");
+    assert_eq!(log["late_written"], false);
+    for file in ["main.txt", "redirect.txt", "python.txt", "linked.txt"] {
+        assert!(!run.root.join(file).exists(), "{file}");
+    }
+    assert!(!run.root.join(".fold/ws/t-other/x.txt").exists());
+
+    // The stop interrupts the command and ends the writer it left running.
+    run.main.ok("stop_worker", json!({"name": "builder"})).await;
+    eventually(WAIT, async || {
+        let view = get(&run.api, "/workers").await;
+        if worker(&view, "builder")["state"] == "stopped" {
+            Ok(())
+        } else {
+            Err(view)
+        }
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!Path::new(ws.trim()).join("stopped.txt").exists());
+
+    let errors = run.errors();
+    assert!(errors.is_empty(), "{errors}");
+}
+
+/// omp runs the worker without its native tools, and a call to one, such as `eval`, is never answered: the adapter ends the turn and the process, and fold shows the worker failed.
+#[tokio::test]
+async fn an_omp_task_workers_call_to_a_native_omp_tool_is_never_answered() {
+    let run = building("native").await;
+    let outcome = eventually(WAIT, async || {
+        fs::read_to_string(run.home.join("eval-outcome")).map_err(|_| ())
+    })
+    .await;
+    assert_eq!(outcome, "abort");
+    let view = eventually(WAIT, async || {
+        let view = get(&run.api, "/workers").await;
+        if worker(&view, "builder")["state"] == "failed" {
+            Ok(view)
+        } else {
+            Err(view)
+        }
+    })
+    .await;
+    assert_eq!(worker(&view, "builder")["route"]["runtime"], "omp");
+    let errors = run.errors();
+    assert!(errors.is_empty(), "{errors}");
 }

@@ -325,10 +325,10 @@ describe("agentModel", () => {
     expect(
       blockedRole(
         list(),
-        { ...reviewer, role: "task_worker", runtime_choices: ["claude"] },
+        { ...reviewer, role: "area_lead", runtime_choices: ["claude"] },
         "omp",
       ),
-    ).toBe("Only reviewers support omp.");
+    ).toBe("Only reviewers and task workers support omp.");
     expect(
       blockedRole(list(), { ...reviewer, omp_blocked: "Remove it." }, "omp"),
     ).toBe("Remove it.");

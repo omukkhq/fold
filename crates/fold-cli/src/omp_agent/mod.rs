@@ -37,7 +37,7 @@ const DRAIN: Duration = Duration::from_secs(2);
 
 /// The role an omp worker serves, with that role's tools. A seat brings the system prompt, the tools and the text of each turn; the process, login, route and usage around them are the same for every seat.
 enum Seat {
-    Reviewer(review::Tools),
+    Reviewer(Box<review::Tools>),
     /// A task worker's tools and the file of its system prompt.
     TaskWorker(Box<worker::Tools>, PathBuf),
 }
@@ -55,7 +55,7 @@ impl Seat {
             (SeatKind::Reviewer, Some(proposal), Some(version)) => {
                 review::Tools::connect(&args.agent, &args.session_id, proposal, version)
                     .await
-                    .map(Self::Reviewer)
+                    .map(|tools| Self::Reviewer(Box::new(tools)))
             }
             (SeatKind::TaskWorker, None, None) => {
                 let (Some(run_tag), Some(launch_prompt)) = (&args.run_tag, &args.launch_prompt)

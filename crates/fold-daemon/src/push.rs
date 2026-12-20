@@ -914,11 +914,12 @@ async fn prepare(
     supervised: bool,
 ) -> Option<Prepared> {
     // A private review has no Claude socket. Never forward a body, a digest
-    // or an event excerpt to the other runtime. Only a guarded inbox read
+    // or an event excerpt to an omp reviewer. Only a guarded inbox read
     // may deliver its messages, so a failed wake leaves them owed on restart.
+    // An omp task worker takes its notices as a Claude Code worker does.
     let inner = targets.upgrade()?;
     if let Some(recorder) = inner.recorder.get()
-        && agents::routes::is_omp(recorder.store.read(), agent)
+        && agents::routes::is_omp_reviewer(&mut *recorder.store.read().acquire().await.ok()?, agent)
             .await
             .ok()?
     {

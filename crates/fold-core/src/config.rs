@@ -144,8 +144,8 @@ impl Runtime {
         match self {
             Self::Claude => true,
             Self::Omp => match role {
-                Role::Reviewer => true,
-                Role::TaskWorker | Role::AreaLead | Role::ReviewLead | Role::Main => false,
+                Role::Reviewer | Role::TaskWorker => true,
+                Role::AreaLead | Role::ReviewLead | Role::Main => false,
             },
         }
     }
@@ -210,7 +210,7 @@ impl Runtime {
         if !self.supports(role) {
             return Err(refused(
                 &format!("roles.{role}.runtime"),
-                "must be \"claude\"; only a reviewer can run with omp",
+                "must be \"claude\"; only a reviewer or a task worker can run with omp",
             ));
         }
         let problem = match self {
@@ -1323,12 +1323,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_reviewer_runs_on_omp_and_every_role_on_claude_code() {
+    fn only_a_reviewer_or_a_task_worker_runs_on_omp_and_every_role_on_claude_code() {
         for role in Role::ALL {
             assert!(Runtime::Claude.supports(role), "{role}");
             assert_eq!(
                 Runtime::Omp.supports(role),
-                role == Role::Reviewer,
+                matches!(role, Role::Reviewer | Role::TaskWorker),
                 "{role}"
             );
             assert_eq!(
@@ -1348,7 +1348,7 @@ mod tests {
     #[test]
     fn omp_rejects_every_other_role_even_with_the_right_model() {
         for role in Role::ALL {
-            if role == Role::Reviewer {
+            if matches!(role, Role::Reviewer | Role::TaskWorker) {
                 continue;
             }
             let error = ProjectConfig::from_toml(&format!(
@@ -1461,7 +1461,7 @@ mod tests {
         }
         assert!(
             Runtime::Omp
-                .check_launch_models(Role::TaskWorker, Some(ASTRA), [])
+                .check_launch_models(Role::AreaLead, Some(ASTRA), [])
                 .is_err()
         );
     }

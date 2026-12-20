@@ -460,10 +460,10 @@ async fn assignment_pin_survives_restart_before_launch_and_native_session_rollov
 }
 
 #[tokio::test]
-async fn only_an_explicit_native_astra_reviewer_can_launch_omp() {
+async fn only_an_explicit_native_astra_reviewer_or_task_worker_can_launch_omp() {
     let (_dir, store) = seeded().await;
     for (worker, runtime, model) in [
-        (1, Runtime::Omp, Some(ASTRA)),
+        (2, Runtime::Omp, Some(ASTRA)),
         (3, Runtime::Claude, Some(ASTRA)),
         (3, Runtime::Omp, None),
         (3, Runtime::Omp, Some("sonnet")),
@@ -585,7 +585,7 @@ async fn an_omp_reviewer_takes_a_model_of_any_provider_but_the_schema_still_need
     // The schema keeps the runtime's own invariants even for a writer that skips the Rust check.
     for statement in [
         "UPDATE worker_processes SET planned_model = NULL WHERE id = 3",
-        "UPDATE worker_processes SET planned_runtime = 'omp', planned_model = 'x' WHERE id = 1",
+        "UPDATE worker_processes SET planned_runtime = 'omp', planned_model = 'x' WHERE id = 2",
     ] {
         let error = store
             .write(async |tx| {
@@ -596,6 +596,18 @@ async fn an_omp_reviewer_takes_a_model_of_any_provider_but_the_schema_still_need
             .unwrap_err();
         assert!(error.to_string().contains("CHECK"), "{statement}: {error}");
     }
+    // A task worker runs on omp as a reviewer does.
+    store
+        .write(async |tx| {
+            sqlx::raw_sql(
+                "UPDATE worker_processes SET planned_runtime = 'omp', planned_model = 'x' WHERE id = 1",
+            )
+            .execute(tx.conn())
+            .await?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

@@ -403,7 +403,7 @@ async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_lo
     .await;
     request["confirm_provider_change"] = json!(true);
     refused(&request, codes::INVALID_CONFIG).await;
-    request["roles"][0]["role"] = json!("task_worker");
+    request["roles"][0]["role"] = json!("area_lead");
     refused(&request, codes::INVALID_CONFIG).await;
     request["roles"][0]["role"] = json!("reviewer");
     request["roles"][0]["expected_account"] = json!("elsewhere");

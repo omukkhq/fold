@@ -222,7 +222,7 @@ impl FoldServer {
         let before = self.session().await;
         let omp = self.agents.omp_session(&before, self.review_peer).await?;
         if omp
-            && (!self.review_peer.is_some_and(|peer| peer.omp)
+            && (!self.review_peer.is_some_and(|peer| peer.review)
                 || !review_tool(tool)
                 || !arguments
                     .get("reviewer_session")

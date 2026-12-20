@@ -137,6 +137,17 @@ pub async fn is_omp(
     .await?)
 }
 
+/// [`is_omp`] for a reviewer: an omp reviewer's session takes only the review tools of its assignment, and fold never forwards a message body to it, where an omp task worker works as a Claude Code worker does.
+pub async fn is_omp_reviewer(
+    conn: &mut sqlx::SqliteConnection,
+    agent: &AgentName,
+) -> Result<bool, StoreError> {
+    Ok(is_omp(&mut *conn, agent).await?
+        && super::find_worker_process(conn, agent)
+            .await?
+            .is_none_or(|row| row.role == fold_core::Role::Reviewer))
+}
+
 /// Move a pending start to a fresh session without consuming its outstanding turn or changing the assignment, because its runtime or account changed.
 pub async fn change_session(
     tx: &mut WriteTx,
