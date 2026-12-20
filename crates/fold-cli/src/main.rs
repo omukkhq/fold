@@ -5,6 +5,7 @@ mod context_window;
 mod doctor;
 mod fold_name;
 mod git_identity;
+mod guard;
 mod hook;
 mod init;
 mod mcp;
