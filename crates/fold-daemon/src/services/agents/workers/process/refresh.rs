@@ -1,8 +1,10 @@
 use std::sync::atomic::Ordering;
 
+use fold_core::config::Runtime;
 use fold_core::events::types;
+use fold_core::recovery::TurnStop;
 use fold_core::roles::{
-    HANDOFF_REQUEST, RefreshFacts, SUMMARY_ITEMS, SummaryProposal, SummaryTask,
+    HANDOFF_REQUEST, HandoffAt, RefreshFacts, SUMMARY_ITEMS, SummaryProposal, SummaryTask,
     UPGRADE_HANDOFF_REQUEST, handoff_due, handoff_overdue, handoff_reask_due, needs_update_note,
     refresh_turn,
 };
@@ -46,8 +48,13 @@ impl Supervisor {
                 .filter(|(_, window)| *window > 0)
                 .map(|(model, window)| (model.clone(), *window)),
         );
-        if let Err(error) = self.check_handoff(agent, windows).await {
-            tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not check a worker's context size");
+        match self.check_handoff(agent, windows).await {
+            // The worker goes on in its new session, whose start decides the rest.
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not check a worker's context size");
+            }
         }
         self.stop_if_answered(agent).await;
         self.stop_if_done(agent).await;
@@ -55,11 +62,12 @@ impl Supervisor {
         self.switch_soon(agent);
     }
 
+    /// Returns whether the worker starts in a new session.
     async fn check_handoff(
         &self,
         agent: &AgentName,
         windows: &[(String, u64)],
-    ) -> Result<(), AgentError> {
+    ) -> Result<bool, AgentError> {
         let mut conn = self
             .inner
             .store
@@ -68,11 +76,28 @@ impl Supervisor {
             .await
             .map_err(StoreError::from)?;
         let Some(row) = agents::find_worker_process(&mut conn, agent).await? else {
-            return Ok(());
+            return Ok(false);
         };
-        if !row.role.is_long_lived() || row.state == WorkerState::Stopping {
-            return Ok(());
+        drop(conn);
+        if row.role == Role::TaskWorker && row.planned_runtime == Runtime::Omp {
+            let full = row.state.is_running()
+                && row.state != WorkerState::Stopping
+                && self.context_full(&row, windows).await?;
+            if full {
+                self.fresh_for_context_soon(agent);
+            }
+            return Ok(full);
         }
+        if !row.role.is_long_lived() || row.state == WorkerState::Stopping {
+            return Ok(false);
+        }
+        let mut conn = self
+            .inner
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
         if row.role == Role::Main && row.state == WorkerState::Idle {
             let due = lock(&self.inner.cleanup_due).clone();
             if let Some(due) = due {
@@ -84,7 +109,7 @@ impl Supervisor {
             .is_some()
         {
             self.refresh_soon(agent);
-            return Ok(());
+            return Ok(false);
         }
         if let Some(asked) = agents::handoff_asked(&mut *conn, row.id).await? {
             if row.role == Role::Main {
@@ -94,16 +119,41 @@ impl Supervisor {
             } else if handoff_overdue(asked, row.turns) {
                 self.refresh_soon(agent);
             }
-            return Ok(());
+            return Ok(false);
         }
         drop(conn);
         let Some(request) = self.handoff_request(&row, windows).await? else {
-            return Ok(());
+            return Ok(false);
         };
         if self.mark_handoff_asked(&row).await? {
             self.send_turn(agent, request);
         }
-        Ok(())
+        Ok(false)
+    }
+
+    /// Whether an omp task worker's session ends for a new one: its newest turn stopped because its context no longer fits the model, or its context reached its role's hand-off point, the window default for a task worker, in its model's window. omp compacts nothing, so a session past that point only fills. A session whose context fold never measured, such as a new one whose first request was already too long, keeps its stop for a person, since a new session would stop the same way.
+    async fn context_full(
+        &self,
+        row: &WorkerProcessRow,
+        windows: &[(String, u64)],
+    ) -> Result<bool, AgentError> {
+        if row.stop == Some(TurnStop::ContextExhausted) {
+            return Ok(row.context_tokens > 0);
+        }
+        let config = load_config(&self.inner.paths).await?;
+        let at = config
+            .role(row.role)
+            .handoff_at
+            .unwrap_or(HandoffAt::Default);
+        let mut window = context_window(windows, row.model.as_deref());
+        if window == 0 {
+            window = row
+                .model
+                .as_ref()
+                .and_then(|model| lock(&self.inner.windows).get(model).copied())
+                .unwrap_or(0);
+        }
+        Ok(handoff_due(row.context_tokens, window, at))
     }
 
     /// The request for a hand-off note that the row's session is due, if any: [`HANDOFF_REQUEST`] for a context past its role's `handoff_at`, else [`UPGRADE_HANDOFF_REQUEST`] for an area lead or the review lead whose session read the role, skill and tool text of another fold than the one that runs.

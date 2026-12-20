@@ -499,6 +499,7 @@ impl Tokens {
             retry_after_ms: None,
             resets_at: None,
             context_tokens,
+            context_window: None,
         }
     }
 

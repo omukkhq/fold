@@ -81,8 +81,13 @@ if args == ['--version']:
     sys.exit()
 if args == ['models', '--json', '--no-extensions', '--config', 'offline.yml']:
     assert Path('offline.yml').exists() and not Path.cwd().is_relative_to(home / 'app')
-    print(json.dumps({'models': [dict(provider=provider, kind='chat', id=model,
-        selector=provider + '/' + model, name='Review test', pricingStatus='fixed')]}))
+    listed = dict(provider=provider, kind='chat', id=model,
+        selector=provider + '/' + model, name='Review test', pricingStatus='fixed')
+    # A test of the hand-off point lists the model's context window.
+    window = home / 'omp-window'
+    if window.exists():
+        listed['contextWindow'] = int(window.read_text())
+    print(json.dumps({'models': [listed]}))
     sys.exit()
 
 def option(name):
@@ -119,8 +124,11 @@ def receive():
                                     label='review', detail='oauth #' + login)])
     sys.exit()
 
+# The input tokens of each request, which a test of the hand-off point raises for one process.
+scale = int((home / 'omp-scale').read_text()) if (home / 'omp-scale').exists() else 1
+
 def usage(n):
-    return dict(input=2*n, output=n, cacheRead=0, cacheWrite=0)
+    return dict(input=2*n*scale, output=n, cacheRead=0, cacheWrite=0)
 
 def assistant(reason, block):
     global count
@@ -311,6 +319,21 @@ def work(message):
         if mode == 'native':
             foreign()
             return 'aborted'
+        if mode == 'full':
+            # This process's requests fill the context; the next process's do not.
+            (home / 'omp-scale').unlink(missing_ok=True)
+        if mode == 'overflow' and (home / 'overflow').exists():
+            (home / 'overflow').unlink()
+            host('get_task', dict(id=task.group(0)))
+            global count
+            count += 1
+            send('message_end', message=dict(role='assistant', provider=provider, model=model,
+                 usage=usage(1), stopReason='error', content=[],
+                 errorMessage='prompt is too long: 250000 tokens > 200000 maximum'))
+            return 'error'
+        if mode in ('full', 'overflow'):
+            assistant('stop', dict(type='text', text='Done.'))
+            return 'completed'
         if mode == 'unread' and not (home / 'unread-waiting').exists():
             # Hold the first turn open until a message has come for the worker.
             (home / 'unread-waiting').write_text(session)
@@ -384,7 +407,11 @@ while True:
                                           message=req['message'])) + '\n')
         respond(req, agentInvoked=True)
         status = work(req['message'])
-        send('prompt_result', id=req['id'], agentInvoked=True, status=status)
+        if status == 'error':
+            send('prompt_result', id=req['id'], agentInvoked=True, status=status,
+                 error='prompt is too long: 250000 tokens > 200000 maximum')
+        else:
+            send('prompt_result', id=req['id'], agentInvoked=True, status=status)
         send('session_settled')
     elif cmd == 'prompt':
         # Every review turn omp receives, so a test can count deliveries across processes.
@@ -1166,6 +1193,11 @@ pub(crate) struct Building {
 }
 
 pub(crate) async fn building(mode: &str) -> Building {
+    building_with(mode, &[]).await
+}
+
+/// [`building`] with `files` written into the host folder first, each as `(name, text)`, for the fake omp to read.
+pub(crate) async fn building_with(mode: &str, files: &[(&str, &str)]) -> Building {
     let dir = TempDir::new().unwrap();
     let home = dir.path().canonicalize().unwrap();
     for path in ["bin", "app", "run", "config/fold"] {
@@ -1177,6 +1209,9 @@ pub(crate) async fn building(mode: &str) -> Building {
     )
     .unwrap();
     fs::write(home.join("worker-mode"), mode).unwrap();
+    for (name, text) in files {
+        fs::write(home.join(name), text).unwrap();
+    }
     for (name, body) in [("omp", OMP), ("claude", CLAUDE)] {
         let path = home.join("bin").join(name);
         fs::write(&path, body).unwrap();
@@ -1437,4 +1472,44 @@ async fn a_message_during_an_omp_task_workers_turn_keeps_the_turn_going_once() {
             .contains("unread fold messages"),
         "{second}"
     );
+}
+
+/// omp compacts nothing, so an omp task worker whose context reaches its hand-off point, in the window that omp's catalog lists for its model, goes on in a new session that fold starts with its assignment, as does one whose request no longer fits the model; neither waits for a person.
+#[tokio::test]
+async fn an_omp_task_worker_whose_context_fills_goes_on_in_a_new_session() {
+    for (mode, files) in [
+        ("full", &[("omp-window", "1000"), ("omp-scale", "450")][..]),
+        ("overflow", &[("overflow", "")][..]),
+    ] {
+        let run = building_with(mode, files).await;
+        let prompts = eventually(WAIT, async || {
+            let errors = run.errors();
+            assert!(errors.is_empty(), "{mode}: {errors}");
+            let prompts: Vec<Value> = fs::read_to_string(run.home.join("prompts"))
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            if prompts.len() >= 2 {
+                Ok(prompts)
+            } else {
+                Err(prompts)
+            }
+        })
+        .await;
+        let (first, second) = (&prompts[0], &prompts[1]);
+        assert_ne!(first["session"], second["session"], "{mode}: {prompts:?}");
+        assert_eq!(second["resumed"], false, "{mode}");
+        assert!(
+            second["message"]
+                .as_str()
+                .unwrap()
+                .contains("reached the size at which fold hands it off"),
+            "{mode}: {second}"
+        );
+        let view = get(&run.api, "/workers").await;
+        let builder = worker(&view, "builder");
+        assert_eq!(builder["session_id"], second["session"], "{mode}");
+        assert_ne!(builder["state"], "failed", "{mode}: {builder}");
+    }
 }

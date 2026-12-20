@@ -94,6 +94,7 @@ pub(in crate::services::agents::workers) fn decode(
             retry_after_ms,
             resets_at,
             context_tokens,
+            context_window,
         } => {
             let reached = input != 0 || output != 0 || cache_read != 0 || cache_write != 0;
             let resets_at = resets_at
@@ -142,7 +143,12 @@ pub(in crate::services::agents::workers) fn decode(
                 change: RowChange::TurnEnded {
                     totals: Box::new(totals),
                     error: error.map(Box::new),
-                    windows: Vec::new(),
+                    // The window of the planned model, so the hand-off point of its role can be reached.
+                    windows: context_window
+                        .filter(|window| *window > 0)
+                        .zip(planned)
+                        .map(|(window, model)| vec![(model.to_owned(), window)])
+                        .unwrap_or_default(),
                     context: context_tokens,
                 },
                 request: None,
@@ -219,19 +225,26 @@ mod tests {
             retry_after_ms: None,
             resets_at: None,
             context_tokens: Some(35),
+            context_window: Some(200),
         };
-        let (_, effect) =
-            decode(&serde_json::to_string(&event).unwrap(), false, None, NOW).unwrap();
+        let (_, effect) = decode(
+            &serde_json::to_string(&event).unwrap(),
+            false,
+            Some("openai-codex/gpt-6.4"),
+            NOW,
+        )
+        .unwrap();
         let RowChange::TurnEnded {
             totals,
             error,
             context,
-            ..
+            windows,
         } = effect.change
         else {
             panic!("missing result")
         };
         assert_eq!(context, Some(35));
+        assert_eq!(windows, [("openai-codex/gpt-6.4".to_owned(), 200)]);
         assert!(totals.tokens_reported && totals.waited && totals.failed);
         assert!(!totals.cost_reported);
         assert_eq!(
@@ -267,6 +280,7 @@ mod tests {
             retry_after_ms,
             resets_at,
             context_tokens: None,
+            context_window: None,
         };
         let (_, effect) =
             decode(&serde_json::to_string(&event).unwrap(), false, None, now).unwrap();

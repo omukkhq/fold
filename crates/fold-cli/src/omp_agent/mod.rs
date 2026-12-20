@@ -448,10 +448,16 @@ struct Native {
     usage: Usage,
     /// Whether omp knows the model's price. Without one omp reports a cost of zero, which fold keeps as unknown.
     priced: bool,
+    /// The model's context window that omp's catalog lists, which each turn reports for the hand-off point.
+    window: Option<u64>,
 }
 
-/// Whether the login's own catalog lists the model, and whether omp knows its price. A model omp does not list never starts, and neither does one that does not list the effort: omp would run it at another level.
-async fn listed(binding: &Binding, model: &str, effort: Option<Effort>) -> Result<bool> {
+/// Whether the login's own catalog lists the model, whether omp knows its price, and the model's context window there. A model omp does not list never starts, and neither does one that does not list the effort: omp would run it at another level.
+async fn listed(
+    binding: &Binding,
+    model: &str,
+    effort: Option<Effort>,
+) -> Result<(bool, Option<u64>)> {
     let models = omp::catalog(binding.profile.as_deref())
         .await
         .map_err(|_| Failure::Protocol)?;
@@ -462,7 +468,10 @@ async fn listed(binding: &Binding, model: &str, effort: Option<Effort>) -> Resul
     if effort.is_some_and(|effort| !effort.listed(&found.thinking)) {
         return Err(Failure::Effort);
     }
-    Ok(found.priced())
+    Ok((
+        found.priced(),
+        found.context_window.filter(|window| *window > 0),
+    ))
 }
 
 impl Native {
@@ -481,7 +490,7 @@ impl Native {
         tokio::task::spawn_blocking(move || configure(&at, &config))
             .await
             .map_err(|_| Failure::Protocol)??;
-        let priced = listed(&binding, &model, route.effort()).await?;
+        let (priced, window) = listed(&binding, &model, route.effort()).await?;
         let mut child = omp::command(&binding)
             .await
             .map_err(|_| Failure::Protocol)?
@@ -533,11 +542,15 @@ impl Native {
             child,
             usage,
             priced,
+            window,
         })
     }
 
-    /// `event` without a cost when omp knows no price for the model.
-    fn priced(&self, event: Event) -> Event {
+    /// `event` with the model's context window, and without a cost when omp knows no price for the model.
+    fn priced(&self, mut event: Event) -> Event {
+        if let Event::Finished { context_window, .. } = &mut event {
+            *context_window = self.window;
+        }
         match event {
             Event::Finished {
                 input,
@@ -549,6 +562,7 @@ impl Native {
                 retry_after_ms,
                 resets_at,
                 context_tokens,
+                context_window,
                 ..
             } if !self.priced => Event::Finished {
                 input,
@@ -562,6 +576,7 @@ impl Native {
                 retry_after_ms,
                 resets_at,
                 context_tokens,
+                context_window,
             },
             other => other,
         }

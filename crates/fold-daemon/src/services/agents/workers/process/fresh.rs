@@ -24,6 +24,18 @@ use crate::services::tasks::notify_ended_requester_in_tx;
 /// What every worker that a human or the main agent started again in a new session is told first.
 const FRESH_START: &str = "A human, the main agent or your lead asked fold to start you again in a new session, so you do not remember your earlier session. You keep your name, your claims and your workers.";
 
+/// What an omp task worker whose context filled is told first, in place of [`FRESH_START`].
+const CONTEXT_FULL_START: &str = "Your session's context reached the size at which fold hands it off, so fold started you again in a new session, and you do not remember your earlier session. You keep your name, your claims and your workers.";
+
+/// Why fold starts a worker again in a new session.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FreshCause {
+    /// A human, the main agent or the worker's lead asked for it.
+    Requested,
+    /// An omp task worker's context reached its hand-off point or no longer fits the model. omp compacts nothing, so only a new session goes on with the assignment.
+    ContextFull,
+}
+
 /// What a task worker is told after [`FRESH_START`], before its assignment summary.
 const FRESH_TASK_WORKER: &str = "Your claims, task workspaces and proposals from fold records are below. Send a new version of an open proposal with update_proposal; do not open a second one.";
 
@@ -83,7 +95,13 @@ impl Supervisor {
             #[cfg(feature = "failpoints")]
             fail::fail_point!("worker_restart_marked");
             let restarted = supervisor
-                .restart_held(&agent, &by, instructions.as_deref(), queued)
+                .restart_held(
+                    &agent,
+                    &by,
+                    instructions.as_deref(),
+                    queued,
+                    FreshCause::Requested,
+                )
                 .await;
             lock(&supervisor.inner.refreshing).remove(&agent);
             restarted
@@ -105,6 +123,7 @@ impl Supervisor {
         by: &EventActor,
         instructions: Option<&str>,
         queued: Option<i64>,
+        cause: FreshCause,
     ) -> Result<WorkerProcessRow, AgentError> {
         self.inner
             .store
@@ -225,7 +244,11 @@ impl Supervisor {
                         .await?
                         .without(&told);
                 agents::close_open_questions(tx, current.id, now).await?;
-                agents::record_previous_session(tx, current.id, SessionEnd::Requested, now).await?;
+                let end = match cause {
+                    FreshCause::Requested => SessionEnd::Requested,
+                    FreshCause::ContextFull => SessionEnd::Handoff,
+                };
+                agents::record_previous_session(tx, current.id, end, now).await?;
                 agents::refresh_session(tx, current.id, &session, now).await?;
                 agents::clear_turn_stop(tx, current.id).await?;
                 // The first turn tells this work, so its tasks hold the worker as its claims do.
@@ -240,7 +263,7 @@ impl Supervisor {
                     "new_session": session,
                     "context_tokens": current.context_tokens,
                     "handoff": false,
-                    "requested": true,
+                    "requested": cause == FreshCause::Requested,
                 });
                 if queued.is_some() {
                     data["queued"] = json!(true);
@@ -294,7 +317,16 @@ impl Supervisor {
             None => told.told(),
         };
         let mut text = self
-            .fresh_instructions(&fresh, &fresh.session_id, FRESH_START, instructions, &said)
+            .fresh_instructions(
+                &fresh,
+                &fresh.session_id,
+                match cause {
+                    FreshCause::Requested => FRESH_START,
+                    FreshCause::ContextFull => CONTEXT_FULL_START,
+                },
+                instructions,
+                &said,
+            )
             .await?;
         if !owed.is_empty() {
             let _ = write!(text, "\n\n{}", resume::notice_turn(&owed));
@@ -325,6 +357,30 @@ impl Supervisor {
         }
         self.tell_owed_since_start(agent).await;
         Ok(fresh)
+    }
+
+    /// Starts an omp task worker again in a new session, as a restart does, once its context filled (see [`FreshCause::ContextFull`]). It runs on a task of its own, so the reader of the worker's output that asks for it never waits for the end of its own process, and it does nothing while another new session of the agent is under way.
+    pub(super) fn fresh_for_context_soon(&self, agent: &AgentName) {
+        if !lock(&self.inner.refreshing).insert(agent.clone()) {
+            return;
+        }
+        let supervisor = self.clone();
+        let agent = agent.clone();
+        tokio::spawn(async move {
+            if let Err(error) = supervisor
+                .restart_held(
+                    &agent,
+                    &EventActor::fold(),
+                    None,
+                    None,
+                    FreshCause::ContextFull,
+                )
+                .await
+            {
+                tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not start an omp task worker in a new session");
+            }
+            lock(&supervisor.inner.refreshing).remove(&agent);
+        });
     }
 
     pub(super) async fn role_turn(

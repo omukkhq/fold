@@ -1690,6 +1690,7 @@ mod tests {
             name: id.to_owned(),
             pricing: None,
             thinking: Vec::new(),
+            context_window: None,
         }
     }
 

@@ -7,7 +7,10 @@ use std::fs;
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
-use crate::mixed_review::{WAIT, building, get, worker};
+use crate::mixed_review::{building, get, worker};
+
+/// A build turn runs fold's commands, checks and a review on a loaded test host, so it gets longer than one fold step.
+const WAIT: std::time::Duration = std::time::Duration::from_secs(90);
 
 fn script(root: &std::path::Path, name: &str, turns: &Value) {
     let path = root.join(".fold/dev-stub").join(format!("{name}.json"));

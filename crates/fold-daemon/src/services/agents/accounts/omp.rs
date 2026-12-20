@@ -859,6 +859,9 @@ pub struct CatalogModel {
     /// The thinking levels omp runs the model at. omp lowers a higher level to the model's highest without an error.
     #[serde(default)]
     pub thinking: Vec<String>,
+    /// The model's context window in tokens, when omp lists one.
+    #[serde(rename = "contextWindow", default)]
+    pub context_window: Option<u64>,
 }
 
 /// The model of an omp role does not list the role's effort, so omp would run it at another level than fold records.

@@ -44,6 +44,9 @@ pub enum WorkerEvent {
         /// The context of the turn's latest request that the model answered, its input read from the cache or not; absent when no request was answered.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_tokens: Option<u64>,
+        /// The model's context window as omp's catalog lists it; absent when it lists none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_window: Option<u64>,
     },
     /// A shell command of the worker ran without OS confinement, since the host has no Landlock. The process says so once.
     Unconfined,
