@@ -5938,7 +5938,7 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
-        /** @description A person's move of a task between milestones, as a goal's history names it. */
+        /** @description A move of a task between milestones, by a person or the main agent, as a goal's history names it. */
         GoalHistoryTransfer: {
             /**
              * @description The milestone the task left.
