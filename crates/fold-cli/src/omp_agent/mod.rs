@@ -795,15 +795,15 @@ async fn serve(
 }
 
 pub(crate) async fn run(args: Args) -> io::Result<()> {
-    // Before any child starts: Landlock does not restrict a descriptor that a confined command inherits open.
+    // Before any child starts, so no shell command inherits a descriptor of the process that started the adapter.
     if args.seat == SeatKind::TaskWorker {
-        fold_cli::confine::close_inherited_on_exec();
+        fold_cli::shell_run::close_inherited_on_exec();
     }
     omp::pin_program();
     let result = supervise(&args).await;
     // Nothing that the worker's commands started outlives it, also what cleared its environment and came back to this process.
     if let Some(tag) = args.run_tag.clone() {
-        let _ = tokio::task::spawn_blocking(move || fold_cli::confine::end_run(&tag)).await;
+        let _ = tokio::task::spawn_blocking(move || fold_cli::shell_run::end_run(&tag)).await;
     }
     result
 }

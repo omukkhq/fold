@@ -14,8 +14,6 @@ use std::time::Duration;
 use rustix::process::{Pid, Signal, kill_process_group};
 use thiserror::Error;
 
-#[cfg(target_os = "linux")]
-mod landlock;
 mod sweep;
 
 /// How long a shell command may run when its caller sets no other time.
@@ -50,37 +48,6 @@ fn own(pid: Option<i32>, add: bool) {
     }
 }
 
-/// How far this host confines a shell command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Confinement {
-    /// Landlock refuses every file change outside the writable paths, to the rights of this ABI version.
-    Landlock { abi: u32 },
-    /// The command can change any file its user can; the caller warns that the run is unconfined.
-    Unconfined(Unconfined),
-}
-
-/// Why a host has no Landlock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unconfined {
-    NotLinux,
-    /// The kernel is built without Landlock (`ENOSYS`).
-    NotInKernel,
-    /// The kernel has Landlock, but it is not in the boot list of security modules or a filter blocks it.
-    Disabled,
-}
-
-/// Asks the kernel for its Landlock ABI. It changes nothing in the calling process.
-pub fn confinement() -> Confinement {
-    #[cfg(target_os = "linux")]
-    {
-        landlock::probe()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Confinement::Unconfined(Unconfined::NotLinux)
-    }
-}
-
 /// One shell command and the bounds it runs in.
 #[derive(Debug, Clone)]
 pub struct ShellRun {
@@ -88,9 +55,7 @@ pub struct ShellRun {
     pub cwd: PathBuf,
     /// The whole environment of the command; the runner's own does not reach it.
     pub env: Vec<(OsString, OsString)>,
-    /// The paths besides `tmp` that the command and every process it starts may change; everything else is read-only. A path that does not exist is left out.
-    pub writable: Vec<PathBuf>,
-    /// The worker's private temporary folder, made when missing: writable, the command's `TMPDIR`, and the place of the whole output of each command.
+    /// The worker's private temporary folder, made when missing: the command's `TMPDIR`, and the place of the whole output of each command.
     pub tmp: PathBuf,
     pub timeout: Duration,
     /// The value of [`RUN_TAG_ENV`].
@@ -100,7 +65,7 @@ pub struct ShellRun {
 }
 
 impl ShellRun {
-    /// A run with an empty environment, no writable path but `tmp`, [`DEFAULT_TIMEOUT`] and [`DEFAULT_OUTPUT_LIMIT`].
+    /// A run with an empty environment, [`DEFAULT_TIMEOUT`] and [`DEFAULT_OUTPUT_LIMIT`].
     pub fn new(
         command: impl Into<String>,
         cwd: impl Into<PathBuf>,
@@ -111,54 +76,12 @@ impl ShellRun {
             command: command.into(),
             cwd: cwd.into(),
             env: Vec::new(),
-            writable: Vec::new(),
             tmp: tmp.into(),
             timeout: DEFAULT_TIMEOUT,
             run_tag: run_tag.into(),
             output_limit: DEFAULT_OUTPUT_LIMIT,
         }
     }
-}
-
-/// The cache folders the build tools of a shell command write to: cargo's downloaded crates and git checkouts, `registry` and `git` of `$CARGO_HOME` (default `~/.cargo`), the sccache cache, `$SCCACHE_DIR` (default `sccache` of `${XDG_CACHE_HOME:-~/.cache}`), and bun's install cache, `$BUN_INSTALL_CACHE_DIR` (default `~/.bun/install/cache`). Never a whole folder that also holds programs or settings, such as `$CARGO_HOME` with its `bin`, `config.toml` and credentials, or `~/.cache`: a command could leave there what a person's own tools run later without confinement. `var` reads one variable; a relative value counts as unset.
-pub fn tool_cache_dirs(
-    home: Option<&Path>,
-    var: impl Fn(&str) -> Option<OsString>,
-) -> Vec<PathBuf> {
-    let set = |name: &str| {
-        var(name)
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-    };
-    let below_home = |path: &str| home.map(|home| home.join(path));
-    let cargo = set("CARGO_HOME").or_else(|| below_home(".cargo"));
-    let sccache = set("SCCACHE_DIR").or_else(|| {
-        set("XDG_CACHE_HOME")
-            .or_else(|| below_home(".cache"))
-            .map(|cache| cache.join("sccache"))
-    });
-    [
-        cargo.as_ref().map(|cargo| cargo.join("registry")),
-        cargo.as_ref().map(|cargo| cargo.join("git")),
-        sccache,
-        set("BUN_INSTALL_CACHE_DIR").or_else(|| below_home(".bun/install/cache")),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
-}
-
-/// The folders of `dirs` that a command can be given as writable now: each one that is a folder, after the runner made a missing one whose parent folder exists, as the tool would on its first use, which the command itself may not do. Landlock refuses a rule for a path that is not there. Blocking.
-pub fn ready_cache_dirs(dirs: &[PathBuf]) -> Vec<PathBuf> {
-    dirs.iter()
-        .filter(|dir| {
-            if !dir.exists() && dir.parent().is_some_and(Path::is_dir) {
-                let _ = std::fs::create_dir(dir);
-            }
-            dir.is_dir()
-        })
-        .cloned()
-        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +96,6 @@ pub enum Ended {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellOutcome {
     pub ended: Ended,
-    pub confinement: Confinement,
     pub output: Output,
 }
 
@@ -206,11 +128,9 @@ impl Output {
 }
 
 #[derive(Debug, Error)]
-pub enum ConfineError {
+pub enum RunError {
     #[error("cannot prepare the shell command: {0}")]
     Prepare(io::Error),
-    #[error("cannot build the Landlock rules: {0}")]
-    Rules(String),
     #[error("cannot start sh: {0}")]
     Spawn(io::Error),
     #[error("cannot wait for sh: {0}")]
@@ -221,11 +141,11 @@ pub enum ConfineError {
     Blocking(#[from] tokio::task::JoinError),
 }
 
-/// Runs `sh -c <command>` in its own process group, under Landlock where the host has it, and waits until it ends, its time runs out or `abort` completes. Then it kills the processes of the command that still run: those in its process group, those whose environment still holds the command's [`CALL_ENV`] entry, also after `setsid` or a double fork, every child of the runner that came during the command, and every process below one of them. The runner process is made a child subreaper, so a process whose parent died comes back to it, to be killed and reaped: one started with `setsid env -i` too, once the shell that started it ends. Commands of one runner run one at a time, since a command takes in every process that comes back to the runner while it runs. Without Landlock the command runs unconfined, and the outcome says so.
+/// Runs `sh -c <command>` in its own process group and waits until it ends, its time runs out or `abort` completes. Then it kills the processes of the command that still run: those in its process group, those whose environment still holds the command's [`CALL_ENV`] entry, also after `setsid` or a double fork, every child of the runner that came during the command, and every process below one of them. The runner process is made a child subreaper, so a process whose parent died comes back to it, to be killed and reaped: one started with `setsid env -i` too, once the shell that started it ends. Commands of one runner run one at a time, since a command takes in every process that comes back to the runner while it runs.
 pub async fn run(
     spec: ShellRun,
     abort: impl Future<Output = ()>,
-) -> Result<ShellOutcome, ConfineError> {
+) -> Result<ShellOutcome, RunError> {
     let call = format!(
         "{}-{}",
         std::process::id(),
@@ -234,17 +154,15 @@ pub async fn run(
     let marker = call_marker(&call);
     let timeout = spec.timeout;
     let limit = spec.output_limit;
-    let (command, confinement, path, file, before) = tokio::task::spawn_blocking(move || {
-        prepare(&spec, &call).map(|(command, confinement, path, file)| {
-            (command, confinement, path, file, sweep::children())
-        })
+    let (command, path, file, before) = tokio::task::spawn_blocking(move || {
+        prepare(&spec, &call).map(|(command, path, file)| (command, path, file, sweep::children()))
     })
     .await??;
-    sweep::become_subreaper().map_err(ConfineError::Prepare)?;
+    sweep::become_subreaper().map_err(RunError::Prepare)?;
     let mut child = tokio::process::Command::from(command)
         .kill_on_drop(true)
         .spawn()
-        .map_err(ConfineError::Spawn)?;
+        .map_err(RunError::Spawn)?;
     let sh = child.id().and_then(|id| i32::try_from(id).ok());
     own(sh, true);
     let group = sh.and_then(Pid::from_raw);
@@ -254,7 +172,7 @@ pub async fn run(
         before: before.clone(),
     };
     let ended = tokio::select! {
-        status = child.wait() => ended(status.map_err(ConfineError::Wait)?),
+        status = child.wait() => ended(status.map_err(RunError::Wait)?),
         () = tokio::time::sleep(timeout) => Ended::TimedOut,
         () = abort => Ended::Aborted,
     };
@@ -262,7 +180,7 @@ pub async fn run(
         let _ = kill_process_group(group, Signal::KILL);
     }
     if matches!(ended, Ended::TimedOut | Ended::Aborted) {
-        child.wait().await.map_err(ConfineError::Wait)?;
+        child.wait().await.map_err(RunError::Wait)?;
     }
     own(sh, false);
     if let Some(marker) = guard.marker.take() {
@@ -280,12 +198,8 @@ pub async fn run(
     }
     let output = tokio::task::spawn_blocking(move || read_output(file, &path, limit))
         .await?
-        .map_err(ConfineError::Output)?;
-    Ok(ShellOutcome {
-        ended,
-        confinement,
-        output,
-    })
+        .map_err(RunError::Output)?;
+    Ok(ShellOutcome { ended, output })
 }
 
 /// Kills every process whose environment holds `RUN_TAG_ENV=<run_tag>`, and every process below one of them, and reaps those that came back to this process; a process that cleared its environment and left that tree is not found. The `sh` of a run in progress is killed but left to that run, which waits for it. It blocks for up to two seconds, so an async caller runs it on a blocking thread. On a system without `/proc` it finds nothing.
@@ -310,7 +224,7 @@ pub fn end_run(run_tag: &str) {
     });
 }
 
-/// Marks every descriptor from 3 up that this process inherited close-on-exec. Landlock checks a file when it is opened, so a descriptor that a confined command inherits open for writing would pass it by. Call it at the start of a runner, before any command runs. Errors are left out: a descriptor that closed meanwhile has nothing to mark.
+/// Marks every descriptor from 3 up that this process inherited close-on-exec, so no shell command gets a descriptor that the runner inherited from the process that started it. Call it at the start of a runner, before any command runs. Errors are left out: a descriptor that closed meanwhile has nothing to mark.
 pub fn close_inherited_on_exec() {
     let dir = if cfg!(target_os = "linux") {
         "/proc/self/fd"
@@ -385,18 +299,14 @@ fn ended(status: ExitStatus) -> Ended {
     }
 }
 
-/// The command, ready to spawn, with its output file: the file is opened here, so the confined command writes to it through the descriptor it inherits.
-/// The command, how far it is confined, and the file of its output with the path of that file. The private temporary folder is writable for every command, so a command can leave a link under the name of a later command's output: the runner, which is not confined, removes what is there and makes the file new, never through a link, and reads the output back through the same handle.
-fn prepare(
-    spec: &ShellRun,
-    call: &str,
-) -> Result<(Command, Confinement, PathBuf, File), ConfineError> {
-    std::fs::create_dir_all(&spec.tmp).map_err(ConfineError::Prepare)?;
+/// The command, ready to spawn, and the file of its output with the path of that file. The command writes its output through the descriptor it inherits. Every command can write in the private temporary folder, so a command can leave a link under the name of a later command's output: the runner removes what is there and makes the file new, never through a link, and reads the output back through the same handle.
+fn prepare(spec: &ShellRun, call: &str) -> Result<(Command, PathBuf, File), RunError> {
+    std::fs::create_dir_all(&spec.tmp).map_err(RunError::Prepare)?;
     let path = spec.tmp.join(format!("shell-{call}.out"));
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(ConfineError::Prepare(error)),
+        Err(error) => return Err(RunError::Prepare(error)),
     }
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -404,9 +314,9 @@ fn prepare(
         .create_new(true)
         .mode(0o600)
         .open(&path)
-        .map_err(ConfineError::Prepare)?;
-    let output = file.try_clone().map_err(ConfineError::Prepare)?;
-    let stdout = file.try_clone().map_err(ConfineError::Prepare)?;
+        .map_err(RunError::Prepare)?;
+    let output = file.try_clone().map_err(RunError::Prepare)?;
+    let stdout = file.try_clone().map_err(RunError::Prepare)?;
     let mut command = Command::new("sh");
     command
         .arg("-c")
@@ -421,22 +331,7 @@ fn prepare(
         .stdout(stdout)
         .stderr(file)
         .process_group(0);
-    let confinement = confinement();
-    #[cfg(target_os = "linux")]
-    if matches!(confinement, Confinement::Landlock { .. }) {
-        let writable: Vec<&Path> = spec
-            .writable
-            .iter()
-            .map(PathBuf::as_path)
-            .chain([spec.tmp.as_path(), Path::new("/dev/null")])
-            .collect();
-        let restrict = landlock::restriction(&writable)?;
-        // SAFETY: the closure runs in the forked child before exec. It only calls `prctl` and `landlock_restrict_self`, closes the ruleset descriptor and builds its error from an errno, so it neither allocates nor takes a lock; the ruleset and every path descriptor were opened before the fork.
-        unsafe {
-            command.pre_exec(restrict);
-        }
-    }
-    Ok((command, confinement, path, output))
+    Ok((command, path, output))
 }
 
 /// The output in `file`, whole when it fits `limit` bytes, else its first and last halves cut at character boundaries. `path` is where the file is.

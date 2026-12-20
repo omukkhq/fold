@@ -52,7 +52,6 @@ pub(in crate::services::agents::workers) fn decode(
             change: RowChange::RouteChanged,
             ..plain("system")
         },
-        WorkerEvent::Unconfined => plain("unconfined"),
         WorkerEvent::Ready { .. } | WorkerEvent::RegistrationFailed => LineEffect {
             change: RowChange::RegistrationFailed,
             ..plain("system")

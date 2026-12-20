@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-// A supervised omp task worker builds its task on the real `fld omp-agent` adapter and the scripted omp of `mixed_review`: it writes with fold's file tools, runs its shell, records, runs the checks, waits for them and proposes. It is stopped, a Claude Code reviewer (`fld dev stub`) requests changes, the same omp worker resumes its own session in a new process and sends v2, and fold integrates it. `mixed_review::an_omp_task_worker_writes_only_into_its_own_workspace` holds the boundary of its writes.
+// A supervised omp task worker builds its task on the real `fld omp-agent` adapter and the scripted omp of `mixed_review`: it writes with fold's file tools, runs its shell, records, runs the checks, waits for them and proposes. It is stopped, a Claude Code reviewer (`fld dev stub`) requests changes, the same omp worker resumes its own session in a new process and sends v2, and fold integrates it. `mixed_review::an_omp_task_workers_tools_refuse_what_the_hook_refuses` holds the refusals of its tools.
 
 use std::fs;
 

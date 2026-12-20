@@ -4,6 +4,13 @@ use std::collections::BTreeSet;
 pub(super) use linux::{become_subreaper, children, now_ticks, sweep};
 
 /// What one sweep kills, with every process below each.
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        dead_code,
+        reason = "only the Linux sweep reads the targets; elsewhere the runner stops the process group alone"
+    )
+)]
 pub(super) struct Targets<'a> {
     /// The processes whose environment holds this entry.
     pub(super) marker: Option<&'a str>,
@@ -50,7 +57,7 @@ mod linux {
     const SWEEP_TIME: Duration = Duration::from_secs(2);
     const SWEEP_PAUSE: Duration = Duration::from_millis(10);
 
-    pub(in crate::confine) fn become_subreaper() -> io::Result<()> {
+    pub(in crate::shell_run) fn become_subreaper() -> io::Result<()> {
         rustix::process::set_child_subreaper(Some(getpid())).map_err(io::Error::from)
     }
 
@@ -62,7 +69,7 @@ mod linux {
     }
 
     /// The time since boot in the clock ticks that `/proc/<pid>/stat` gives a process's start in.
-    pub(in crate::confine) fn now_ticks() -> Option<u64> {
+    pub(in crate::shell_run) fn now_ticks() -> Option<u64> {
         // SAFETY: `sysconf` only reads a constant of the system.
         let hz = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
         let mut now = libc::timespec {
@@ -79,7 +86,7 @@ mod linux {
     }
 
     /// The children of this process now.
-    pub(in crate::confine) fn children() -> BTreeSet<i32> {
+    pub(in crate::shell_run) fn children() -> BTreeSet<i32> {
         let me = getpid().as_raw_nonzero().get();
         processes()
             .into_iter()
@@ -89,7 +96,7 @@ mod linux {
     }
 
     /// Kills every process of `targets` and every descendant of one, until none is left, then reaps those that came back to this process, the child subreaper, except the spared ones. Never this process itself. A process whose parent dies comes back to the subreaper as it dies, so each round reads the processes again; one killed in an earlier round is reaped in a later one, after its environment is gone.
-    pub(in crate::confine) fn sweep(targets: &Targets<'_>) {
+    pub(in crate::shell_run) fn sweep(targets: &Targets<'_>) {
         let me = getpid().as_raw_nonzero().get();
         let deadline = Instant::now() + SWEEP_TIME;
         let mut killed = BTreeSet::new();

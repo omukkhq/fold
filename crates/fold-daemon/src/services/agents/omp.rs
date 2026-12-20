@@ -51,8 +51,6 @@ pub enum WorkerEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_window: Option<u64>,
     },
-    /// A shell command of the worker ran without OS confinement, since the host has no Landlock. The process says so once.
-    Unconfined,
     Lost,
     RegistrationFailed,
     /// The `omp` on the host PATH is older than the oldest omp fold supports, or printed no plain release version.

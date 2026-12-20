@@ -32,8 +32,6 @@ mod checks_cancel;
 mod checks_clean;
 mod claude_files;
 mod claude_start;
-#[cfg(target_os = "linux")]
-mod confine;
 mod cost;
 #[cfg(feature = "failpoints")]
 mod crash_sigkill;
@@ -66,6 +64,8 @@ mod restart;
 mod seed_dev;
 mod service_install;
 mod shell_env;
+#[cfg(target_os = "linux")]
+mod shell_run;
 mod status;
 mod templates;
 mod token;

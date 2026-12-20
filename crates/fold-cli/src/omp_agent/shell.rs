@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use fold_cli::confine::{self, Confinement, Ended, ShellRun};
+use fold_cli::shell_run::{self, Ended, ShellRun};
 use fold_core::{FoldError, codes};
 use fold_daemon::mcp::error::tool_error;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -18,13 +18,13 @@ pub(super) const BASH: &str = "bash";
 const MOST_SECONDS: u64 = 600;
 /// The output a result holds: a character can take six bytes once the result is escaped into omp's input frame.
 const OUTPUT_LIMIT: usize = DELIVERABLE / 8;
-/// The socket of the worker's own sccache server. A server that one confined command starts keeps that command's confinement, so a server shared between workers would refuse another worker's writes, and a server started outside would accept every write.
+/// The socket of the worker's own sccache server. A server that a command starts carries that command's markers, so the end of the command stops it: a server shared with another worker could stop in the middle of that worker's build.
 const SCCACHE_SOCKET: &str = "sccache.sock";
 
 /// The host tool definition omp registers for the shell.
 pub(super) fn definition() -> Value {
     json!({"name":BASH, "label":BASH, "loadMode":"essential",
-        "description":"Run a command with sh -c, in a fresh shell each call, and give its exit status and output (standard output and standard error together; a long output keeps its head and tail, and names the file in your private temporary folder that holds it whole, which you read with bash, not read_file). The command and every process it starts can change files only in your own workspaces, your start folder, your private temporary folder ($TMPDIR) and the build tools' caches; everything else is read only. A process that the command leaves running is stopped when the command ends.",
+        "description":"Run a command with sh -c, in a fresh shell each call, and give its exit status and output (standard output and standard error together; a long output keeps its head and tail, and names the file in your private temporary folder that holds it whole, which you read with bash, not read_file). It runs only in a folder of your own workspaces or in your start folder. fold refuses a command that the settings of your role deny, and a command that writes to a shared file of the project folder. A process that the command leaves running is stopped when the command ends.",
         "parameters":{"type":"object", "properties":{
             "command":{"type":"string", "description":"The command, as sh -c runs it."},
             "cwd":{"type":"string", "description":"Absolute path of the folder to run in: a folder of one of your own workspaces, or your start folder; your start folder when omitted."},
@@ -51,10 +51,6 @@ pub(super) struct Shell {
     deny: Vec<String>,
     /// The worker's environment, which each command gets whole.
     env: Vec<(OsString, OsString)>,
-    /// The build tools' caches, writable for every command that finds them there.
-    caches: Vec<PathBuf>,
-    /// Whether the session was told that its commands run unconfined.
-    warned: bool,
 }
 
 impl Shell {
@@ -67,21 +63,17 @@ impl Shell {
             "SCCACHE_SERVER_UDS".into(),
             tmp.join(SCCACHE_SOCKET).into_os_string(),
         ));
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let caches = confine::tool_cache_dirs(home.as_deref(), |name| std::env::var_os(name));
         Self {
             start,
             tmp,
             run_tag,
             deny,
             env,
-            caches,
-            warned: false,
         }
     }
 
-    /// The result of the shell tool for `args`, as an omp host tool result, and whether this call is the first one of the session that ran unconfined. `own` holds the absolute paths of the worker's own workspaces.
-    pub(super) async fn call(&mut self, args: Value, own: Vec<PathBuf>) -> (Value, bool) {
+    /// The result of the shell tool for `args`, as an omp host tool result. `own` holds the absolute paths of the worker's own workspaces.
+    pub(super) async fn call(&self, args: Value, own: Vec<PathBuf>) -> Value {
         let result = match serde_json::from_value::<Args>(args) {
             Ok(args) => self.run(args, own).await,
             Err(_) => Err(FoldError::new(
@@ -91,19 +83,12 @@ impl Shell {
             .with_hint("pass only the arguments in the tool's schema, with their types")),
         };
         match result {
-            Ok((text, unconfined)) => {
-                let first = unconfined && !self.warned;
-                self.warned |= unconfined;
-                (
-                    reply(CallToolResult::success(vec![ContentBlock::text(text)])),
-                    first,
-                )
-            }
-            Err(error) => (reply(tool_error(&error)), false),
+            Ok(text) => reply(CallToolResult::success(vec![ContentBlock::text(text)])),
+            Err(error) => reply(tool_error(&error)),
         }
     }
 
-    async fn run(&self, args: Args, own: Vec<PathBuf>) -> Result<(String, bool), FoldError> {
+    async fn run(&self, args: Args, own: Vec<PathBuf>) -> Result<String, FoldError> {
         let cwd = match &args.cwd {
             Some(text) => Path::new(text).to_path_buf(),
             None => self.start.clone(),
@@ -111,25 +96,15 @@ impl Shell {
         let start = self.start.clone();
         let command = args.command.clone();
         let deny = self.deny.clone();
-        let checked = own.clone();
-        let caches = self.caches.clone();
-        let (cwd, caches) = tokio::task::spawn_blocking(move || {
-            refusal(&start, &checked, &cwd, &command, &deny)
-                .map(|cwd| (cwd, confine::ready_cache_dirs(&caches)))
-        })
-        .await
-        .map_err(|_| stopped())??;
+        let cwd = tokio::task::spawn_blocking(move || refusal(&start, &own, &cwd, &command, &deny))
+            .await
+            .map_err(|_| stopped())??;
         let timeout = args.timeout.unwrap_or(MOST_SECONDS).clamp(1, MOST_SECONDS);
         let mut spec = ShellRun::new(args.command, cwd, self.tmp.clone(), self.run_tag.clone());
         spec.env.clone_from(&self.env);
-        spec.writable = own
-            .into_iter()
-            .chain([self.start.clone()])
-            .chain(caches)
-            .collect();
         spec.timeout = Duration::from_secs(timeout);
         spec.output_limit = OUTPUT_LIMIT;
-        let outcome = confine::run(spec, std::future::pending())
+        let outcome = shell_run::run(spec, std::future::pending())
             .await
             .map_err(|error| {
                 FoldError::new(
@@ -144,8 +119,7 @@ impl Shell {
             Ended::TimedOut => format!("stopped after {timeout} seconds"),
             Ended::Aborted => "stopped".to_owned(),
         };
-        let unconfined = matches!(outcome.confinement, Confinement::Unconfined(_));
-        Ok((format!("{status}\n{}", outcome.output.text()), unconfined))
+        Ok(format!("{status}\n{}", outcome.output.text()))
     }
 }
 

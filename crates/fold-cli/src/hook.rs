@@ -1684,7 +1684,7 @@ mod tests {
             (&workspace, true, "echo x > notes.md", false, false),
             (&root, true, &back, false, false),
             (&start, true, "cargo test", false, false),
-            // A shell command is judged by its folder and its shared-path targets only; the operating system's confinement refuses the rest.
+            // A shell command is judged by its folder and its shared-path targets only.
             (&workspace, true, &into_main, false, false),
         ];
         for (cwd, shell, text, worker, main) in cases {

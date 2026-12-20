@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use fold_cli::confine::{self, Confinement, Ended, RUN_TAG_ENV, ShellOutcome, ShellRun};
+use fold_cli::shell_run::{self, Ended, RUN_TAG_ENV, ShellOutcome, ShellRun};
 use tempfile::TempDir;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -33,24 +33,12 @@ fn dirs() -> Dirs {
 fn spec(command: impl Into<String>, dirs: &Dirs) -> ShellRun {
     let mut run = ShellRun::new(command, &dirs.work, &dirs.tmp, "t-1-1");
     run.env = vec![("PATH".into(), std::env::var_os("PATH").unwrap())];
-    run.writable = vec![dirs.work.clone()];
     run.timeout = Duration::from_secs(60);
     run
 }
 
 async fn run(spec: ShellRun) -> ShellOutcome {
-    confine::run(spec, std::future::pending()).await.unwrap()
-}
-
-/// The Landlock ABI of this host; `None` skips a test that needs it.
-fn landlock() -> Option<u32> {
-    match confine::confinement() {
-        Confinement::Landlock { abi } => Some(abi),
-        unconfined => {
-            eprintln!("skipped: {unconfined:?}");
-            None
-        }
-    }
+    shell_run::run(spec, std::future::pending()).await.unwrap()
 }
 
 /// A reaped process is gone from `/proc`.
@@ -82,64 +70,21 @@ async fn file_appears(path: &Path) {
     }
 }
 
+/// A build step that writes a file in one folder and renames it into another, as cargo and rustc do, works: `rename(2)` itself, not the copy that `mv` falls back to.
 #[tokio::test]
-async fn a_confined_command_changes_files_only_below_its_writable_paths() {
-    let Some(abi) = landlock() else {
-        return;
-    };
+async fn a_command_renames_a_file_into_another_folder() {
     let d = dirs();
-    std::fs::write(d.outside.join("keep.txt"), "keep").unwrap();
     let (w, o) = (d.work.display(), d.outside.display());
     let command = format!(
-        "echo in > '{w}/in.txt'; echo in=$?
-echo tmp > \"$TMPDIR/t.txt\"; echo tmp=$?
-ls /nonexistent 2>/dev/null; echo x > /dev/null; echo null=$?
-echo out > '{o}/sh.txt'; echo sh=$?
-rm -f '{o}/keep.txt'; echo rm=$?
-python3 -c \"open('{o}/py.txt', 'w').write('x')\"; echo py=$?
-python3 -c \"open('{w}/py.txt', 'w').write('x')\"; echo pyin=$?
-mkdir -p '{w}/a' '{w}/b' && echo m > '{w}/a/f' && mv '{w}/a/f' '{w}/b/f'; echo mv=$?"
+        "mkdir -p '{w}/deps' && echo built > '{w}/deps/lib.tmp' && python3 -c \"import os; os.rename('{w}/deps/lib.tmp', '{o}/lib.rlib')\""
     );
     let outcome = run(spec(command, &d)).await;
-    assert_eq!(outcome.confinement, Confinement::Landlock { abi });
-    let text = outcome.output.text();
-    for line in ["in=0", "tmp=0", "null=0", "pyin=0", "mv=0"] {
-        assert!(text.lines().any(|l| l == line), "{line} in {text}");
-    }
-    for line in ["sh=0", "rm=0", "py=0"] {
-        assert!(!text.lines().any(|l| l == line), "{line} in {text}");
-    }
-    assert!(d.work.join("in.txt").exists());
-    assert!(d.tmp.join("t.txt").exists());
-    assert!(d.work.join("py.txt").exists());
-    assert!(d.work.join("b/f").exists() && !d.work.join("a/f").exists());
-    assert!(!d.outside.join("sh.txt").exists());
-    assert!(!d.outside.join("py.txt").exists());
+    assert_eq!(outcome.ended, Ended::Exited(0), "{}", outcome.output.text());
+    assert!(!d.work.join("deps/lib.tmp").exists());
     assert_eq!(
-        std::fs::read_to_string(d.outside.join("keep.txt")).unwrap(),
-        "keep"
+        std::fs::read_to_string(d.outside.join("lib.rlib")).unwrap(),
+        "built\n"
     );
-}
-
-#[tokio::test]
-async fn truncate_outside_the_writable_paths_is_refused_from_abi_3() {
-    let Some(abi) = landlock() else {
-        return;
-    };
-    if abi < 3 {
-        eprintln!("skipped: Landlock ABI {abi} does not handle truncate(2)");
-        return;
-    }
-    let d = dirs();
-    let keep = d.outside.join("keep.txt");
-    std::fs::write(&keep, "keep").unwrap();
-    let command = format!(
-        "python3 -c \"import os; os.truncate('{}', 0)\"",
-        keep.display()
-    );
-    let outcome = run(spec(command, &d)).await;
-    assert_ne!(outcome.ended, Ended::Exited(0));
-    assert_eq!(std::fs::read_to_string(&keep).unwrap(), "keep");
 }
 
 #[tokio::test]
@@ -186,7 +131,7 @@ async fn a_detached_late_writer_is_killed_at_abort() {
         pid_file.display(),
         late.display()
     );
-    let outcome = confine::run(spec(command, &d), file_appears(&pid_file))
+    let outcome = shell_run::run(spec(command, &d), file_appears(&pid_file))
         .await
         .unwrap();
     assert_eq!(outcome.ended, Ended::Aborted);
@@ -225,7 +170,7 @@ fn kill_run_stops_every_process_of_its_run_tag() {
         .parse()
         .unwrap();
     assert!(running(pid));
-    confine::kill_run(&tag);
+    shell_run::kill_run(&tag);
     let deadline = Instant::now() + WAIT;
     while running(pid) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
@@ -233,7 +178,7 @@ fn kill_run_stops_every_process_of_its_run_tag() {
     assert!(!running(pid), "{pid} still runs");
 }
 
-/// The runner itself is never confined, so it must not write the output of the next command through a link that a command left in the private temporary folder under that output's name.
+/// The runner never writes the output of the next command through a link that a command left in the private temporary folder under that output's name.
 #[tokio::test]
 async fn a_link_at_the_next_output_file_never_takes_the_runners_write() {
     let d = dirs();
@@ -292,57 +237,4 @@ async fn a_long_output_keeps_its_head_and_tail_and_the_whole_file() {
         output.omitted_bytes,
         output.file.display()
     )));
-}
-
-#[test]
-fn the_tool_caches_are_the_cache_folders_of_cargo_sccache_and_bun_only() {
-    let home = Path::new("/home/ana");
-    let none = |_: &str| None;
-    assert_eq!(
-        confine::tool_cache_dirs(Some(home), none),
-        [
-            home.join(".cargo/registry"),
-            home.join(".cargo/git"),
-            home.join(".cache/sccache"),
-            home.join(".bun/install/cache"),
-        ]
-    );
-    let set = |name: &str| match name {
-        "CARGO_HOME" => Some("/opt/cargo".into()),
-        "XDG_CACHE_HOME" => Some("/var/cache/ana".into()),
-        "BUN_INSTALL_CACHE_DIR" => Some("relative".into()),
-        _ => None,
-    };
-    assert_eq!(
-        confine::tool_cache_dirs(Some(home), set),
-        [
-            PathBuf::from("/opt/cargo/registry"),
-            PathBuf::from("/opt/cargo/git"),
-            PathBuf::from("/var/cache/ana/sccache"),
-            home.join(".bun/install/cache"),
-        ]
-    );
-    let sccache = |name: &str| (name == "SCCACHE_DIR").then(|| "/srv/sccache".into());
-    assert_eq!(
-        confine::tool_cache_dirs(Some(home), sccache)[2],
-        PathBuf::from("/srv/sccache")
-    );
-    assert!(confine::tool_cache_dirs(None, none).is_empty());
-}
-
-#[test]
-fn a_missing_cache_folder_is_made_only_below_an_existing_folder() {
-    let d = dirs();
-    let cargo = d.outside.join("cargo");
-    std::fs::create_dir_all(cargo.join("registry")).unwrap();
-    let dirs = [
-        cargo.join("registry"),
-        cargo.join("git"),
-        d.outside.join("absent/sccache"),
-    ];
-    assert_eq!(
-        confine::ready_cache_dirs(&dirs),
-        [cargo.join("registry"), cargo.join("git")]
-    );
-    assert!(!d.outside.join("absent").exists());
 }

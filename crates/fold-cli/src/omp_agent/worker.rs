@@ -104,11 +104,7 @@ impl Tools {
                 Err(refusal) => return Ok(refusal),
             };
             if name == shell::BASH {
-                let (result, unconfined) = self.shell.call(args, own).await;
-                if unconfined {
-                    super::emit(super::Event::Unconfined).map_err(|_| Error)?;
-                }
-                return Ok(result);
+                return Ok(self.shell.call(args, own).await);
             }
             return Ok(self.files.call(name, args, own).await);
         }

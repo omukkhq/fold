@@ -64,5 +64,4 @@ name = "budgets"
 harness = false
 
 [target.'cfg(target_os = "linux")'.dependencies]
-landlock = "0.4.8"
 libc = "0.2.192"

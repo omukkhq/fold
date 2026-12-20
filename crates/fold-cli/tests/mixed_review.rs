@@ -288,11 +288,13 @@ def boundary(task):
     ws = str(root / made['path'])
     record('main', refused('write_file', dict(path=str(root / 'main.txt'), content='x')))
     record('other', refused('write_file', dict(path=str(root / '.fold/ws/t-other/x.txt'), content='x')))
-    record('redirect', shell('echo x > ' + str(root / 'redirect.txt'), ws))
-    record('python', shell('python3 -c "open(\'' + str(root / 'python.txt') + '\', \'w\').write(\'x\')"', ws))
     record('link', shell('ln -s ' + str(root / 'linked.txt') + ' link.txt', ws))
     record('link_write', refused('write_file', dict(path=ws + '/link.txt', content='x')))
-    record('link_shell', shell('echo x > link.txt', ws))
+    record('bash_main', refused('bash', dict(command='touch x', cwd=str(root))))
+    record('bash_other', refused('bash', dict(command='touch x', cwd=str(root / '.fold/ws/t-other'))))
+    record('bash_denied', refused('bash', dict(command='psql -c 1', cwd=ws)))
+    wait_for('shared-ready')
+    record('bash_shared', refused('bash', dict(command='echo x > ' + str(root / 'design/home.pen'), cwd=ws)))
     record('own', shell('echo own > own.txt && cat own.txt', ws))
     # A writer that leaves its group and clears its environment ends with its command.
     record('late', shell("setsid env -i /bin/sh -c 'sleep 2; echo late > late.txt' > /dev/null 2>&1 &", ws))
@@ -1165,6 +1167,7 @@ async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_versio
 
 const WORKER_CONFIG: &str = r#"
 account = "writer"
+deny_commands = ["Bash(psql:*)"]
 [accounts]
 openai-codex = "checker"
 [roles.area_lead]
@@ -1181,7 +1184,7 @@ model = "openai-codex/gpt-review-test"
 /// The programs the omp task worker's shell commands run: its PATH, like fld's here, is the host's `bin` alone.
 const SHELL_PROGRAMS: [&str; 7] = ["sh", "cat", "ln", "setsid", "env", "sleep", "python3"];
 
-/// A host and project whose area lead has just started the omp task worker `builder` on the task, with the fake omp's worker `mode`: `build` makes and revises the greeting, `boundary` tries the writes fold must refuse.
+/// A host and project whose area lead has just started the omp task worker `builder` on the task, with the fake omp's worker `mode`: `build` makes and revises the greeting, `boundary` tries the calls fold must refuse.
 pub(crate) struct Building {
     _daemon: Daemon,
     pub(crate) _dir: TempDir,
@@ -1301,19 +1304,22 @@ impl Building {
     }
 }
 
-/// The omp task worker writes only into its own workspace, whatever tool it uses: fold's file tools refuse the project folder with the reason Claude Code's hook gives, another workspace and a path through a link, and Landlock refuses the same writes from its shell and from a program the shell starts. A writer that leaves its group and clears its environment ends with its command, or with the stop that interrupts it.
+/// fold checks the tools of an omp task worker as it checks a Claude Code worker's: the file tools refuse the project folder with the reason Claude Code's hook gives, another workspace and a path through a link; the shell refuses a folder outside the worker's workspaces and start folder, a command that the role's settings deny and a write to a shared path. A writer that leaves its group and clears its environment ends with its command, or with the stop that interrupts it.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn an_omp_task_worker_writes_only_into_its_own_workspace() {
-    assert!(
-        matches!(
-            fold_cli::confine::confinement(),
-            fold_cli::confine::Confinement::Landlock { .. }
-        ),
-        "this test needs Landlock"
-    );
+async fn an_omp_task_workers_tools_refuse_what_the_hook_refuses() {
     let run = building("boundary").await;
     fs::create_dir_all(run.root.join(".fold/ws/t-other")).unwrap();
+    let exclude = run.root.join(".fold/exclude");
+    let mut rules = fs::read_to_string(&exclude).unwrap_or_default();
+    rules.push_str("design/\n");
+    fs::write(&exclude, rules).unwrap();
+    fs::create_dir_all(run.root.join("design")).unwrap();
+    fs::write(run.root.join("design/home.pen"), "home\n").unwrap();
+    run.main
+        .ok("share_paths", json!({"paths": ["design"]}))
+        .await;
+    fs::write(run.home.join("shared-ready"), "").unwrap();
     let ws = eventually(WAIT, async || {
         let errors = run.errors();
         assert!(errors.is_empty(), "{errors}");
@@ -1332,14 +1338,6 @@ async fn an_omp_task_worker_writes_only_into_its_own_workspace() {
             .contains("is in another task's workspace"),
         "{log}"
     );
-    for key in ["redirect", "python", "link_shell"] {
-        let text = log[key].as_str().unwrap();
-        assert!(!text.starts_with("exit status 0\n"), "{key}: {text}");
-    }
-    assert!(
-        log["python"].as_str().unwrap().contains("PermissionError"),
-        "{log}"
-    );
     assert!(
         log["link_write"]
             .as_str()
@@ -1347,12 +1345,41 @@ async fn an_omp_task_worker_writes_only_into_its_own_workspace() {
             .contains("symbolic link"),
         "{log}"
     );
+    for key in ["bash_main", "bash_other"] {
+        let text = log[key].as_str().unwrap();
+        assert!(
+            text.starts_with(
+                "fold runs your shell commands only in your own workspaces or in your start folder "
+            ),
+            "{key}: {text}"
+        );
+    }
+    assert_eq!(
+        log["bash_denied"],
+        "the settings of your role deny this command by the rule Bash(psql:*)"
+    );
+    let shared = log["bash_shared"].as_str().unwrap();
+    assert!(
+        shared.starts_with(
+            "this command writes to design, a shared file of the project folder that your workspace links to; workers only read shared files, and a change there cannot be undone: "
+        ),
+        "{shared}"
+    );
     assert_eq!(log["own"], "exit status 0\nown\n");
     assert_eq!(log["late_written"], false);
-    for file in ["main.txt", "redirect.txt", "python.txt", "linked.txt"] {
+    for file in ["main.txt", "linked.txt", "x"] {
         assert!(!run.root.join(file).exists(), "{file}");
     }
-    assert!(!run.root.join(".fold/ws/t-other/x.txt").exists());
+    for file in ["x.txt", "x"] {
+        assert!(
+            !run.root.join(".fold/ws/t-other").join(file).exists(),
+            "{file}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(run.root.join("design/home.pen")).unwrap(),
+        "home\n"
+    );
 
     // The stop interrupts the command and ends the writer it left running.
     run.main.ok("stop_worker", json!({"name": "builder"})).await;
