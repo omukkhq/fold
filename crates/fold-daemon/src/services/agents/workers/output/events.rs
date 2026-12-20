@@ -84,6 +84,8 @@ pub enum RowChange {
         /// The context window of each model the process used, by model name.
         windows: Vec<(String, u64)>,
         error: Option<Box<TurnError>>,
+        /// The context of the turn's latest request, for a runtime that reports it only at the turn's end.
+        context: Option<u64>,
     },
 }
 

@@ -64,6 +64,7 @@ fn wire_on(events: &[Value], route: Route) -> Rpc<Vec<u8>> {
         Vec::new(),
         omp::rpc_identity(&credentials(), PROVIDER).unwrap(),
         route,
+        1024,
     )
 }
 
@@ -164,6 +165,7 @@ fn receive(turn: &mut Turn, events: Vec<Value>) -> Result<bool> {
             &["get_proposal".to_owned()],
             &mut calls,
             &mut requests,
+            1024,
         )?;
     }
     Ok(settled)
@@ -208,11 +210,11 @@ fn codex_null_comments_can_be_absent_but_the_submitted_decision_must_match() {
             "toolUse",
             json!([{"type":"toolCall","id":"c","name":"submit_review","arguments":raw}]),
         );
-        turn.accept(response, &route(), &tools, &mut calls, &mut requests)
+        turn.accept(response, &route(), &tools, &mut calls, &mut requests, 1024)
             .unwrap();
         let host = json!({"type":"host_tool_call","id":"h","toolName":"submit_review","toolCallId":"c","arguments":wire});
         assert_eq!(
-            turn.accept(host, &route(), &tools, &mut calls, &mut requests)
+            turn.accept(host, &route(), &tools, &mut calls, &mut requests, 1024)
                 .is_ok(),
             accept
         );
@@ -241,6 +243,7 @@ fn a_verdict_cannot_depend_on_a_read_from_the_same_response() {
             &tools,
             &mut HashSet::new(),
             &mut HashSet::new(),
+            1024,
         );
         assert!(result.is_err());
         assert!(turn.active.is_empty());
@@ -558,7 +561,7 @@ fn text_is_incomplete_without_a_confirmed_verdict_or_question_even_when_metrics_
 
 #[tokio::test]
 async fn malformed_frame_or_local_ack_never_starts_review() {
-    let mut rpc = Rpc::new(&b"{broken}\n"[..], Vec::new(), String::new(), route());
+    let mut rpc = Rpc::new(&b"{broken}\n"[..], Vec::new(), String::new(), route(), 1024);
     assert!(matches!(rpc.next().await, Err(Failure::Protocol)));
     let mut rpc = wire(&[response(1, "prompt", json!({"agentInvoked":false}))]);
     assert!(matches!(

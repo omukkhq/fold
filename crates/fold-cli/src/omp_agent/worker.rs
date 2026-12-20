@@ -1,0 +1,324 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use fold_core::layout::START_DIR_ENV;
+use fold_core::roles::Role;
+use fold_core::{AgentName, FoldError, ProjectPaths, codes};
+use fold_daemon::mcp::agents::GET_ACTIVITY;
+use fold_daemon::mcp::error::tool_error;
+use fold_daemon::mcp::events::WAIT_FOR_EVENTS;
+use fold_daemon::mcp::identity::REGISTER_AGENT;
+use fold_daemon::mcp::loading::{Seat, always_loaded};
+use fold_daemon::mcp::messages::SEND_MESSAGE;
+use fold_daemon::mcp::reviews::{CREATE_PROPOSAL, UPDATE_PROPOSAL};
+use fold_daemon::mcp::workspaces::GET_WORKSPACE;
+use rmcp::model::{CallToolResult, JsonObject, Tool};
+use serde_json::{Value, json};
+
+use super::fold_tools::{self, Connection, Error, deliverable, reply};
+use super::{files, prompt, shell};
+
+/// The longest a fold tool call of a task worker may take: long enough for the slowest command, such as recording a large workspace.
+const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// The longest `wait_for_events` call: its longest wait, 1500 seconds, and a minute more.
+const WAIT_LIMIT: Duration = Duration::from_secs(1500 + 60);
+
+/// The task worker seat's tools: the daemon's fold tools that its role uses, the file tools and the shell, all bound to the worker's own workspaces, which the daemon gives again for each call.
+pub(super) struct Tools {
+    fold: Connection,
+    tools: Vec<Tool>,
+    files: files::Files,
+    shell: shell::Shell,
+    agent: String,
+    root: PathBuf,
+    /// The absolute path of each workspace seen so far, by its id; a workspace keeps its folder for its life.
+    paths: HashMap<String, PathBuf>,
+}
+
+/// What the task worker seat needs from the adapter's arguments.
+pub(super) struct Launch<'a> {
+    pub agent: &'a str,
+    pub run_tag: &'a str,
+    pub launch_prompt: &'a Path,
+    pub deny: &'a [String],
+}
+
+impl Tools {
+    /// Connects to fold and writes the omp prompt. The project folder is the adapter's working directory, and the start folder comes from the worker's environment, as the daemon set both.
+    pub(super) async fn connect(launch: Launch<'_>) -> Result<(Self, PathBuf), Error> {
+        let root = std::env::current_dir().map_err(|_| Error)?;
+        let start = std::env::var_os(START_DIR_ENV)
+            .map(PathBuf::from)
+            .filter(|start| start.is_absolute())
+            .ok_or(Error)?;
+        let agent = AgentName::parse(launch.agent).map_err(|_| Error)?;
+        let paths = ProjectPaths::new(&root);
+        let tmp = paths.worker_dir(&agent).join("tmp");
+        let socket = crate::serve::socket_path(None, &crate::serve::Dirs::from_env())
+            .ok()
+            .flatten()
+            .ok_or(Error)?;
+        let launch_file = launch.launch_prompt.to_path_buf();
+        let at = start.clone();
+        let (files, prompt) = tokio::task::spawn_blocking(move || {
+            let text = std::fs::read_to_string(&launch_file).map_err(|_| Error)?;
+            let prompt =
+                prompt::write(&paths, &agent, &text, Role::TaskWorker, &at).map_err(|_| Error)?;
+            let files = files::Files::new(paths.root(), &at, agent.as_str(), files::daemon(socket));
+            Ok::<_, Error>((files, prompt))
+        })
+        .await
+        .map_err(|_| Error)??;
+        let (fold, listed) = Connection::open(launch.agent).await?;
+        let shell = shell::Shell::new(start, tmp, launch.run_tag.to_owned(), launch.deny.to_vec());
+        Ok((
+            Self {
+                fold,
+                tools: offered(listed),
+                files,
+                shell,
+                agent: launch.agent.to_owned(),
+                root,
+                paths: HashMap::new(),
+            },
+            prompt,
+        ))
+    }
+
+    pub(super) fn definitions(&self) -> Vec<Value> {
+        let mut definitions = fold_tools::definitions(&self.tools);
+        definitions.extend(files::definitions());
+        definitions.push(shell::definition());
+        definitions
+    }
+
+    pub(super) async fn call(&mut self, name: &str, args: Value) -> Result<Value, Error> {
+        if files::offers(name) || name == shell::BASH {
+            let own = match self.own().await {
+                Ok(own) => own,
+                Err(refusal) => return Ok(refusal),
+            };
+            if name == shell::BASH {
+                let (result, unconfined) = self.shell.call(args, own).await;
+                if unconfined {
+                    super::emit(super::Event::Unconfined).map_err(|_| Error)?;
+                }
+                return Ok(result);
+            }
+            return Ok(self.files.call(name, args, own).await);
+        }
+        if !self.tools.iter().any(|tool| tool.name == name) {
+            return Ok(refuse(
+                "not a tool of your role",
+                "use only the tools in your tool list",
+            ));
+        }
+        let Value::Object(args) = args else {
+            return Ok(refuse(
+                "the arguments are not an object",
+                "pass an object with the tool's arguments",
+            ));
+        };
+        let limit = if name == WAIT_FOR_EVENTS {
+            WAIT_LIMIT
+        } else {
+            CALL_LIMIT
+        };
+        let result = self.fold.invoke_within(name, args, limit).await?;
+        Ok(deliver(result))
+    }
+
+    /// The absolute paths of the worker's own live workspaces now, from `get_activity`, with each new workspace's folder from `get_workspace`, which gives it relative to the project folder. A refusal for the model when fold cannot tell.
+    async fn own(&mut self) -> Result<Vec<PathBuf>, Value> {
+        let unknown = || {
+            refuse(
+                "fold could not list your workspaces",
+                "call the tool again; if it fails again, send_message to your lead",
+            )
+        };
+        let args = JsonObject::from_iter([("agent".into(), json!(self.agent))]);
+        let activity = self
+            .fold
+            .invoke(GET_ACTIVITY, args)
+            .await
+            .ok()
+            .and_then(|result| body(&result))
+            .ok_or_else(unknown)?;
+        let ids: Vec<String> = activity["workers"]
+            .as_array()
+            .ok_or_else(unknown)?
+            .iter()
+            .filter(|worker| worker["worker"] == self.agent.as_str())
+            .flat_map(|worker| worker["workspaces"].as_array().cloned().unwrap_or_default())
+            .filter_map(|workspace| workspace["ws"].as_str().map(str::to_owned))
+            .collect();
+        let mut own = Vec::with_capacity(ids.len());
+        for id in ids {
+            if !self.paths.contains_key(&id) {
+                let args = JsonObject::from_iter([("ws".into(), json!(id))]);
+                let path = self
+                    .fold
+                    .invoke(GET_WORKSPACE, args)
+                    .await
+                    .ok()
+                    .and_then(|result| body(&result))
+                    .and_then(|view| workspace_dir(&self.root, &view))
+                    .ok_or_else(unknown)?;
+                self.paths.insert(id.clone(), path);
+            }
+            own.extend(self.paths.get(&id).cloned());
+        }
+        Ok(own)
+    }
+}
+
+/// Whether `name` acts for the worker, so its login is checked before the call too.
+pub(super) fn writes(name: &str) -> bool {
+    matches!(name, CREATE_PROPOSAL | UPDATE_PROPOSAL | SEND_MESSAGE)
+}
+
+/// The fold tools a task worker gets: those its role loads at every start and those its role text and skill name, never `register_agent`, since fold names the worker. The daemon's own schemas, descriptions and results stay as they are.
+fn offered(listed: Vec<Tool>) -> Vec<Tool> {
+    let texts = [
+        Role::TaskWorker.prompt(),
+        fold_cli::claude_files::role_skill(Role::TaskWorker),
+    ];
+    let always = always_loaded(Seat::Role(Role::TaskWorker));
+    listed
+        .into_iter()
+        .filter(|tool| {
+            let name = tool.name.as_ref();
+            name != REGISTER_AGENT
+                && (always.contains(&name) || texts.iter().any(|text| names(text, name)))
+        })
+        .collect()
+}
+
+/// Whether `text` names the tool `name` as a word of its own.
+fn names(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices(name)
+        .any(|(at, _)| !text[..at].ends_with(word) && !text[at + name.len()..].starts_with(word))
+}
+
+/// The workspace's folder: the project folder joined with the relative `path` of a `get_workspace` result.
+fn workspace_dir(root: &Path, view: &Value) -> Option<PathBuf> {
+    let path = Path::new(view["path"].as_str()?);
+    (path.components().next().is_some()
+        && path
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_))))
+    .then(|| root.join(path))
+}
+
+/// The JSON body of a fold result, `None` for an error.
+fn body(result: &CallToolResult) -> Option<Value> {
+    if result.is_error == Some(true) {
+        return None;
+    }
+    let text = result.content.first()?.as_text()?;
+    serde_json::from_str(&text.text).ok()
+}
+
+fn refuse(message: &str, hint: &str) -> Value {
+    reply(tool_error(
+        &FoldError::new(codes::INVALID_REQUEST, message.to_owned()).with_hint(hint.to_owned()),
+    ))
+}
+
+/// The result as omp takes it, or a refusal when it is too large for one input frame: omp would end the session on it.
+fn deliver(result: CallToolResult) -> Value {
+    if deliverable(&result) {
+        return reply(result);
+    }
+    let mut refusal = tool_error(
+        &FoldError::new(
+            codes::INVALID_REQUEST,
+            "this result is too large for omp to receive",
+        )
+        .with_hint("ask for less, such as one file, a short detail or fewer lines"),
+    );
+    // Keep fold's footer, which follows the body in its own blocks.
+    refusal.content.extend(result.content.into_iter().skip(1));
+    if !deliverable(&refusal) {
+        refusal.content.truncate(1);
+    }
+    reply(refusal)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn tool(name: &str) -> Tool {
+        Tool::new(
+            name.to_owned(),
+            "a tool",
+            Arc::new(serde_json::Map::from_iter([(
+                "type".to_owned(),
+                json!("object"),
+            )])),
+        )
+    }
+
+    #[test]
+    fn a_task_worker_gets_the_tools_its_role_names_and_never_register_agent() {
+        let listed = [
+            "create_workspace",
+            "run_checks",
+            "create_proposal",
+            "restore_checkpoint",
+            "register_agent",
+            "pause_project",
+            "create_task_plan",
+            "define_area",
+        ];
+        let offered: Vec<String> = offered(listed.iter().map(|name| tool(name)).collect())
+            .into_iter()
+            .map(|tool| tool.name.into_owned())
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                "create_workspace",
+                "run_checks",
+                "create_proposal",
+                "restore_checkpoint"
+            ]
+        );
+    }
+
+    #[test]
+    fn every_always_loaded_tool_of_the_role_is_offered() {
+        let always = always_loaded(Seat::Role(Role::TaskWorker));
+        let offered = offered(always.iter().map(|name| tool(name)).collect());
+        assert_eq!(offered.len(), always.len());
+    }
+
+    #[test]
+    fn a_name_counts_only_as_a_word_of_its_own() {
+        assert!(names("call `run_checks` now", "run_checks"));
+        assert!(names("run_checks(task)", "run_checks"));
+        assert!(!names("call list_check_runs", "check_run"));
+        assert!(!names("get_check_runs", "get_check_run"));
+    }
+
+    #[test]
+    fn a_workspace_folder_is_below_the_project_folder() {
+        let root = Path::new("/srv/app");
+        assert_eq!(
+            workspace_dir(root, &json!({"path": ".fold/ws/t-1"})),
+            Some(PathBuf::from("/srv/app/.fold/ws/t-1"))
+        );
+        for path in ["/etc", "../x", ".fold/ws/../../x", ""] {
+            assert_eq!(
+                workspace_dir(root, &json!({ "path": path })),
+                None,
+                "{path}"
+            );
+        }
+    }
+}

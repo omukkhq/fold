@@ -296,7 +296,14 @@ impl Supervisor {
                 totals,
                 windows,
                 mut error,
+                context,
             } => {
+                // A runtime that reports the context only at the turn's end records it before the end, as Claude Code's answers record theirs during the turn.
+                if let Some(tokens) = context
+                    && let Err(error) = self.record_context(process, tokens, None).await
+                {
+                    tracing::warn!(agent = %process.agent, code = code_of(&error), "could not record a worker's context");
+                }
                 if process.native
                     && process.runtime == Runtime::Claude
                     && let Some(error) = &mut error
@@ -588,7 +595,7 @@ impl Supervisor {
         }
         let stderr = match code {
             Some(0) => None,
-            _ if process.runtime==Runtime::Omp => Some("The omp process stopped unexpectedly. Check the login, then restart this reviewer.".to_owned()),
+            _ if process.runtime==Runtime::Omp => Some("The omp process stopped unexpectedly. Check the login, then restart this worker.".to_owned()),
             _ if process.native => Some("Claude Code exited unsuccessfully on the named native login. Check the account on the host.".to_owned()),
             _ => process.stderr.text(LAST_LINES).await,
         };

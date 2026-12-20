@@ -13,7 +13,7 @@ use tokio::time::timeout;
 use crate::mcp::{MESSAGING_SOCKET_ENV, MESSAGING_TOKEN_ENV};
 
 #[derive(Debug, thiserror::Error)]
-#[error("the private fold reviewer connection could not verify the assignment")]
+#[error("the private fold connection of the omp worker failed")]
 pub(super) struct Error;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -66,8 +66,18 @@ impl Connection {
         name: &str,
         args: JsonObject,
     ) -> Result<CallToolResult, Error> {
+        self.invoke_within(name, args, LIMIT).await
+    }
+
+    /// [`Connection::invoke`] that waits up to `limit` for the result.
+    pub(super) async fn invoke_within(
+        &self,
+        name: &str,
+        args: JsonObject,
+        limit: Duration,
+    ) -> Result<CallToolResult, Error> {
         let request = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
-        timeout(LIMIT, self.client.call_tool(request))
+        timeout(limit, self.client.call_tool(request))
             .await
             .map_err(|_| Error)?
             .map_err(|_| Error)

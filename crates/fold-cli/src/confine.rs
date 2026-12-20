@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::File;
 use std::future::Future;
@@ -5,6 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -25,6 +27,27 @@ pub const RUN_TAG_ENV: &str = "FOLD_WORKER_RUN";
 pub const CALL_ENV: &str = "FOLD_SHELL_CALL";
 
 static CALLS: AtomicU64 = AtomicU64::new(0);
+/// The `sh` of each run that tokio owns: a sweep kills one but never waits for it, so tokio's own wait still finds it.
+static OWNED: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+
+fn owned() -> BTreeSet<i32> {
+    OWNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn own(pid: Option<i32>, add: bool) {
+    let Some(pid) = pid else { return };
+    let mut owned = OWNED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if add {
+        owned.insert(pid);
+    } else {
+        owned.remove(&pid);
+    }
+}
 
 /// How far this host confines a shell command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +196,7 @@ pub enum ConfineError {
     Blocking(#[from] tokio::task::JoinError),
 }
 
-/// Runs `sh -c <command>` in its own process group, under Landlock where the host has it, and waits until it ends, its time runs out or `abort` completes. Then it kills the processes of the command that still run: those in its process group, those whose environment still holds the command's [`CALL_ENV`] entry, also after `setsid` or a double fork, and every process below one of them. The runner process is made a child subreaper, so those whose parent died come back to it and are reaped. A process that left the group and cleared its environment, such as one started with `setsid env -i`, is not found. Without Landlock the command runs unconfined, and the outcome says so.
+/// Runs `sh -c <command>` in its own process group, under Landlock where the host has it, and waits until it ends, its time runs out or `abort` completes. Then it kills the processes of the command that still run: those in its process group, those whose environment still holds the command's [`CALL_ENV`] entry, also after `setsid` or a double fork, every child of the runner that came during the command, and every process below one of them. The runner process is made a child subreaper, so a process whose parent died comes back to it, to be killed and reaped: one started with `setsid env -i` too, once the shell that started it ends. Commands of one runner run one at a time, since a command takes in every process that comes back to the runner while it runs. Without Landlock the command runs unconfined, and the outcome says so.
 pub async fn run(
     spec: ShellRun,
     abort: impl Future<Output = ()>,
@@ -186,20 +209,23 @@ pub async fn run(
     let marker = call_marker(&call);
     let timeout = spec.timeout;
     let limit = spec.output_limit;
-    let (command, confinement, file) =
-        tokio::task::spawn_blocking(move || prepare(&spec, &call)).await??;
+    let (command, confinement, file, before) = tokio::task::spawn_blocking(move || {
+        prepare(&spec, &call)
+            .map(|(command, confinement, file)| (command, confinement, file, sweep::children()))
+    })
+    .await??;
     sweep::become_subreaper().map_err(ConfineError::Prepare)?;
     let mut child = tokio::process::Command::from(command)
         .kill_on_drop(true)
         .spawn()
         .map_err(ConfineError::Spawn)?;
-    let group = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .and_then(Pid::from_raw);
+    let sh = child.id().and_then(|id| i32::try_from(id).ok());
+    own(sh, true);
+    let group = sh.and_then(Pid::from_raw);
     let mut guard = Leftovers {
         group,
         marker: Some(marker),
+        before: before.clone(),
     };
     let ended = tokio::select! {
         status = child.wait() => ended(status.map_err(ConfineError::Wait)?),
@@ -212,9 +238,18 @@ pub async fn run(
     if matches!(ended, Ended::TimedOut | Ended::Aborted) {
         child.wait().await.map_err(ConfineError::Wait)?;
     }
+    own(sh, false);
     if let Some(marker) = guard.marker.take() {
         let group = group.map(Pid::as_raw_nonzero).map(i32::from);
-        tokio::task::spawn_blocking(move || sweep::sweep(&marker, group, None)).await?;
+        tokio::task::spawn_blocking(move || {
+            sweep::sweep(&sweep::Targets {
+                marker: Some(&marker),
+                group,
+                strays_except: Some(&before),
+                spare: &owned(),
+            });
+        })
+        .await?;
     }
     let output = tokio::task::spawn_blocking(move || read_output(&file, limit))
         .await?
@@ -226,15 +261,57 @@ pub async fn run(
     })
 }
 
-/// Kills every process whose environment holds `RUN_TAG_ENV=<run_tag>`, and every process below one of them, and reaps those that came back to this process; a process that cleared its environment and left that tree is not found. It blocks for up to two seconds, so an async caller runs it on a blocking thread. On a system without `/proc` it finds nothing.
+/// Kills every process whose environment holds `RUN_TAG_ENV=<run_tag>`, and every process below one of them, and reaps those that came back to this process; a process that cleared its environment and left that tree is not found. The `sh` of a run in progress is killed but left to that run, which waits for it. It blocks for up to two seconds, so an async caller runs it on a blocking thread. On a system without `/proc` it finds nothing.
 pub fn kill_run(run_tag: &str) {
-    sweep::sweep(&format!("{RUN_TAG_ENV}={run_tag}"), None, None);
+    sweep::sweep(&sweep::Targets {
+        marker: Some(&format!("{RUN_TAG_ENV}={run_tag}")),
+        group: None,
+        strays_except: None,
+        spare: &owned(),
+    });
+}
+
+/// [`kill_run`], and every other child of this process and every process below one: the end of a runner, which leaves nothing that its commands started, also what cleared its environment and came back to it. Blocking, as [`kill_run`].
+pub fn end_run(run_tag: &str) {
+    sweep::sweep(&sweep::Targets {
+        marker: Some(&format!("{RUN_TAG_ENV}={run_tag}")),
+        group: None,
+        strays_except: Some(&BTreeSet::new()),
+        spare: &owned(),
+    });
+}
+
+/// Marks every descriptor from 3 up that this process inherited close-on-exec. Landlock checks a file when it is opened, so a descriptor that a confined command inherits open for writing would pass it by. Call it at the start of a runner, before any command runs. Errors are left out: a descriptor that closed meanwhile has nothing to mark.
+pub fn close_inherited_on_exec() {
+    let dir = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    // The list is read whole first, so the descriptor of the listing is closed before any mark.
+    let fds: Vec<i32> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter(|fd| *fd >= 3)
+        .collect();
+    for fd in fds {
+        // SAFETY: `fd` is only passed to `fcntl`, which reads and sets its flags and never closes it or reads its file; an fd that closed since the listing gives `EBADF`, which is ignored.
+        let borrowed = unsafe { rustix::fd::BorrowedFd::borrow_raw(fd) };
+        if let Ok(flags) = rustix::io::fcntl_getfd(borrowed) {
+            let _ = rustix::io::fcntl_setfd(borrowed, flags | rustix::io::FdFlags::CLOEXEC);
+        }
+    }
 }
 
 /// Stops what a dropped run left: the group at once, the rest on a thread of its own, since a drop cannot wait.
 struct Leftovers {
     group: Option<Pid>,
     marker: Option<String>,
+    /// The runner's children before the command started.
+    before: BTreeSet<i32>,
 }
 
 impl Drop for Leftovers {
@@ -247,10 +324,20 @@ impl Drop for Leftovers {
             let _ = kill_process_group(group, Signal::KILL);
         }
         // `sh` itself is tokio's child, which tokio reaps.
-        let spare = group.map(Pid::as_raw_nonzero).map(i32::from);
+        let sh = group.map(Pid::as_raw_nonzero).map(i32::from);
+        let before = std::mem::take(&mut self.before);
         let _ = std::thread::Builder::new()
             .name("fold-shell-sweep".to_owned())
-            .spawn(move || sweep::sweep(&marker, spare, spare));
+            .spawn(move || {
+                let mut spare = owned();
+                spare.extend(sh);
+                sweep::sweep(&sweep::Targets {
+                    marker: Some(&marker),
+                    group: sh,
+                    strays_except: Some(&before),
+                    spare: &spare,
+                });
+            });
     }
 }
 

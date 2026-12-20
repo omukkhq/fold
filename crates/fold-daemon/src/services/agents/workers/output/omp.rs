@@ -52,6 +52,7 @@ pub(in crate::services::agents::workers) fn decode(
             change: RowChange::RouteChanged,
             ..plain("system")
         },
+        WorkerEvent::Unconfined => plain("unconfined"),
         WorkerEvent::Ready { .. } | WorkerEvent::RegistrationFailed => LineEffect {
             change: RowChange::RegistrationFailed,
             ..plain("system")
@@ -92,6 +93,7 @@ pub(in crate::services::agents::workers) fn decode(
             error,
             retry_after_ms,
             resets_at,
+            context_tokens,
         } => {
             let reached = input != 0 || output != 0 || cache_read != 0 || cache_write != 0;
             let resets_at = resets_at
@@ -105,10 +107,10 @@ pub(in crate::services::agents::workers) fn decode(
                     "limit" => ("The omp login of the model's provider reached a usage limit.", Some(TurnWait::UsageLimit { kind: LimitKind::Usage, reset: None, resets_at }), None),
                     "network" => ("The model's provider is unreachable.", Some(TurnWait::Network), None),
                     "cost_cap" => ("omp sent no further request: the session reached its cost cap.", None, Some(TurnStop::CostCap)),
-                    "context" => ("The review no longer fits the model's context window.", None, Some(TurnStop::ContextExhausted)),
-                    "interrupted" => ("The review was interrupted. Check the current proposal before continuing.", None, None),
+                    "context" => ("The session no longer fits the model's context window.", None, Some(TurnStop::ContextExhausted)),
+                    "interrupted" => ("The turn was interrupted. Check the current fold records before continuing.", None, None),
                     "incomplete" => ("The reviewer returned without a decision or question. Check the proposal and ask the reviewer to finish.", None, None),
-                    _ => ("The omp review could not finish. Check the proposal and assigned version.", None, None),
+                    _ => ("The omp turn could not finish. Check the current fold records and the worker's assignment.", None, None),
                 };
                 TurnError {
                     text: text.to_owned(),
@@ -141,6 +143,7 @@ pub(in crate::services::agents::workers) fn decode(
                     totals: Box::new(totals),
                     error: error.map(Box::new),
                     windows: Vec::new(),
+                    context: context_tokens,
                 },
                 request: None,
                 input: false,
@@ -215,12 +218,20 @@ mod tests {
             error: Some("limit".to_owned()),
             retry_after_ms: None,
             resets_at: None,
+            context_tokens: Some(35),
         };
         let (_, effect) =
             decode(&serde_json::to_string(&event).unwrap(), false, None, NOW).unwrap();
-        let RowChange::TurnEnded { totals, error, .. } = effect.change else {
+        let RowChange::TurnEnded {
+            totals,
+            error,
+            context,
+            ..
+        } = effect.change
+        else {
             panic!("missing result")
         };
+        assert_eq!(context, Some(35));
         assert!(totals.tokens_reported && totals.waited && totals.failed);
         assert!(!totals.cost_reported);
         assert_eq!(
@@ -255,6 +266,7 @@ mod tests {
             error: Some(error.to_owned()),
             retry_after_ms,
             resets_at,
+            context_tokens: None,
         };
         let (_, effect) =
             decode(&serde_json::to_string(&event).unwrap(), false, None, now).unwrap();

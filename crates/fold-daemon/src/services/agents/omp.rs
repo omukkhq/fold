@@ -41,7 +41,12 @@ pub enum WorkerEvent {
         /// The reset instant of a usage limit in UTC milliseconds, as the provider's message named it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resets_at: Option<i64>,
+        /// The context of the turn's latest request that the model answered, its input read from the cache or not; absent when no request was answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_tokens: Option<u64>,
     },
+    /// A shell command of the worker ran without OS confinement, since the host has no Landlock. The process says so once.
+    Unconfined,
     Lost,
     RegistrationFailed,
     /// The `omp` on the host PATH is older than the oldest omp fold supports, or printed no plain release version.

@@ -13,8 +13,6 @@ use tokio::sync::mpsc;
 
 use super::{Event, FRAME, Failure, Result, emit};
 
-const MAX_CALLS: usize = 1024;
-
 /// The planned `provider/id` model of the review and where omp sends its requests: the wire API and base URL that omp reported the first time the assignment ran, or, before that, the first `get_state` of this process. A model of another provider, or a later change of destination, is refused, never run on another provider, login or endpoint.
 #[derive(Clone, Debug)]
 pub(super) struct Route {
@@ -107,6 +105,8 @@ pub(super) struct Rpc<W> {
     tools: Vec<String>,
     calls: HashSet<String>,
     requests: HashSet<String>,
+    /// The most tool calls this process answers.
+    max_calls: usize,
 }
 
 impl<W: AsyncWrite + Unpin> Rpc<W> {
@@ -115,6 +115,7 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
         input: W,
         identity: String,
         route: Route,
+        max_calls: usize,
     ) -> Self {
         let (sender, frames) = mpsc::channel(4);
         tokio::spawn(async move {
@@ -143,6 +144,7 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
             tools: Vec::new(),
             calls: HashSet::new(),
             requests: HashSet::new(),
+            max_calls,
         }
     }
 
@@ -366,6 +368,7 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
             &self.tools,
             &mut self.calls,
             &mut self.requests,
+            self.max_calls,
         )
     }
 
@@ -435,7 +438,7 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
         if after.cost < before.cost || tokens.since(&turn.tokens).is_err() {
             return Err(Failure::Protocol);
         }
-        Ok(tokens.event(Some((before.cost, after.cost)), Some(error)))
+        Ok(tokens.event(Some((before.cost, after.cost)), Some(error), turn.context))
     }
 
     pub(super) async fn close(mut self, abort: bool) {
@@ -471,7 +474,19 @@ impl Tokens {
         })
     }
 
-    fn event(&self, measured: Option<(f64, f64)>, error: Option<&str>) -> Event {
+    /// The context of the input of one request: what the model read, cached or not.
+    fn context(&self) -> Option<u64> {
+        self.input
+            .checked_add(self.cache_read)?
+            .checked_add(self.cache_write)
+    }
+
+    fn event(
+        &self,
+        measured: Option<(f64, f64)>,
+        error: Option<&str>,
+        context_tokens: Option<u64>,
+    ) -> Event {
         Event::Finished {
             input: self.input,
             output: self.output,
@@ -483,6 +498,7 @@ impl Tokens {
             error: error.map(str::to_owned),
             retry_after_ms: None,
             resets_at: None,
+            context_tokens,
         }
     }
 
@@ -530,6 +546,8 @@ pub(super) struct Turn {
     pub error: Option<&'static str>,
     /// The reset that the message of a usage limit named.
     reset: Option<ResetHint>,
+    /// The context of the turn's latest request that the model answered.
+    context: Option<u64>,
 }
 
 impl Turn {
@@ -567,6 +585,7 @@ impl Turn {
         route: &Route,
         tools: &[String],
         calls: &mut HashSet<String>,
+        max_calls: usize,
     ) -> Result<()> {
         if self.final_message
             || !self.active.is_empty()
@@ -574,7 +593,12 @@ impl Turn {
         {
             return Err(Failure::Protocol);
         }
-        let tokens = self.tokens.plus(&Tokens::parse(&message["usage"])?)?;
+        let request = Tokens::parse(&message["usage"])?;
+        let tokens = self.tokens.plus(&request)?;
+        self.context = request
+            .context()
+            .filter(|tokens| *tokens > 0)
+            .or(self.context);
         match message["stopReason"].as_str() {
             Some("stop") => self.final_message = true,
             Some("toolUse") => (),
@@ -599,7 +623,7 @@ impl Turn {
             let id = identifier(&block["id"])?;
             if self.final_message
                 || self.active.len() >= 64
-                || calls.len() >= MAX_CALLS
+                || calls.len() >= max_calls
                 || !tools.iter().any(|t| t == name)
                 || !block["arguments"].is_object()
                 || !calls.insert(id.to_owned())
@@ -633,6 +657,7 @@ impl Turn {
         tools: &[String],
         calls: &mut HashSet<String>,
         requests: &mut HashSet<String>,
+        max_calls: usize,
     ) -> Result<bool> {
         if self.result {
             return if frame["type"] == "session_settled" {
@@ -644,7 +669,7 @@ impl Turn {
         match frame["type"].as_str() {
             Some("message_end") => match frame["message"]["role"].as_str() {
                 Some("assistant") if self.error.is_none() => {
-                    self.assistant(&mut frame["message"], route, tools, calls)?
+                    self.assistant(&mut frame["message"], route, tools, calls, max_calls)?
                 }
                 Some("toolResult" | "user") => (),
                 _ => return Err(Failure::Protocol),
@@ -726,14 +751,15 @@ impl Turn {
         if before.cost > after.cost || before.tokens.plus(&self.tokens)? != after.tokens {
             return Err(Failure::Protocol);
         }
-        Ok(self.with_reset(
-            self.tokens
-                .event(Some((before.cost, after.cost)), self.error),
-        ))
+        Ok(self.with_reset(self.tokens.event(
+            Some((before.cost, after.cost)),
+            self.error,
+            self.context,
+        )))
     }
 
     pub(super) fn partial(&self, error: &str) -> Event {
-        self.with_reset(self.tokens.event(None, Some(error)))
+        self.with_reset(self.tokens.event(None, Some(error), self.context))
     }
 
     /// The class of a failed request, noting the reset its message names when it is a usage limit. Only the reset leaves the process, never the provider's text.

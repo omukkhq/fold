@@ -229,7 +229,9 @@ impl Supervisor {
         command
             .env(AGENT_ENV, row.agent.as_str())
             .current_dir(self.inner.paths.root())
-            .arg("omp-reviewer")
+            .arg("omp-agent")
+            .arg("--seat")
+            .arg("reviewer")
             .arg("--agent")
             .arg(row.agent.as_str())
             .arg("--proposal")

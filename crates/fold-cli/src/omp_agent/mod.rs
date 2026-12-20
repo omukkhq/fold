@@ -18,51 +18,75 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::{init::host_paths, output, serve::Dirs};
 use rpc::{Route, Rpc, Turn, Usage};
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the seat of an omp worker that builds offers the file tools"
-    )
-)]
 mod files;
 mod fold_tools;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the omp seats of task workers, leads and the supervised main write their prompt here once they launch"
-    )
-)]
 mod prompt;
 mod review;
 mod rpc;
+mod shell;
+mod worker;
 
 const STARTUP: Duration = Duration::from_secs(24);
+/// The longest turn of a reviewer. A task worker's turn has no limit of its own: each of its shell commands and fold calls has one.
 const TURN: Duration = Duration::from_secs(15 * 60);
+/// The most tool calls one process of a reviewer answers.
+const REVIEW_CALLS: usize = 1024;
+/// The most tool calls one process of a task worker answers, enough for a long build in one session.
+const WORKER_CALLS: usize = 1 << 20;
 const DRAIN: Duration = Duration::from_secs(2);
 
-/// The role an omp worker serves, with that role's fold tools. A seat brings the system prompt, the tools and the text of each turn; the process, login, route and usage around them are the same for every seat.
+/// The role an omp worker serves, with that role's tools. A seat brings the system prompt, the tools and the text of each turn; the process, login, route and usage around them are the same for every seat.
 enum Seat {
     Reviewer(review::Tools),
+    /// A task worker's tools and the file of its system prompt.
+    TaskWorker(Box<worker::Tools>, PathBuf),
+}
+
+/// The seat the daemon names on the command line.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum SeatKind {
+    Reviewer,
+    TaskWorker,
 }
 
 impl Seat {
     async fn connect(args: &Args) -> Result<Self, fold_tools::Error> {
-        review::Tools::connect(&args.agent, &args.session_id, &args.proposal, args.version)
-            .await
-            .map(Self::Reviewer)
+        match (args.seat, &args.proposal, args.version) {
+            (SeatKind::Reviewer, Some(proposal), Some(version)) => {
+                review::Tools::connect(&args.agent, &args.session_id, proposal, version)
+                    .await
+                    .map(Self::Reviewer)
+            }
+            (SeatKind::TaskWorker, None, None) => {
+                let (Some(run_tag), Some(launch_prompt)) = (&args.run_tag, &args.launch_prompt)
+                else {
+                    return Err(fold_tools::Error);
+                };
+                let launch = worker::Launch {
+                    agent: &args.agent,
+                    run_tag,
+                    launch_prompt,
+                    deny: &args.deny_commands,
+                };
+                let (tools, prompt) = worker::Tools::connect(launch).await?;
+                Ok(Self::TaskWorker(Box::new(tools), prompt))
+            }
+            _ => Err(fold_tools::Error),
+        }
     }
 
-    fn prompt(&self) -> &'static str {
+    /// The options that give omp the seat's system prompt.
+    fn prompt(&self) -> [&std::ffi::OsStr; 2] {
         match self {
-            Self::Reviewer(_) => review::PROMPT,
+            Self::Reviewer(_) => ["--system-prompt".as_ref(), review::PROMPT.as_ref()],
+            Self::TaskWorker(_, file) => ["--append-system-prompt".as_ref(), file.as_os_str()],
         }
     }
 
     fn definitions(&self) -> Vec<serde_json::Value> {
         match self {
             Self::Reviewer(tools) => tools.definitions(),
+            Self::TaskWorker(tools, _) => tools.definitions(),
         }
     }
 
@@ -70,6 +94,7 @@ impl Seat {
     fn writes(&self, name: &str) -> bool {
         match self {
             Self::Reviewer(_) => review::writes(name),
+            Self::TaskWorker(..) => worker::writes(name),
         }
     }
 
@@ -80,41 +105,76 @@ impl Seat {
     ) -> Result<serde_json::Value, fold_tools::Error> {
         match self {
             Self::Reviewer(tools) => tools.call(name, args).await,
+            Self::TaskWorker(tools, _) => tools.call(name, args).await,
         }
     }
 
-    /// Refreshes the seat's authority for the turn of `version`.
-    async fn recheck(&mut self, version: u32) -> Result<(), fold_tools::Error> {
-        match self {
-            Self::Reviewer(tools) => tools.recheck(version).await,
+    /// Refreshes the seat's authority for the turn of `version`, which only a reviewer's turn carries.
+    async fn recheck(&mut self, version: Option<u32>) -> Result<(), fold_tools::Error> {
+        match (self, version) {
+            (Self::Reviewer(tools), Some(version)) => tools.recheck(version).await,
+            (Self::TaskWorker(..), None) => Ok(()),
+            _ => Err(fold_tools::Error),
         }
     }
 
     /// The prompt of the supervisor's turn. A message that starts with a slash must never execute a native command.
-    fn message(&self, args: &Args, version: u32, text: &str) -> String {
+    fn message(&self, args: &Args, version: Option<u32>, text: &str) -> String {
         match self {
-            Self::Reviewer(_) => {
-                format!("fold review: {} version {version}.\n{text}", args.proposal)
-            }
+            Self::Reviewer(_) => format!(
+                "fold review: {} version {}.\n{text}",
+                args.proposal.as_deref().unwrap_or_default(),
+                version.unwrap_or_default()
+            ),
+            Self::TaskWorker(..) => format!("fold:\n{text}"),
         }
     }
 
-    /// Whether the turn reached the end the seat needs, such as a review's verdict or a question to the humans.
+    /// Whether the turn reached the end the seat needs, such as a review's verdict or a question to the humans. A task worker's turn ends where the worker ends it.
     fn completed(&self) -> bool {
         match self {
             Self::Reviewer(tools) => tools.completed(),
+            Self::TaskWorker(..) => true,
+        }
+    }
+
+    /// The longest turn of the seat.
+    fn turn_limit(&self) -> Duration {
+        match self {
+            Self::Reviewer(_) => TURN,
+            Self::TaskWorker(..) => Duration::MAX,
+        }
+    }
+
+    fn calls(&self) -> usize {
+        match self {
+            Self::Reviewer(_) => REVIEW_CALLS,
+            Self::TaskWorker(..) => WORKER_CALLS,
         }
     }
 }
 
 #[derive(clap::Args)]
 pub(crate) struct Args {
+    #[arg(long, value_enum)]
+    seat: SeatKind,
     #[arg(long)]
     agent: String,
-    #[arg(long)]
-    proposal: String,
-    #[arg(long)]
-    version: u32,
+    /// The reviewer's proposal
+    #[arg(long, required_if_eq("seat", "reviewer"))]
+    proposal: Option<String>,
+    /// The reviewer's version of the proposal
+    #[arg(long, required_if_eq("seat", "reviewer"))]
+    version: Option<u32>,
+    /// `<row>-<generation>`, which every shell command of the worker carries as `FOLD_WORKER_RUN`
+    #[arg(long, required_if_eq("seat", "task-worker"))]
+    run_tag: Option<String>,
+    /// The file of the role's prompt, which the daemon composed for this launch
+    #[arg(long, required_if_eq("seat", "task-worker"))]
+    launch_prompt: Option<PathBuf>,
+    /// A `Bash(...)` rule of the role's denied commands; repeated
+    #[arg(long = "deny-command")]
+    deny_commands: Vec<String>,
     /// The worker's planned `provider/id` model
     #[arg(long)]
     model: String,
@@ -181,17 +241,26 @@ fn emit(event: Event) -> io::Result<()> {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Input {
     Init,
-    Turn { text: String, version: u32 },
+    Turn {
+        text: String,
+        /// The reviewer's version, which only a reviewer's turn carries.
+        #[serde(default)]
+        version: Option<u32>,
+    },
     Abort,
     Close,
 }
 
 fn invalid() -> io::Error {
-    io::Error::other("invalid reviewer transport")
+    io::Error::other("invalid omp worker transport")
 }
 
-/// A dedicated thread can stop with the process while stdin remains open; a blocked Tokio stdin read would keep runtime shutdown waiting for the daemon. A full queue is fatal, never a reason to block an abort behind a turn.
-fn read_input(mut reader: impl BufRead, tx: &mpsc::Sender<Input>) -> io::Result<()> {
+/// A dedicated thread can stop with the process while stdin remains open; a blocked Tokio stdin read would keep runtime shutdown waiting for the daemon. A full queue is fatal, never a reason to block an abort behind a turn. A reviewer's turn must carry its version and a task worker's none.
+fn read_input(
+    mut reader: impl BufRead,
+    tx: &mpsc::Sender<Input>,
+    seat: SeatKind,
+) -> io::Result<()> {
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -207,6 +276,9 @@ fn read_input(mut reader: impl BufRead, tx: &mpsc::Sender<Input>) -> io::Result<
         }
         match serde_json::from_slice(&line).map_err(|_| invalid())? {
             Input::Abort | Input::Close => return Ok(()),
+            Input::Turn { version, .. } if version.is_some() != (seat == SeatKind::Reviewer) => {
+                return Err(invalid());
+            }
             command => tx.try_send(command).map_err(|_| invalid())?,
         }
     }
@@ -420,9 +492,8 @@ impl Native {
                 "--no-prewalk",
                 "--approval-mode",
                 "always-ask",
-                "--system-prompt",
-                seat.prompt(),
             ])
+            .args(seat.prompt())
             .arg("--config")
             .arg(cwd.join("review.yml"))
             .arg("--session-dir")
@@ -438,6 +509,7 @@ impl Native {
             child.stdin.take().ok_or(Failure::Protocol)?,
             binding.rpc_identity,
             route.clone(),
+            seat.calls(),
         );
         let usage = rpc
             .register(&sessions, &args.session_id, resume, definitions)
@@ -462,6 +534,7 @@ impl Native {
                 error,
                 retry_after_ms,
                 resets_at,
+                context_tokens,
                 ..
             } if !self.priced => Event::Finished {
                 input,
@@ -474,6 +547,7 @@ impl Native {
                 error,
                 retry_after_ms,
                 resets_at,
+                context_tokens,
             },
             other => other,
         }
@@ -523,7 +597,7 @@ impl Native {
         &mut self,
         args: &Args,
         seat: &mut Seat,
-        version: u32,
+        version: Option<u32>,
         text: String,
         turn: &mut Turn,
     ) -> Result<Event> {
@@ -645,7 +719,8 @@ async fn serve(
             return Err(Failure::Protocol);
         };
         let turn = active.insert(Turn::default());
-        let outcome = match timeout(TURN, child.run_turn(args, &mut seat, version, text, turn))
+        let limit = seat.turn_limit();
+        let outcome = match timeout(limit, child.run_turn(args, &mut seat, version, text, turn))
             .await
             .map_err(|_| Failure::Rejected("interrupted"))?
         {
@@ -674,10 +749,29 @@ async fn serve(
 }
 
 pub(crate) async fn run(args: Args) -> io::Result<()> {
-    let (tx, mut rx) = mpsc::channel(16);
+    // Before any child starts: Landlock does not restrict a descriptor that a confined command inherits open.
+    if args.seat == SeatKind::TaskWorker {
+        fold_cli::confine::close_inherited_on_exec();
+    }
+    let result = supervise(&args).await;
+    // Nothing that the worker's commands started outlives it, also what cleared its environment and came back to this process.
+    if let Some(tag) = args.run_tag.clone() {
+        let _ = tokio::task::spawn_blocking(move || fold_cli::confine::end_run(&tag)).await;
+    }
+    result
+}
+
+async fn supervise(args: &Args) -> io::Result<()> {
+    // A task worker's turn can run long, and each notice that comes meanwhile waits as a turn of its own.
+    let queue = match args.seat {
+        SeatKind::Reviewer => 16,
+        SeatKind::TaskWorker => 1024,
+    };
+    let (tx, mut rx) = mpsc::channel(queue);
     let (close, stop) = oneshot::channel();
+    let seat = args.seat;
     std::thread::Builder::new().spawn(move || {
-        let result = read_input(io::stdin().lock(), &tx);
+        let result = read_input(io::stdin().lock(), &tx, seat);
         let _ = close.send(result);
     })?;
     let mut native = None;
@@ -685,7 +779,7 @@ pub(crate) async fn run(args: Args) -> io::Result<()> {
     let result = tokio::select! {
         biased;
         stopped = stop => stopped.map_or(Err(Failure::Protocol), |r| r.map_err(Failure::from)),
-        result = serve(&args, &mut rx, &mut native, &mut active) => result,
+        result = serve(args, &mut rx, &mut native, &mut active) => result,
     };
     // The daemon's stop before the prompt left omp without a turn: nothing to abort and no turn to report.
     let active = active.filter(|turn| result.is_err() || turn.prompted());
@@ -747,13 +841,28 @@ mod tests {
             b"{\"type\":\"turn\",\"version\":1,\"text\":\"private\"}",
             b"{\"type\":\"turn\",\"version\":1,\"text\":\"private\",\"model\":\"override\"}\n",
         ] {
-            assert!(read_input(invalid, &tx).is_err());
+            assert!(read_input(invalid, &tx, SeatKind::Reviewer).is_err());
             assert!(rx.try_recv().is_err());
         }
         let stream = b"{\"type\":\"init\"}\n{\"type\":\"abort\"}\n{\"type\":\"turn\",\"version\":1,\"text\":\"late\"}\n";
-        read_input(&stream[..], &tx).unwrap();
+        read_input(&stream[..], &tx, SeatKind::Reviewer).unwrap();
         assert!(matches!(rx.try_recv(), Ok(Input::Init)));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_task_workers_turn_carries_no_version() {
+        let (tx, mut rx) = mpsc::channel(2);
+        let pinned = b"{\"type\":\"turn\",\"version\":1,\"text\":\"build\"}\n";
+        assert!(read_input(&pinned[..], &tx, SeatKind::TaskWorker).is_err());
+        assert!(rx.try_recv().is_err());
+        let stream = b"{\"type\":\"init\"}\n{\"type\":\"turn\",\"text\":\"build\"}\n";
+        read_input(&stream[..], &tx, SeatKind::TaskWorker).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Input::Init)));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Input::Turn { version: None, .. })
+        ));
     }
 
     #[test]

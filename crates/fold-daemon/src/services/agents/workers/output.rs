@@ -222,6 +222,7 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
                         .map(|(model, usage)| (model, usage.context_window))
                         .collect(),
                     error: error.map(Box::new),
+                    context: None,
                 },
                 request: None,
                 input: false,

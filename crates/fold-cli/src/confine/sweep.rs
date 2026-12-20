@@ -1,5 +1,19 @@
+use std::collections::BTreeSet;
+
 #[cfg(target_os = "linux")]
-pub(super) use linux::{become_subreaper, sweep};
+pub(super) use linux::{become_subreaper, children, sweep};
+
+/// What one sweep kills, with every process below each.
+pub(super) struct Targets<'a> {
+    /// The processes whose environment holds this entry.
+    pub(super) marker: Option<&'a str>,
+    /// The processes of this process group.
+    pub(super) group: Option<i32>,
+    /// With a set, every child of this process that the set does not hold: the processes that came back to the child subreaper, such as one that left its group and cleared its environment.
+    pub(super) strays_except: Option<&'a BTreeSet<i32>>,
+    /// Processes killed but never waited for, and never taken as strays: the children tokio owns, which tokio reaps.
+    pub(super) spare: &'a BTreeSet<i32>,
+}
 
 /// Without a child subreaper an orphan goes to init and its group is all the runner can stop.
 #[cfg(not(target_os = "linux"))]
@@ -8,7 +22,12 @@ pub(super) fn become_subreaper() -> std::io::Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn sweep(_marker: &str, _group: Option<i32>, _spare: Option<i32>) {}
+pub(super) fn sweep(_targets: &Targets<'_>) {}
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn children() -> BTreeSet<i32> {
+    BTreeSet::new()
+}
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -17,6 +36,8 @@ mod linux {
     use std::time::{Duration, Instant};
 
     use rustix::process::{Pid, Signal, WaitOptions, getpid, kill_process, waitpid};
+
+    use super::Targets;
 
     /// How long a sweep waits for killed processes to come back and be reaped.
     const SWEEP_TIME: Duration = Duration::from_secs(2);
@@ -31,8 +52,18 @@ mod linux {
         pgid: i32,
     }
 
-    /// Kills every process whose environment holds the entry `marker` or whose process group is `group`, and every descendant of one, until none is left, then reaps those that came back to this process, the child subreaper, except `spare`. Never this process itself. A process whose parent dies comes back to the subreaper as it dies, so each round reads the processes again; one killed in an earlier round is reaped in a later one, after its environment is gone.
-    pub(in crate::confine) fn sweep(marker: &str, group: Option<i32>, spare: Option<i32>) {
+    /// The children of this process now.
+    pub(in crate::confine) fn children() -> BTreeSet<i32> {
+        let me = getpid().as_raw_nonzero().get();
+        processes()
+            .into_iter()
+            .filter(|(_, entry)| entry.ppid == me)
+            .map(|(pid, _)| pid)
+            .collect()
+    }
+
+    /// Kills every process of `targets` and every descendant of one, until none is left, then reaps those that came back to this process, the child subreaper, except the spared ones. Never this process itself. A process whose parent dies comes back to the subreaper as it dies, so each round reads the processes again; one killed in an earlier round is reaped in a later one, after its environment is gone.
+    pub(in crate::confine) fn sweep(targets: &Targets<'_>) {
         let me = getpid().as_raw_nonzero().get();
         let deadline = Instant::now() + SWEEP_TIME;
         let mut killed = BTreeSet::new();
@@ -41,7 +72,15 @@ mod linux {
             let mut found: BTreeSet<i32> = table
                 .iter()
                 .filter(|(pid, entry)| {
-                    Some(entry.pgid) == group || carries(**pid, marker.as_bytes())
+                    Some(entry.pgid) == targets.group
+                        || targets
+                            .marker
+                            .is_some_and(|marker| carries(**pid, marker.as_bytes()))
+                        || targets.strays_except.is_some_and(|keep| {
+                            entry.ppid == me
+                                && !keep.contains(*pid)
+                                && !targets.spare.contains(*pid)
+                        })
                 })
                 .map(|(pid, _)| *pid)
                 .collect();
@@ -64,7 +103,7 @@ mod linux {
                 }
             }
             killed.extend(found.iter().copied());
-            killed.retain(|pid| Some(*pid) != spare && !reaped(*pid, me));
+            killed.retain(|pid| !targets.spare.contains(pid) && !reaped(*pid, me));
             if (found.is_empty() && killed.is_empty()) || Instant::now() >= deadline {
                 return;
             }
