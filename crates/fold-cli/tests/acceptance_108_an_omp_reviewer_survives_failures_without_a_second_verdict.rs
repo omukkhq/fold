@@ -433,7 +433,7 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
         })
         .collect();
     assert_eq!(fresh, [true, true, false, false, false]);
-    // Each native assistant message costs a synthetic $0.001 of the session's running total. The pause's interrupt reported 3 messages; the process the first daemon stop ended never reported its total, and the resumed session counted on from the last one reported, 6 more to v1's verdict; v2 added 5 before the second daemon stop. Their sum is the session's final total, so no resumed total counted twice.
+    // Each native assistant message costs a synthetic $0.001 of the session's running total. The pause's interrupt reported 3 messages; the process the first daemon stop ended reported the 3 messages of its turn without a settled total, and the resumed session counted on from that total, 3 more to v1's verdict; v2 added 5 before the second daemon stop. Their sum is the session's final total, so no resumed total counted twice.
     let cost = get(&run.api, "/cost").await;
     let rows: Vec<_> = cost["measurements"]
         .as_array()
@@ -451,11 +451,11 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
             )
         })
         .collect();
-    // v1's two turns are the refused login's and the verdict's. The process stopping after v1's verdict got no turn for v2, so no row lacks a version.
+    // v1's two turns are the refused login's and the verdict's; its three cost reports are the two interrupted turns' and the verdict's. The process stopping after v1's verdict got no turn for v2, so no row lacks a version.
     assert_eq!(
         rows,
         [
-            (Some(1), "review", 2, 2, 2, 9000),
+            (Some(1), "review", 2, 2, 3, 9000),
             (Some(2), "review", 0, 1, 1, 5000)
         ],
         "{cost}"
