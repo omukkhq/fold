@@ -1350,3 +1350,39 @@ async fn an_omp_task_workers_call_to_a_native_omp_tool_is_never_answered() {
     let errors = run.errors();
     assert!(errors.is_empty(), "{errors}");
 }
+
+/// A person continues a stopped omp task worker with its role's current settings. An omp launch checks what its seat needs, and a task worker needs no review pin.
+#[tokio::test]
+async fn a_person_continues_an_omp_task_worker_with_its_role_settings() {
+    let run = building("build").await;
+    eventually(WAIT, async || {
+        let errors = run.errors();
+        assert!(errors.is_empty(), "{errors}");
+        fs::read_to_string(run.home.join("worker-v1")).map_err(|_| ())
+    })
+    .await;
+    run.main.ok("stop_worker", json!({"name": "builder"})).await;
+    let view = eventually(WAIT, async || {
+        let view = get(&run.api, "/workers").await;
+        if worker(&view, "builder")["state"] == "stopped" {
+            Ok(view)
+        } else {
+            Err(view)
+        }
+    })
+    .await;
+    let session = worker(&view, "builder")["session_id"].clone();
+    let response = run
+        .api
+        .request(
+            Method::POST,
+            "/api/v1/projects/app/workers/builder/apply-settings",
+            Some(&json!({
+                "expected_session": session, "expected_runtime": "omp",
+                "expected_model": MODEL, "expected_account": "checker",
+            })),
+        )
+        .await
+        .unwrap();
+    assert!(response.is_success(), "{response:?}");
+}

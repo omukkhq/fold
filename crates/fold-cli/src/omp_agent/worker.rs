@@ -173,9 +173,13 @@ impl Tools {
     }
 }
 
-/// Whether `name` acts for the worker, so its login is checked before the call too.
-pub(super) fn writes(name: &str) -> bool {
-    matches!(name, CREATE_PROPOSAL | UPDATE_PROPOSAL | SEND_MESSAGE)
+/// Whether the call of `name` with `args` is one of the worker's consequential acts, so its login is checked before the call too: a proposal or a question to the humans. A plain message is not.
+pub(super) fn writes(name: &str, args: &Value) -> bool {
+    match name {
+        CREATE_PROPOSAL | UPDATE_PROPOSAL => true,
+        SEND_MESSAGE => args["asks_human"] == true,
+        _ => false,
+    }
 }
 
 /// The fold tools a task worker gets: those its role loads at every start and those its role text and skill name, never `register_agent`, since fold names the worker. The daemon's own schemas, descriptions and results stay as they are.
@@ -296,6 +300,16 @@ mod tests {
         let always = always_loaded(Seat::Role(Role::TaskWorker));
         let offered = offered(always.iter().map(|name| tool(name)).collect());
         assert_eq!(offered.len(), always.len());
+    }
+
+    #[test]
+    fn a_proposal_and_a_question_to_the_humans_check_the_login_first() {
+        assert!(writes(CREATE_PROPOSAL, &json!({})));
+        assert!(writes(UPDATE_PROPOSAL, &json!({})));
+        assert!(writes(SEND_MESSAGE, &json!({"asks_human": true})));
+        assert!(!writes(SEND_MESSAGE, &json!({"to": "lead"})));
+        assert!(!writes(SEND_MESSAGE, &json!({"asks_human": false})));
+        assert!(!writes("get_task", &json!({})));
     }
 
     #[test]

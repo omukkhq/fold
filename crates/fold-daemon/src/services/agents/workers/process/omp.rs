@@ -223,6 +223,14 @@ impl Supervisor {
         )
     }
 
+    /// Whether an omp launch of `row` has what its seat needs now: a reviewer its review pin, a task worker nothing more than its row.
+    pub(super) async fn seat_ready(&self, row: &WorkerProcessRow) -> Result<(), AgentError> {
+        match Seat::of(row.role) {
+            Some(Seat::TaskWorker) => Ok(()),
+            _ => self.pin(row).await.map(drop),
+        }
+    }
+
     pub(super) async fn pin(&self, row: &WorkerProcessRow) -> Result<ReviewPin, AgentError> {
         let [proposal] = row.proposals.as_slice() else {
             return Err(not_assigned().into());

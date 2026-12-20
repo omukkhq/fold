@@ -24,7 +24,7 @@ const SCCACHE_SOCKET: &str = "sccache.sock";
 /// The host tool definition omp registers for the shell.
 pub(super) fn definition() -> Value {
     json!({"name":BASH, "label":BASH, "loadMode":"essential",
-        "description":"Run a command with sh -c, in a fresh shell each call, and give its exit status and output (standard output and standard error together; a long output keeps its head and tail, and names the file in your private temporary folder that holds it whole). The command and every process it starts can change files only in your own workspaces, your start folder, your private temporary folder ($TMPDIR) and the build tools' caches; everything else is read only. A process that the command leaves running is stopped when the command ends.",
+        "description":"Run a command with sh -c, in a fresh shell each call, and give its exit status and output (standard output and standard error together; a long output keeps its head and tail, and names the file in your private temporary folder that holds it whole, which you read with bash, not read_file). The command and every process it starts can change files only in your own workspaces, your start folder, your private temporary folder ($TMPDIR) and the build tools' caches; everything else is read only. A process that the command leaves running is stopped when the command ends.",
         "parameters":{"type":"object", "properties":{
             "command":{"type":"string", "description":"The command, as sh -c runs it."},
             "cwd":{"type":"string", "description":"Absolute path of the folder to run in: a folder of one of your own workspaces, or your start folder; your start folder when omitted."},

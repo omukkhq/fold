@@ -90,11 +90,11 @@ impl Seat {
         }
     }
 
-    /// Whether the call acts for the worker, so its login is checked before the call too.
-    fn writes(&self, name: &str) -> bool {
+    /// Whether the call with `args` acts for the worker, so its login is checked before the call too.
+    fn writes(&self, name: &str, args: &serde_json::Value) -> bool {
         match self {
             Self::Reviewer(_) => review::writes(name),
-            Self::TaskWorker(..) => worker::writes(name),
+            Self::TaskWorker(..) => worker::writes(name, args),
         }
     }
 
@@ -562,7 +562,7 @@ impl Native {
                 continue;
             };
             // Serialize tool authority even for a parallel batch. Keep draining events during MCP, so a cancellation drops the pending call and never dispatches a queued verdict.
-            let writing = seat.writes(&request.name);
+            let writing = seat.writes(&request.name, &request.arguments);
             if writing {
                 self.rpc.check_account(Some(turn)).await?;
             }

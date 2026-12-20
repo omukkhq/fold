@@ -83,7 +83,7 @@ impl AgentService {
             return Err(accounts::default_not_found().into());
         }
         if settings.runtime == Runtime::Omp {
-            supervisor.pin(&row).await?;
+            supervisor.seat_ready(&row).await?;
             supervisor
                 .omp_binding(&config, settings.model.as_deref())
                 .await?;

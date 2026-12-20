@@ -248,7 +248,7 @@ async fn a_long_output_keeps_its_head_and_tail_and_the_whole_file() {
     assert_eq!((output.head.len(), tail.len()), (500, 500));
     assert_eq!(output.omitted_bytes, whole.len() as u64 - 1000);
     assert!(output.text().contains(&format!(
-        "[{} bytes left out; the whole output is in {}]",
+        "[{} bytes left out; read the whole output with the shell, such as sed -n '1,400p' {}]",
         output.omitted_bytes,
         output.file.display()
     )));

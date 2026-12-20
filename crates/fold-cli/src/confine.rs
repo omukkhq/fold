@@ -166,12 +166,12 @@ pub struct Output {
 }
 
 impl Output {
-    /// The output as a tool returns it, with a line between head and tail that names the file of the whole output.
+    /// The output as a tool returns it, with a line between head and tail that names the file of the whole output and how to read it: the file is in the worker's private temporary folder, which only its shell reads.
     pub fn text(&self) -> String {
         match &self.tail {
             None => self.head.clone(),
             Some(tail) => format!(
-                "{}\n[{} bytes left out; the whole output is in {}]\n{tail}",
+                "{}\n[{} bytes left out; read the whole output with the shell, such as sed -n '1,400p' {}]\n{tail}",
                 self.head,
                 self.omitted_bytes,
                 self.file.display()
