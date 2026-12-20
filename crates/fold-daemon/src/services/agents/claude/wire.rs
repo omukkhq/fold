@@ -248,7 +248,7 @@ pub struct ResultMessage {
     /// Each model the session used, by name, with its context window and its counts for the whole session, also across `--resume`.
     #[serde(default, rename = "modelUsage")]
     pub model_usage: std::collections::BTreeMap<String, ModelUsage>,
-    /// Each model's counts since the process's previous result, so the first result after `--resume` counts that turn alone. Unlike `usage`, it includes the advisor's and the subagents' requests, also those of a background subagent that ended after an earlier result. Claude Code 2.1.352 sends it; 2.1.301 did not.
+    /// Each model's counts since the process's previous result, so the first result after `--resume` counts that turn alone. Unlike `usage`, it includes the subagents' requests, also those of a background subagent that ended after an earlier result. Claude Code 2.1.352 sends it; 2.1.301 did not.
     #[serde(default)]
     pub model_usage_since_last_result: Option<std::collections::BTreeMap<String, ModelUsage>>,
     /// The subagent counters. The probe on 2.1.352 found them cumulative for the session: `spawned` stayed 1 over three turns while `completed` went from 0 to 1.
@@ -256,7 +256,7 @@ pub struct ResultMessage {
     pub subagent_stats: Option<SubagentStats>,
 }
 
-/// What a result reports for one model. The probe saw `contextWindow` 1000000 for Haiku. When the advisor is the caller's own model, its requests are merged into the caller's entry.
+/// What a result reports for one model. The probe saw `contextWindow` 1000000 for Haiku.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 pub struct ModelUsage {
     #[serde(default, rename = "contextWindow")]
@@ -334,7 +334,6 @@ pub struct Usage {
     pub reported: bool,
     /// The part of `output_tokens` the model spent thinking.
     pub thinking_tokens: Option<u64>,
-    pub(super) iterations: Option<super::measurement::Iterations>,
 }
 
 #[derive(Deserialize)]
@@ -345,13 +344,12 @@ struct UsageFields {
     cache_read_input_tokens: Option<u64>,
     cache_creation: Option<CacheCreation>,
     // Optional telemetry must not make an otherwise valid result unreadable.
-    iterations: Option<Value>,
     output_tokens_details: Option<Value>,
 }
 
 impl From<UsageFields> for Usage {
     fn from(fields: UsageFields) -> Self {
-        let mut usage = Self {
+        Self {
             input_tokens: fields.input_tokens.unwrap_or_default(),
             output_tokens: fields.output_tokens.unwrap_or_default(),
             cache_creation_input_tokens: fields.cache_creation_input_tokens.unwrap_or_default(),
@@ -366,12 +364,7 @@ impl From<UsageFields> for Usage {
                 .as_ref()
                 .and_then(|details| details.get("thinking_tokens"))
                 .and_then(Value::as_u64),
-            iterations: None,
-        };
-        if let Some(rows) = fields.iterations {
-            usage.iterations = super::measurement::Iterations::read(&rows, &usage);
         }
-        usage
     }
 }
 

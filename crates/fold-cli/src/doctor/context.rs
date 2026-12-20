@@ -4,11 +4,10 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use fold_core::config::Runtime;
 use fold_core::layout::SKILLS_DIR;
-use fold_core::roles::{LaunchAdvisor, launch_advisor, launch_prompt, resolve_model};
+use fold_core::roles::{launch_prompt, resolve_model};
 use fold_core::{AreaName, ProjectConfig, ProjectPaths, Role};
 use fold_daemon::mcp::loading::Seat;
 use fold_daemon::mcp::{INSTRUCTIONS, ListedTool, listed_tools};
-use fold_daemon::services::agents::claude::MIN_ADVISOR_VERSION;
 use sqlx::Connection;
 
 use super::DoctorError;
@@ -41,7 +40,6 @@ struct RoleContext {
     loaded: (usize, usize),
     deferred: (usize, usize),
     model: Option<String>,
-    advisor: String,
     effort: String,
     cache: String,
 }
@@ -113,16 +111,9 @@ fn measure(
     let tools = listed_tools(Seat::Role(role));
     let settings = config.role(role);
     let model = resolve_model(role, None, None, None, &settings).map(str::to_owned);
-    let (advisor, cache) = match settings.runtime {
-        Runtime::Omp => ("none".to_owned(), "-".to_owned()),
-        Runtime::Claude => (
-            match launch_advisor(role, model.as_deref(), None, &settings) {
-                LaunchAdvisor::Model(advisor) => advisor.to_owned(),
-                LaunchAdvisor::Unset => "Claude Code's own".to_owned(),
-                LaunchAdvisor::Off => "none".to_owned(),
-            },
-            settings.cache_ttl.as_str().to_owned(),
-        ),
+    let cache = match settings.runtime {
+        Runtime::Omp => "-".to_owned(),
+        Runtime::Claude => settings.cache_ttl.as_str().to_owned(),
     };
     Ok(RoleContext {
         role,
@@ -133,7 +124,6 @@ fn measure(
         loaded: tool_sum(tools.iter().filter(|tool| tool.always_loaded)),
         deferred: tool_sum(tools.iter().filter(|tool| !tool.always_loaded)),
         model,
-        advisor,
         effort: settings
             .effort
             .map_or_else(|| "default".to_owned(), |effort| effort.to_string()),
@@ -249,7 +239,7 @@ fn lines(
     out.push("The role's prompt is appended to Claude Code's system prompt; its prompt tells it to load its skill at once, and the skill's other files load only when it names them. A deferred tool's schema costs context only once the agent looks the tool up. (own) is the project's own role text from .fold/roles with fold's shared rules. A role on omp reads other text, which fold does not measure here.".to_owned());
     out.push(String::new());
     let mut rows = vec![
-        ["ROLE", "MODEL", "ADVISOR", "EFFORT", "CACHE"]
+        ["ROLE", "MODEL", "EFFORT", "CACHE"]
             .map(str::to_owned)
             .to_vec(),
     ];
@@ -259,15 +249,14 @@ fn lines(
             role.model
                 .as_deref()
                 .map_or_else(|| "Claude Code's own".to_owned(), output::escape_control),
-            output::escape_control(&role.advisor),
             role.effort.clone(),
             role.cache.clone(),
         ]);
     }
     out.extend(table(&rows));
-    out.push(format!(
-        "The settings of .fold/config.toml and fold's defaults, before a start, task or area names another model or advisor. Claude Code gets the advisor from {MIN_ADVISOR_VERSION}; a role whose advisor would be its own model runs with none. Effort default leaves Claude Code's own."
-    ));
+    out.push(
+        "The settings of .fold/config.toml and fold's defaults, before a start, task or area names another model. Effort default leaves Claude Code's own.".to_owned(),
+    );
     out.push(String::new());
     match areas {
         None => out.push("AREAS  unavailable: the project database cannot be read".to_owned()),
@@ -358,10 +347,9 @@ mod tests {
         std::fs::write(skill.join("SKILL.md"), "x".repeat(1_200)).unwrap();
         std::fs::write(skill.join("notes.md"), "y".repeat(300)).unwrap();
         std::fs::write(skill.join("deeper/ignored.md"), "z".repeat(50)).unwrap();
-        let config = ProjectConfig::from_toml(
-            "[roles.reviewer]\neffort = \"high\"\ncache_ttl = \"1h\"\n[roles.task_worker]\nadvisor_enabled = false\n",
-        )
-        .unwrap();
+        let config =
+            ProjectConfig::from_toml("[roles.reviewer]\neffort = \"high\"\ncache_ttl = \"1h\"\n")
+                .unwrap();
         let reviewer = measure(&paths, &config, Role::Reviewer).unwrap();
         assert_eq!(reviewer.prompt, Role::Reviewer.prompt().len());
         assert!(!reviewer.own_prompt);
@@ -378,17 +366,12 @@ mod tests {
         );
         assert_eq!(reviewer.model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(
-            reviewer.advisor, "none",
-            "a reviewer whose advisor would be its own model runs with none"
-        );
-        assert_eq!(
             (reviewer.effort.as_str(), reviewer.cache.as_str()),
             ("high", "1h")
         );
 
         let worker = measure(&paths, &config, Role::TaskWorker).unwrap();
         assert_eq!(worker.skill, None);
-        assert_eq!(worker.advisor, "none");
         assert_eq!(
             (worker.effort.as_str(), worker.cache.as_str()),
             ("default", "5m")
@@ -405,7 +388,6 @@ mod tests {
             Role::AreaLead.with_own_text("Lead the area.").len()
         );
         assert_eq!(lead.model.as_deref(), Some("claude-sonnet-5-5"));
-        assert_eq!(lead.advisor, "claude-opus-5-5");
     }
 
     #[test]
@@ -419,7 +401,6 @@ mod tests {
             loaded: (15, 20_000),
             deferred: (50, 60_000),
             model: Some("claude-sonnet-5-5".to_owned()),
-            advisor: "claude-opus-5-5".to_owned(),
             effort: "default".to_owned(),
             cache: "5m".to_owned(),
         };
@@ -441,7 +422,8 @@ mod tests {
         );
         assert!(printed.iter().any(|line| line.starts_with("  task_worker")
             && line.contains("claude-sonnet-5-5")
-            && line.contains("claude-opus-5-5")));
+            && line.contains("5m")));
+        assert!(printed.iter().all(|line| !line.contains("ADVISOR")));
         let added = launch_prompt(
             Role::TaskWorker,
             None,

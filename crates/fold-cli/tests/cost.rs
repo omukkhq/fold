@@ -145,6 +145,9 @@ async fn fld_cost_prints_a_new_projects_empty_totals_and_refuses_an_unknown_task
         .await
         .unwrap();
     let text = String::from_utf8(advisor.stdout).unwrap();
-    assert!(text.contains("\n  no turns\n"), "{text}");
+    assert!(
+        text.contains("\n  no stored turn made an advisor call\n"),
+        "{text}"
+    );
     guard.stop().await;
 }

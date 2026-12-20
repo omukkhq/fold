@@ -1,5 +1,5 @@
 use super::super::resume::session_signal;
-use fold_core::cost::{HelperUsage, helper_total};
+use fold_core::cost::HelperUsage;
 
 use crate::services::agents::claude::{ClaudeMessage, measurement::TurnUsage};
 use crate::services::agents::workers::output::{LineEffect, RowChange, effect_of};
@@ -25,8 +25,6 @@ pub(super) fn decode(
         output.change = RowChange::None;
     } else if let RowChange::TurnEnded { totals, .. } = &mut output.change {
         totals.context = usage.take_context();
-        totals.advisor = helpers.advisor.as_deref().and_then(helper_total);
-        totals.advisor_models = helpers.advisor.unwrap_or_default();
         // Subagent tokens cannot be attributed to the turn, so only its requests by model are kept. A turn that provably ran no subagent records zero, which tells it apart from a turn whose subagents are unknown.
         totals.subagent = helpers
             .subagent
@@ -41,7 +39,7 @@ pub(super) fn decode(
 
 #[cfg(test)]
 mod tests {
-    use fold_core::cost::{HelperModel, HelperUsage, Tokens, TurnModel};
+    use fold_core::cost::{HelperModel, Tokens, TurnModel};
     use fold_core::stall::CallKind;
     use fold_core::turn_waits::TurnWait;
     use fold_store::agents::TurnTotals;
@@ -106,7 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn a_model_session_total_is_not_a_turn_or_advisor_total() {
+    fn a_model_session_total_is_not_a_turn_total() {
         let mut usage = TurnUsage::default();
         let assistant = r#"{"type":"assistant","message":{"id":"m","model":"unpriced","usage":{"output_tokens":1}}}"#;
         for _ in 0..2 {
@@ -123,9 +121,6 @@ mod tests {
         };
         assert_eq!(totals.reported_micro_usd, 2_400_000);
         assert_eq!(totals.output_tokens, 10);
-        let advisor = totals.advisor.unwrap();
-        assert_eq!(advisor.calls, 1);
-        assert_eq!(advisor.tokens.output, 2);
         assert_eq!(totals.subagent, None);
     }
 
@@ -192,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_consultation_splits_the_turn_by_model_and_names_the_advisor() {
+    fn a_recorded_turn_of_two_models_splits_by_model() {
         let [consult, interrupted] = ended("advisor_consult").try_into().unwrap();
         let opus = |cost, input, output, thinking| TurnModel {
             model: "claude-opus-5-5".to_owned(),
@@ -204,27 +199,7 @@ mod tests {
             },
             thinking_tokens: thinking,
         };
-        let advisor = Tokens {
-            input: 31_914,
-            output: 94,
-            ..Tokens::default()
-        };
-        assert_eq!(
-            consult.advisor,
-            Some(HelperUsage {
-                calls: 1,
-                tokens: advisor,
-            })
-        );
-        assert_eq!(
-            consult.advisor_models,
-            [HelperModel {
-                model: Some("claude-opus-5-5".to_owned()),
-                calls: 1,
-                tokens: Some(advisor),
-            }]
-        );
-        // The caller's own tokens leave the advisor's out; the per-model counts hold both.
+        // The probe's turn consulted an advisor on Opus: the caller's own tokens leave its tokens out, and the per-model counts and dollars hold both.
         assert_eq!(consult.input_tokens, 4);
         assert_eq!(consult.thinking_tokens, Some(0));
         assert_eq!(consult.models.len(), 2);
@@ -235,9 +210,7 @@ mod tests {
             &consult.models,
             consult.reported_micro_usd
         ));
-        // An interrupt measures no advisor, but its per-model counts still cover the turn's cost.
-        assert_eq!(interrupted.advisor, None);
-        assert!(interrupted.advisor_models.is_empty());
+        // An interrupt's per-model counts still cover the turn's cost.
         assert_eq!(interrupted.models.len(), 1);
         assert_eq!(
             interrupted.models[0].cost_micro_usd,
@@ -279,15 +252,6 @@ mod tests {
         // The session's running total grew from the interrupted turn's $0.13371898 of the process before.
         let (added, _) = fold_core::cost::session_turn(resumed.reported_micro_usd, 133_719);
         assert!(fold_core::cost::models_reconcile(&resumed.models, added));
-        assert_eq!(resumed.advisor, Some(HelperUsage::default()));
-    }
-
-    #[test]
-    fn a_launch_without_the_advisor_tool_reports_no_advisor_rows() {
-        let [off] = ended("advisor_off").try_into().unwrap();
-        assert_eq!(off.advisor, None);
-        assert!(off.advisor_models.is_empty());
-        assert_eq!(off.models.len(), 1);
     }
 
     #[test]

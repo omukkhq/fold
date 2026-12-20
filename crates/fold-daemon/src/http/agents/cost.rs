@@ -524,6 +524,7 @@ pub struct TurnMeasurement {
     pub model_calls: Option<u64>,
     /// Turns out of `turns` that reported their model calls: an interrupted, failed or synthetic turn, an omp turn and a turn recorded before fold counted them report none.
     pub call_reports: u64,
+    /// The advisor's calls that stored turns recorded. fold gives no worker an advisor, so a new turn records none and a turn of a launch that turned the advisor tool off reads as `not_applicable`.
     pub advisor: HelperReport,
     /// Native subagents: their requests by model, never their tokens.
     pub subagent: HelperReport,

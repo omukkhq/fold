@@ -16,7 +16,7 @@ use tokio::process::Command;
 use super::launch::starts_apart;
 use super::{Control, Launcher, own_binary, project_claude};
 use crate::services::agents::claude::{
-    ADVISOR_OFF_ENV, ClaudeInput, ControlResponseBody, OutgoingRequest, advisor_supported,
+    ADVISOR_OFF_ENV, ClaudeInput, ControlResponseBody, OutgoingRequest,
 };
 use crate::support::{confine_git, remove_daemon_context};
 
@@ -27,7 +27,6 @@ pub(super) struct Launch<'a> {
     pub session_id: &'a str,
     pub resume: bool,
     pub model: Option<&'a str>,
-    pub advisor: Option<&'a str>,
     /// Passed as `--effort`; the caller already left out an effort the installed Claude Code does not take.
     pub effort: Option<Effort>,
     pub account: Option<&'a (AccountStamp, Binding)>,
@@ -46,7 +45,6 @@ impl Launch<'_> {
             .is_some_and(|(_, source)| source.native_dir().is_some());
         let strict_mcp = native || settings.mcp.is_some();
         let ttl = settings.cache_ttl.as_str();
-        let advisor_enabled = settings.advisor_enabled;
         let WorkerFiles {
             mcp,
             settings: own_settings,
@@ -127,9 +125,8 @@ impl Launch<'_> {
                 .current_dir(start),
             None => command.env_remove(START_DIR_ENV).current_dir(paths.root()),
         };
-        // Omitting advisorModel alone would still allow the user's Claude settings to supply it.
-        // Override only this child, after the launcher environment; never undo a host-wide disable.
-        if !advisor_enabled {
+        // A worker's own settings name no advisor, but the user's Claude Code settings could, so the tool is turned off after the launcher environment. The supervised main keeps the user's own choice.
+        if self.role != Role::Main {
             command.env(ADVISOR_OFF_ENV, "1");
         }
         Ok((command, prompt_fingerprint))
@@ -220,17 +217,6 @@ fn with_deny_rules(mut settings: Value, rules: &[String]) -> Value {
     settings
 }
 
-/// The settings with the advisor model as `advisorModel`. fold never passes Claude Code's `--advisor` flag: the flag ends a `-p` start with an error when the advisor needs the user's consent or the main model takes no advisor, where the setting only shows a notice. No advisor leaves the settings as they are.
-fn with_advisor(mut settings: Value, advisor: Option<&str>) -> Value {
-    if let Some(advisor) = advisor {
-        settings[ADVISOR_SETTING] = json!(advisor);
-    }
-    settings
-}
-
-/// The Claude Code setting that names the advisor model.
-const ADVISOR_SETTING: &str = "advisorModel";
-
 /// The project's Claude Code settings that a session reads from its working directory, which a worker's start folder holds copies of. The project's `.mcp.json` is never copied: Claude Code connects every server of the folder's `.mcp.json` in a `-p` session, approved or not, so a worker gets the servers the user approved through its MCP configuration instead.
 const START_COPIES: [&str; 2] = [".claude/settings.json", LOCAL_SETTINGS_FILE];
 
@@ -309,10 +295,6 @@ async fn write_files(
         settings.mcp
     };
     let deny_rules = settings.deny_commands;
-    let advisor = launch
-        .advisor
-        .filter(|_| advisor_supported(launcher.claude_version))
-        .map(str::to_owned);
     let claude = launcher.claude.clone();
     let stub = launch.model == Some("fold-dev-stub");
     let root = paths.root().to_owned();
@@ -377,10 +359,7 @@ async fn write_files(
             }
             None => session_settings(),
         };
-        let worker_settings = with_advisor(
-            with_deny_rules(worker_settings, &deny_rules),
-            advisor.as_deref(),
-        );
+        let worker_settings = with_deny_rules(worker_settings, &deny_rules);
         write_new_file(
             &own_settings,
             worker_settings.to_string().as_bytes(),
@@ -515,7 +494,6 @@ mod tests {
         };
         let role = Role::TaskWorker;
         let mut settings = fold_core::config::ProjectConfig::default().role(role);
-        settings.advisor_enabled = false;
         settings.mcp = Some(Vec::new());
         let launch = Launch {
             agent: &agent,
@@ -523,7 +501,6 @@ mod tests {
             session_id: "worker-session",
             resume: true,
             model: Some("worker-model"),
-            advisor: None,
             effort: None,
             account: None,
         };
@@ -564,6 +541,36 @@ mod tests {
             env("CLAUDE_CODE_DISABLE_ADVISOR_TOOL"),
             Some(Some(OsStr::new("1")))
         );
+        let written =
+            std::fs::read_to_string(paths.worker_dir(&agent).join("settings.json")).unwrap();
+        assert!(!written.contains("advisorModel"), "{written}");
+    }
+
+    #[tokio::test]
+    async fn the_supervised_main_keeps_the_users_own_advisor_choice() {
+        let (_temp, root, _) = project_with_worker();
+        let paths = ProjectPaths::new(&root);
+        let agent = AgentName::parse("main").unwrap();
+        let launch = Launch {
+            agent: &agent,
+            role: Role::Main,
+            session_id: "main-session",
+            resume: false,
+            model: None,
+            effort: None,
+            account: None,
+        };
+        let settings = fold_core::config::ProjectConfig::default().role(Role::Main);
+        let (command, _) = launch
+            .command(&paths, &Launcher::default(), settings, None)
+            .await
+            .unwrap();
+        assert!(
+            command
+                .as_std()
+                .get_envs()
+                .all(|(key, _)| key != "CLAUDE_CODE_DISABLE_ADVISOR_TOOL")
+        );
     }
 
     #[tokio::test]
@@ -583,7 +590,6 @@ mod tests {
                 session_id: "worker-session",
                 resume,
                 model: Some("worker-model"),
-                advisor: None,
                 effort: Some(Effort::Medium),
                 account: None,
             };
@@ -618,7 +624,6 @@ mod tests {
                 session_id: "worker-session",
                 resume: false,
                 model: None,
-                advisor: None,
                 effort: None,
                 account: None,
             };

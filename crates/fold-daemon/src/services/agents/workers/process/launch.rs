@@ -7,8 +7,8 @@ use fold_core::config::{RoleSettings, Runtime};
 use fold_core::events::types;
 use fold_core::experiments::Setting;
 use fold_core::roles::{
-    CLAUDE_NOT_FOUND, FLD_MISSING, LaunchAdvisor, launch_advisor, model_of_tasks, needs_restart,
-    needs_update_note, reload_note, resolve_model,
+    CLAUDE_NOT_FOUND, FLD_MISSING, model_of_tasks, needs_restart, needs_update_note, reload_note,
+    resolve_model,
 };
 use fold_core::tool_schemas::changed_tools;
 use fold_core::{AgentName, EventActor, FoldError, NewEvent, Role, WorkerState, codes};
@@ -29,7 +29,7 @@ use super::{
     stdin_sink,
 };
 use crate::services::agents::accounts::lifecycle::LoginKey;
-use crate::services::agents::claude::{advisor_off, advisor_supported, effort_supported};
+use crate::services::agents::claude::effort_supported;
 use crate::services::agents::workers::code_of;
 use crate::services::agents::workers::new_session;
 use crate::services::agents::{AgentError, Told, accounts};
@@ -43,7 +43,7 @@ use fold_core::accounts::LoginState;
 const ANSWER_ONLY: &str = "You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn.";
 
 impl Supervisor {
-    /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. Each launch reads the model again with [`resolve_model`], from the row's requested model, the model of a task worker's tasks, the area's profile and the role's settings, never from the model the row shows, and gives the advisor of [`launch_advisor`] for that model only to a Claude Code that takes one; an advisor that is the model itself turns the advisor tool off. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
+    /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. Each launch reads the model again with [`resolve_model`], from the row's requested model, the model of a task worker's tasks, the area's profile and the role's settings, never from the model the row shows, and gives no worker an advisor. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
     pub(in crate::services::agents::workers) async fn launch(
         &self,
         row: &WorkerProcessRow,
@@ -135,19 +135,7 @@ impl Supervisor {
         let launcher = lock(&self.inner.launcher).clone();
         // The role's effort was checked against its own runtime and, for omp, its model, so a launch on another one, such as an area's model, runs at its runtime's default.
         let role_effort = fold_core::effort::for_assignment(&configured, runtime, model);
-        let advisor_possible = {
-            let mut on = role_settings.clone();
-            on.advisor_enabled = true;
-            matches!(
-                launch_advisor(row.role, model, area_profile.as_ref(), &on),
-                LaunchAdvisor::Model(_)
-            )
-        };
-        let arm_launch = experiment::ArmLaunch {
-            runtime,
-            model,
-            advisor_possible,
-        };
+        let arm_launch = experiment::ArmLaunch { runtime, model };
         let launch_arm = match self
             .launch_arm(row, &config, &launcher, &arm_launch, self.inner.clock.now())
             .await
@@ -168,24 +156,10 @@ impl Supervisor {
         {
             Some(Setting::Effort(effort)) => arm_settings.effort = effort,
             Some(Setting::CacheTtl(ttl)) => settings.cache_ttl = ttl,
-            Some(Setting::Advisor(on)) => {
-                arm_settings.advisor_enabled = on;
-                settings.advisor_enabled = on;
-            }
             None => {}
         }
-        let launch_advisor = launch_advisor(row.role, model, area_profile.as_ref(), &arm_settings);
-        if launch_advisor == LaunchAdvisor::Off {
-            settings.advisor_enabled = false;
-        }
-        // The role, an advisor that is the worker's own model, or the daemon's environment turns the advisor tool off; the route records that, not only the missing advisor.
-        let advisor_disabled = runtime == Runtime::Claude
-            && (launch_advisor == LaunchAdvisor::Off || advisor_off(&launcher.env));
-        let advisor = launch_advisor.model().filter(|_| {
-            runtime == Runtime::Claude
-                && !advisor_disabled
-                && advisor_supported(launcher.claude_version)
-        });
+        // Every Claude Code launch but the supervised main's turns the advisor tool off, so the route records that its turns made no advisor call.
+        let advisor_disabled = runtime == Runtime::Claude && row.role != Role::Main;
         // The route records only an effort the launch passes: a Claude Code too old for `--effort` runs at its own default.
         let effort = arm_settings.effort.filter(|effort| {
             effort.accepted(runtime)
@@ -334,7 +308,6 @@ impl Supervisor {
                     session_id,
                     resume,
                     model,
-                    advisor,
                     effort,
                     account: account.as_ref(),
                 };
@@ -435,7 +408,6 @@ impl Supervisor {
             native: native_key.is_some(),
             native_key: native_key.map(str::to_owned),
             model: model.map(str::to_owned),
-            advisor: advisor.map(str::to_owned),
             advisor_disabled,
             effort,
             experiment_arm: launch_arm.as_ref().map(|arm| arm.id),

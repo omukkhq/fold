@@ -273,7 +273,7 @@ pub(crate) async fn main_worker(harness: &Harness) -> fold_store::agents::Worker
 }
 
 #[tokio::test]
-async fn the_supervised_main_runs_its_role_model_and_advisor_and_a_reported_model_never_reaches_its_restart()
+async fn the_supervised_main_runs_its_role_model_without_an_advisor_and_a_reported_model_never_reaches_its_restart()
  {
     let mut fake = FakeClaude::new("result");
     fake.launcher.claude_version = Some(fold_daemon::services::agents::claude::ClaudeVersion::new(
@@ -300,7 +300,7 @@ async fn the_supervised_main_runs_its_role_model_and_advisor_and_a_reported_mode
     let settings: Value =
         serde_json::from_str(&std::fs::read_to_string(first.flag("--settings").unwrap()).unwrap())
             .unwrap();
-    assert_eq!(settings["advisorModel"], "claude-fable-5-2");
+    assert!(settings.get("advisorModel").is_none(), "{settings}");
     let (status, body) = http(
         &harness,
         Method::POST,

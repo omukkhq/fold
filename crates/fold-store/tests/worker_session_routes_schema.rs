@@ -60,7 +60,6 @@ fn launch(session: &str) -> Route {
         native: false,
         native_key: None,
         model: Some("sonnet".into()),
-        advisor: Some("opus".into()),
         advisor_disabled: false,
         effort: None,
         experiment_arm: None,
@@ -85,7 +84,6 @@ fn omp(session: &str) -> Route {
     Route {
         runtime: Runtime::Omp,
         model: Some(ASTRA.into()),
-        advisor: None,
         ..named(session, Some(KEY))
     }
 }
@@ -249,10 +247,6 @@ async fn only_named_bindings_have_stamps_and_only_native_bindings_have_opaque_id
         named("s1", Some("0011223344556677889900112233445g")),
         Route {
             model: Some("model content".into()),
-            ..launch("s1")
-        },
-        Route {
-            advisor: Some("--option".into()),
             ..launch("s1")
         },
     ] {
@@ -497,10 +491,6 @@ async fn only_an_explicit_native_astra_reviewer_can_launch_omp() {
             ..omp("review")
         },
         Route {
-            advisor: Some("opus".into()),
-            ..omp("review")
-        },
-        Route {
             model: None,
             ..omp("review")
         },
@@ -576,7 +566,6 @@ async fn an_omp_reviewer_takes_a_model_of_any_provider_but_the_schema_still_need
     // A Claude Code worker keeps a custom gateway alias that a legacy role or a task names.
     let alias = Route {
         model: Some("corp-gateway-sonnet".into()),
-        advisor: Some("corp-gateway-opus".into()),
         ..launch("s1")
     };
     store
@@ -941,21 +930,12 @@ async fn upgrade_keeps_history_and_a_change_of_home_keeps_the_wait_and_assignmen
 }
 
 #[tokio::test]
-async fn a_launch_that_turned_the_advisor_off_names_no_advisor() {
+async fn only_a_claude_code_launch_turns_the_advisor_off() {
     let (_dir, store) = seeded().await;
     let off = Route {
-        advisor: None,
         advisor_disabled: true,
         ..launch("s1")
     };
-    let both = Route {
-        advisor_disabled: true,
-        ..launch("s1")
-    };
-    assert!(matches!(
-        record(&store, 1, &both).await,
-        Err(StoreError::Invalid(_))
-    ));
     let omp_off = Route {
         advisor_disabled: true,
         ..omp("review")
@@ -1090,7 +1070,6 @@ async fn upgrade_to_omps_own_login_keeps_every_launch_with_its_id_and_its_refere
         Route {
             pid: Some(42),
             model: None,
-            advisor: None,
             ..named("s2", Some(KEY))
         }
     );

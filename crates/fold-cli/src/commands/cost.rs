@@ -43,7 +43,7 @@ pub struct CostArgs {
     /// Count only the turns since a time: today, 12h, 7d, a local date such as 2026-10-01, or an RFC 3339 time; days start at local midnight
     #[arg(long, value_name = "WHEN")]
     since: Option<String>,
-    /// Print one split in full instead of the summary: role, area, model, worker, task, goal, milestone, phase, runtime, account (the login that ran the turns) or advisor
+    /// Print one split in full instead of the summary: role, area, model, worker, task, goal, milestone, phase, runtime, account (the login that ran the turns) or advisor (the advisor calls that stored turns made; fold gives no worker an advisor)
     #[arg(long, value_enum, value_name = "SPLIT")]
     by: Option<Split>,
     /// Print what one task cost, per worker that built or reviewed it, such as T-12
@@ -1209,15 +1209,9 @@ impl AdvisorSum {
         Ok(())
     }
 
-    /// The cells after the caller: the advisor's models, its consultations, tokens, own cost and coverage.
+    /// The cells after the caller of a caller whose turns made advisor calls: the advisor's models, its consultations, tokens, own cost and coverage.
     fn cells(&self) -> Vec<String> {
         let applicable = self.turns.saturating_sub(self.not_applicable);
-        if self.turns > 0 && applicable == 0 {
-            return vec!["none".to_owned()];
-        }
-        if self.reports == 0 {
-            return vec!["breakdown unavailable".to_owned()];
-        }
         let models = match &self.models {
             None => "unknown".to_owned(),
             Some(models) if models.is_empty() => "-".to_owned(),
@@ -1228,7 +1222,6 @@ impl AdvisorSum {
                 .join(", "),
         };
         let cost = match self.cost {
-            _ if self.calls == 0 => "-".to_owned(),
             Some(cost) => dollars(cost),
             None => "not separable".to_owned(),
         };
@@ -1243,7 +1236,7 @@ impl AdvisorSum {
     }
 }
 
-/// The advisor by caller model: its models, consultations, tokens, the equivalent of its own model when separable, and how many turns reported it.
+/// The advisor by caller model: its models, consultations, tokens, the equivalent of its own model when separable, and how many turns reported it. Only callers whose stored turns made advisor calls are listed, since fold gives no worker an advisor and only older turns have any.
 fn by_advisor(report: &Value) -> Result<Vec<String>, RemoteError> {
     let mut callers: Vec<(String, AdvisorSum)> = Vec::new();
     for row in list(report, "measurements")? {
@@ -1258,7 +1251,11 @@ fn by_advisor(report: &Value) -> Result<Vec<String>, RemoteError> {
         };
         callers[index].1.add(row)?;
     }
+    callers.retain(|(_, sum)| sum.calls > 0);
     callers.sort_by(|a, b| a.0.cmp(&b.0));
+    if callers.is_empty() {
+        return Ok(vec!["  no stored turn made an advisor call".to_owned()]);
+    }
     let mut rows = vec![
         [
             "CALLER",
@@ -1277,9 +1274,6 @@ fn by_advisor(report: &Value) -> Result<Vec<String>, RemoteError> {
         rows.push(row);
     }
     let mut lines = headed_table(&rows, &[2, 3, 4]);
-    if callers.is_empty() {
-        lines.push("  no turns".to_owned());
-    }
     lines.push(
         "The advisor's cost is part of its caller's turns; it never adds to the totals.".to_owned(),
     );
@@ -2631,13 +2625,19 @@ mod tests {
         assert_eq!(
             by_advisor(&body).unwrap(),
             [
-                "CALLER                         ADVISOR                 CONSULTATIONS   TOKENS        OWN COST   REPORTS",
-                "  claude-haiku-5-5             unknown                             1     1.1k   not separable   1 of 1",
-                "  claude-sonnet-5              claude-opus-5-5 ×2                  2     2.2k           $0.40   2 of 2",
-                "  openai-codex/gpt-6.3-astra   none",
-                "  unknown                      breakdown unavailable",
+                "CALLER               ADVISOR              CONSULTATIONS   TOKENS        OWN COST   REPORTS",
+                "  claude-haiku-5-5   unknown                          1     1.1k   not separable   1 of 1",
+                "  claude-sonnet-5    claude-opus-5-5 ×2               2     2.2k           $0.40   2 of 2",
                 "The advisor's cost is part of its caller's turns; it never adds to the totals.",
             ]
+        );
+        let mut no_calls = body.clone();
+        for row in no_calls["measurements"].as_array_mut().unwrap() {
+            row["advisor"] = helper("measured", 0, json!([]), json!(0));
+        }
+        assert_eq!(
+            by_advisor(&no_calls).unwrap(),
+            ["  no stored turn made an advisor call"]
         );
     }
 

@@ -26,7 +26,6 @@ enum RoleArg {
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
 enum VariableArg {
-    Advisor,
     Effort,
     CacheTtl,
 }
@@ -47,7 +46,7 @@ enum ExperimentCommand {
         /// The launch setting that differs between the arms
         #[arg(long, value_enum)]
         variable: VariableArg,
-        /// The value to compare with: an effort level or `default`, `on` or `off` for the advisor, `1h` or `5m` for cache_ttl
+        /// The value to compare with: an effort level or `default`, or `1h` or `5m` for cache_ttl
         #[arg(long)]
         control: String,
         /// The value under test, of the same kind as --control
@@ -285,7 +284,6 @@ impl ExperimentArgs {
                     RoleArg::Reviewer => "reviewer",
                 };
                 let variable = match variable {
-                    VariableArg::Advisor => "advisor",
                     VariableArg::Effort => "effort",
                     VariableArg::CacheTtl => "cache_ttl",
                 };

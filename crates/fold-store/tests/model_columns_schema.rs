@@ -225,40 +225,28 @@ async fn a_task_model_is_set_read_and_cleared() {
 }
 
 #[tokio::test]
-async fn an_area_advisor_is_set_read_and_cleared() {
+async fn a_stored_area_advisor_stays_in_its_column_and_is_never_read() {
     let (_dir, _paths, store) = open().await;
     exec(&store, SEED).await.unwrap();
-    let area_id = 21;
-    let read = async || {
-        agents::find_area(store.read(), &web())
-            .await
-            .unwrap()
-            .unwrap()
-            .profile
-    };
-    assert_eq!(read().await.advisor, None);
-
-    let with_advisor = AreaProfile {
+    exec(&store, "UPDATE areas SET advisor = 'opus' WHERE id = 21")
+        .await
+        .unwrap();
+    let profile = AreaProfile {
         model: Some("sonnet".to_owned()),
-        advisor: Some("opus".to_owned()),
         ..AreaProfile::default()
     };
     store
-        .write(async |tx| agents::set_area_profile(tx, area_id, &with_advisor).await)
+        .write(async |tx| agents::set_area_profile(tx, 21, &profile).await)
         .await
         .unwrap();
-    assert_eq!(read().await, with_advisor);
-    let listed = agents::list_areas(store.read()).await.unwrap();
-    let web_row = listed.iter().find(|area| area.name == web()).unwrap();
-    assert_eq!(web_row.profile.advisor.as_deref(), Some("opus"));
-
-    let cleared = AreaProfile {
-        advisor: None,
-        ..with_advisor
-    };
-    store
-        .write(async |tx| agents::set_area_profile(tx, area_id, &cleared).await)
+    let read = agents::find_area(store.read(), &web())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.profile, profile);
+    let stored: Option<String> = sqlx::query_scalar("SELECT advisor FROM areas WHERE id = 21")
+        .fetch_one(store.read())
         .await
         .unwrap();
-    assert_eq!(read().await.advisor, None);
+    assert_eq!(stored.as_deref(), Some("opus"));
 }

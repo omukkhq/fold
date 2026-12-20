@@ -53,7 +53,13 @@ pub struct ProjectConfig {
     /// The rules every Claude Code worker gets as `permissions.deny`, before the lists of its areas; each passes [`crate::roles::check_deny_rules`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deny_commands: Vec<String>,
+    /// The keys the file still has that fold reads past without effect, such as `roles.task_worker.advisor`, by role and then key; `fld doctor` names them so a person can delete them.
+    #[serde(skip)]
+    pub ignored_keys: Vec<String>,
 }
+
+/// The `[roles.<role>]` keys that fold reads past with any value: the advisor settings, which have no effect because fold gives no worker an advisor.
+const IGNORED_ROLE_KEYS: [&str; 2] = ["advisor", "advisor_enabled"];
 
 /// The `[workers]` section: how many short-lived workers of each role fold runs at once, and optionally how many task workers in one area. The leads are outside these limits. A limit of 0 lets no worker of its role start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,12 +297,6 @@ pub struct RoleConfig {
     /// The Claude Code model name or alias, or for omp a model `provider/id` that omp lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The advisor model, a model name like `model`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub advisor: Option<String>,
-    /// False disables the advisor for this role, even when the area or Claude Code sets one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub advisor_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<CacheTtl>,
     /// The reasoning effort fold passes at each launch of the role's workers. Without it fold passes none, so the runtime's own default applies.
@@ -324,15 +324,6 @@ impl RoleConfig {
     }
 
     fn omp_conflict(&self) -> Option<(&'static str, &'static str)> {
-        if self.advisor.is_some() {
-            return Some(("advisor", "remove the advisor model before selecting omp"));
-        }
-        if self.advisor_enabled == Some(true) {
-            return Some((
-                "advisor_enabled",
-                "disable the advisor before selecting omp",
-            ));
-        }
         if self
             .mcp
             .as_ref()
@@ -395,8 +386,6 @@ mod handoff_value {
 pub struct RoleSettings {
     pub runtime: Runtime,
     pub model: Option<String>,
-    pub advisor: Option<String>,
-    pub advisor_enabled: bool,
     pub cache_ttl: CacheTtl,
     /// `None` leaves the effort to the runtime.
     pub effort: Option<Effort>,
@@ -528,6 +517,7 @@ impl Default for ProjectConfig {
             account: None,
             accounts: BTreeMap::new(),
             deny_commands: Vec::new(),
+            ignored_keys: Vec::new(),
         }
     }
 }
@@ -566,8 +556,6 @@ impl ProjectConfig {
         RoleSettings {
             runtime,
             model: section.model,
-            advisor: section.advisor,
-            advisor_enabled: runtime == Runtime::Claude && section.advisor_enabled.unwrap_or(true),
             cache_ttl: section.cache_ttl.unwrap_or(role.default_cache_ttl()),
             effort: section.effort,
             idle_minutes: (!role.is_long_lived())
@@ -661,9 +649,11 @@ impl ProjectConfig {
         if let Some(rules) = checked_denies {
             table.insert(DENY_COMMANDS_KEY.to_owned(), rules);
         }
-        let config: Self = table.try_into().map_err(|error: toml::de::Error| {
+        let ignored_keys = take_ignored_keys(&mut table);
+        let mut config: Self = table.try_into().map_err(|error: toml::de::Error| {
             invalid("config.toml is not valid", error.message())
         })?;
+        config.ignored_keys = ignored_keys;
         for role in Role::ALL {
             if let Some(section) = config.roles.get(role.as_str())
                 && section.runtime == Some(Runtime::Omp)
@@ -946,12 +936,12 @@ fn check_roles_section(value: &toml::Value) -> Result<(), FoldError> {
             let name = format!("{section}.{key}");
             match key.as_str() {
                 "runtime" => {}
-                "model" | "advisor" => match value.as_str() {
+                key if IGNORED_ROLE_KEYS.contains(&key) => {}
+                "model" => match value.as_str() {
                     Some(model) if plain_word(model) => {
                         // Legacy projects can name custom gateway aliases. Never treat a provider-qualified model or Astra as a Claude alias.
-                        if (key == "advisor" || runtime.is_none())
-                            && (runtime.is_some()
-                                || model.contains('/')
+                        if runtime.is_none()
+                            && (model.contains('/')
                                 || model.eq_ignore_ascii_case("astra")
                                 || model.eq_ignore_ascii_case("gpt-6.3-astra"))
                             && !Runtime::Claude.accepts_model(model)
@@ -963,18 +953,6 @@ fn check_roles_section(value: &toml::Value) -> Result<(), FoldError> {
                         }
                     }
                     _ => return Err(refused(&name, "must be a model name such as sonnet")),
-                },
-                "advisor_enabled" => match value.as_bool() {
-                    None => return Err(refused(&name, "must be true or false")),
-                    Some(false) if fields.contains_key("advisor") => {
-                        return Err(refused(
-                            &name,
-                            &format!(
-                                "cannot be false with {section}.advisor; remove {section}.advisor or set advisor_enabled = true"
-                            ),
-                        ));
-                    }
-                    Some(_) => {}
                 },
                 "cache_ttl" => {
                     if value.as_str().and_then(CacheTtl::parse).is_none() {
@@ -1037,6 +1015,25 @@ fn check_roles_section(value: &toml::Value) -> Result<(), FoldError> {
         }
     }
     Ok(())
+}
+
+/// Removes the [`IGNORED_ROLE_KEYS`] of every checked `[roles.<role>]` section and gives their full names.
+fn take_ignored_keys(table: &mut toml::Table) -> Vec<String> {
+    let mut ignored = Vec::new();
+    let Some(toml::Value::Table(roles)) = table.get_mut(ROLES_SECTION) else {
+        return ignored;
+    };
+    for (role, section) in roles.iter_mut() {
+        let Some(fields) = section.as_table_mut() else {
+            continue;
+        };
+        for key in IGNORED_ROLE_KEYS {
+            if fields.remove(key).is_some() {
+                ignored.push(format!("{ROLES_SECTION}.{role}.{key}"));
+            }
+        }
+    }
+    ignored
 }
 
 fn check_positive(name: &str, value: &toml::Value) -> Result<(), FoldError> {
@@ -1308,22 +1305,17 @@ mod tests {
     }
 
     #[test]
-    fn an_omp_reviewer_never_inherits_a_claude_advisor_or_changes_the_author() {
+    fn an_omp_reviewer_never_changes_the_author() {
         let config = ProjectConfig::from_toml(&format!(
             "[roles.task_worker]\nmodel = 'sonnet'\n[roles.reviewer]\nruntime = 'omp'\nmodel = '{ASTRA}'\nmcp = ['fold']"
         )).unwrap();
         let reviewer = config.role(Role::Reviewer);
         assert_eq!(reviewer.runtime, Runtime::Omp);
         assert_eq!(reviewer.model.as_deref(), Some(ASTRA));
-        assert_eq!(
-            crate::roles::resolve_advisor(Role::Reviewer, None, &reviewer),
-            None
-        );
         assert!(config.accounts.is_empty());
         let author = config.role(Role::TaskWorker);
         assert_eq!(author.runtime, Runtime::Claude);
         assert_eq!(author.model.as_deref(), Some("sonnet"));
-        assert!(author.advisor_enabled);
         assert_eq!(
             ProjectConfig::from_toml(&toml::to_string(&config).unwrap()).unwrap(),
             config
@@ -1386,9 +1378,6 @@ mod tests {
             ("runtime = 'omp'\nmodel = 'gpt-6.3-astra'", "model"),
             (&format!("runtime = 'claude'\nmodel = '{ASTRA}'"), "model"),
             (&format!("model = '{ASTRA}'"), "model"),
-            (&format!("advisor = '{ASTRA}'"), "advisor"),
-            (&format!("{omp}\nadvisor = 'opus'"), "advisor"),
-            (&format!("{omp}\nadvisor_enabled = true"), "advisor_enabled"),
             (&format!("{omp}\nmcp = ['fold', 'other']"), "mcp"),
         ] {
             let error =
@@ -1552,7 +1541,7 @@ mod tests {
     #[test]
     fn the_workers_and_roles_sections_set_limits_and_role_settings() {
         let config = ProjectConfig::from_toml(
-            "[workers]\ntask_worker = 5\nreviewer = 2\nmax_per_area = 1\n[roles.task_worker]\nmodel = \"sonnet\"\nadvisor = \"opus\"\ncache_ttl = \"1h\"\nidle_minutes = 3\nmcp = [\"fold\", \"pencil\"]\n[roles.area_lead]\ncache_ttl = \"5m\"\n",
+            "[workers]\ntask_worker = 5\nreviewer = 2\nmax_per_area = 1\n[roles.task_worker]\nmodel = \"sonnet\"\ncache_ttl = \"1h\"\nidle_minutes = 3\nmcp = [\"fold\", \"pencil\"]\n[roles.area_lead]\ncache_ttl = \"5m\"\n",
         )
         .unwrap();
         assert_eq!(
@@ -1577,7 +1566,6 @@ mod tests {
         );
         let task_worker = config.role(Role::TaskWorker);
         assert_eq!(task_worker.model.as_deref(), Some("sonnet"));
-        assert_eq!(task_worker.advisor.as_deref(), Some("opus"));
         assert_eq!(task_worker.cache_ttl, CacheTtl::OneHour);
         assert_eq!(task_worker.idle_minutes, Some(3));
         assert_eq!(
@@ -1601,7 +1589,6 @@ mod tests {
         let lead = defaults.role(Role::ReviewLead);
         assert_eq!(lead.idle_minutes, None);
         assert_eq!(lead.model, None);
-        assert_eq!(lead.advisor, None);
         assert_eq!(
             defaults.role(Role::TaskWorker).cache_ttl,
             CacheTtl::FiveMinutes
@@ -1609,22 +1596,48 @@ mod tests {
     }
 
     #[test]
-    fn advisor_enabled_is_optional_per_role_and_round_trips_without_changing_legacy_settings() {
-        let config = ProjectConfig::from_toml(
-            "[roles.reviewer]\nadvisor_enabled = false\nmodel = \"opus\"\n\
-              [roles.task_worker]\nadvisor_enabled = true\nadvisor = \"fable\"\n\
-              [roles.area_lead]\nadvisor = \"opus\"\n",
-        )
+    fn old_advisor_keys_open_with_any_value_and_are_named_as_ignored() {
+        let omp = format!("runtime = 'omp'\nmodel = '{ASTRA}'\nmcp = ['fold']");
+        let config = ProjectConfig::from_toml(&format!(
+            "[roles.reviewer]\n{omp}\nadvisor_enabled = true\nadvisor = 'opus'\n\
+              [roles.task_worker]\nadvisor_enabled = false\nadvisor = \"fable\"\nmodel = \"sonnet\"\n\
+              [roles.area_lead]\nadvisor = 3\n\
+              [roles.main]\nadvisor_enabled = \"false\"\n"
+        ))
         .unwrap();
-        let reviewer = config.role(Role::Reviewer);
-        assert!(!reviewer.advisor_enabled);
-        assert_eq!(reviewer.model.as_deref(), Some("opus"));
-        assert!(config.role(Role::TaskWorker).advisor_enabled);
-        assert!(config.role(Role::AreaLead).advisor_enabled);
-        assert!(config.role(Role::ReviewLead).advisor_enabled);
+        assert_eq!(
+            config.ignored_keys,
+            [
+                "roles.area_lead.advisor",
+                "roles.main.advisor_enabled",
+                "roles.reviewer.advisor",
+                "roles.reviewer.advisor_enabled",
+                "roles.task_worker.advisor",
+                "roles.task_worker.advisor_enabled",
+            ]
+        );
+        assert_eq!(config.role(Role::Reviewer).runtime, Runtime::Omp);
+        assert_eq!(
+            config.role(Role::TaskWorker).model.as_deref(),
+            Some("sonnet")
+        );
         let written = toml::to_string(&config).unwrap();
-        assert_eq!(ProjectConfig::from_toml(&written).unwrap(), config);
-        assert_eq!(config.roles["area_lead"].advisor_enabled, None);
+        assert!(!written.contains("advisor"), "{written}");
+        let reread = ProjectConfig::from_toml(&written).unwrap();
+        assert!(reread.ignored_keys.is_empty());
+        assert_eq!(
+            reread,
+            ProjectConfig {
+                ignored_keys: Vec::new(),
+                ..config
+            }
+        );
+        assert!(
+            ProjectConfig::from_toml("")
+                .unwrap()
+                .ignored_keys
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1674,20 +1687,6 @@ mod tests {
             assert_eq!(error.details().unwrap()["key"], key, "{text}");
             assert!(error.message().contains(choices), "{}", error.message());
         }
-    }
-
-    #[test]
-    fn a_disabled_advisor_cannot_name_an_advisor_in_the_same_role() {
-        let error = ProjectConfig::from_toml(
-            "[roles.reviewer]\nadvisor_enabled = false\nadvisor = \"opus\"\n",
-        )
-        .unwrap_err();
-        assert_eq!(error.code(), codes::INVALID_CONFIG);
-        assert_eq!(
-            error.details().unwrap()["key"],
-            "roles.reviewer.advisor_enabled"
-        );
-        assert!(error.message().contains("remove roles.reviewer.advisor"));
     }
 
     #[test]
@@ -1799,26 +1798,6 @@ mod tests {
                 "roles.task_worker.model",
             ),
             ("[roles.task_worker]\nmodel = 3", "roles.task_worker.model"),
-            (
-                "[roles.task_worker]\nadvisor = \"-x\"",
-                "roles.task_worker.advisor",
-            ),
-            (
-                "[roles.reviewer]\nadvisor = \"two words\"",
-                "roles.reviewer.advisor",
-            ),
-            (
-                "[roles.task_worker]\nadvisor = 3",
-                "roles.task_worker.advisor",
-            ),
-            (
-                "[roles.reviewer]\nadvisor_enabled = \"false\"",
-                "roles.reviewer.advisor_enabled",
-            ),
-            (
-                "[roles.main]\nadvisor_enabled = 0",
-                "roles.main.advisor_enabled",
-            ),
             (
                 "[roles.task_worker]\ncache_ttl = \"2h\"",
                 "roles.task_worker.cache_ttl",

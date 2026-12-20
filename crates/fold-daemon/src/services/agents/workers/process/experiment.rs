@@ -7,18 +7,16 @@ use fold_store::agents::WorkerProcessRow;
 use fold_store::agents::experiments::{self, ArmSubject, LaunchArm};
 
 use super::{Launcher, Supervisor};
-use crate::services::agents::claude::{advisor_off, advisor_supported, effort_supported};
+use crate::services::agents::claude::effort_supported;
 use crate::services::agents::workers::account::omp_levels;
 
 /// What decides whether one launch can run either arm of an experiment.
 pub(super) struct ArmLaunch<'a> {
     pub runtime: Runtime,
     pub model: Option<&'a str>,
-    /// The launch gets an advisor when the role's advisor is on: false when no advisor resolves or the advisor is the worker's own model, so both arms of an advisor experiment would run without one.
-    pub advisor_possible: bool,
 }
 
-/// Whether a launch carries both values of `variable`, so a task in either arm really runs with its arm's value. A Claude Code too old for a setting, a host that turns the advisor off, a launch that gets no advisor either way, or an omp model that does not list an effort (`levels`, what omp lists for the launch's model) would run both arms alike.
+/// Whether a launch carries both values of `variable`, so a task in either arm really runs with its arm's value. A Claude Code too old for a setting, a variable that fold does not apply, such as `advisor`, or an omp model that does not list an effort (`levels`, what omp lists for the launch's model) would run both arms alike.
 pub(super) fn carries(
     launcher: &Launcher,
     launch: &ArmLaunch<'_>,
@@ -37,11 +35,6 @@ pub(super) fn carries(
                 None => false,
                 Some(Setting::Effort(Some(_))) if runtime == Runtime::Claude => {
                     effort_supported(launcher.claude_version)
-                }
-                Some(Setting::Advisor(_)) => {
-                    launch.advisor_possible
-                        && advisor_supported(launcher.claude_version)
-                        && !advisor_off(&launcher.env)
                 }
                 Some(_) => true,
             })
@@ -158,18 +151,17 @@ mod tests {
         }
     }
 
-    fn launch(runtime: Runtime, advisor_possible: bool) -> ArmLaunch<'static> {
+    fn launch(runtime: Runtime) -> ArmLaunch<'static> {
         ArmLaunch {
             runtime,
             model: Some("model"),
-            advisor_possible,
         }
     }
 
     #[test]
     fn an_omp_launch_carries_an_effort_experiment_only_at_levels_its_model_lists() {
         let current = launcher(Some((2, 1, 352)));
-        let omp = launch(Runtime::Omp, false);
+        let omp = launch(Runtime::Omp);
         let listed = ["low".to_owned(), "medium".to_owned(), "high".to_owned()];
         let effort = |values, levels| carries(&current, &omp, Variable::Effort, values, levels);
         assert!(effort(["low", "high"], Some(&listed[..])));
@@ -179,7 +171,7 @@ mod tests {
         // `default` passes no effort, so no level needs listing.
         assert!(!effort(["default", "minimal"], Some(&[])));
         // A Claude Code effort needs no catalog, only a Claude Code new enough for `--effort`.
-        let claude = launch(Runtime::Claude, true);
+        let claude = launch(Runtime::Claude);
         assert!(carries(
             &current,
             &claude,
@@ -204,33 +196,20 @@ mod tests {
     }
 
     #[test]
-    fn an_advisor_experiment_needs_a_launch_that_gets_an_advisor_when_it_is_on() {
+    fn a_running_advisor_experiment_assigns_no_launch_an_arm() {
         let current = launcher(Some((2, 1, 352)));
-        let values = ["on", "off"];
+        for runtime in [Runtime::Claude, Runtime::Omp] {
+            assert!(!carries(
+                &current,
+                &launch(runtime),
+                Variable::Advisor,
+                ["on", "off"],
+                None
+            ));
+        }
         assert!(carries(
             &current,
-            &launch(Runtime::Claude, true),
-            Variable::Advisor,
-            values,
-            None
-        ));
-        assert!(!carries(
-            &current,
-            &launch(Runtime::Claude, false),
-            Variable::Advisor,
-            values,
-            None
-        ));
-        assert!(!carries(
-            &current,
-            &launch(Runtime::Omp, true),
-            Variable::Advisor,
-            values,
-            None
-        ));
-        assert!(carries(
-            &current,
-            &launch(Runtime::Claude, false),
+            &launch(Runtime::Claude),
             Variable::CacheTtl,
             ["1h", "5m"],
             None

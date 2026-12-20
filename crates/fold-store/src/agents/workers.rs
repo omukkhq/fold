@@ -142,10 +142,7 @@ pub struct TurnTotals {
     /// Presence of the runtime's equivalent and complete usage counters, including explicit zero.
     pub cost_reported: bool,
     pub tokens_reported: bool,
-    pub advisor: Option<super::HelperUsage>,
     pub subagent: Option<super::HelperUsage>,
-    /// The advisor's calls by model; stored only when they add up to `advisor`.
-    pub advisor_models: Vec<super::HelperModel>,
     /// The subagents' calls by model; rows with tokens are stored only when they add up to `subagent`.
     pub subagent_models: Vec<super::HelperModel>,
     /// The runtime's per-model counts since its previous result; stored only when their dollars reconcile with the turn's cost.
@@ -197,7 +194,6 @@ struct RawArea {
     lead: Option<String>,
     instructions: Option<String>,
     model: Option<String>,
-    advisor: Option<String>,
     mcp: String,
     deny_commands: String,
     created_by: String,
@@ -221,7 +217,6 @@ fn area_row(raw: RawArea) -> Result<AreaRow, StoreError> {
         profile: AreaProfile {
             instructions: raw.instructions,
             model: raw.model,
-            advisor: raw.advisor,
             mcp: (!mcp.is_empty()).then_some(mcp),
             deny_commands: (!deny.is_empty()).then_some(deny),
         },
@@ -274,7 +269,7 @@ pub async fn find_area(
     let row = sqlx::query_as!(
         RawArea,
         r#"SELECT a.id AS "id!: i64", a.name, a.label_id, l.name AS label, g.name AS "lead?: String",
-                  a.instructions, a.model, a.advisor,
+                  a.instructions, a.model,
                   (SELECT json_group_array(m.name ORDER BY m.position) FROM area_mcp_servers m
                    WHERE m.area_id = a.id) AS "mcp!: String",
                   (SELECT json_group_array(d.rule ORDER BY d.position) FROM area_deny_commands d
@@ -294,7 +289,7 @@ pub async fn list_areas(executor: impl SqliteExecutor<'_>) -> Result<Vec<AreaRow
     let rows = sqlx::query_as!(
         RawArea,
         r#"SELECT a.id AS "id!: i64", a.name, a.label_id, l.name AS label, g.name AS "lead?: String",
-                  a.instructions, a.model, a.advisor,
+                  a.instructions, a.model,
                   (SELECT json_group_array(m.name ORDER BY m.position) FROM area_mcp_servers m
                    WHERE m.area_id = a.id) AS "mcp!: String",
                   (SELECT json_group_array(d.rule ORDER BY d.position) FROM area_deny_commands d
@@ -308,17 +303,16 @@ pub async fn list_areas(executor: impl SqliteExecutor<'_>) -> Result<Vec<AreaRow
     rows.into_iter().map(area_row).collect()
 }
 
-/// Replaces the area's profile: its instructions, its model, its advisor, and its MCP servers and denied commands in their order.
+/// Replaces the area's profile: its instructions, its model, and its MCP servers and denied commands in their order.
 pub async fn set_area_profile(
     tx: &mut WriteTx,
     area_id: i64,
     profile: &AreaProfile,
 ) -> Result<(), StoreError> {
     sqlx::query!(
-        "UPDATE areas SET instructions = ?, model = ?, advisor = ? WHERE id = ?",
+        "UPDATE areas SET instructions = ?, model = ? WHERE id = ?",
         profile.instructions,
         profile.model,
-        profile.advisor,
         area_id
     )
     .execute(tx.conn())

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, experiment_arm_id,\n                    prompt_fingerprint, session_id, started_at, pid\n             FROM worker_session_routes WHERE id IN (\n             SELECT CASE\n                 WHEN w.wait_reason IS NULL THEN coalesce(\n                     (SELECT max(r.id) FROM worker_session_routes r\n                      WHERE r.worker_process_id = w.id AND r.started_at <= w.last_error_at),\n                     (SELECT max(r.id) FROM worker_session_routes r\n                      WHERE r.worker_process_id = w.id AND r.session_id = w.session_id))\n                 WHEN w.wait_reason = 'network' THEN (\n                     SELECT max(r.id) FROM worker_session_routes r\n                     WHERE r.worker_process_id = w.id AND r.session_id = w.session_id)\n                 ELSE w.wait_route_id END\n             FROM worker_processes w WHERE w.id IN (SELECT value FROM json_each(?))\n         )",
+  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, experiment_arm_id,\n                    prompt_fingerprint, session_id, started_at, pid\n             FROM worker_session_routes WHERE id = (SELECT wait_route_id FROM worker_processes WHERE id = ?1)\n           AND worker_process_id = ?1",
   "describe": {
     "columns": [
       {
@@ -70,19 +70,8 @@
         }
       },
       {
-        "name": "advisor",
-        "ordinal": 6,
-        "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "worker_session_routes",
-            "name": "advisor"
-          }
-        }
-      },
-      {
         "name": "advisor_disabled: bool",
-        "ordinal": 7,
+        "ordinal": 6,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -93,7 +82,7 @@
       },
       {
         "name": "effort",
-        "ordinal": 8,
+        "ordinal": 7,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -104,7 +93,7 @@
       },
       {
         "name": "experiment_arm_id",
-        "ordinal": 9,
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -115,7 +104,7 @@
       },
       {
         "name": "prompt_fingerprint",
-        "ordinal": 10,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -126,7 +115,7 @@
       },
       {
         "name": "session_id",
-        "ordinal": 11,
+        "ordinal": 10,
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -137,7 +126,7 @@
       },
       {
         "name": "started_at",
-        "ordinal": 12,
+        "ordinal": 11,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -148,7 +137,7 @@
       },
       {
         "name": "pid",
-        "ordinal": 13,
+        "ordinal": 12,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -168,7 +157,6 @@
       true,
       true,
       true,
-      true,
       false,
       true,
       true,
@@ -178,5 +166,5 @@
       true
     ]
   },
-  "hash": "6ae5dfd30ef72c5abf65aa68b987ef323958ff89204aeb63f1da990e27fb612b"
+  "hash": "490286f8ab5e1a6a6a76d164f0d4a0953216744b5382835695a78d138fd935a4"
 }

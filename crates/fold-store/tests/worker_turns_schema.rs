@@ -1493,16 +1493,75 @@ async fn adoptions_own_the_turns_recorded_after_them_and_move_none_before() {
     );
 }
 
+/// One turn as fold recorded it while it gave workers an advisor: its stored advisor and subagent counts, by model where given, and its per-model dollars. New turns store no advisor counts, so only a direct insert makes such a turn.
+#[cfg(test)]
+struct OldTurn {
+    millis: i64,
+    cost: i64,
+    advisor: Option<(i64, i64)>,
+    advisor_models: Vec<(&'static str, i64, i64)>,
+    subagent: Option<(i64, i64)>,
+    subagent_models: Vec<(&'static str, i64)>,
+    models: Vec<(&'static str, i64)>,
+}
+
+#[cfg(test)]
+async fn insert_old_turn(store: &Store, worker: i64, turn: &OldTurn) {
+    let pair = |value: Option<(i64, i64)>| match value {
+        Some((calls, input)) => format!("{calls}, {input}, 0, 0, 0"),
+        None => "NULL, NULL, NULL, NULL, NULL".to_owned(),
+    };
+    let sql = format!(
+        "INSERT INTO worker_turns (worker_process_id, role, area_id, model, cost_micro_usd, input_tokens,
+             output_tokens, cache_read_tokens, cache_write_tokens, failed, interrupted, created_at, cost_reported,
+             advisor_calls, advisor_input, advisor_output, advisor_read, advisor_write,
+             subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write)
+         SELECT id, role, area_id, model, {}, 0, 0, 0, 0, 0, 0, {}, 1, {}, {} FROM worker_processes WHERE id = {worker}",
+        turn.cost,
+        turn.millis,
+        pair(turn.advisor),
+        pair(turn.subagent),
+    );
+    exec(store, &sql).await.unwrap();
+    let id = count(store, "SELECT MAX(id) FROM worker_turns").await;
+    for (model, calls, input) in &turn.advisor_models {
+        exec(
+            store,
+            &format!(
+                "INSERT INTO worker_turn_helper_models (turn_id, kind, model, calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+                 VALUES ({id}, 'advisor', '{model}', {calls}, {input}, 0, 0, 0)"
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    for (model, calls) in &turn.subagent_models {
+        exec(
+            store,
+            &format!(
+                "INSERT INTO worker_turn_helper_models (turn_id, kind, model, calls) VALUES ({id}, 'subagent', '{model}', {calls})"
+            ),
+        )
+        .await
+        .unwrap();
+    }
+    for (model, cost) in &turn.models {
+        exec(
+            store,
+            &format!(
+                "INSERT INTO worker_turn_models (turn_id, model, cost_micro_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+                 VALUES ({id}, '{model}', {cost}, 0, 0, 0, 0)"
+            ),
+        )
+        .await
+        .unwrap();
+    }
+}
+
 #[tokio::test]
-async fn helper_dollars_come_from_reconciled_model_rows_and_a_known_subagent_count() {
+async fn stored_advisor_dollars_still_come_from_reconciled_model_rows_and_a_known_subagent_count() {
     let (_dir, store) = seeded().await;
     let lead = process(&store, 1, Role::AreaLead, Some(21)).await;
-    let priced = |model: &str, cost: u64| TurnModel {
-        model: model.to_owned(),
-        cost_micro_usd: cost,
-        tokens: Tokens::default(),
-        thinking_tokens: None,
-    };
     let opus = HelperModel {
         model: Some("claude-opus-5-5".to_owned()),
         calls: 1,
@@ -1518,42 +1577,36 @@ async fn helper_dollars_come_from_reconciled_model_rows_and_a_known_subagent_cou
     };
     let turns = [
         // A subagent still running at the result leaves this turn's subagent unknown.
-        TurnTotals {
-            reported_micro_usd: 4,
-            cost_reported: true,
-            advisor: Some(HelperUsage::default()),
-            ..TurnTotals::default()
+        OldTurn {
+            millis: 20,
+            cost: 4,
+            advisor: Some((0, 0)),
+            advisor_models: Vec::new(),
+            subagent: None,
+            subagent_models: Vec::new(),
+            models: Vec::new(),
         },
-        TurnTotals {
-            reported_micro_usd: 108,
-            cost_reported: true,
-            advisor: Some(HelperUsage {
-                calls: 1,
-                tokens: opus.tokens.unwrap(),
-            }),
-            advisor_models: vec![opus.clone()],
-            subagent: Some(HelperUsage::default()),
-            models: vec![priced("sonnet", 4), priced("claude-opus-5-5", 100)],
-            ..TurnTotals::default()
+        OldTurn {
+            millis: 21,
+            cost: 104,
+            advisor: Some((1, 10)),
+            advisor_models: vec![("claude-opus-5-5", 1, 10)],
+            subagent: Some((0, 0)),
+            subagent_models: Vec::new(),
+            models: vec![("sonnet", 4), ("claude-opus-5-5", 100)],
         },
-        TurnTotals {
-            reported_micro_usd: 120,
-            cost_reported: true,
-            advisor: Some(HelperUsage::default()),
-            subagent_models: vec![haiku.clone()],
-            models: vec![priced("sonnet", 5), priced("claude-haiku-5-5", 7)],
-            ..TurnTotals::default()
+        OldTurn {
+            millis: 22,
+            cost: 12,
+            advisor: Some((0, 0)),
+            advisor_models: Vec::new(),
+            subagent: None,
+            subagent_models: vec![("claude-haiku-5-5", 2)],
+            models: vec![("sonnet", 5), ("claude-haiku-5-5", 7)],
         },
     ];
-    for (index, totals) in turns.into_iter().enumerate() {
-        let millis = 20 + i64::try_from(index).unwrap();
-        store
-            .write(async |tx| {
-                agents::mark_worker_working(tx, lead).await?;
-                agents::record_turn(tx, lead, totals, at(millis)).await
-            })
-            .await
-            .unwrap();
+    for turn in &turns {
+        insert_old_turn(&store, lead, turn).await;
     }
     let measured = HelperStatus::Measured(HelperReports {
         reports: 2,
@@ -1564,6 +1617,7 @@ async fn helper_dollars_come_from_reconciled_model_rows_and_a_known_subagent_cou
         .await
         .unwrap();
     let group = &known[0];
+    assert_eq!(group.cost_micro_usd, 116);
     assert_eq!(
         group.coverage.subagent, measured,
         "a turn with no subagent counts as a report; requests seen without tokens leave the tokens unknown"
@@ -1576,6 +1630,10 @@ async fn helper_dollars_come_from_reconciled_model_rows_and_a_known_subagent_cou
         .await
         .unwrap();
     let group = &all[0];
+    assert_eq!(
+        group.cost_micro_usd, 120,
+        "the advisor's dollars stay in the total"
+    );
     assert_eq!(group.coverage.subagent, measured);
     assert_eq!(group.helpers.advisor.models, Some(vec![opus]));
     assert_eq!(
@@ -1587,6 +1645,35 @@ async fn helper_dollars_come_from_reconciled_model_rows_and_a_known_subagent_cou
         group.helpers.subagent.cost_micro_usd, None,
         "the first turn's subagent is unknown"
     );
+}
+
+#[tokio::test]
+async fn a_new_turn_stores_no_advisor_counts() {
+    let (_dir, store) = seeded().await;
+    let lead = process(&store, 1, Role::AreaLead, Some(21)).await;
+    store
+        .write(async |tx| {
+            agents::mark_worker_working(tx, lead).await?;
+            let totals = TurnTotals {
+                reported_micro_usd: 9,
+                cost_reported: true,
+                subagent: Some(HelperUsage::default()),
+                ..TurnTotals::default()
+            };
+            agents::record_turn(tx, lead, totals, at(20)).await
+        })
+        .await
+        .unwrap();
+    let stored = sqlx::query_as::<_, (Option<i64>, Option<i64>, i64)>(
+        "SELECT advisor_calls, subagent_calls,
+                (SELECT COUNT(*) FROM worker_turn_helper_models WHERE kind = 'advisor')
+         FROM worker_turns WHERE worker_process_id = ?",
+    )
+    .bind(lead)
+    .fetch_one(store.read())
+    .await
+    .unwrap();
+    assert_eq!(stored, (None, Some(0), 0));
 }
 
 /// The stored per-model rows of every turn of row `id`, oldest first: (model, cost, input, thinking).
@@ -1726,33 +1813,21 @@ async fn helper_rows_by_model_add_up_to_the_turns_helper_counts_or_are_left_out(
             ..Tokens::default()
         },
     };
+    let unnamed = HelperModel {
+        model: None,
+        ..opus(1, 20)
+    };
     let cases = [
-        // Rows that add up, and subagent requests seen without tokens.
-        (
-            Some(usage(2, 30)),
-            vec![
-                opus(1, 10),
-                HelperModel {
-                    model: None,
-                    ..opus(1, 20)
-                },
-            ],
-            vec![seen(Some("claude-haiku-5-5")), seen(None)],
-        ),
-        // A sum that differs from the turn's advisor counts, and a model named twice.
-        (
-            Some(usage(2, 31)),
-            vec![
-                opus(1, 10),
-                HelperModel {
-                    model: None,
-                    ..opus(1, 20)
-                },
-            ],
-            vec![seen(Some("a")), seen(Some("a"))],
-        ),
+        // Rows that add up.
+        (Some(usage(2, 30)), vec![opus(1, 10), unnamed.clone()]),
+        // Subagent requests seen without tokens.
+        (None, vec![seen(Some("claude-haiku-5-5")), seen(None)]),
+        // A sum that differs from the turn's subagent counts.
+        (Some(usage(2, 31)), vec![opus(1, 10), unnamed]),
+        // A model named twice.
+        (None, vec![seen(Some("a")), seen(Some("a"))]),
         // Rows without a measured total.
-        (None, vec![opus(1, 10)], Vec::new()),
+        (None, vec![opus(1, 10)]),
         // A name longer than the table takes.
         (
             Some(usage(1, 10)),
@@ -1760,17 +1835,15 @@ async fn helper_rows_by_model_add_up_to_the_turns_helper_counts_or_are_left_out(
                 model: Some("m".repeat(129)),
                 ..opus(1, 10)
             }],
-            Vec::new(),
         ),
     ];
-    for (index, (advisor, advisor_models, subagent_models)) in cases.into_iter().enumerate() {
+    for (index, (subagent, subagent_models)) in cases.into_iter().enumerate() {
         let millis = 20 + i64::try_from(index).unwrap();
         store
             .write(async |tx| {
                 agents::mark_worker_working(tx, lead).await?;
                 let totals = TurnTotals {
-                    advisor,
-                    advisor_models: advisor_models.clone(),
+                    subagent,
                     subagent_models: subagent_models.clone(),
                     ..TurnTotals::default()
                 };
@@ -1787,10 +1860,10 @@ async fn helper_rows_by_model_add_up_to_the_turns_helper_counts_or_are_left_out(
     .await
     .unwrap();
     let first = rows[0].0;
-    let row = |kind: &str, model: Option<&str>, calls, input| {
+    let row = |turn: i64, model: Option<&str>, calls, input| {
         (
-            first,
-            kind.to_owned(),
+            turn,
+            "subagent".to_owned(),
             model.map(str::to_owned),
             calls,
             input,
@@ -1799,16 +1872,16 @@ async fn helper_rows_by_model_add_up_to_the_turns_helper_counts_or_are_left_out(
     assert_eq!(
         rows,
         [
-            row("advisor", None, 1, Some(20)),
-            row("advisor", Some("claude-opus-5-5"), 1, Some(10)),
-            row("subagent", None, 2, None),
-            row("subagent", Some("claude-haiku-5-5"), 2, None),
+            row(first, None, 1, Some(20)),
+            row(first, Some("claude-opus-5-5"), 1, Some(10)),
+            row(first + 1, None, 2, None),
+            row(first + 1, Some("claude-haiku-5-5"), 2, None),
         ]
     );
     let subagent = sqlx::query_scalar::<_, Option<i64>>(
         "SELECT subagent_calls FROM worker_turns WHERE id = ?",
     )
-    .bind(first)
+    .bind(first + 1)
     .fetch_one(store.read())
     .await
     .unwrap();
@@ -1831,7 +1904,6 @@ async fn a_launch_that_turned_the_advisor_off_has_no_advisor_to_measure() {
         native: false,
         native_key: None,
         model: Some("sonnet".to_owned()),
-        advisor: None,
         advisor_disabled: true,
         effort: None,
         experiment_arm: None,
@@ -1868,7 +1940,6 @@ async fn a_new_runtime_and_an_unreported_turn_do_not_relabel_the_previous_launch
         native: false,
         native_key: None,
         model: Some("sonnet".to_owned()),
-        advisor: None,
         advisor_disabled: false,
         effort: None,
         experiment_arm: None,

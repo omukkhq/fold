@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::http::{Method, StatusCode};
 use fold_core::cost::Tokens;
 use fold_core::{Actor, AgentName, Clock, HumanName, Role, WorkerState};
-use fold_store::agents::{self, HelperModel, HelperUsage, TurnModel, TurnTotals, WorkerProcessRow};
+use fold_store::agents::{self, HelperUsage, TurnModel, TurnTotals, WorkerProcessRow};
 use fold_store::testing::eventually;
 use serde_json::{Value, json};
 
@@ -155,9 +155,9 @@ async fn a_stopped_and_resumed_task_worker_keeps_every_turn_in_the_project_and_t
     assert_eq!(build["call_reports"], build["turns"]);
     assert_eq!(build["model_calls"], 3);
     assert!(build["goal"].is_null());
-    assert_eq!(build["advisor"]["calls"], 0);
-    // Only one of these two captured turns has a complete iteration report.
-    assert_eq!(build["advisor"]["reports"], 1);
+    // Each launch turned the advisor tool off, so no turn has an advisor to count.
+    assert_eq!(build["advisor"]["status"], "not_applicable");
+    assert_eq!(build["advisor"]["reports"], 0);
     assert_eq!(build["turns"], 2);
     // Both recorded results count no subagent: each turn is a measured zero.
     assert_eq!(build["subagent"]["status"], "measured");
@@ -332,14 +332,6 @@ async fn missing_reports_are_not_measured_zero_and_helper_usage_is_not_added_twi
         tokens_reported: true,
         input_tokens: 10,
         output_tokens: 6,
-        advisor: Some(HelperUsage {
-            calls: 1,
-            tokens: Tokens {
-                input: 3,
-                output: 1,
-                ..Tokens::default()
-            },
-        }),
         subagent: Some(HelperUsage::default()),
         ..TurnTotals::default()
     };
@@ -353,8 +345,7 @@ async fn missing_reports_are_not_measured_zero_and_helper_usage_is_not_added_twi
     assert_eq!(row["cost_micro_usd"], 0);
     assert_eq!(row["cost_reports"], 1);
     assert_eq!(row["token_reports"], 1);
-    assert_eq!(row["advisor"]["calls"], 1);
-    assert_eq!(row["advisor"]["tokens"]["total"], 4);
+    assert_eq!(row["advisor"]["status"], "unavailable");
     assert_eq!(row["subagent"]["reports"], 1);
     assert_eq!(row["subagent"]["calls"], 0);
     assert_eq!(partial["total"]["tokens"]["total"], 16);
@@ -504,10 +495,10 @@ async fn a_goals_cost_holds_its_tasks_turns_and_the_project_attributes_them() {
     assert_eq!(row["subagent"]["status"], "measured");
     assert_eq!(row["subagent"]["calls"], 0);
     assert!(row["subagent"]["tokens"].is_object());
-    assert_eq!(row["advisor"]["status"], "unavailable");
+    assert_eq!(row["advisor"]["status"], "not_applicable");
     assert!(
         row["advisor"]["cost_micro_usd"].is_null(),
-        "unknown is never $0"
+        "a ruled-out advisor is never $0"
     );
     let compact = harness
         .call("web-lead", "get_goal_cost", json!({"goal": "G-7"}))
@@ -564,9 +555,9 @@ async fn a_goals_cost_holds_its_tasks_turns_and_the_project_attributes_them() {
     assert_eq!(invalid["error"]["code"], "invalid_id");
 }
 
-/// A session's reported total rises from $2.00 to $2.40 in a turn that consulted an advisor on its own model for $0.10: the turn cost $0.40, of which $0.10 is the advisor's, and the session's total is $2.40, never $2.50.
+/// A turn fold recorded while it gave workers an advisor, read as the project stored it: a session's total rose from $2.00 to $2.40 in a turn that consulted an advisor on its own model for $0.10. The turn cost $0.40, of which $0.10 is the advisor's, and the total is $2.40, never $2.50. New turns store no advisor counts, so only a direct insert makes such a turn.
 #[tokio::test]
-async fn a_total_that_rises_from_2_00_to_2_40_is_a_40_cent_turn_with_10_cents_of_advisor() {
+async fn a_stored_advisor_turn_of_40_cents_keeps_its_10_cents_of_advisor_inside_the_total() {
     let harness = Harness::start_without_roles().await;
     let store = &harness.handle.store;
     give_role(store, "review-lead", Role::ReviewLead, None).await;
@@ -577,20 +568,18 @@ async fn a_total_that_rises_from_2_00_to_2_40_is_a_40_cent_turn_with_10_cents_of
         .write(async |tx| agents::set_worker_context(tx, id, Some(caller), None).await)
         .await
         .unwrap();
-    let priced = |model: &str, cost| TurnModel {
-        model: model.to_owned(),
-        cost_micro_usd: cost,
-        tokens: Tokens::default(),
-        thinking_tokens: None,
-    };
     let first = TurnTotals {
         reported_micro_usd: 2_000_000,
         cost_reported: true,
         tokens_reported: true,
         output_tokens: 10,
-        advisor: Some(HelperUsage::default()),
         subagent: Some(HelperUsage::default()),
-        models: vec![priced(caller, 2_000_000)],
+        models: vec![TurnModel {
+            model: caller.to_owned(),
+            cost_micro_usd: 2_000_000,
+            tokens: Tokens::default(),
+            thinking_tokens: None,
+        }],
         ..TurnTotals::default()
     };
     let clock = harness.project.clock().clone();
@@ -599,38 +588,33 @@ async fn a_total_that_rises_from_2_00_to_2_40_is_a_40_cent_turn_with_10_cents_of
         .await
         .unwrap();
     let second_at = clock.advance(Duration::from_secs(60)).unwrap();
-    let consulted = Tokens {
-        input: 900,
-        output: 40,
-        ..Tokens::default()
-    };
-    let second = TurnTotals {
-        reported_micro_usd: 2_400_000,
-        cost_reported: true,
-        tokens_reported: true,
-        output_tokens: 12,
-        advisor: Some(HelperUsage {
-            calls: 1,
-            tokens: consulted,
-        }),
-        advisor_models: vec![HelperModel {
-            model: Some(advisor.to_owned()),
-            calls: 1,
-            tokens: Some(consulted),
-        }],
-        subagent: Some(HelperUsage::default()),
-        models: vec![priced(caller, 300_000), priced(advisor, 100_000)],
-        ..TurnTotals::default()
-    };
+    let at = second_at.as_millis();
     store
-        .write(async |tx| agents::record_turn(tx, id, second, second_at).await)
+        .write(async |tx| {
+            let turn: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO worker_turns (worker_process_id, role, model, cost_micro_usd, input_tokens, output_tokens,
+                     cache_read_tokens, cache_write_tokens, failed, interrupted, created_at, phase, cost_reported,
+                     tokens_reported, advisor_calls, advisor_input, advisor_output, advisor_read, advisor_write,
+                     subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write)
+                 VALUES ({id}, 'review_lead', '{caller}', 400000, 0, 12, 0, 0, 0, 0, {at}, 'shared', 1, 1,
+                     1, 900, 40, 0, 0, 0, 0, 0, 0, 0)
+                 RETURNING id"
+            )))
+            .fetch_one(tx.conn())
+            .await?;
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO worker_turn_helper_models (turn_id, kind, model, calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+                     VALUES ({turn}, 'advisor', '{advisor}', 1, 900, 40, 0, 0);
+                 INSERT INTO worker_turn_models (turn_id, model, cost_micro_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
+                     VALUES ({turn}, '{caller}', 300000, 0, 0, 0, 0), ({turn}, '{advisor}', 100000, 0, 0, 0, 0);"
+            )))
+            .execute(tx.conn())
+            .await?;
+            Ok::<_, fold_store::StoreError>(())
+        })
         .await
         .unwrap();
 
-    assert_eq!(
-        worker(&harness, "review-lead").await.cost_micro_usd,
-        2_400_000
-    );
     let all = get(&harness, &format!("/api/v1/projects/{SLUG}/cost")).await;
     assert_eq!(
         all["total"]["cost_micro_usd"], 2_400_000,
@@ -638,10 +622,7 @@ async fn a_total_that_rises_from_2_00_to_2_40_is_a_40_cent_turn_with_10_cents_of
     );
     let turn = get(
         &harness,
-        &format!(
-            "/api/v1/projects/{SLUG}/cost?since={}",
-            second_at.as_millis()
-        ),
+        &format!("/api/v1/projects/{SLUG}/cost?since={at}"),
     )
     .await;
     assert_eq!(turn["total"]["cost_micro_usd"], 400_000);

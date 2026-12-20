@@ -552,7 +552,7 @@ const INVALID_REQUEST_REASONS: [&str; 55] = [
     "preview_required",
 ];
 
-const NON_TOOL_NAMES: [&str; 169] = [
+const NON_TOOL_NAMES: [&str; 168] = [
     "awaiting_approval",
     "preview_changed",
     "check_run",
@@ -598,7 +598,6 @@ const NON_TOOL_NAMES: [&str; 169] = [
     "last_reviewed",
     "clear_instructions",
     "clear_model",
-    "clear_advisor",
     "advisor_enabled",
     "requested_model",
     "clear_mcp",
@@ -2007,22 +2006,20 @@ fn every_on_demand_file_is_named_by_a_role_skill_and_every_named_file_is_written
     }
 }
 
-/// The model order, the defaults and the advisor's Claude Code version come from the daemon's constants, so the text and the code stay in step; the requested model lasts until the next `start_worker` call with a model.
+/// The model order and the defaults come from the daemon's constants, so the text and the code stay in step; the requested model lasts until the next `start_worker` call with a model. fold gives no worker an advisor, and old advisor keys are named, never refused.
 #[test]
-fn the_templates_describe_the_model_and_advisor_rules() {
-    use fold_core::roles::{DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL};
-    use fold_daemon::services::agents::claude::MIN_ADVISOR_VERSION;
+fn the_templates_describe_the_model_rules_and_no_advisor() {
+    use fold_core::roles::{DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL};
     for text in [
         format!(
             "fold's default: `{DEFAULT_TASK_WORKER_MODEL}` for a task worker, `{DEFAULT_LEAD_MODEL}` for a reviewer"
         ),
-        format!("else fold's default `{DEFAULT_ADVISOR}` for every role but the supervised main"),
-        format!("only when the installed Claude Code is {MIN_ADVISOR_VERSION} or later"),
-        format!("older than {MIN_ADVISOR_VERSION} or gives no version fold can read"),
         "it lasts until the next `start_worker` call with a model; a call without `model` keeps it"
             .to_owned(),
         "the `model` of its tasks: the lowest task number that sets one".to_owned(),
-        "a running worker keeps its model and advisor until then".to_owned(),
+        "a running worker keeps its model until then".to_owned(),
+        "fold gives no worker an advisor".to_owned(),
+        "`fld doctor` names them in one `ignored config keys` warning".to_owned(),
     ] {
         assert!(REFERENCE.contains(&text), "{text}");
     }
@@ -2037,12 +2034,12 @@ fn the_templates_describe_the_model_and_advisor_rules() {
     }
     let main = role_reading(Role::Main);
     for text in [
-        "`define_area(name, label, instructions?, model?, advisor?, mcp?, deny_commands?)`",
-        "clear_advisor?",
+        "`define_area(name, label, instructions?, model?, mcp?, deny_commands?)`",
         "A running lead keeps its model until its next restart or resume: to change it, call `stop_worker` for it, then `start_worker` with `model`",
     ] {
         assert!(main.contains(text), "{text}");
     }
+    assert!(!main.contains("advisor?"));
     let errors = skill_text(claude_files::ERRORS_FILE);
     for row in ["| `task_models_differ` |", "| `worker_exists` |"] {
         assert!(errors.contains(row), "{row}");
@@ -2403,8 +2400,6 @@ fn config_keys() -> BTreeSet<(String, String)> {
         RoleConfig {
             runtime: Some(fold_core::config::Runtime::Claude),
             model: Some("sonnet".to_owned()),
-            advisor: Some("opus".to_owned()),
-            advisor_enabled: Some(true),
             cache_ttl: Some(fold_core::roles::CacheTtl::FiveMinutes),
             effort: Some(fold_core::effort::Effort::Medium),
             idle_minutes: Some(1),

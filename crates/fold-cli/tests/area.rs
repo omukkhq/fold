@@ -66,36 +66,22 @@ async fn fld_area_set_sends_its_flags_to_the_areas_route() {
             "openai-codex/gpt-5",
             "--mcp",
             "fold,pencil",
-            "--advisor",
-            "fable",
         ],
     )
     .await;
     assert!(set.status.success(), "{set:?}");
     let text = String::from_utf8(set.stdout).unwrap();
     assert!(text.contains("  model: openai-codex/gpt-5\n"), "{text}");
-    assert!(text.contains("  advisor: fable\n"), "{text}");
+    assert!(!text.contains("advisor"), "{text}");
     assert!(text.contains("  mcp: fold, pencil\n"), "{text}");
     let area = shown(&host).await;
     assert_eq!(area["model"], "openai-codex/gpt-5", "{area}");
-    assert_eq!(area["advisor"], "fable", "{area}");
     assert_eq!(area["mcp"], json!(["fold", "pencil"]), "{area}");
 
-    let cleared = run(
-        &host,
-        &[
-            "area",
-            "set",
-            "frontend-work",
-            "--clear-mcp",
-            "--clear-advisor",
-        ],
-    )
-    .await;
+    let cleared = run(&host, &["area", "set", "frontend-work", "--clear-mcp"]).await;
     assert!(cleared.status.success(), "{cleared:?}");
     let area = shown(&host).await;
     assert_eq!(area["model"], "openai-codex/gpt-5", "{area}");
-    assert!(area["advisor"].is_null(), "{area}");
     assert!(area["mcp"].is_null(), "{area}");
 
     let show = run(&host, &["area", "show", "frontend-work"]).await;

@@ -8,7 +8,7 @@ use crate::tasks::define_names;
 use crate::time::Timestamp;
 
 define_names!(
-    /// The launch setting an experiment varies. fold applies `advisor`, `effort` and `cache_ttl` to a single launch; `assignment_summary` and `prompt` are named so their results can be stored once a launch can carry them.
+    /// The launch setting an experiment varies. fold applies `effort` and `cache_ttl` to a single launch; `assignment_summary` and `prompt` are named so their results can be stored once a launch can carry them, and `advisor` so that the experiments a project ran on it still read, since fold gives no worker an advisor.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Variable {
         Advisor = "advisor",
@@ -58,17 +58,15 @@ pub enum Setting {
     /// `None` passes no effort.
     Effort(Option<Effort>),
     CacheTtl(CacheTtl),
-    /// False turns the advisor off; true keeps the role's own advisor choice.
-    Advisor(bool),
 }
 
 impl Variable {
-    /// Whether fold can apply the variable to one launch on `runtime`. omp has no advisor and no Claude Code prompt cache setting.
+    /// Whether fold can apply the variable to one launch on `runtime`. omp has no Claude Code prompt cache setting.
     pub fn applies(self, runtime: Runtime) -> bool {
         match self {
             Self::Effort => true,
-            Self::Advisor | Self::CacheTtl => runtime == Runtime::Claude,
-            Self::AssignmentSummary | Self::Prompt => false,
+            Self::CacheTtl => runtime == Runtime::Claude,
+            Self::Advisor | Self::AssignmentSummary | Self::Prompt => false,
         }
     }
 
@@ -83,12 +81,7 @@ impl Variable {
                 .filter(|effort| effort.accepted(runtime))
                 .map(|effort| Setting::Effort(Some(effort))),
             Self::CacheTtl => CacheTtl::parse(value).map(Setting::CacheTtl),
-            Self::Advisor => match value {
-                "on" => Some(Setting::Advisor(true)),
-                "off" => Some(Setting::Advisor(false)),
-                _ => None,
-            },
-            Self::AssignmentSummary | Self::Prompt => None,
+            Self::Advisor | Self::AssignmentSummary | Self::Prompt => None,
         }
     }
 
@@ -96,8 +89,7 @@ impl Variable {
         match self {
             Self::Effort => format!("{RUNTIME_DEFAULT}, {}", Effort::choices(runtime)),
             Self::CacheTtl => "1h, 5m".to_owned(),
-            Self::Advisor => "on, off".to_owned(),
-            Self::AssignmentSummary | Self::Prompt => String::new(),
+            Self::Advisor | Self::AssignmentSummary | Self::Prompt => String::new(),
         }
     }
 }
@@ -121,10 +113,16 @@ pub fn check_start(
             "run the experiment on task_worker or reviewer",
         ));
     }
+    if variable == Variable::Advisor {
+        return Err(refused(
+            "fold gives no worker an advisor".to_owned(),
+            "vary effort or cache_ttl",
+        ));
+    }
     if matches!(variable, Variable::AssignmentSummary | Variable::Prompt) {
         return Err(refused(
             format!("fold cannot apply {variable} to a single launch yet"),
-            "vary advisor, effort or cache_ttl",
+            "vary effort or cache_ttl",
         ));
     }
     if !variable.applies(runtime) {
@@ -227,6 +225,11 @@ pub fn adoption_diff(
     let current = section.cloned().unwrap_or_default();
     let runtime = current.runtime.unwrap_or_default();
     let header = format!("[roles.{role}]");
+    if variable == Variable::Advisor {
+        return format!(
+            "{header} takes no advisor setting, because fold gives no worker an advisor; nothing to change\n"
+        );
+    }
     let Some(setting) = variable.setting(treatment, runtime) else {
         return format!(
             "{header} runs on {} now, which takes no {variable} {treatment}; nothing to change until the role's runtime takes it\n",
@@ -252,21 +255,6 @@ pub fn adoption_diff(
                 added.push(format!("cache_ttl = \"{}\"", ttl.as_str()));
             }
         }
-        Setting::Advisor(false) => {
-            if let Some(advisor) = &current.advisor {
-                removed.push(format!("advisor = \"{advisor}\""));
-            }
-            if current.advisor_enabled != Some(false) {
-                if let Some(old) = current.advisor_enabled {
-                    removed.push(format!("advisor_enabled = {old}"));
-                }
-                added.push("advisor_enabled = false".to_owned());
-            }
-        }
-        Setting::Advisor(true) if current.advisor_enabled == Some(false) => {
-            removed.push("advisor_enabled = false".to_owned());
-        }
-        Setting::Advisor(true) => {}
     }
     if removed.is_empty() && added.is_empty() {
         return format!(
@@ -631,16 +619,6 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(
-            start(
-                Role::TaskWorker,
-                Runtime::Claude,
-                Variable::Advisor,
-                "on",
-                "off"
-            )
-            .is_ok()
-        );
         for (role, runtime, variable, control, treatment, words) in [
             (
                 Role::AreaLead,
@@ -686,9 +664,9 @@ mod tests {
                 Role::TaskWorker,
                 Runtime::Claude,
                 Variable::Advisor,
-                "yes",
+                "on",
                 "off",
-                "control is not",
+                "gives no worker an advisor",
             ),
         ] {
             let error = start(role, runtime, variable, control, treatment).unwrap_err();
@@ -712,7 +690,6 @@ mod tests {
     fn adoption_prints_the_exact_role_section_change() {
         let section = RoleConfig {
             effort: Some(Effort::High),
-            advisor: Some("opus".to_owned()),
             ..RoleConfig::default()
         };
         assert_eq!(
@@ -730,16 +707,12 @@ mod tests {
         );
         assert_eq!(
             adoption_diff(Role::TaskWorker, Variable::Advisor, "off", Some(&section)),
-            " [roles.task_worker]\n-advisor = \"opus\"\n+advisor_enabled = false\n"
+            "[roles.task_worker] takes no advisor setting, because fold gives no worker an advisor; nothing to change\n"
         );
         // A file without the role's section gets the header too.
         assert_eq!(
             adoption_diff(Role::Reviewer, Variable::CacheTtl, "1h", None),
             "+[roles.reviewer]\n+cache_ttl = \"1h\"\n"
-        );
-        assert_eq!(
-            adoption_diff(Role::Reviewer, Variable::Advisor, "on", None),
-            "[roles.reviewer] already launches with advisor on; nothing to change\n"
         );
     }
 

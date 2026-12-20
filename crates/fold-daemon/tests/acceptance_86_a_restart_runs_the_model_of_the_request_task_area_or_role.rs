@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use fold_core::roles::{DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL};
+use fold_core::roles::DEFAULT_LEAD_MODEL;
 use fold_core::{WorkerState, codes};
 use fold_daemon::services::agents::claude::ClaudeVersion;
 use serde_json::json;
@@ -10,13 +10,13 @@ use crate::worker_models::{
     until_runs, until_state, worker, write_config,
 };
 
-/// Acceptance 86: every launch of a worker, a restart and a resume too, runs the model of the latest `start_worker` call that named one, else of its task, else of its area, else of the role setting its assignment started with, else fold's default, and never the model Claude Code reported at a turn start; a Claude Code that takes an advisor gets it in the worker's settings file, unless the advisor is the model the launch runs.
+/// Acceptance 86: every launch of a worker, a restart and a resume too, runs the model of the latest `start_worker` call that named one, else of its task, else of its area, else of the role setting its assignment started with, else fold's default, and never the model Claude Code reported at a turn start; no launch names an advisor in the worker's settings file.
 #[tokio::test]
 async fn acceptance_86_a_restart_or_resume_runs_the_model_of_the_request_task_area_role_or_default()
 {
     let (fake, mut h) = project(Some(ClaudeVersion::new(2, 1, 337))).await;
 
-    // No model anywhere: the lead runs the default of its role, which is the default advisor, so it runs without an advisor.
+    // No model anywhere: the lead runs the default of its role.
     lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
     let first = fake.runs_of(LEAD).remove(0);
     assert_eq!(first.flag("--model"), Some(DEFAULT_LEAD_MODEL));
@@ -39,7 +39,7 @@ async fn acceptance_86_a_restart_or_resume_runs_the_model_of_the_request_task_ar
     restart(&h).await;
     let runs = until_runs(&fake, LEAD, 3).await;
     assert_eq!(runs[2].flag("--model"), Some("claude-haiku-5-5"));
-    assert_eq!(advisor_of(&runs[2]).as_deref(), Some(DEFAULT_ADVISOR));
+    assert_eq!(advisor_of(&runs[2]), None);
     until_state(&h, LEAD, WorkerState::Idle).await;
 
     // A start_worker model resumes the stopped lead with it and stays its request.
@@ -84,5 +84,5 @@ async fn acceptance_86_a_restart_or_resume_runs_the_model_of_the_request_task_ar
     let task_worker = started["worker"]["name"].as_str().unwrap().to_owned();
     let run = until_runs(&fake, &task_worker, 1).await.remove(0);
     assert_eq!(run.flag("--model"), Some("claude-fable-5-2"));
-    assert_eq!(advisor_of(&run).as_deref(), Some(DEFAULT_ADVISOR));
+    assert_eq!(advisor_of(&run), None);
 }

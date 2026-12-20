@@ -122,7 +122,7 @@ enum Command {
     Cost(commands::cost::CostArgs),
     /// Run an experiment on one launch setting of a role, show each arm's numbers, and record the decision; adopting prints the config change for you to apply
     Experiment(commands::experiments::ExperimentArgs),
-    /// Show the project's areas, or change an area's model, MCP servers or advisor: fld area show [NAME], fld area set NAME --model M --mcp a,b --advisor A
+    /// Show the project's areas, or change an area's model or MCP servers: fld area show [NAME], fld area set NAME --model M --mcp a,b
     Area(commands::area::AreaArgs),
     /// Show or choose who starts the project's task workers: standard (the area leads) or compact (also the main agent, for a task whose area has no lead)
     TeamMode(commands::team::TeamModeArgs),

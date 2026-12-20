@@ -263,7 +263,6 @@ model = "fold-dev-stub"
 [roles.reviewer]
 runtime = "omp"
 model = "openai-codex/gpt-review-test"
-advisor_enabled = false
 "#;
 
 const CHECKS: &str = r#"[[check]]
@@ -806,7 +805,6 @@ async fn supervised_omp_reviews_the_authors_revision_and_only_the_current_versio
         assert_eq!(reviewer["route"]["runtime"], "omp");
         assert_eq!(reviewer["route"]["account"], "checker");
         assert_eq!(reviewer["route"]["model"], MODEL);
-        assert!(reviewer["route"]["advisor"].is_null());
         let pending = get(&api, &path).await;
         assert_eq!(pending["summary"]["state"], "open");
         assert_eq!(pending["summary"]["current_version"], version);

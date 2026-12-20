@@ -1333,7 +1333,6 @@ mod tests {
             native: false,
             native_key: None,
             model: model.map(str::to_owned),
-            advisor: None,
             advisor_disabled: false,
             effort: None,
             experiment_arm: None,
