@@ -11,9 +11,9 @@ use fold_daemon::mcp::events::WAIT_FOR_EVENTS;
 use fold_daemon::mcp::identity::REGISTER_AGENT;
 use fold_daemon::mcp::loading::{Seat, always_loaded};
 use fold_daemon::mcp::messages::SEND_MESSAGE;
-use fold_daemon::mcp::reviews::{CREATE_PROPOSAL, UPDATE_PROPOSAL};
+use fold_daemon::mcp::reviews::{CREATE_PROPOSAL, SUBMIT_MAIN_CHANGE, UPDATE_PROPOSAL};
 use fold_daemon::mcp::tasks::CREATE_TASK_PLAN;
-use fold_daemon::mcp::workspaces::GET_WORKSPACE;
+use fold_daemon::mcp::workspaces::{CHANGE_SHARED_FILE, GET_WORKSPACE, OPEN_MAIN_WORKSPACE};
 use rmcp::model::{CallToolResult, JsonObject, Tool};
 use serde_json::{Value, json};
 
@@ -25,7 +25,7 @@ const CALL_LIMIT: Duration = SETUP_CALL_LIMIT;
 /// The longest `wait_for_events` call: its longest wait, 1500 seconds, and a minute more. A lead spends most of its turns in this wait, which runs the whole 1500 seconds under the one-hour prompt cache that a lead's role has by default.
 const WAIT_LIMIT: Duration = Duration::from_secs(1500 + 60);
 
-/// The tools of the seat of a task worker or a lead: the daemon's fold tools that its role uses, the file tools and the shell, all bound to the worker's own workspaces, which the daemon gives again for each call. A lead writes no code, so it gets no file tool that writes; it holds no workspace in its usual work, so it reads the project folder and its skill copies, and its shell runs in its start folder.
+/// The tools of the seat of a task worker, a lead or the supervised main: the daemon's fold tools that its role uses, the file tools and the shell, all bound to the worker's own workspaces, which the daemon gives again for each call. A lead writes no code, so it gets no file tool that writes; it holds no workspace in its usual work, so it reads the project folder and its skill copies, and its shell runs in its start folder. The supervised main works in the project folder without a start folder, as a Claude Code supervised main does, and its file tools write only in its main workspace, the one `submit_main_change` brings onto main.
 pub(super) struct Tools {
     role: Role,
     fold: Connection,
@@ -38,6 +38,8 @@ pub(super) struct Tools {
     socket: PathBuf,
     /// The absolute path of each workspace seen so far, by its id; a workspace keeps its folder for its life.
     paths: HashMap<String, PathBuf>,
+    /// The supervised main's main workspace as `open_main_workspace` last gave it: its id and absolute path. `get_activity` lists only task workspaces, so the main workspace counts once that call gave it and while fold still shows it live.
+    main_workspace: Option<(String, PathBuf)>,
 }
 
 /// What the seat of a task worker or a lead needs from the adapter's arguments.
@@ -50,31 +52,47 @@ pub(super) struct Launch<'a> {
 }
 
 impl Tools {
-    /// Connects to fold and writes the omp prompt. The project folder is the adapter's working directory, and the start folder comes from the worker's environment, as the daemon set both.
+    /// Connects to fold and writes the omp prompt. The project folder is the adapter's working directory, and the start folder comes from the worker's environment, as the daemon set both; the supervised main has none.
     pub(super) async fn connect(launch: Launch<'_>) -> Result<(Self, PathBuf), Error> {
         let root = std::env::current_dir().map_err(|_| Error)?;
-        let start = std::env::var_os(START_DIR_ENV)
-            .map(PathBuf::from)
-            .filter(|start| start.is_absolute())
-            .ok_or(Error)?;
+        let role = launch.role;
+        let start = if role == Role::Main {
+            None
+        } else {
+            Some(
+                std::env::var_os(START_DIR_ENV)
+                    .map(PathBuf::from)
+                    .filter(|start| start.is_absolute())
+                    .ok_or(Error)?,
+            )
+        };
         let agent = AgentName::parse(launch.agent).map_err(|_| Error)?;
         let paths = ProjectPaths::new(&root);
         let tmp = paths.worker_dir(&agent).join("tmp");
         let socket = files::socket().ok_or(Error)?;
-        let role = launch.role;
         let launch_file = launch.launch_prompt.to_path_buf();
         let at = start.clone();
         let daemon = socket.clone();
         let (files, prompt) = tokio::task::spawn_blocking(move || {
             let text = std::fs::read_to_string(&launch_file).map_err(|_| Error)?;
-            let prompt = prompt::write(&paths, &agent, &text, role, &at).map_err(|_| Error)?;
-            let files = files::Files::new(paths.root(), &at, agent.as_str(), files::daemon(daemon));
+            let prompt =
+                prompt::write(&paths, &agent, &text, role, at.as_deref()).map_err(|_| Error)?;
+            let files = files::Files::new(
+                paths.root(),
+                at.as_deref(),
+                agent.as_str(),
+                files::daemon(daemon),
+            );
             Ok::<_, Error>((files, prompt))
         })
         .await
         .map_err(|_| Error)??;
         let (fold, listed) = Connection::open(launch.agent).await?;
-        let shell = shell::Shell::new(start, tmp, launch.run_tag.to_owned(), launch.deny.to_vec());
+        let (run_tag, deny) = (launch.run_tag.to_owned(), launch.deny.to_vec());
+        let shell = match start {
+            Some(start) => shell::Shell::new(start, tmp, run_tag, deny),
+            None => shell::Shell::main(root.clone(), tmp, run_tag, deny),
+        };
         Ok((
             Self {
                 role,
@@ -86,6 +104,7 @@ impl Tools {
                 root,
                 socket,
                 paths: HashMap::new(),
+                main_workspace: None,
             },
             prompt,
         ))
@@ -102,7 +121,7 @@ impl Tools {
                 .as_str()
                 .is_some_and(|name| has_file_tool(self.role, name))
         }));
-        definitions.push(shell::definition());
+        definitions.push(shell::definition(self.role == Role::Main));
         definitions
     }
 
@@ -142,6 +161,12 @@ impl Tools {
             CALL_LIMIT
         };
         let result = self.fold.invoke_within(name, args, limit).await?;
+        if self.role == Role::Main && name == OPEN_MAIN_WORKSPACE {
+            self.main_workspace = body(&result).and_then(|view| {
+                let path = workspace_dir(&self.root, view["path"].as_str()?)?;
+                Some((view["workspace"].as_str()?.to_owned(), path))
+            });
+        }
         Ok(deliver(result))
     }
 
@@ -165,12 +190,17 @@ impl Tools {
         let _ = files::post(self.socket.clone(), crate::hook::STOP_DELIVERED_ROUTE, body).await;
     }
 
-    /// The absolute paths of the worker's own live workspaces now, from `get_activity`, with each new workspace's folder from `get_workspace`, which gives it relative to the project folder. A refusal for the model when fold cannot tell.
+    /// The absolute paths of the worker's own live workspaces now, from `get_activity`, with each new workspace's folder from `get_workspace`, which gives it relative to the project folder; for the supervised main only its main workspace (see [`Tools::main_workspace`]). The read renews the worker's claims, the supervised main's too. A refusal for the model when fold cannot tell.
     async fn own(&mut self) -> Result<Vec<PathBuf>, Value> {
+        let role = self.role;
         let unknown = || {
             refuse(
                 "fold could not list your workspaces",
-                "call the tool again; if it fails again, send_message to your lead",
+                if role == Role::Main {
+                    "call the tool again; if it fails again, tell the humans with send_message"
+                } else {
+                    "call the tool again; if it fails again, send_message to your lead"
+                },
             )
         };
         let args = JsonObject::from_iter([("agent".into(), json!(self.agent))]);
@@ -189,6 +219,13 @@ impl Tools {
             .flat_map(|worker| worker["workspaces"].as_array().cloned().unwrap_or_default())
             .filter_map(|workspace| workspace["ws"].as_str().map(str::to_owned))
             .collect();
+        if role == Role::Main {
+            return self
+                .main_workspace()
+                .await
+                .map(|found| found.into_iter().collect())
+                .ok_or_else(unknown);
+        }
         let mut own = Vec::with_capacity(ids.len());
         for id in ids {
             if !self.paths.contains_key(&id) {
@@ -207,20 +244,40 @@ impl Tools {
         }
         Ok(own)
     }
+
+    /// The supervised main's live main workspace: the one `open_main_workspace` last gave, while `get_workspace` still shows it open, as active or as missing while its folder is gone, and as the main workspace of this agent's worker; `Some(None)` once it closed, or before that call gave one. `None` when fold cannot tell.
+    async fn main_workspace(&mut self) -> Option<Option<PathBuf>> {
+        let Some((id, path)) = self.main_workspace.clone() else {
+            return Some(None);
+        };
+        let args = JsonObject::from_iter([("ws".into(), json!(id))]);
+        let result = self.fold.invoke(GET_WORKSPACE, args).await.ok()?;
+        let live = body(&result).is_some_and(|view| {
+            matches!(view["state"].as_str(), Some("active" | "missing"))
+                && view["task"].is_null()
+                && view["worker"] == self.agent.as_str()
+        });
+        if !live {
+            self.main_workspace = None;
+        }
+        Some(live.then_some(path))
+    }
 }
 
-/// Whether a worker of `role` has the file tool `name`. Only a task worker writes code; a lead plans and starts the workers who write it, or who review it, so it only reads and searches.
+/// Whether a worker of `role` has the file tool `name`. Only a task worker writes code, and the supervised main its direct changes; a lead plans and starts the workers who write it, or who review it, so it only reads and searches.
 fn has_file_tool(role: Role, name: &str) -> bool {
     files::offers(name)
-        && (role == Role::TaskWorker || !matches!(name, files::WRITE_FILE | files::EDIT_FILE))
+        && (matches!(role, Role::TaskWorker | Role::Main)
+            || !matches!(name, files::WRITE_FILE | files::EDIT_FILE))
 }
 
-/// Whether the call of `name` with `args` is one of the consequential acts of a worker of `role`, so its login is checked before the call too: a task worker's proposal, an area lead's plan, a lead's worker start, and a question to the humans. A plain message is not.
+/// Whether the call of `name` with `args` is one of the consequential acts of a worker of `role`, so its login is checked before the call too: a task worker's proposal, a plan of an area lead or the main agent, a worker start, the main agent's direct change and change of a shared file, and a question to the humans. A plain message is not.
 pub(super) fn writes(role: Role, name: &str, args: &Value) -> bool {
     match name {
         CREATE_PROPOSAL | UPDATE_PROPOSAL => role == Role::TaskWorker,
-        CREATE_TASK_PLAN => role == Role::AreaLead,
-        START_WORKER => matches!(role, Role::AreaLead | Role::ReviewLead),
+        CREATE_TASK_PLAN => matches!(role, Role::AreaLead | Role::Main),
+        START_WORKER => matches!(role, Role::AreaLead | Role::ReviewLead | Role::Main),
+        SUBMIT_MAIN_CHANGE | CHANGE_SHARED_FILE => role == Role::Main,
         SEND_MESSAGE => args["asks_human"] == true,
         _ => false,
     }
@@ -341,7 +398,12 @@ mod tests {
 
     #[test]
     fn every_always_loaded_tool_of_the_role_is_offered() {
-        for role in [Role::TaskWorker, Role::AreaLead, Role::ReviewLead] {
+        for role in [
+            Role::TaskWorker,
+            Role::AreaLead,
+            Role::ReviewLead,
+            Role::Main,
+        ] {
             let always = always_loaded(Seat::Role(role));
             let offered = offered(role, always.iter().map(|name| tool(name)).collect());
             assert_eq!(offered.len(), always.len(), "{role}");
@@ -398,7 +460,12 @@ mod tests {
     #[test]
     fn a_lead_reads_and_searches_files_and_writes_none() {
         for name in [files::READ_FILE, files::GLOB, files::GREP] {
-            for role in [Role::TaskWorker, Role::AreaLead, Role::ReviewLead] {
+            for role in [
+                Role::TaskWorker,
+                Role::AreaLead,
+                Role::ReviewLead,
+                Role::Main,
+            ] {
                 assert!(has_file_tool(role, name), "{role} {name}");
             }
         }
@@ -406,8 +473,64 @@ mod tests {
             assert!(!has_file_tool(Role::AreaLead, name), "{name}");
             assert!(!has_file_tool(Role::ReviewLead, name), "{name}");
             assert!(has_file_tool(Role::TaskWorker, name), "{name}");
+            assert!(has_file_tool(Role::Main, name), "{name}");
         }
         assert!(!has_file_tool(Role::TaskWorker, shell::BASH));
+    }
+
+    #[test]
+    fn the_supervised_main_gets_the_tools_its_role_names_and_never_register_agent() {
+        let listed = [
+            "create_task_plan",
+            "start_worker",
+            "wait_for_events",
+            "open_main_workspace",
+            "record_changes",
+            "compare_revisions",
+            "sync_workspace",
+            "submit_main_change",
+            "change_shared_file",
+            "write_handoff",
+            "register_agent",
+            "create_review_checkout",
+            "record_checkpoint",
+        ];
+        let offered: Vec<String> =
+            offered(Role::Main, listed.iter().map(|name| tool(name)).collect())
+                .into_iter()
+                .map(|tool| tool.name.into_owned())
+                .collect();
+        assert_eq!(
+            offered,
+            [
+                "create_task_plan",
+                "start_worker",
+                "wait_for_events",
+                "open_main_workspace",
+                "record_changes",
+                "compare_revisions",
+                "sync_workspace",
+                "submit_main_change",
+                "change_shared_file",
+                "write_handoff"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_plan_a_worker_start_a_direct_change_and_a_question_to_the_humans_check_the_mains_login_first()
+     {
+        let main = |name, args| writes(Role::Main, name, &args);
+        assert!(main(CREATE_TASK_PLAN, json!({})));
+        assert!(main(START_WORKER, json!({"role": "area_lead"})));
+        assert!(main(SUBMIT_MAIN_CHANGE, json!({})));
+        assert!(main(CHANGE_SHARED_FILE, json!({})));
+        assert!(main(SEND_MESSAGE, json!({"asks_human": true})));
+        assert!(!main(SEND_MESSAGE, json!({"to": "web-lead"})));
+        assert!(!main(OPEN_MAIN_WORKSPACE, json!({})));
+        assert!(!main(CREATE_PROPOSAL, json!({})));
+        assert!(!writes(Role::TaskWorker, SUBMIT_MAIN_CHANGE, &json!({})));
+        assert!(!writes(Role::AreaLead, CHANGE_SHARED_FILE, &json!({})));
     }
 
     #[test]

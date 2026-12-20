@@ -56,7 +56,7 @@ impl Tools {
         let socket = files::socket().ok_or(Error)?;
         let (main, at, owner) = (root.clone(), start.clone(), agent.to_owned());
         let files = tokio::task::spawn_blocking(move || {
-            files::Files::new(&main, &at, &owner, files::daemon(socket))
+            files::Files::new(&main, Some(&at), &owner, files::daemon(socket))
         })
         .await
         .map_err(|_| Error)?;
@@ -77,7 +77,7 @@ impl Tools {
     pub(super) fn definitions(&self) -> Vec<Value> {
         let mut definitions = fold_tools::definitions(&self.tools);
         definitions.extend(files::definitions());
-        definitions.push(shell::definition());
+        definitions.push(shell::definition(false));
         definitions
     }
 

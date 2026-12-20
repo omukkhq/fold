@@ -50,6 +50,7 @@ const ANSWER: Duration = Duration::from_secs(2);
 
 const READ_HINT: &str = "read files in your own workspaces, in the project folder, or in the skill copies under .claude/skills of your start folder";
 const WRITE_HINT: &str = "write only inside your own workspace under .fold/ws/";
+const MAIN_WRITE_HINT: &str = "write only inside your main workspace under .fold/ws/; call open_main_workspace to open it or to find its path";
 
 /// Posts the body of [`guard::checkout_answer`] to the daemon's edit route and gives its answer, or the error code when it has none.
 pub(super) type Daemon =
@@ -160,21 +161,30 @@ pub(super) fn definitions() -> Vec<Value> {
 struct Scope {
     /// The project folder, fold main.
     main: Vec<PathBuf>,
-    /// The worker's start folder, which holds the copies of the role skills.
+    /// The worker's start folder, which holds the copies of the role skills. Empty for the supervised main, which has no start folder and reads the skills in the project folder, as a Claude Code supervised main does.
     start: Vec<PathBuf>,
 }
 
 impl Scope {
     /// Blocking.
-    fn new(main: &Path, start: &Path) -> Self {
+    fn new(main: &Path, start: Option<&Path>) -> Self {
         Self {
             main: forms(main),
-            start: forms(start),
+            start: start.map(forms).unwrap_or_default(),
         }
     }
 
     fn main(&self) -> &Path {
         &self.main[0]
+    }
+
+    /// The step a refused write names: the main agent writes only in its main workspace, which `open_main_workspace` gives.
+    fn write_hint(&self) -> &'static str {
+        if self.start.is_empty() {
+            MAIN_WRITE_HINT
+        } else {
+            WRITE_HINT
+        }
     }
 }
 
@@ -198,8 +208,8 @@ pub(super) struct Files {
 }
 
 impl Files {
-    /// The tools of `agent` in the project folder `main`, whose start folder is `start`. Blocking.
-    pub(super) fn new(main: &Path, start: &Path, agent: &str, daemon: Daemon) -> Self {
+    /// The tools of `agent` in the project folder `main`, whose start folder is `start`, `None` for the supervised main. Blocking.
+    pub(super) fn new(main: &Path, start: Option<&Path>, agent: &str, daemon: Daemon) -> Self {
         Self {
             scope: Scope::new(main, start),
             agent: agent.to_owned(),
@@ -760,7 +770,7 @@ fn search(scope: &Scope, own: &[Vec<PathBuf>], args: &SearchArgs) -> Result<Stri
     Ok(listing.text)
 }
 
-/// The folder and the path below it where the worker may write `text`. The guard that the Claude Code hook runs decides first, so a refused write gets the same reason in both runtimes. The guard leaves the workspaces of other agents and every path outside the project to others, so a write it allows still has to land in one of the worker's own workspaces, or in the review checkout the daemon just confirmed is the worker's.
+/// The folder and the path below it where the worker may write `text`. The guard that the Claude Code hook runs decides first, so a refused write gets the same reason in both runtimes; the supervised main has no start folder, so the guard judges it as the main agent, as the hook of a Claude Code supervised main does. The guard leaves the workspaces of other agents and every path outside the project to others, so a write it allows still has to land in one of the worker's own workspaces, or in the review checkout the daemon just confirmed is the worker's.
 fn writable(
     scope: &Scope,
     own: &[Vec<PathBuf>],
@@ -782,7 +792,7 @@ fn writable(
         answer
     });
     if let Some(reason) = refusal {
-        return Err(FoldError::new(codes::FILE_NOT_EDITABLE, reason).with_hint(WRITE_HINT));
+        return Err(FoldError::new(codes::FILE_NOT_EDITABLE, reason).with_hint(scope.write_hint()));
     }
     // The guard names the checkout below the canonical project folder, and the path can name it below the project folder as given.
     let roots = own
@@ -820,7 +830,7 @@ fn writable(
             format!("{} is outside your workspaces", path.display())
         },
     )
-    .with_hint(WRITE_HINT))
+    .with_hint(scope.write_hint()))
 }
 
 /// Makes the missing folders above `rel` below `root`, refusing a link or a file where a folder belongs.
@@ -962,7 +972,7 @@ mod tests {
         }
 
         fn scope(&self) -> Scope {
-            Scope::new(&self.main, &self.start)
+            Scope::new(&self.main, Some(&self.start))
         }
 
         fn call(&self, name: &str, args: Value) -> Value {
@@ -1226,6 +1236,80 @@ mod tests {
     }
 
     #[test]
+    fn the_supervised_main_writes_only_in_its_main_workspace_with_the_hooks_reasons() {
+        let fixture = Fixture::new();
+        let main_ws = fixture.main.join(".fold/ws/main");
+        std::fs::create_dir_all(&main_ws).unwrap();
+        std::fs::create_dir_all(fixture.main.join(".claude/skills/fold")).unwrap();
+        std::fs::write(fixture.main.join(".claude/skills/fold/KINDS.md"), "kinds\n").unwrap();
+        let scope = Scope::new(&fixture.main, None);
+        let call = |name: &str, args: Value| {
+            handle(
+                &scope,
+                name,
+                args,
+                std::slice::from_ref(&main_ws),
+                no_daemon,
+            )
+        };
+        let write = |path: String| call(WRITE_FILE, json!({"path": path, "content": "x\n"}));
+        text(&write(fixture.path(".fold/ws/main/new.txt")));
+        assert_eq!(
+            std::fs::read_to_string(main_ws.join("new.txt")).unwrap(),
+            "x\n"
+        );
+        // The skill files are read in the project folder, as the Claude Code supervised main reads them.
+        assert!(
+            text(&call(
+                READ_FILE,
+                json!({"path": fixture.path(".claude/skills/fold/KINDS.md")})
+            ))
+            .contains("kinds")
+        );
+        // The project folder and a shared path get the reasons the hook of a Claude Code main gives: a session without a start folder is the main agent.
+        for rel in ["src/lib.rs", "design/home.pen"] {
+            let path = fixture.path(rel);
+            let refused = error(&write(path.clone()));
+            let request = Request {
+                cwd: &fixture.main,
+                start: None,
+                operation: Operation::Write(Path::new(&path)),
+            };
+            assert_eq!(refused["code"], codes::FILE_NOT_EDITABLE, "{rel}");
+            assert_eq!(
+                refused["message"].as_str(),
+                guard::decide(&request, no_daemon).as_deref(),
+                "{rel}"
+            );
+            assert_eq!(refused["hint"], MAIN_WRITE_HINT, "{rel}");
+        }
+        let shared = error(&write(fixture.path("design/home.pen")));
+        assert!(
+            shared["message"]
+                .as_str()
+                .unwrap()
+                .contains("call change_shared_file to change it"),
+            "{shared}"
+        );
+        // The hook leaves a task workspace to others; the main agent's file tools still write only in its main workspace.
+        let task = error(&write(fixture.path(".fold/ws/t-1/src/lib.rs")));
+        assert_eq!(task["code"], codes::NOT_WORKSPACE_OWNER);
+        assert_eq!(task["hint"], MAIN_WRITE_HINT);
+        let closed = handle(
+            &scope,
+            WRITE_FILE,
+            json!({"path": fixture.path(".fold/ws/main/new.txt"), "content": "y"}),
+            &[],
+            no_daemon,
+        );
+        assert_eq!(error(&closed)["code"], codes::NOT_WORKSPACE_OWNER);
+        assert_eq!(
+            std::fs::read_to_string(main_ws.join("new.txt")).unwrap(),
+            "x\n"
+        );
+    }
+
+    #[test]
     fn a_review_checkout_is_written_only_once_the_daemon_confirms_it() {
         let fixture = Fixture::new();
         let file = fixture.path(".fold/ws/review-p-1/fix.rs");
@@ -1257,7 +1341,7 @@ mod tests {
         symlink(&fixture.main, &alias).unwrap();
         let through = alias.join(".fold/ws/review-p-1/fix.rs");
         let result = handle(
-            &Scope::new(&alias, &alias.join(".fold/workers/web/start")),
+            &Scope::new(&alias, Some(&alias.join(".fold/workers/web/start"))),
             WRITE_FILE,
             json!({"path": through, "content": "again"}),
             &[],
@@ -1272,7 +1356,7 @@ mod tests {
         let fixture = Fixture::new();
         let files = Files::new(
             &fixture.main,
-            &fixture.start,
+            Some(&fixture.start),
             "web",
             daemon(fixture.dir.path().join("none.sock")),
         );

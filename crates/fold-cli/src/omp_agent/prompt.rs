@@ -19,12 +19,12 @@ pub(super) enum PromptError {
     Io(#[from] io::Error),
 }
 
-/// The system prompt of an omp worker of `role`. omp runs with `--no-skills` and `--no-context-files`, so the prompt carries what Claude Code would load by itself: first `launch`, the role's prompt with the area's instructions that the daemon composed for this launch as it does for a Claude Code worker; then the body of the role skill, which a Claude Code worker loads with its Skill tool; then [`OMP_TOOL_NOTE`]; then the absolute paths of the project folder `root` and the start folder `start`, since every path of the host tools is absolute; and last the project's root instructions file as `(name, text)`, which Claude Code reads from its folder.
+/// The system prompt of an omp worker of `role`. omp runs with `--no-skills` and `--no-context-files`, so the prompt carries what Claude Code would load by itself: first `launch`, the role's prompt with the area's instructions that the daemon composed for this launch as it does for a Claude Code worker; then the body of the role skill, which a Claude Code worker loads with its Skill tool; then [`OMP_TOOL_NOTE`]; then the absolute paths of the project folder `root` and the start folder `start`, which the supervised main has none of, since every path of the host tools is absolute; and last the project's root instructions file as `(name, text)`, which Claude Code reads from its folder.
 pub(super) fn compose(
     launch: &str,
     role: Role,
     root: &Path,
-    start: &Path,
+    start: Option<&Path>,
     instructions: Option<(&str, &str)>,
 ) -> String {
     let mut prompt = launch.to_owned();
@@ -40,13 +40,18 @@ pub(super) fn compose(
     prompt
 }
 
-/// The part that names the worker's folders by their absolute paths.
-fn folders(root: &Path, start: &Path) -> String {
+/// The part that names the worker's folders by their absolute paths. The supervised main works in the project folder without a start folder, and writes only in its main workspace.
+fn folders(root: &Path, start: Option<&Path>) -> String {
     let root = root.display();
-    format!(
-        "# Your folders\n\nThe project folder, fold main, is `{root}`; you only read it. Your start folder is `{start}`. Your workspaces are below `{root}/{WS_DIR}/`: fold's results, such as those of create_workspace and get_workspace, give a workspace's path relative to the project folder, so the workspace `{WS_DIR}/t-12` is `{root}/{WS_DIR}/t-12`. Give every path of `read_file`, `glob`, `grep`, `write_file` and `edit_file`, and the `cwd` of `bash`, as an absolute path.\n",
-        start = start.display()
-    )
+    match start {
+        Some(start) => format!(
+            "# Your folders\n\nThe project folder, fold main, is `{root}`; you only read it. Your start folder is `{start}`. Your workspaces are below `{root}/{WS_DIR}/`: fold's results, such as those of create_workspace and get_workspace, give a workspace's path relative to the project folder, so the workspace `{WS_DIR}/t-12` is `{root}/{WS_DIR}/t-12`. Give every path of `read_file`, `glob`, `grep`, `write_file` and `edit_file`, and the `cwd` of `bash`, as an absolute path.\n",
+            start = start.display()
+        ),
+        None => format!(
+            "# Your folders\n\nThe project folder, fold main, is `{root}`; your file tools only read it, and your shell runs there unless you give it another `cwd` below it. You write files only in your main workspace below `{root}/{WS_DIR}/`: open_main_workspace gives its path relative to the project folder, so the workspace `{WS_DIR}/main` is `{root}/{WS_DIR}/main`. Give every path of `read_file`, `glob`, `grep`, `write_file` and `edit_file`, and the `cwd` of `bash`, as an absolute path.\n"
+        ),
+    }
 }
 
 fn push_part(prompt: &mut String, part: &str) {
@@ -70,7 +75,7 @@ pub(super) fn text(
     paths: &ProjectPaths,
     launch: &str,
     role: Role,
-    start: &Path,
+    start: Option<&Path>,
 ) -> Result<String, PromptError> {
     let instructions = claude_files::instructions_text(paths.root())?;
     Ok(compose(
@@ -90,7 +95,7 @@ pub(super) fn write(
     agent: &AgentName,
     launch: &str,
     role: Role,
-    start: &Path,
+    start: Option<&Path>,
 ) -> Result<PathBuf, PromptError> {
     let prompt = text(paths, launch, role, start)?;
     let dir = paths.worker_dir(agent);
@@ -123,7 +128,7 @@ mod tests {
             launch,
             role,
             Path::new(ROOT),
-            Path::new(START),
+            Some(Path::new(START)),
             instructions,
         )
     }
@@ -180,7 +185,7 @@ mod tests {
                 skill_body(claude_files::role_skill(Role::Reviewer))
             ) < at(&prompt, OMP_TOOL_NOTE)
         );
-        assert!(prompt.ends_with(&folders(Path::new(ROOT), Path::new(START))));
+        assert!(prompt.ends_with(&folders(Path::new(ROOT), Some(Path::new(START)))));
     }
 
     #[test]
@@ -195,6 +200,23 @@ mod tests {
             assert!(prompt.contains(&path), "{path}");
         }
         assert!(prompt.contains("as an absolute path"));
+    }
+
+    #[test]
+    fn the_supervised_mains_prompt_names_the_project_folder_and_its_main_workspace() {
+        let launch = launch_prompt(Role::Main, None, None);
+        let prompt = compose(&launch, Role::Main, Path::new(ROOT), None, None);
+        assert!(prompt.starts_with(&launch));
+        assert!(prompt.ends_with(&folders(Path::new(ROOT), None)));
+        for part in [
+            format!("The project folder, fold main, is `{ROOT}`"),
+            format!("`{ROOT}/.fold/ws/main`"),
+            "open_main_workspace".to_owned(),
+            "as an absolute path".to_owned(),
+        ] {
+            assert!(prompt.contains(&part), "{part}");
+        }
+        assert!(!prompt.contains("Your start folder is"));
     }
 
     #[test]
@@ -228,7 +250,7 @@ mod tests {
         let agent = AgentName::parse("builder").unwrap();
         let start = paths.worker_start_dir(&agent);
         let launch = "# Our task worker\n";
-        let file = write(&paths, &agent, launch, Role::TaskWorker, &start).unwrap();
+        let file = write(&paths, &agent, launch, Role::TaskWorker, Some(&start)).unwrap();
         assert_eq!(file, paths.worker_dir(&agent).join(PROMPT_FILE));
         let written = std::fs::read_to_string(&file).unwrap();
         assert_eq!(
@@ -237,12 +259,12 @@ mod tests {
                 launch,
                 Role::TaskWorker,
                 paths.root(),
-                &start,
+                Some(&start),
                 Some(("CLAUDE.md", RULES))
             )
         );
         // A second launch writes it again.
-        write(&paths, &agent, launch, Role::TaskWorker, &start).unwrap();
+        write(&paths, &agent, launch, Role::TaskWorker, Some(&start)).unwrap();
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0);

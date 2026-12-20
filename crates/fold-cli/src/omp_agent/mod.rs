@@ -28,20 +28,20 @@ mod shell;
 mod worker;
 
 const STARTUP: Duration = Duration::from_secs(24);
-/// The most of its own time the model of a reviewer's turn may take. The time of its tool calls does not count, since each call has a limit of its own, such as a checkout that waits for its setup or a test run in its shell. The turn of a task worker or a lead has no limit of its own.
+/// The most of its own time the model of a reviewer's turn may take. The time of its tool calls does not count, since each call has a limit of its own, such as a checkout that waits for its setup or a test run in its shell. The turn of a task worker, a lead or the supervised main has no limit of its own.
 const TURN: Duration = Duration::from_secs(15 * 60);
 /// The longest turn of a reviewer, its tool calls included, so even a turn that calls its slow tools again and again ends.
 const TURN_MOST: Duration = Duration::from_secs(2 * 60 * 60);
 /// The most tool calls one process of a reviewer answers.
 const REVIEW_CALLS: usize = 1024;
-/// The most tool calls one process of a task worker or a lead answers, enough for a long build or a long watch in one session.
+/// The most tool calls one process of a task worker, a lead or the supervised main answers, enough for a long build or a long watch in one session.
 const WORKER_CALLS: usize = 1 << 20;
 const DRAIN: Duration = Duration::from_secs(2);
 
 /// The role an omp worker serves, with that role's tools. A seat brings the system prompt, the tools and the text of each turn; the process, login, route and usage around them are the same for every seat.
 enum Seat {
     Reviewer(Box<review::Tools>),
-    /// The tools of a task worker or a lead and the file of its system prompt.
+    /// The tools of a task worker, a lead or the supervised main and the file of its system prompt.
     Worker(Box<worker::Tools>, PathBuf),
 }
 
@@ -52,6 +52,8 @@ enum SeatKind {
     TaskWorker,
     AreaLead,
     ReviewLead,
+    /// The supervised main, which fold starts; the user's own interactive main session stays Claude Code.
+    Main,
 }
 
 impl SeatKind {
@@ -62,6 +64,7 @@ impl SeatKind {
             Self::TaskWorker => Some(Role::TaskWorker),
             Self::AreaLead => Some(Role::AreaLead),
             Self::ReviewLead => Some(Role::ReviewLead),
+            Self::Main => Some(Role::Main),
         }
     }
 }
@@ -151,7 +154,7 @@ impl Seat {
         }
     }
 
-    /// Whether the turn reached the end the seat needs, such as a review's verdict or a question to the humans. The turn of a task worker or a lead ends where it ends it.
+    /// Whether the turn reached the end the seat needs, such as a review's verdict or a question to the humans. The turn of a task worker, a lead or the supervised main ends where it ends it.
     fn completed(&self) -> bool {
         match self {
             Self::Reviewer(tools) => tools.completed(),
@@ -159,7 +162,7 @@ impl Seat {
         }
     }
 
-    /// The reason to keep a settled turn going once, with the body that marks its messages delivered: the unread messages of a task worker or a lead, as Claude Code's Stop hook finds them; a reviewer's turn ends at its verdict or question.
+    /// The reason to keep a settled turn going once, with the body that marks its messages delivered: the unread messages of a task worker, a lead or the supervised main, as Claude Code's Stop hook finds them; a reviewer's turn ends at its verdict or question.
     async fn unread(&self) -> Option<(String, Option<serde_json::Value>)> {
         match self {
             Self::Reviewer(_) => None,
@@ -205,7 +208,7 @@ pub(crate) struct Args {
     #[arg(long)]
     run_tag: String,
     /// The file of the role's prompt, which the daemon composed for this launch
-    #[arg(long, required_if_eq_any([("seat", "task-worker"), ("seat", "area-lead"), ("seat", "review-lead")]))]
+    #[arg(long, required_if_eq_any([("seat", "task-worker"), ("seat", "area-lead"), ("seat", "review-lead"), ("seat", "main")]))]
     launch_prompt: Option<PathBuf>,
     /// A `Bash(...)` rule of the role's denied commands; repeated
     #[arg(long = "deny-command")]
@@ -897,7 +900,7 @@ pub(crate) async fn run(args: Args) -> io::Result<()> {
 }
 
 async fn supervise(args: &Args) -> io::Result<()> {
-    // The turn of a task worker or a lead can run long, and each notice that comes meanwhile waits as a turn of its own.
+    // The turn of a task worker, a lead or the supervised main can run long, and each notice that comes meanwhile waits as a turn of its own.
     let queue = if args.seat == SeatKind::Reviewer {
         16
     } else {
@@ -994,6 +997,7 @@ mod tests {
             SeatKind::TaskWorker,
             SeatKind::AreaLead,
             SeatKind::ReviewLead,
+            SeatKind::Main,
         ] {
             let (tx, mut rx) = mpsc::channel(2);
             let pinned = b"{\"type\":\"turn\",\"version\":1,\"text\":\"build\"}\n";

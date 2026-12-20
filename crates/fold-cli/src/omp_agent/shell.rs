@@ -54,13 +54,24 @@ pub(super) async fn renewing<T>(
     }
 }
 
-/// The host tool definition omp registers for the shell.
-pub(super) fn definition() -> Value {
+/// The host tool definition omp registers for the shell. The supervised main's shell runs in the project folder, as a Claude Code supervised main's does; every other worker's in its own workspaces or its start folder.
+pub(super) fn definition(main: bool) -> Value {
+    let (place, folder) = if main {
+        (
+            "It runs in the project folder, or in the folder below it that you give as cwd, such as your main workspace. fold refuses a command that the settings of your role deny.",
+            "Absolute path of the folder to run in: the project folder or a folder below it; the project folder when omitted.",
+        )
+    } else {
+        (
+            "It runs only in a folder of your own workspaces or in your start folder. fold refuses a command that the settings of your role deny, and a command that writes to a shared file of the project folder.",
+            "Absolute path of the folder to run in: a folder of one of your own workspaces, or your start folder; your start folder when omitted.",
+        )
+    };
     json!({"name":BASH, "label":BASH, "loadMode":"essential",
-        "description":"Run a command with sh -c, in a fresh shell each call, and give its exit status and output (standard output and standard error together; a long output keeps its head and tail, and names the file in your private temporary folder that holds it whole, which you read with bash, not read_file). It runs only in a folder of your own workspaces or in your start folder. fold refuses a command that the settings of your role deny, and a command that writes to a shared file of the project folder. A process that the command leaves running is stopped when the command ends.",
+        "description":format!("Run a command with sh -c, in a fresh shell each call, and give its exit status and output (standard output and standard error together; a long output keeps its head and tail, and names the file in your private temporary folder that holds it whole, which you read with bash, not read_file). {place} A process that the command leaves running is stopped when the command ends."),
         "parameters":{"type":"object", "properties":{
             "command":{"type":"string", "description":"The command, as sh -c runs it."},
-            "cwd":{"type":"string", "description":"Absolute path of the folder to run in: a folder of one of your own workspaces, or your start folder; your start folder when omitted."},
+            "cwd":{"type":"string", "description":folder},
             "timeout":{"type":"integer", "minimum":1, "maximum":MOST_SECONDS, "description":"Most seconds the command may run; 600 when omitted."},
         }, "required":["command"], "additionalProperties":false}})
 }
@@ -77,7 +88,10 @@ struct Args {
 
 /// The shell of one omp worker. Its own workspaces come with each call, as for the file tools.
 pub(super) struct Shell {
-    start: PathBuf,
+    /// The folder a command runs in when its call names none: the start folder, or the project folder for the supervised main.
+    home: PathBuf,
+    /// The worker's start folder; `None` for the supervised main, which works in the project folder without one, as a Claude Code supervised main does.
+    start: Option<PathBuf>,
     tmp: PathBuf,
     run_tag: String,
     /// The role's `Bash(...)` deny rules.
@@ -89,6 +103,21 @@ pub(super) struct Shell {
 impl Shell {
     /// The shell of a worker whose start folder is `start` and whose private temporary folder is `tmp`, with the environment of this process.
     pub(super) fn new(start: PathBuf, tmp: PathBuf, run_tag: String, deny: Vec<String>) -> Self {
+        Self::at(start.clone(), Some(start), tmp, run_tag, deny)
+    }
+
+    /// The shell of the supervised main, which runs in the project folder `root`.
+    pub(super) fn main(root: PathBuf, tmp: PathBuf, run_tag: String, deny: Vec<String>) -> Self {
+        Self::at(root, None, tmp, run_tag, deny)
+    }
+
+    fn at(
+        home: PathBuf,
+        start: Option<PathBuf>,
+        tmp: PathBuf,
+        run_tag: String,
+        deny: Vec<String>,
+    ) -> Self {
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
             .filter(|(name, _)| name != "SCCACHE_SERVER_UDS")
             .collect();
@@ -97,6 +126,7 @@ impl Shell {
             tmp.join(SCCACHE_SOCKET).into_os_string(),
         ));
         Self {
+            home,
             start,
             tmp,
             run_tag,
@@ -124,12 +154,15 @@ impl Shell {
     async fn run(&self, args: Args, own: Vec<PathBuf>) -> Result<String, FoldError> {
         let cwd = match &args.cwd {
             Some(text) => Path::new(text).to_path_buf(),
-            None => self.start.clone(),
+            None => self.home.clone(),
         };
-        let start = self.start.clone();
+        let place = match &self.start {
+            Some(start) => Place::Start(start.clone()),
+            None => Place::Main(self.home.clone()),
+        };
         let command = args.command.clone();
         let deny = self.deny.clone();
-        let cwd = tokio::task::spawn_blocking(move || refusal(&start, &own, &cwd, &command, &deny))
+        let cwd = tokio::task::spawn_blocking(move || refusal(&place, &own, &cwd, &command, &deny))
             .await
             .map_err(|_| stopped())??;
         let timeout = args.timeout.unwrap_or(MOST_SECONDS).clamp(1, MOST_SECONDS);
@@ -160,9 +193,17 @@ fn stopped() -> FoldError {
     FoldError::new(codes::INTERNAL_ERROR, "the shell tool stopped").with_hint("call bash again")
 }
 
-/// The folder the command runs in, or why fold refuses the command: a `cwd` that is neither in an own workspace nor the start folder, a command that a deny rule of the role names, or a command that the guard of Claude Code's shell hook refuses, with that hook's reason. Blocking.
+/// Where a worker's shell may run besides its own workspaces.
+enum Place {
+    /// The start folder of a worker that fold starts apart from the project folder.
+    Start(PathBuf),
+    /// The project folder of the supervised main, which works there as a Claude Code supervised main does.
+    Main(PathBuf),
+}
+
+/// The folder the command runs in, or why fold refuses the command: a `cwd` that is neither in an own workspace nor the start folder, or for the supervised main outside the project folder, a command that a deny rule of the role names, or a command that the guard of Claude Code's shell hook refuses, with that hook's reason. The hook judges no shell command of the main agent, which has no start folder, so the supervised main's commands meet only its role's deny rules, as a Claude Code supervised main's Bash does. Blocking.
 fn refusal(
-    start: &Path,
+    place: &Place,
     own: &[PathBuf],
     cwd: &Path,
     command: &str,
@@ -173,41 +214,74 @@ fn refusal(
             codes::INVALID_PATH,
             format!("{} is not an absolute path", cwd.display()),
         )
-        .with_hint("give the absolute path of a folder of your workspace, or leave cwd out"));
+        .with_hint(match place {
+            Place::Start(_) => {
+                "give the absolute path of a folder of your workspace, or leave cwd out"
+            }
+            Place::Main(_) => {
+                "give the absolute path of a folder in the project folder, or leave cwd out"
+            }
+        }));
     }
     let real = std::fs::canonicalize(cwd).map_err(|_| {
         FoldError::new(
             codes::NOT_FOUND,
             format!("no folder is at {}", cwd.display()),
         )
-        .with_hint("give a folder of your workspace, or leave cwd out")
+        .with_hint(match place {
+            Place::Start(_) => "give a folder of your workspace, or leave cwd out",
+            Place::Main(_) => "give a folder in the project folder, or leave cwd out",
+        })
     })?;
     let inside = |dir: &Path, exact: bool| {
         std::fs::canonicalize(dir)
             .is_ok_and(|dir| real == dir || (!exact && real.starts_with(&dir)))
     };
-    if !(inside(start, true) || own.iter().any(|ws| inside(ws, false))) {
-        return Err(FoldError::new(
-            codes::FILE_NOT_EDITABLE,
-            format!(
-                "fold runs your shell commands only in your own workspaces or in your start folder {}",
-                start.display()
-            ),
-        )
-        .with_hint("give the absolute path of a folder of your workspace as cwd"));
-    }
+    let start = match place {
+        Place::Start(start) => {
+            if !(inside(start, true) || own.iter().any(|ws| inside(ws, false))) {
+                return Err(FoldError::new(
+                    codes::FILE_NOT_EDITABLE,
+                    format!(
+                        "fold runs your shell commands only in your own workspaces or in your start folder {}",
+                        start.display()
+                    ),
+                )
+                .with_hint("give the absolute path of a folder of your workspace as cwd"));
+            }
+            Some(start.as_path())
+        }
+        Place::Main(root) => {
+            if !inside(root, false) {
+                return Err(FoldError::new(
+                    codes::FILE_NOT_EDITABLE,
+                    format!(
+                        "fold runs the main agent's shell commands only in the project folder {} or in a folder below it",
+                        root.display()
+                    ),
+                )
+                .with_hint("give the absolute path of a folder in the project folder as cwd, or leave cwd out"));
+            }
+            None
+        }
+    };
     if let Some(rule) = fold_core::roles::denied_command(deny, command) {
         return Err(FoldError::new(
             codes::FILE_NOT_EDITABLE,
             format!("the settings of your role deny this command by the rule {rule}"),
         )
-        .with_hint(
-            "do the step another way, or send_message to your lead if you need the command",
-        ));
+        .with_hint(match place {
+            Place::Start(_) => {
+                "do the step another way, or send_message to your lead if you need the command"
+            }
+            Place::Main(_) => {
+                "do the step another way, or ask the humans with send_message if you need the command"
+            }
+        }));
     }
     let request = Request {
         cwd: &real,
-        start: Some(start),
+        start,
         operation: Operation::Shell(command),
     };
     // A shell command never asks the daemon: only a file write into a review checkout does.
@@ -252,7 +326,7 @@ mod tests {
     fn refused(fixture: &Fixture, cwd: &Path, command: &str, deny: &[&str]) -> Option<String> {
         let deny: Vec<String> = deny.iter().map(|rule| (*rule).to_owned()).collect();
         refusal(
-            &fixture.start,
+            &Place::Start(fixture.start.clone()),
             std::slice::from_ref(&fixture.ws),
             cwd,
             command,
@@ -331,12 +405,44 @@ mod tests {
 
     #[test]
     fn the_definition_names_its_arguments() {
-        let definition = definition();
-        assert_eq!(definition["name"], BASH);
-        let properties = definition["parameters"]["properties"].as_object().unwrap();
-        assert_eq!(
-            properties.keys().collect::<Vec<_>>(),
-            ["command", "cwd", "timeout"]
+        for main in [false, true] {
+            let definition = definition(main);
+            assert_eq!(definition["name"], BASH);
+            let properties = definition["parameters"]["properties"].as_object().unwrap();
+            assert_eq!(
+                properties.keys().collect::<Vec<_>>(),
+                ["command", "cwd", "timeout"]
+            );
+        }
+        assert!(
+            definition(true)["description"]
+                .as_str()
+                .unwrap()
+                .contains("It runs in the project folder")
         );
+    }
+
+    #[test]
+    fn the_supervised_mains_commands_run_in_the_project_folder_with_its_roles_deny_rules_alone() {
+        let fixture = fixture();
+        let shared = fixture.main.join("design");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(fixture.main.join(".fold/shared"), "design\n").unwrap();
+        let main = Place::Main(fixture.main.clone());
+        let refused = |cwd: &Path, command: &str| {
+            refusal(&main, &[], cwd, command, &["Bash(psql:*)".to_owned()])
+                .err()
+                .map(|error| error.message().to_owned())
+        };
+        // The hook judges no shell command of the main agent: the project folder, a workspace and a write to a shared path all run.
+        for cwd in [&fixture.main, &fixture.ws, &fixture.other] {
+            assert_eq!(refused(cwd, "touch x"), None, "{}", cwd.display());
+        }
+        assert_eq!(refused(&fixture.main, "echo x > design/home.pen"), None);
+        let denied = refused(&fixture.main, "psql -c 1").unwrap();
+        assert!(denied.contains("Bash(psql:*)"), "{denied}");
+        let away = tempfile::tempdir().unwrap();
+        let outside = refused(away.path(), "ls").unwrap();
+        assert!(outside.contains("only in the project folder"), "{outside}");
     }
 }
