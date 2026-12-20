@@ -426,7 +426,9 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
                     if !self.route.matches(&message["provider"], &message["model"]) {
                         return Err(Failure::Protocol);
                     }
-                    late = late.saturating_add(1);
+                    if !turn.replays(message, &self.calls) {
+                        late = late.saturating_add(1);
+                    }
                 }
                 Some(
                     "host_tool_cancel" | "host_tool_call" | "message_end" | "tool_execution_start",
@@ -624,12 +626,7 @@ impl Turn {
         max_calls: usize,
     ) -> Result<()> {
         // A paid response counts even when fold then refuses it, so the turn's usage stays whole; only a replay of a response already counted adds nothing.
-        let replayed = self.final_message
-            || message["content"].as_array().is_some_and(|content| {
-                content.iter().any(|b| {
-                    b["type"] == "toolCall" && b["id"].as_str().is_some_and(|id| calls.contains(id))
-                })
-            });
+        let replayed = self.replays(message, calls);
         if !replayed {
             self.count(message)?;
         }
@@ -688,6 +685,16 @@ impl Turn {
         Ok(())
     }
 
+    /// Whether `message` repeats a response that the turn already counted: one after its final message, or one that names a tool call already seen.
+    fn replays(&self, message: &Value, calls: &HashSet<String>) -> bool {
+        self.final_message
+            || message["content"].as_array().is_some_and(|content| {
+                content.iter().any(|b| {
+                    b["type"] == "toolCall" && b["id"].as_str().is_some_and(|id| calls.contains(id))
+                })
+            })
+    }
+
     /// Adds one response's usage, cost and context to the turn.
     fn count(&mut self, message: &Value) -> Result<()> {
         let request = Tokens::parse(&message["usage"])?;
@@ -731,7 +738,9 @@ impl Turn {
                     self.assistant(&mut frame["message"], route, tools, calls, max_calls)?
                 }
                 Some("assistant") => {
-                    self.count(&frame["message"])?;
+                    if !self.replays(&frame["message"], calls) {
+                        self.count(&frame["message"])?;
+                    }
                     return Err(Failure::Protocol);
                 }
                 Some("toolResult" | "user") => (),

@@ -680,6 +680,8 @@ def main():
         signal.signal(sig, interrupt)
     try:
         require(sys.platform == 'linux' and sys.flags.isolated, 'linux_python_isolated_required')
+        # Before any request, so a cap that cannot hold never lets a paid worker start.
+        cap(args)
         api.guard = Watchdog(args.watchdog_fd)
         if args.resume_interrupted_review:
             scripts, task, proposal = interrupted_review(api, args)

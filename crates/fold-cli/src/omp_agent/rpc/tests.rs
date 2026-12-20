@@ -790,6 +790,32 @@ fn a_refused_response_keeps_its_usage_and_cost_in_the_turn() {
 }
 
 #[test]
+fn a_replayed_response_after_a_failed_one_adds_nothing() {
+    let mut turn = Turn::new("p".into());
+    let mut calls = HashSet::from(["a".to_owned()]);
+    let mut accept = |turn: &mut Turn, frame| {
+        turn.accept(
+            frame,
+            &route(),
+            &["get_proposal".to_owned()],
+            &mut calls,
+            &mut HashSet::new(),
+            1024,
+        )
+    };
+    let call = |id: &str| json!([{"type":"toolCall","name":"get_proposal","id":id,"arguments":{"id":"P-1"}}]);
+    assert!(!accept(&mut turn, message("error", json!([]))).unwrap());
+    assert!(accept(&mut turn, message("toolUse", call("a"))).is_err());
+    assert_eq!(turn.calls, 1);
+    assert!(accept(&mut turn, message("toolUse", call("b"))).is_err());
+    let event = json!(turn.partial(None, "failed"));
+    assert_eq!(
+        (event["input"].clone(), event["model_calls"].clone()),
+        (json!(18), json!(2))
+    );
+}
+
+#[test]
 fn omp_answers_a_tool_it_does_not_offer_and_the_turn_goes_on() {
     let unknown = json!([{"type":"toolCall","name":"eval","id":"e","arguments":{"code":"1"}}]);
     let answered = vec![

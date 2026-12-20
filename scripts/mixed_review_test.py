@@ -5,10 +5,12 @@ import contextlib
 import io
 import json
 import os
+import signal
 import stat
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -284,6 +286,27 @@ class Decisions(unittest.TestCase):
         for value in [0.0, -1.0, 21.0, 1]:
             with self.subTest(value=value), self.assertRaises(trial.Stop):
                 trial.cap(SimpleNamespace(max_usd=value))
+
+    def test_a_cap_that_cannot_hold_stops_the_run_before_any_request(self):
+        def refuse(*_):
+            raise AssertionError('no request before the cap is checked')
+
+        # main() sets these for the run; the test process keeps its own.
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+        for value in ['25', 'nan', 'inf', '0']:
+            argv = ['mixed_review.py', '/nonexistent/project', '--fld', '/nonexistent/fld',
+                    '--socket', '/nonexistent/fold.sock', '--omp', '/nonexistent/omp',
+                    '--claude-account', 'default', '--reviewer-account', 'default',
+                    '--reviewer-model', 'openai-codex/gpt-review-test', '--author-model', 'claude-opus-5-5',
+                    '--max-usd', value, '--watchdog-fd', '-1']
+            out = io.StringIO()
+            with (self.subTest(value=value), unittest.mock.patch.object(sys, 'argv', argv),
+                  unittest.mock.patch.object(trial.Daemon, 'request', refuse),
+                  unittest.mock.patch.object(trial, 'Watchdog', refuse),
+                  contextlib.redirect_stdout(out)):
+                self.assertEqual(trial.main(), 1)
+                self.assertEqual(json.loads(out.getvalue())['reason'], 'invalid_spend_cap')
 
     def test_only_the_builder_is_asked_to_call_the_tool_it_is_not_offered(self):
         class Api:

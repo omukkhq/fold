@@ -160,6 +160,8 @@ impl Host {
             // Inside a Claude Code session these name that session's inbox, and an adapter started here would push the test daemon's messages into it.
             .env_remove("CLAUDE_CODE_MESSAGING_SOCKET")
             .env_remove("CLAUDE_CODE_MESSAGING_TOKEN")
+            // A fold worker has the socket of the daemon that started it here, and `fld mcp`, `fld hook` and `fld claude` take it before this host's runtime folder.
+            .env_remove("FOLD_SOCKET")
             // The service files set this marker, and a daemon run as a service passes it to every process it starts, check commands too. A daemon started here would then report itself as the service.
             .env_remove("FOLD_SERVICE")
             .stdin(Stdio::piped())
