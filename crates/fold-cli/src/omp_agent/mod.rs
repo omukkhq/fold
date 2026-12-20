@@ -18,6 +18,14 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::{init::host_paths, output, serve::Dirs};
 use rpc::{Route, Rpc, Turn, Usage};
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the seat of an omp worker that builds offers the file tools"
+    )
+)]
+mod files;
 mod fold_tools;
 #[cfg_attr(
     not(test),
