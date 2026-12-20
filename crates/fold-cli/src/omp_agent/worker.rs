@@ -5,13 +5,14 @@ use std::time::Duration;
 use fold_core::layout::START_DIR_ENV;
 use fold_core::roles::Role;
 use fold_core::{AgentName, FoldError, ProjectPaths, codes};
-use fold_daemon::mcp::agents::GET_ACTIVITY;
+use fold_daemon::mcp::agents::{GET_ACTIVITY, START_WORKER};
 use fold_daemon::mcp::error::tool_error;
 use fold_daemon::mcp::events::WAIT_FOR_EVENTS;
 use fold_daemon::mcp::identity::REGISTER_AGENT;
 use fold_daemon::mcp::loading::{Seat, always_loaded};
 use fold_daemon::mcp::messages::SEND_MESSAGE;
 use fold_daemon::mcp::reviews::{CREATE_PROPOSAL, UPDATE_PROPOSAL};
+use fold_daemon::mcp::tasks::CREATE_TASK_PLAN;
 use fold_daemon::mcp::workspaces::GET_WORKSPACE;
 use rmcp::model::{CallToolResult, JsonObject, Tool};
 use serde_json::{Value, json};
@@ -19,13 +20,14 @@ use serde_json::{Value, json};
 use super::fold_tools::{self, Connection, Error, deliverable, reply};
 use super::{files, prompt, shell};
 
-/// The longest a fold tool call of a task worker may take: long enough for the slowest command, such as recording a large workspace.
+/// The longest a fold tool call of a task worker or an area lead may take: long enough for the slowest command, such as recording a large workspace.
 const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
-/// The longest `wait_for_events` call: its longest wait, 1500 seconds, and a minute more.
+/// The longest `wait_for_events` call: its longest wait, 1500 seconds, and a minute more. An area lead spends most of its turns in this wait, and it starts with the one-hour prompt cache, so fold never cuts the wait short to 270 seconds.
 const WAIT_LIMIT: Duration = Duration::from_secs(1500 + 60);
 
-/// The task worker seat's tools: the daemon's fold tools that its role uses, the file tools and the shell, all bound to the worker's own workspaces, which the daemon gives again for each call.
+/// The tools of the seat of a task worker or an area lead: the daemon's fold tools that its role uses, the file tools and the shell, all bound to the worker's own workspaces, which the daemon gives again for each call. An area lead holds no workspace in its usual work, so its file tools read the project folder and its skill copies and write nowhere, and its shell runs in its start folder.
 pub(super) struct Tools {
+    role: Role,
     fold: Connection,
     tools: Vec<Tool>,
     files: files::Files,
@@ -38,8 +40,9 @@ pub(super) struct Tools {
     paths: HashMap<String, PathBuf>,
 }
 
-/// What the task worker seat needs from the adapter's arguments.
+/// What the seat of a task worker or an area lead needs from the adapter's arguments.
 pub(super) struct Launch<'a> {
+    pub role: Role,
     pub agent: &'a str,
     pub run_tag: &'a str,
     pub launch_prompt: &'a Path,
@@ -64,13 +67,13 @@ impl Tools {
             .ok()
             .flatten()
             .ok_or(Error)?;
+        let role = launch.role;
         let launch_file = launch.launch_prompt.to_path_buf();
         let at = start.clone();
         let daemon = socket.clone();
         let (files, prompt) = tokio::task::spawn_blocking(move || {
             let text = std::fs::read_to_string(&launch_file).map_err(|_| Error)?;
-            let prompt =
-                prompt::write(&paths, &agent, &text, Role::TaskWorker, &at).map_err(|_| Error)?;
+            let prompt = prompt::write(&paths, &agent, &text, role, &at).map_err(|_| Error)?;
             let files = files::Files::new(paths.root(), &at, agent.as_str(), files::daemon(daemon));
             Ok::<_, Error>((files, prompt))
         })
@@ -80,8 +83,9 @@ impl Tools {
         let shell = shell::Shell::new(start, tmp, launch.run_tag.to_owned(), launch.deny.to_vec());
         Ok((
             Self {
+                role,
                 fold,
-                tools: offered(listed),
+                tools: offered(role, listed),
                 files,
                 shell,
                 agent: launch.agent.to_owned(),
@@ -91,6 +95,10 @@ impl Tools {
             },
             prompt,
         ))
+    }
+
+    pub(super) fn role(&self) -> Role {
+        self.role
     }
 
     pub(super) fn definitions(&self) -> Vec<Value> {
@@ -196,22 +204,20 @@ impl Tools {
     }
 }
 
-/// Whether the call of `name` with `args` is one of the worker's consequential acts, so its login is checked before the call too: a proposal or a question to the humans. A plain message is not.
-pub(super) fn writes(name: &str, args: &Value) -> bool {
+/// Whether the call of `name` with `args` is one of the consequential acts of a worker of `role`, so its login is checked before the call too: a task worker's proposal, an area lead's plan or worker start, and a question to the humans. A plain message is not.
+pub(super) fn writes(role: Role, name: &str, args: &Value) -> bool {
     match name {
-        CREATE_PROPOSAL | UPDATE_PROPOSAL => true,
+        CREATE_PROPOSAL | UPDATE_PROPOSAL => role == Role::TaskWorker,
+        CREATE_TASK_PLAN | START_WORKER => role == Role::AreaLead,
         SEND_MESSAGE => args["asks_human"] == true,
         _ => false,
     }
 }
 
-/// The fold tools a task worker gets: those its role loads at every start and those its role text and skill name, never `register_agent`, since fold names the worker. The daemon's own schemas, descriptions and results stay as they are.
-fn offered(listed: Vec<Tool>) -> Vec<Tool> {
-    let texts = [
-        Role::TaskWorker.prompt(),
-        fold_cli::claude_files::role_skill(Role::TaskWorker),
-    ];
-    let always = always_loaded(Seat::Role(Role::TaskWorker));
+/// The fold tools a worker of `role` gets: those its role loads at every start and those its role text and skill name, never `register_agent`, since fold names the worker. The daemon's own schemas, descriptions and results stay as they are.
+fn offered(role: Role, listed: Vec<Tool>) -> Vec<Tool> {
+    let texts = [role.prompt(), fold_cli::claude_files::role_skill(role)];
+    let always = always_loaded(Seat::Role(role));
     listed
         .into_iter()
         .filter(|tool| {
@@ -303,10 +309,13 @@ mod tests {
             "create_task_plan",
             "define_area",
         ];
-        let offered: Vec<String> = offered(listed.iter().map(|name| tool(name)).collect())
-            .into_iter()
-            .map(|tool| tool.name.into_owned())
-            .collect();
+        let offered: Vec<String> = offered(
+            Role::TaskWorker,
+            listed.iter().map(|name| tool(name)).collect(),
+        )
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .collect();
         assert_eq!(
             offered,
             [
@@ -320,19 +329,71 @@ mod tests {
 
     #[test]
     fn every_always_loaded_tool_of_the_role_is_offered() {
-        let always = always_loaded(Seat::Role(Role::TaskWorker));
-        let offered = offered(always.iter().map(|name| tool(name)).collect());
-        assert_eq!(offered.len(), always.len());
+        for role in [Role::TaskWorker, Role::AreaLead] {
+            let always = always_loaded(Seat::Role(role));
+            let offered = offered(role, always.iter().map(|name| tool(name)).collect());
+            assert_eq!(offered.len(), always.len(), "{role}");
+        }
+    }
+
+    #[test]
+    fn an_area_lead_gets_the_tools_its_role_names_and_never_register_agent() {
+        let listed = [
+            "create_task_plan",
+            "start_worker",
+            "wait_for_events",
+            "write_handoff",
+            "claim_request",
+            "submit_request_draft",
+            "complete_task",
+            "register_agent",
+            "create_proposal",
+            "submit_review",
+            "define_area",
+            "pause_project",
+        ];
+        let offered: Vec<String> = offered(
+            Role::AreaLead,
+            listed.iter().map(|name| tool(name)).collect(),
+        )
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .collect();
+        assert_eq!(
+            offered,
+            [
+                "create_task_plan",
+                "start_worker",
+                "wait_for_events",
+                "write_handoff",
+                "claim_request",
+                "submit_request_draft",
+                "complete_task"
+            ]
+        );
     }
 
     #[test]
     fn a_proposal_and_a_question_to_the_humans_check_the_login_first() {
-        assert!(writes(CREATE_PROPOSAL, &json!({})));
-        assert!(writes(UPDATE_PROPOSAL, &json!({})));
-        assert!(writes(SEND_MESSAGE, &json!({"asks_human": true})));
-        assert!(!writes(SEND_MESSAGE, &json!({"to": "lead"})));
-        assert!(!writes(SEND_MESSAGE, &json!({"asks_human": false})));
-        assert!(!writes("get_task", &json!({})));
+        let task_worker = |name, args| writes(Role::TaskWorker, name, &args);
+        assert!(task_worker(CREATE_PROPOSAL, json!({})));
+        assert!(task_worker(UPDATE_PROPOSAL, json!({})));
+        assert!(task_worker(SEND_MESSAGE, json!({"asks_human": true})));
+        assert!(!task_worker(SEND_MESSAGE, json!({"to": "lead"})));
+        assert!(!task_worker(SEND_MESSAGE, json!({"asks_human": false})));
+        assert!(!task_worker("get_task", json!({})));
+        assert!(!task_worker(START_WORKER, json!({})));
+    }
+
+    #[test]
+    fn a_plan_a_worker_start_and_a_question_to_the_humans_check_an_area_leads_login_first() {
+        let lead = |name, args| writes(Role::AreaLead, name, &args);
+        assert!(lead(CREATE_TASK_PLAN, json!({})));
+        assert!(lead(START_WORKER, json!({"role": "task_worker"})));
+        assert!(lead(SEND_MESSAGE, json!({"asks_human": true})));
+        assert!(!lead(SEND_MESSAGE, json!({"to": "main"})));
+        assert!(!lead("wait_for_events", json!({})));
+        assert!(!lead(CREATE_PROPOSAL, json!({})));
     }
 
     #[test]

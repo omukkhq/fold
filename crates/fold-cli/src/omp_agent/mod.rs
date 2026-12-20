@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use fold_core::accounts::AccountName;
 use fold_core::effort::Effort;
+use fold_core::roles::Role;
 use fold_daemon::services::agents::accounts::omp::{self, Binding};
 use fold_daemon::services::agents::omp::{WorkerEvent as Event, frames::FRAME};
 use serde::Deserialize;
@@ -27,19 +28,19 @@ mod shell;
 mod worker;
 
 const STARTUP: Duration = Duration::from_secs(24);
-/// The longest turn of a reviewer. A task worker's turn has no limit of its own: each of its shell commands and fold calls has one.
+/// The longest turn of a reviewer. The turn of a task worker or an area lead has no limit of its own: each of its shell commands and fold calls has one.
 const TURN: Duration = Duration::from_secs(15 * 60);
 /// The most tool calls one process of a reviewer answers.
 const REVIEW_CALLS: usize = 1024;
-/// The most tool calls one process of a task worker answers, enough for a long build in one session.
+/// The most tool calls one process of a task worker or an area lead answers, enough for a long build or a long watch in one session.
 const WORKER_CALLS: usize = 1 << 20;
 const DRAIN: Duration = Duration::from_secs(2);
 
 /// The role an omp worker serves, with that role's tools. A seat brings the system prompt, the tools and the text of each turn; the process, login, route and usage around them are the same for every seat.
 enum Seat {
     Reviewer(Box<review::Tools>),
-    /// A task worker's tools and the file of its system prompt.
-    TaskWorker(Box<worker::Tools>, PathBuf),
+    /// The tools of a task worker or an area lead and the file of its system prompt.
+    Worker(Box<worker::Tools>, PathBuf),
 }
 
 /// The seat the daemon names on the command line.
@@ -47,29 +48,42 @@ enum Seat {
 enum SeatKind {
     Reviewer,
     TaskWorker,
+    AreaLead,
+}
+
+impl SeatKind {
+    /// The role of a seat that works with fold, file and shell tools; `None` for the reviewer.
+    fn worker_role(self) -> Option<Role> {
+        match self {
+            Self::Reviewer => None,
+            Self::TaskWorker => Some(Role::TaskWorker),
+            Self::AreaLead => Some(Role::AreaLead),
+        }
+    }
 }
 
 impl Seat {
     async fn connect(args: &Args) -> Result<Self, fold_tools::Error> {
-        match (args.seat, &args.proposal, args.version) {
-            (SeatKind::Reviewer, Some(proposal), Some(version)) => {
+        match (args.seat.worker_role(), &args.proposal, args.version) {
+            (None, Some(proposal), Some(version)) => {
                 review::Tools::connect(&args.agent, &args.session_id, proposal, version)
                     .await
                     .map(|tools| Self::Reviewer(Box::new(tools)))
             }
-            (SeatKind::TaskWorker, None, None) => {
+            (Some(role), None, None) => {
                 let (Some(run_tag), Some(launch_prompt)) = (&args.run_tag, &args.launch_prompt)
                 else {
                     return Err(fold_tools::Error);
                 };
                 let launch = worker::Launch {
+                    role,
                     agent: &args.agent,
                     run_tag,
                     launch_prompt,
                     deny: &args.deny_commands,
                 };
                 let (tools, prompt) = worker::Tools::connect(launch).await?;
-                Ok(Self::TaskWorker(Box::new(tools), prompt))
+                Ok(Self::Worker(Box::new(tools), prompt))
             }
             _ => Err(fold_tools::Error),
         }
@@ -79,14 +93,14 @@ impl Seat {
     fn prompt(&self) -> [&std::ffi::OsStr; 2] {
         match self {
             Self::Reviewer(_) => ["--system-prompt".as_ref(), review::PROMPT.as_ref()],
-            Self::TaskWorker(_, file) => ["--append-system-prompt".as_ref(), file.as_os_str()],
+            Self::Worker(_, file) => ["--append-system-prompt".as_ref(), file.as_os_str()],
         }
     }
 
     fn definitions(&self) -> Vec<serde_json::Value> {
         match self {
             Self::Reviewer(tools) => tools.definitions(),
-            Self::TaskWorker(tools, _) => tools.definitions(),
+            Self::Worker(tools, _) => tools.definitions(),
         }
     }
 
@@ -94,7 +108,7 @@ impl Seat {
     fn writes(&self, name: &str, args: &serde_json::Value) -> bool {
         match self {
             Self::Reviewer(_) => review::writes(name),
-            Self::TaskWorker(..) => worker::writes(name, args),
+            Self::Worker(tools, _) => worker::writes(tools.role(), name, args),
         }
     }
 
@@ -105,7 +119,7 @@ impl Seat {
     ) -> Result<serde_json::Value, fold_tools::Error> {
         match self {
             Self::Reviewer(tools) => tools.call(name, args).await,
-            Self::TaskWorker(tools, _) => tools.call(name, args).await,
+            Self::Worker(tools, _) => tools.call(name, args).await,
         }
     }
 
@@ -113,7 +127,7 @@ impl Seat {
     async fn recheck(&mut self, version: Option<u32>) -> Result<(), fold_tools::Error> {
         match (self, version) {
             (Self::Reviewer(tools), Some(version)) => tools.recheck(version).await,
-            (Self::TaskWorker(..), None) => Ok(()),
+            (Self::Worker(..), None) => Ok(()),
             _ => Err(fold_tools::Error),
         }
     }
@@ -126,28 +140,28 @@ impl Seat {
                 args.proposal.as_deref().unwrap_or_default(),
                 version.unwrap_or_default()
             ),
-            Self::TaskWorker(..) => format!("fold:\n{text}"),
+            Self::Worker(..) => format!("fold:\n{text}"),
         }
     }
 
-    /// Whether the turn reached the end the seat needs, such as a review's verdict or a question to the humans. A task worker's turn ends where the worker ends it.
+    /// Whether the turn reached the end the seat needs, such as a review's verdict or a question to the humans. The turn of a task worker or an area lead ends where it ends it.
     fn completed(&self) -> bool {
         match self {
             Self::Reviewer(tools) => tools.completed(),
-            Self::TaskWorker(..) => true,
+            Self::Worker(..) => true,
         }
     }
 
-    /// The reason to keep a settled turn going once, with the body that marks its messages delivered: a task worker's unread messages, as Claude Code's Stop hook finds them; a reviewer's turn ends at its verdict or question.
+    /// The reason to keep a settled turn going once, with the body that marks its messages delivered: the unread messages of a task worker or an area lead, as Claude Code's Stop hook finds them; a reviewer's turn ends at its verdict or question.
     async fn unread(&self) -> Option<(String, Option<serde_json::Value>)> {
         match self {
             Self::Reviewer(_) => None,
-            Self::TaskWorker(tools, _) => tools.unread().await,
+            Self::Worker(tools, _) => tools.unread().await,
         }
     }
 
     async fn delivered(&self, body: serde_json::Value) {
-        if let Self::TaskWorker(tools, _) = self {
+        if let Self::Worker(tools, _) = self {
             tools.delivered(body).await;
         }
     }
@@ -156,14 +170,14 @@ impl Seat {
     fn turn_limit(&self) -> Duration {
         match self {
             Self::Reviewer(_) => TURN,
-            Self::TaskWorker(..) => Duration::MAX,
+            Self::Worker(..) => Duration::MAX,
         }
     }
 
     fn calls(&self) -> usize {
         match self {
             Self::Reviewer(_) => REVIEW_CALLS,
-            Self::TaskWorker(..) => WORKER_CALLS,
+            Self::Worker(..) => WORKER_CALLS,
         }
     }
 }
@@ -181,10 +195,10 @@ pub(crate) struct Args {
     #[arg(long, required_if_eq("seat", "reviewer"))]
     version: Option<u32>,
     /// The tag of this process of the worker, unique on the host, which every shell command of the worker carries as `FOLD_WORKER_RUN`
-    #[arg(long, required_if_eq("seat", "task-worker"))]
+    #[arg(long, required_if_eq_any([("seat", "task-worker"), ("seat", "area-lead")]))]
     run_tag: Option<String>,
     /// The file of the role's prompt, which the daemon composed for this launch
-    #[arg(long, required_if_eq("seat", "task-worker"))]
+    #[arg(long, required_if_eq_any([("seat", "task-worker"), ("seat", "area-lead")]))]
     launch_prompt: Option<PathBuf>,
     /// A `Bash(...)` rule of the role's denied commands; repeated
     #[arg(long = "deny-command")]
@@ -269,7 +283,7 @@ fn invalid() -> io::Error {
     io::Error::other("invalid omp worker transport")
 }
 
-/// A dedicated thread can stop with the process while stdin remains open; a blocked Tokio stdin read would keep runtime shutdown waiting for the daemon. A full queue is fatal, never a reason to block an abort behind a turn. A reviewer's turn must carry its version and a task worker's none.
+/// A dedicated thread can stop with the process while stdin remains open; a blocked Tokio stdin read would keep runtime shutdown waiting for the daemon. A full queue is fatal, never a reason to block an abort behind a turn. A reviewer's turn must carry its version, and the turn of every other seat none.
 fn read_input(
     mut reader: impl BufRead,
     tx: &mpsc::Sender<Input>,
@@ -781,7 +795,7 @@ async fn serve(
 
 pub(crate) async fn run(args: Args) -> io::Result<()> {
     // Before any child starts, so no shell command inherits a descriptor of the process that started the adapter.
-    if args.seat == SeatKind::TaskWorker {
+    if args.seat != SeatKind::Reviewer {
         fold_cli::shell_run::close_inherited_on_exec();
     }
     omp::pin_program();
@@ -794,10 +808,10 @@ pub(crate) async fn run(args: Args) -> io::Result<()> {
 }
 
 async fn supervise(args: &Args) -> io::Result<()> {
-    // A task worker's turn can run long, and each notice that comes meanwhile waits as a turn of its own.
+    // The turn of a task worker or an area lead can run long, and each notice that comes meanwhile waits as a turn of its own.
     let queue = match args.seat {
         SeatKind::Reviewer => 16,
-        SeatKind::TaskWorker => 1024,
+        SeatKind::TaskWorker | SeatKind::AreaLead => 1024,
     };
     let (tx, mut rx) = mpsc::channel(queue);
     let (close, stop) = oneshot::channel();
@@ -885,18 +899,20 @@ mod tests {
     }
 
     #[test]
-    fn a_task_workers_turn_carries_no_version() {
-        let (tx, mut rx) = mpsc::channel(2);
-        let pinned = b"{\"type\":\"turn\",\"version\":1,\"text\":\"build\"}\n";
-        assert!(read_input(&pinned[..], &tx, SeatKind::TaskWorker).is_err());
-        assert!(rx.try_recv().is_err());
-        let stream = b"{\"type\":\"init\"}\n{\"type\":\"turn\",\"text\":\"build\"}\n";
-        read_input(&stream[..], &tx, SeatKind::TaskWorker).unwrap();
-        assert!(matches!(rx.try_recv(), Ok(Input::Init)));
-        assert!(matches!(
-            rx.try_recv(),
-            Ok(Input::Turn { version: None, .. })
-        ));
+    fn the_turn_of_a_task_worker_or_an_area_lead_carries_no_version() {
+        for seat in [SeatKind::TaskWorker, SeatKind::AreaLead] {
+            let (tx, mut rx) = mpsc::channel(2);
+            let pinned = b"{\"type\":\"turn\",\"version\":1,\"text\":\"build\"}\n";
+            assert!(read_input(&pinned[..], &tx, seat).is_err());
+            assert!(rx.try_recv().is_err());
+            let stream = b"{\"type\":\"init\"}\n{\"type\":\"turn\",\"text\":\"build\"}\n";
+            read_input(&stream[..], &tx, seat).unwrap();
+            assert!(matches!(rx.try_recv(), Ok(Input::Init)));
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Input::Turn { version: None, .. })
+            ));
+        }
     }
 
     #[test]
