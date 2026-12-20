@@ -173,7 +173,7 @@ pub enum ConfineError {
     Blocking(#[from] tokio::task::JoinError),
 }
 
-/// Runs `sh -c <command>` in its own process group, under Landlock where the host has it, and waits until it ends, its time runs out or `abort` completes. Every process the command started that still runs then, also one that left the process group with `setsid` or a double fork, is killed: the runner process is made a child subreaper, so orphaned descendants come back to it and are reaped. So a command never leaves a process behind, and each call starts with nothing of the one before. Without Landlock the command runs unconfined, and the outcome says so.
+/// Runs `sh -c <command>` in its own process group, under Landlock where the host has it, and waits until it ends, its time runs out or `abort` completes. Then it kills the processes of the command that still run: those in its process group, those whose environment still holds the command's [`CALL_ENV`] entry, also after `setsid` or a double fork, and every process below one of them. The runner process is made a child subreaper, so those whose parent died come back to it and are reaped. A process that left the group and cleared its environment, such as one started with `setsid env -i`, is not found. Without Landlock the command runs unconfined, and the outcome says so.
 pub async fn run(
     spec: ShellRun,
     abort: impl Future<Output = ()>,
@@ -226,7 +226,7 @@ pub async fn run(
     })
 }
 
-/// Kills every process that carries `RUN_TAG_ENV=<run_tag>`, with its descendants, and reaps those that came back to this process. It blocks for up to two seconds, so an async caller runs it on a blocking thread. On a system without `/proc` it finds nothing.
+/// Kills every process whose environment holds `RUN_TAG_ENV=<run_tag>`, and every process below one of them, and reaps those that came back to this process; a process that cleared its environment and left that tree is not found. It blocks for up to two seconds, so an async caller runs it on a blocking thread. On a system without `/proc` it finds nothing.
 pub fn kill_run(run_tag: &str) {
     sweep::sweep(&format!("{RUN_TAG_ENV}={run_tag}"), None, None);
 }
