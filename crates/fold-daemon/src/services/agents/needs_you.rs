@@ -884,7 +884,7 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
             item.reason = Some(match row.planned_runtime {
                 Runtime::Claude => MODEL_UNREACHABLE_HINT.to_owned(),
                 Runtime::Omp => {
-                    "check omp's login and usage limit for the provider of this reviewer's model"
+                    "check omp's login and usage limit for the provider of this worker's model"
                         .to_owned()
                 }
             });

@@ -251,7 +251,7 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
             "the project's account for the role's provider has no login of the role's harness: add that login to the account on the host (`fld account login <name>` for Claude Code, with `--provider <provider> --runtime omp` for omp) or select default (the harness's own login) in Settings → Accounts, then message the worker to resume it",
         ),
         codes::OMP_ROUTE_CHANGED => Some(
-            "omp now sends this assignment's model to another API or address than at its first launch: check omp's login and model for the provider; when the new destination is expected, stop this reviewer so that the review lead assigns a new one, which records the new destination",
+            "omp now sends this assignment's model to another API or address than at its first launch: check omp's login and model for the provider; when the new destination is expected, stop this worker so that its lead starts a new one, which records the new destination",
         ),
         codes::OMP_MODEL_NOT_LISTED => Some(
             "omp lists no such model for the selected login: choose a model that `omp models` lists in Settings → Agents, then message the worker to resume it",

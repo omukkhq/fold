@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-// A supervised omp task worker builds its task on the real `fld omp-agent` adapter and the scripted omp of `mixed_review`: it writes with fold's file tools, runs its shell, records, runs the checks, waits for them and proposes. A Claude Code reviewer (`fld dev stub`) requests changes, the same omp worker resumes in its own session and sends v2, and fold integrates it. `mixed_review::an_omp_task_worker_writes_only_into_its_own_workspace` holds the boundary of its writes.
+// A supervised omp task worker builds its task on the real `fld omp-agent` adapter and the scripted omp of `mixed_review`: it writes with fold's file tools, runs its shell, records, runs the checks, waits for them and proposes. It is stopped, a Claude Code reviewer (`fld dev stub`) requests changes, the same omp worker resumes its own session in a new process and sends v2, and fold integrates it. `mixed_review::an_omp_task_worker_writes_only_into_its_own_workspace` holds the boundary of its writes.
 
 use std::fs;
 
@@ -41,6 +41,17 @@ async fn acceptance_116_an_omp_task_worker_builds_revises_and_integrates() {
         "Your start folder is `{}`",
         folder.join("start").display()
     )));
+    // A stop keeps the worker's session and claims; the requested changes resume it.
+    run.main.ok("stop_worker", json!({"name": "builder"})).await;
+    eventually(WAIT, async || {
+        let view = get(&run.api, "/workers").await;
+        if worker(&view, "builder")["state"] == "stopped" {
+            Ok(())
+        } else {
+            Err(view)
+        }
+    })
+    .await;
 
     script(
         &run.root,
@@ -89,7 +100,7 @@ async fn acceptance_116_an_omp_task_worker_builds_revises_and_integrates() {
         fs::read_to_string(run.home.join("worker-v2")).unwrap(),
         proposal
     );
-    // The same omp session revised the proposal, in the process that built it or in a later one that resumed it.
+    // A new process resumed the same omp session to revise the proposal.
     let prompts: Vec<Value> = fs::read_to_string(run.home.join("prompts"))
         .unwrap()
         .lines()
@@ -104,10 +115,8 @@ async fn acceptance_116_an_omp_task_worker_builds_revises_and_integrates() {
         })
         .unwrap_or_else(|| panic!("{prompts:?}"));
     assert_eq!(revision["session"], session.as_str());
-    assert!(
-        revision["process"] == prompts[0]["process"] || revision["resumed"] == true,
-        "{prompts:?}"
-    );
+    assert_ne!(revision["process"], prompts[0]["process"], "{prompts:?}");
+    assert_eq!(revision["resumed"], true, "{prompts:?}");
     assert!(
         prompts
             .iter()
