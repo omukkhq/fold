@@ -87,6 +87,18 @@ describe("open sets", () => {
     expect(waitingSets([], "tanim")).toBe(0);
   });
 
+  it("keeps each later ask that an item stands for open in its thread", () => {
+    const folded = [
+      needsItem({
+        kind: "question",
+        message: "m-1",
+        later_asks: ["m-4", "m-6"],
+      }),
+    ];
+    expect([...openAskIds(folded, "tanim")]).toEqual(["m-1", "m-4", "m-6"]);
+    expect(waitingSets(folded, "tanim")).toBe(3);
+  });
+
   it("lists the chat's open sets oldest first", () => {
     const sets = chatSets(chat, new Set(["m-3", "m-1"]));
     expect(sets.map((s) => s.message.id)).toEqual(["m-1", "m-3"]);

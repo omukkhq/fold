@@ -5,11 +5,18 @@ use thiserror::Error;
 use crate::error::{FoldError, codes};
 
 pub mod accounts;
+pub mod assignment;
 pub mod carry;
+pub mod context_size;
 pub mod cost;
+pub mod effort;
+pub mod experiments;
 pub mod presence;
+pub mod profiles;
 pub mod push;
+pub mod recovery;
 pub mod roles;
+pub mod session_files;
 pub mod start_queue;
 pub mod tool_schemas;
 pub mod transcript;

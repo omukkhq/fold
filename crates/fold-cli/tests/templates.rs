@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 119] = [
+const FOLD_TOOLS: [&str; 136] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -113,6 +113,23 @@ const FOLD_TOOLS: [&str; 119] = [
     "get_ready_tasks",
     "get_task",
     "list_decisions",
+    "search_knowledge",
+    "record_observation",
+    "propose_project_rule",
+    "get_conflict_report",
+    "draft_goal",
+    "submit_goal",
+    "get_goal_progress",
+    "link_goal_evidence",
+    "get_plan_candidate",
+    "propose_replan",
+    "get_replan",
+    "get_goal",
+    "list_goals",
+    "get_milestone",
+    "get_goal_cost",
+    "get_adoption_preview",
+    "get_task_ownership",
     "create_task",
     "create_task_plan",
     "publish_task_plan",
@@ -214,10 +231,12 @@ const FOLD_TOOLS: [&str; 119] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 0] = [];
+const PENDING_TOOLS: [&str; 2] = ["get_replan", "get_adoption_preview"];
 
 /// Every code of the error table and the named `invalid_request` reasons.
-const FOLD_ERROR_CODES: [&str; 221] = [
+const FOLD_ERROR_CODES: [&str; 252] = [
+    "knowledge_off",
+    "knowledge_closed",
     "invalid_id",
     "invalid_timestamp",
     "invalid_request",
@@ -255,6 +274,30 @@ const FOLD_ERROR_CODES: [&str; 221] = [
     "seed_exists",
     "doctor_checks_failed",
     "service_install_failed",
+    "goal_version_stale",
+    "goal_request_conflict",
+    "goal_not_pending",
+    "goal_not_approved",
+    "milestone_blocked",
+    "plan_version_stale",
+    "plan_request_conflict",
+    "plan_decision_conflict",
+    "plan_approval_required",
+    "flow_origin_invalid",
+    "flow_origin_stale",
+    "flow_origin_conflict",
+    "goal_evidence_invalid",
+    "goal_evidence_stale",
+    "goal_evidence_blocked",
+    "main_message_conflict",
+    "main_unavailable",
+    "delegation_exceeded",
+    "delegation_inactive",
+    "retry_limit_reached",
+    "amendment_target_started",
+    "adoption_conflict",
+    "goal_paused",
+    "goal_cancelled",
     "task_not_found",
     "task_closed",
     "label_exists",
@@ -359,6 +402,7 @@ const FOLD_ERROR_CODES: [&str; 221] = [
     "permission_question_not_found",
     "permission_question_closed",
     "worker_peer_refused",
+    "main_session_peer_refused",
     "client_header_required",
     "invalid_task_kind",
     "task_kind_denied",
@@ -379,6 +423,7 @@ const FOLD_ERROR_CODES: [&str; 221] = [
     "file_not_editable",
     "checks_file_invalid",
     "checks_running",
+    "checks_repeated_failure",
     "check_run_not_found",
     "check_cancel_denied",
     "check_run_ended",
@@ -415,6 +460,9 @@ const FOLD_ERROR_CODES: [&str; 221] = [
     "account_exists",
     "account_not_found",
     "account_token_rejected",
+    "account_runtime_mismatch",
+    "omp_model_not_listed",
+    "omp_route_changed",
     "daemon_restarting",
     "main_session_taken_over",
     "invalid_permission_rule",
@@ -445,7 +493,7 @@ const FOLD_ERROR_CODES: [&str; 221] = [
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 34] = [
+const INVALID_REQUEST_REASONS: [&str; 55] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -480,9 +528,44 @@ const INVALID_REQUEST_REASONS: [&str; 34] = [
     "fields_for_human_task",
     "evidence_empty",
     "evidence_too_long",
+    "unknown_criterion",
+    "retry_failure",
+    "no_operations",
+    "unknown_key",
+    "key_in_several_operations",
+    "unclassified",
+    "duplicate_split",
+    "empty_split",
+    "unticked_steps",
+    "child_parent",
+    "child_area",
+    "child_kind",
+    "child_marks",
+    "child_needs",
+    "self_order",
+    "target_outside_milestone",
+    "criterion_outside_milestone",
+    "criterion_not_served",
+    "corrective_placement",
+    "operation_not_for_kind",
+    "adoption_shape",
 ];
 
-const NON_TOOL_NAMES: [&str; 152] = [
+const NON_TOOL_NAMES: [&str; 167] = [
+    "awaiting_approval",
+    "preview_changed",
+    "check_run",
+    "team_mode",
+    "area_provider",
+    "area_tool",
+    "lead_provider",
+    "expected_scope",
+    "expected_paths",
+    "later_asks",
+    "flow_test_state",
+    "expected_goal_version",
+    "request_key",
+    "milestone_ids",
     "human_approval",
     "human_approval_kept",
     "not_required",
@@ -515,6 +598,7 @@ const NON_TOOL_NAMES: [&str; 152] = [
     "clear_instructions",
     "clear_model",
     "clear_advisor",
+    "advisor_enabled",
     "requested_model",
     "clear_mcp",
     "deny_commands",
@@ -681,6 +765,16 @@ fn role_sections(role: Role) -> &'static [&'static str] {
 fn role_steps(role: Role) -> &'static [&'static str] {
     match role {
         Role::Main => &[
+            "draft_goal",
+            "submit_goal",
+            "get_goal_progress",
+            "link_goal_evidence",
+            "get_plan_candidate",
+            "propose_replan",
+            "get_goal_cost",
+            "get_goal",
+            "list_goals",
+            "get_milestone",
             "define_area",
             "update_area",
             "create_label",
@@ -1272,6 +1366,27 @@ fn each_role_reaches_every_step_of_its_role() {
 /// A rule that several skills need sits in one section that each of them includes, so it is in every skill that needs it and once in each.
 #[test]
 fn each_shared_rule_is_once_in_every_skill_that_needs_it() {
+    let plan = "Before your first edit, write a short plan for yourself";
+    assert!(!fold_core::main_prompt().contains(plan));
+    assert!(
+        role_skill(Role::Main)
+            .contains("`BUILDING.md`: building a task. Read it before you build a task of `main`.")
+    );
+    for role in [Role::TaskWorker, Role::Main] {
+        assert!(!role.prompt().contains(plan), "{role} repeats the skill");
+        let reading = role_reading(role);
+        assert_eq!(reading.matches(plan).count(), 1, "{role}");
+        for rule in [
+            "the existing code you will reuse and what you searched for to find it",
+            "the input variants and failure paths; the tests",
+            "Do not edit the workspace files until `checks.finished` comes",
+            "stops the run at once with the reason files_changed",
+            "call `sync_workspace(ws)` before you work in the workspace again",
+            "until then `record_changes` and `update_proposal` fail with `workspace_write_unfinished`",
+        ] {
+            assert!(reading.contains(rule), "{role}: {rule}");
+        }
+    }
     let requester = "The requester and its deputy decide a draft; once an agent requester has stopped, the main agent and a named human decide it too.";
     for text in Role::ALL.into_iter().map(role_skill).chain([index()]) {
         assert_eq!(text.matches(requester).count(), 1);
@@ -1447,6 +1562,31 @@ fn the_main_skill_states_the_rules_of_the_main_prompt() {
 }
 
 #[test]
+fn the_main_skill_plans_under_a_granted_delegation_and_names_each_route() {
+    let skill = role_skill(Role::Main);
+    for rule in [
+        "Show the plan summary and wait for an explicit OK before creating work, unless a granted delegation covers the plan.",
+        "only `standing` `granted` lets you act on its terms without a person's decision",
+        "with `propose_replan`, a `reason` and the `criteria` the change serves",
+        "For supervised main, the state `awaiting_approval` with its `escalations` means a person decides in Plan reviews.",
+        "Personal main gets `delegation_exceeded`, `retry_limit_reached` or `delegation_inactive` for a change the grant does not cover: show that plan to the user and pass their words as `approval`.",
+        "Never split, order or add a prerequisite to a task that has a live claim, ever had a workspace or is Done: fold refuses it with `amendment_target_started`.",
+        "one `retry` operation within the limit",
+        "corrective work needs a successor goal version",
+        "A reopen still needs the user's words.",
+    ] {
+        assert!(skill.contains(rule), "{rule}");
+    }
+    for value in [
+        "`total_micro_usd`",
+        "`rework_micro_usd`",
+        "`turns_without_cost`, the turns and stops",
+    ] {
+        assert!(REFERENCE.contains(value), "{value}");
+    }
+}
+
+#[test]
 fn the_templates_name_the_human_approval_and_gate_values_of_proposals() {
     for (name, text) in skill_files()
         .into_iter()
@@ -1583,6 +1723,14 @@ fn the_templates_describe_a_park_on_tasks_or_an_ask() {
     for role in [Role::Main, Role::ReviewLead] {
         assert!(role_reading(role).contains(call), "{role}");
     }
+}
+
+/// The main agent reads the reference, so a sentence that lets its session sign in as the user makes it try `fld web` or `fld token create` and meet `main_session_peer_refused`.
+#[test]
+fn the_reference_keeps_the_main_session_from_signing_in_as_the_user() {
+    assert!(!REFERENCE.contains("trusted terminal"));
+    assert!(!REFERENCE.contains("can sign in as the user"));
+    assert!(REFERENCE.contains("They also refuse every process of the main agent's session that `fld claude` or `fld new` started, with `main_session_peer_refused`"));
 }
 
 /// fold writes a task id for each `#<key>` of its own plan or draft, so a planner who is not told replaces the keys by hand. A mention in the text of a heading is replaced too, so the limits name none. A key in the form of a task id is refused, so the plan rule and the card rule state it in the same words.
@@ -2149,7 +2297,43 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 39] = [
+const REFERENCE_NAMES: [&str; 78] = [
+    "in_progress",
+    "turns_without_cost",
+    "owned_micro_usd",
+    "unattributed_micro_usd",
+    "total_micro_usd",
+    "turns",
+    "rework_micro_usd",
+    "live_claim",
+    "mixed_areas",
+    "open_proposals",
+    "open_proposal",
+    "unowned_cost_micro_usd",
+    "include_ended",
+    "superseded_by",
+    "decisions_count",
+    "recorded_by",
+    "repeated_failure",
+    "plan_by_plan",
+    "add_prerequisite",
+    "max_tasks_per_revision",
+    "max_revisions",
+    "max_retries",
+    "human_review_areas",
+    "allow_main_approves",
+    "expires_at",
+    "unknown_area",
+    "in_the_past",
+    "provider_not_listed",
+    "area_provider",
+    "area_tool",
+    "lead_provider",
+    "draft_digest",
+    "dry_run",
+    "expected_plan_revision",
+    "goal_version",
+    "pending_only",
     "one_at_a_time",
     "start_queued",
     "checked_at_integration",
@@ -2189,6 +2373,9 @@ const REFERENCE_NAMES: [&str; 39] = [
     "not_moved",
     "main_revision",
     "can_reopen",
+    "max_spend_micro_usd",
+    "external_resources",
+    "spend_micro_usd",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.
@@ -2196,6 +2383,10 @@ const REFERENCE_NAMES: [&str; 39] = [
 fn config_keys() -> BTreeSet<(String, String)> {
     use fold_core::config::{ProjectConfig, RoleConfig};
     let mut config = ProjectConfig::default();
+    config.accounts.insert(
+        "openai-codex".to_owned(),
+        fold_core::accounts::AccountName::parse("review").unwrap(),
+    );
     config.workers.max_per_area = Some(1);
     config.remotes.insert(
         "origin".to_owned(),
@@ -2208,9 +2399,12 @@ fn config_keys() -> BTreeSet<(String, String)> {
     config.roles.insert(
         "task_worker".to_owned(),
         RoleConfig {
+            runtime: Some(fold_core::config::Runtime::Claude),
             model: Some("sonnet".to_owned()),
             advisor: Some("opus".to_owned()),
+            advisor_enabled: Some(true),
             cache_ttl: Some(fold_core::roles::CacheTtl::FiveMinutes),
+            effort: Some(fold_core::effort::Effort::Medium),
             idle_minutes: Some(1),
             mcp: Some(vec!["fold".to_owned()]),
             handoff_at: Some(fold_core::roles::HandoffAt::Percent(1)),
@@ -2268,16 +2462,21 @@ fn run_state_names() -> BTreeSet<&'static str> {
         .collect()
 }
 
-/// The reasons `fld gc` gives for each closed workspace and worker folder, as the answer spells them.
+/// The reasons `fld gc` gives for each closed workspace, worker folder and agent's session files, as the answer spells them.
 #[cfg(test)]
 fn gc_reason_names() -> BTreeSet<String> {
-    use fold_daemon::http::projects::{GcWorkerReason, GcWorkspaceReason};
+    use fold_daemon::http::projects::{GcSessionReason, GcWorkerReason, GcWorkspaceReason};
     let spelled = |value: serde_json::Value| value.as_str().unwrap().to_owned();
     GcWorkspaceReason::ALL
         .into_iter()
         .map(|reason| spelled(serde_json::to_value(reason).unwrap()))
         .chain(
             GcWorkerReason::ALL
+                .into_iter()
+                .map(|reason| spelled(serde_json::to_value(reason).unwrap())),
+        )
+        .chain(
+            GcSessionReason::ALL
                 .into_iter()
                 .map(|reason| spelled(serde_json::to_value(reason).unwrap())),
         )
@@ -3209,14 +3408,17 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
     assert!(index().contains("- `FLOW_TEST.md`, next to this file: "));
     for rule in [
         "It waits for a flow test: `get_task` shows `waits_for` kind `flow_test`",
-        "\"#T-12 is ready to test. Every child is Done. Start the preview with `docker compose up -d`. Seed it with `make seed`. Open it at http://localhost:8080. Run the whole user flow, then call record_flow_test with the result and the evidence.\"",
+        "\"#T-12 is ready to test. Every child is Done. Call create_main_copy and work only in that copy. Start the preview with `docker compose up -d`. Seed it with `make seed`. Open it at http://localhost:8080. Run the whole user flow, then call record_flow_test with its copy and origin, the result and the evidence.\"",
         "the notice says so in place of the commands",
         "The notice comes again when a fix child is Done after a failed test.",
         "Give the test to a Claude Code subagent, not to a fold worker: make no task for it and start no worker.",
         "Read `down`, the command that stops the stack, from the `[preview]` section of main's `fold-checks.toml`; the notice does not give it.",
-        "Record the result with `record_flow_test(task, passed, evidence)`.",
+        "Record the result with `record_flow_test(task, copy, origin, passed, evidence)`.",
         "not empty and at most 20000 characters",
-        "A pass counts only when it is recorded later than the newest completion of a child",
+        "A pass counts only if the copy covers every current child completion.",
+        "On `flow_origin_invalid`, reload the tool schema and retest with a new copy.",
+        "On `flow_origin_stale`, a child changed or a newer test already has a verdict.",
+        "On `flow_origin_conflict`, read the saved result",
         "Create a fix task under the parent with `create_task_plan` and `parent`",
         "reopen the Done child at fault with `reopen_task`",
         "`invalid_request` with `details.reason` `evidence_empty` or `evidence_too_long`",
@@ -3224,12 +3426,13 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
         "Test one user flow of this app in a browser, once, and report the result. Change no file of the project.",
         "5. Report: passed or failed and the revision <revision>, then each step with what you did and what you saw.",
         "2. Make the copy of main with `create_main_copy` before you start the subagent. The stack runs only in a separate copy of main at one fixed revision (other integrations continue during the test), never in the project folder or in the main workspace.",
-        "The result gives `copy`, the name of the copy such as `r812-1`, `path`, its absolute folder, `revision`, the revision of main that it holds, and `holds`",
+        "Keep `copy`, the name such as `r812-1`, and `origin`, the opaque test reference, together from this exact call.",
+        "The result also gives `path`, its absolute folder, `revision`, the revision of main that it holds, and `holds`",
         "no other ignored file, such as installed dependencies, so the `up` command must install the dependencies.",
         "The copy is below the daemon's data folder, outside the project folder, and fold removes copies older than 24 hours by itself.",
         "Write the prompt below with the copy's `path` and `revision`",
         "The subagent runs each command in the copy as `cd '<path>' && <one command>`. The copy is outside the folder of your session, so Claude Code can ask for permission the first time",
-        "`evidence` is the revision of the copy of main that you tested and the steps you ran and what you saw",
+        "`evidence` describes the steps you ran and what you saw",
         "6. Remove the copy with `remove_main_copy(copy)` and the `copy` name, also after a failed test. The result gives `copy` and `removed` true.",
         "When the remove fails with `workspace_io` and `details.path`, the path that fold could not remove, such as files that a container owns, run the `down` command in the copy first, then call `remove_main_copy` again.",
         "A later integration never changes the copy.",
@@ -3308,14 +3511,15 @@ fn the_reference_describes_the_feature_mark_the_flow_test_and_the_reopen_of_a_co
         "fold's ready-to-test notice to the main agent names `up`, `seed` and `url` of main's section, and the main agent reads `down` from the file",
         "`feature`, a flag of `create_task`, `create_task_plan` and `update_task`",
         "the lead of an area whose label the task carries only puts it on, because taking it off skips the flow test",
-        "`get_task` of a feature parent gives `flow_tests`, newest first, each `{result, evidence, by, at}`",
-        "`record_flow_test(task, passed, evidence)` (the main agent, or a human on the task in the web app)",
+        "`get_task` of a feature parent gives `flow_tests`, newest first, each `{result, evidence, by, at, origin, revision, current}`",
+        "`record_flow_test(task, copy, origin, passed, evidence)` (the main agent only)",
+        "A human instead starts a test on the task in the web app, verifies the revision shown and records the result as the same signed-in person.",
         "records the result of a flow test of a feature parent: a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision (other integrations continue during the test).",
-        "`evidence` is the revision of the copy of main that you tested and the steps you ran and what you saw",
+        "`evidence` describes the steps you ran and what you saw",
         "answers `task`, `result` (`passed` or `failed`) and `done`",
         "`task_not_feature_parent`, `feature_children_not_done`",
         "`since` the newest completion of its children",
-        "\"#T-12 is ready to test. Every child is Done. Start the preview with `<up>`. Seed it with `<seed>`. Open it at <url>. Run the whole user flow, then call record_flow_test with the result and the evidence.\"",
+        "\"#T-12 is ready to test. Every child is Done. Call create_main_copy and work only in that copy. Start the preview with `<up>`. Seed it with `<seed>`. Open it at <url>. Run the whole user flow, then call record_flow_test with its copy and origin, the result and the evidence.\"",
         "`reopen_task(task, user_words?, defect?, how_found?, evidence?, description?)`",
         "A Done code task (kind `proposal` or `no_proposal`) needs all four",
         "\"T-12 was reopened because its integrated work has a defect, and its description is corrected. It is ready again: start a task worker for it, and read its new description and Decisions with get_task.\"",
@@ -3428,12 +3632,13 @@ fn the_reference_and_the_errors_describe_the_copy_of_main() {
     for text in [
         "  - `create_main_copy()` (the main agent only) makes the copy of main for a flow test: the tracked files of main's head at that moment, and a real copy of each shared path (see `share_paths`) as the project folder holds it then.",
         "A shared path is left out when it is missing, is a symbolic link or lies below one, when its place in the copy lies below a link or a file, or when a tracked file is at its place. A link inside a copied folder stays a link.",
-        "It answers `copy`, the name `<revision>-<n>` such as `r812-1`, where `n` is one more than the highest number of a copy of that revision, `path`, the absolute folder of the copy, `revision`, and `holds`",
+        "It answers `copy`, the name `<revision>-<n>` such as `r812-1`, `origin`, the opaque reference to that capture, `path`, the absolute folder of the copy, `revision`, and `holds`",
         "\"no shared path of the project, and no other ignored file of the project, such as installed dependencies\"",
         "\"a copy of the shared paths .env, design; no other ignored file of the project, such as installed dependencies\"",
         "The folder is `<daemon data folder>/main-copies/<project slug>/<copy>`, mode 0700, outside the project folder",
         "The copy holds no `.fold` folder and no other ignored file, such as installed dependencies, so the `[preview]` `up` command installs them.",
-        "no workspace, table or event records it, so a later integration, sync, restore or gc never changes it.",
+        "It is not a workspace: a later integration, sync, restore or gc never changes it.",
+        "Even after cleanup or restart the origin remains and the name is never reused.",
         "fold's hook does not confine the main agent's shell, so fold refuses no command in the copy; Claude Code can ask for permission for a command outside the session's folder, depending on its permission mode.",
         "  - `remove_main_copy(copy)` (the main agent only) removes the copy that `copy` names, a name and never a path, and answers `copy` and `removed` true. Run the `[preview]` `down` command in the copy first, so that no container holds its files.",
         "at each `create_main_copy` and when the daemon opens the project, it removes the copies older than 24 hours, the copies whose time file is missing or cannot be read, and what a stopped create left, and a failed cleanup never fails the create.",
@@ -3547,4 +3752,55 @@ fn the_texts_describe_the_since_the_note_file_and_no_stop_hook_ask() {
         assert!(REFERENCE.contains(rule), "{rule}");
     }
     assert!(docs.contains("A new main session also gets `.fold/main-since-note.md`"));
+}
+
+/// Each role keeps the lines that tell it when to go on and when to stop, and how to recover a write or a message whose delivery it cannot be sure of: the prompt of the worker roles and the main agent's skill.
+#[test]
+fn each_role_keeps_its_lines_on_going_on_stopping_and_recovering() {
+    let kept: [(&str, &str, &[&str]); 5] = [
+        (
+            "task worker prompt",
+            Role::TaskWorker.prompt(),
+            &[
+                "Choose the method within the assigned scope, and continue through verification and correction.",
+                "When your approach fails, try another approach that the task allows.",
+                "Stop for a human's authority or a real dependency, not for routine local verification.",
+                "After an interrupted or uncertain write, read its result from fold before retrying",
+            ],
+        ),
+        (
+            "reviewer prompt",
+            Role::Reviewer.prompt(),
+            &[
+                "Check the approved behaviour against the submitted version and its evidence.",
+                "Each finding names a reproducible defect or a concrete code path; the author's agreement with your reading does not prove the code correct.",
+            ],
+        ),
+        (
+            "area lead prompt",
+            Role::AreaLead.prompt(),
+            &[
+                "While such a decision is pending, start no work that depends on it, and end your turn once no other work of your area can go on.",
+            ],
+        ),
+        (
+            "main skill",
+            role_skill(Role::Main),
+            &[
+                "Work toward the approved outcome. Plan the next independently verifiable milestone. Adapt implementation inside the recorded delegation. Present a versioned amendment before changing an approved boundary. Report which criteria have current evidence and what still waits.",
+            ],
+        ),
+        (
+            "shared skill rules",
+            SHARED,
+            &[
+                "A message whose notice your turn may not have read, because a restart or a usage limit ended that turn, stays unread in `get_inbox`, so you can meet it twice: check its thread before you act on it again.",
+            ],
+        ),
+    ];
+    for (place, text, lines) in kept {
+        for line in lines {
+            assert!(text.contains(line), "the {place} lost: {line}");
+        }
+    }
 }

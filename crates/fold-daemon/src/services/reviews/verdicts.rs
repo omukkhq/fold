@@ -16,6 +16,7 @@ use super::integrate::checks_failed_refusal;
 use super::proposals::{ProposalSummary, Retirement, require_open, retire_proposal};
 use super::scopes::{SuggestedScope, scope_record_in_tx};
 use super::{ReviewError, ReviewService};
+use crate::services::agents::reviewer::{ReviewGuard, wrong_session};
 use crate::services::events::EventBuffer;
 use crate::services::tasks::{recompute, task_in_main_area, worker_row};
 
@@ -41,6 +42,27 @@ impl ReviewService {
         body: &str,
         comments: Vec<CommentInput>,
     ) -> Result<SubmittedReview, ReviewError> {
+        self.submit_authorized_review((actor, None), proposal, version, verdict, body, comments)
+            .await
+    }
+
+    pub(crate) async fn submit_authorized_review(
+        &self,
+        (actor, guard): (&Actor, Option<&ReviewGuard>),
+        proposal: ProposalId,
+        version: u32,
+        verdict: Verdict,
+        body: &str,
+        comments: Vec<CommentInput>,
+    ) -> Result<SubmittedReview, ReviewError> {
+        if guard.is_some() && !matches!(verdict, Verdict::Approve | Verdict::RequestChanges) {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "a pinned review must decide its assigned version",
+            )
+            .with_hint("use approve or request_changes")
+            .into());
+        }
         let body = check_body(verdict, body, comments.len())?;
         for (index, comment) in comments.iter().enumerate() {
             check_shape(index, comment)?;
@@ -50,9 +72,10 @@ impl ReviewService {
         let standing = agents::standing_of(read, actor).await?;
         let mut conn = read.acquire().await.map_err(StoreError::from)?;
         let task = review_task(&mut conn, &row).await?;
+        let started_it = started_author(&mut conn, actor, &row).await?;
         let update = next_version_run(&mut conn, row.task, proposal).await?;
         drop(conn);
-        verdict_gate(actor, standing, verdict, &row, task, update)?;
+        verdict_gate(actor, standing, verdict, &row, (task, started_it), update)?;
         let target = reviews::review_target(read, proposal)
             .await?
             .ok_or(StoreError::Corrupt("proposal_versions.version"))?;
@@ -78,6 +101,15 @@ impl ReviewService {
                     .await?
                     .ok_or(StoreError::Corrupt("proposal_versions.version"))?;
                 require_version(proposal, version, current.version)?;
+                if let Some(guard) = guard {
+                    guard
+                        .check_decision(tx.conn(), actor, proposal, version)
+                        .await?;
+                } else if let Actor::Agent(agent) = actor
+                    && agents::routes::is_omp(tx.conn(), &agent.agent).await?
+                {
+                    return Err(wrong_session().into());
+                }
                 let by = actor.event_actor();
                 // A comment gives no verdict, so the member stays for the batch's review.
                 let released_from = if verdict == Verdict::Comment {
@@ -99,6 +131,9 @@ impl ReviewService {
                 };
                 let ids = record_review(tx, &mut buffer, actor, &record, now).await?;
                 buffer.extend(recompute(tx, &[row.task], now).await?.events);
+                if let Some(guard) = guard {
+                    guard.check_live()?;
+                }
                 Ok::<_, ReviewError>((row.task, ids))
             })
             .await?;
@@ -156,19 +191,21 @@ pub(super) async fn record_review(
     let reviewer = actor.event_actor();
     let standing = agents::standing_of(tx.conn(), actor).await?;
     let task = review_task(tx.conn(), row).await?;
+    let started_it = started_author(tx.conn(), actor, row).await?;
     let update = next_version_run(tx.conn(), row.task, proposal).await?;
-    let (by, suggested) = match verdict_gate(actor, standing, verdict, row, task, update)? {
-        Reviewer::Agent(agent) => (
-            ReviewerRef::Worker(worker_row(tx, agent).await?.id),
-            record.scope,
-        ),
-        Reviewer::Human(name) => {
-            if verdict == Verdict::Approve {
-                human_approval_gate(tx, proposal, version, task.main).await?;
+    let (by, suggested) =
+        match verdict_gate(actor, standing, verdict, row, (task, started_it), update)? {
+            Reviewer::Agent(agent) => (
+                ReviewerRef::Worker(worker_row(tx, agent).await?.id),
+                record.scope,
+            ),
+            Reviewer::Human(name) => {
+                if verdict == Verdict::Approve {
+                    human_approval_gate(tx, proposal, version, task.main).await?;
+                }
+                (ReviewerRef::Human(name), None)
             }
-            (ReviewerRef::Human(name), None)
-        }
-    };
+        };
     let review_id = match record.batch {
         None => {
             reviews::insert_review(tx, record.version_id, by, verdict, record.body, now).await?
@@ -390,26 +427,44 @@ pub(super) async fn review_task(
     })
 }
 
-/// `standing` is the acting agent's, `task` the facts of [`review_task`] and `update` the run of [`next_version_run`], read by the caller. An approval of a version whose integration checks failed is refused, as its integration is, until the author sends a new version; an approval while the author's update or a reviewer's fix runs the checks of the next version waits for that run to end.
+/// Whether `actor` started the task worker that wrote `row`, as the main agent starts one in the compact team.
+pub(super) async fn started_author(
+    conn: &mut SqliteConnection,
+    actor: &Actor,
+    row: &ProposalRow,
+) -> Result<bool, StoreError> {
+    let Actor::Agent(agent) = actor else {
+        return Ok(false);
+    };
+    let Some(process) = agents::find_worker_process(conn, &row.author.agent()).await? else {
+        return Ok(false);
+    };
+    Ok(process.role == fold_core::Role::TaskWorker
+        && crate::push::starter_agent(&process.started_by).as_ref() == Some(&agent.agent))
+}
+
+/// `standing` is the acting agent's, `task` the facts of [`review_task`] with whether the actor started the author's task worker ([`started_author`]), and `update` the run of [`next_version_run`], read by the caller. An approval of a version whose integration checks failed is refused, as its integration is, until the author sends a new version; an approval while the author's update or a reviewer's fix runs the checks of the next version waits for that run to end.
 pub(super) fn verdict_gate<'a>(
     actor: &'a Actor,
     standing: AgentStanding,
     verdict: Verdict,
     row: &ProposalRow,
-    task: ReviewTask,
+    (task, started_it): (ReviewTask, bool),
     update: Option<VersionRun>,
 ) -> Result<Reviewer<'a>, ReviewError> {
     if verdict == Verdict::Approve && row.checks_failed {
         return Err(checks_failed_refusal(row.id, row.current_version).into());
     }
-    let reviewer = policy::can_submit_verdict(actor, standing, verdict, &row.author, task)
-        .map_err(|denied| {
-            FoldError::from(denied).with_details([
-                ("proposal", json!(row.id.to_string())),
-                ("author", json!(row.author.as_str())),
-                ("verdict", json!(verdict.as_str())),
-            ])
-        })?;
+    let details = |denied: policy::PolicyDenied| {
+        FoldError::from(denied).with_details([
+            ("proposal", json!(row.id.to_string())),
+            ("author", json!(row.author.as_str())),
+            ("verdict", json!(verdict.as_str())),
+        ])
+    };
+    let reviewer =
+        policy::can_submit_verdict(actor, standing, verdict, &row.author, task).map_err(details)?;
+    policy::can_decide_started_work(verdict, started_it).map_err(details)?;
     policy::can_review_while_updating(verdict, update.is_some())
         .map_err(|denied| update_refusal(denied, row.id, row.current_version, update))?;
     Ok(reviewer)

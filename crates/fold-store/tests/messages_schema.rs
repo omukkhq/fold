@@ -78,6 +78,57 @@ async fn a_thread_root_names_itself_as_its_thread() {
 }
 
 #[tokio::test]
+async fn main_receipts_bind_sender_and_worker_and_only_a_direct_reply_settles_a_send() {
+    let project = seeded().await;
+    let store = project.store();
+    for sql in [
+        "INSERT INTO messages (id,number,thread_id,sender_kind,sender_human,body,created_at)
+         VALUES (2,2,2,'human','ana','question',0),(3,3,3,'human','ana','another question',0)",
+        "INSERT INTO message_recipients (message_id,worker_id,addressed_as,acked_at)
+         VALUES (2,1,'agent',1),(3,1,'agent',1)",
+    ] {
+        exec(store, sql).await.unwrap();
+    }
+    let receipt = "INSERT INTO main_conversations (human,submission_id,message_number) VALUES ('ana','first',2)";
+    assert!(exec(store, receipt).await.is_err(), "not the main agent");
+    exec(
+        store,
+        "INSERT INTO agent_tags (agent_id,tag,created_at) VALUES (1,'main',0)",
+    )
+    .await
+    .unwrap();
+    assert!(exec(store, "INSERT INTO main_conversations (human,submission_id,message_number) VALUES ('bob','first',2)").await.is_err());
+    exec(store, receipt).await.unwrap();
+    assert!(exec(store, "INSERT INTO main_conversations (human,submission_id,message_number) VALUES ('ana','first',3)").await.is_err());
+    assert_append_only(store, "main_conversations").await;
+    for sql in [
+        "INSERT INTO messages (id,number,thread_id,reply_to,sender_kind,sender_worker_id,body,created_at)
+         VALUES (4,4,2,2,'worker',1,'reply for Bob',2)",
+        "INSERT INTO message_recipients (message_id,human,addressed_as) VALUES (4,'bob','human')",
+    ] {
+        exec(store, sql).await.unwrap();
+    }
+    assert_eq!(
+        fold_store::messages::pending_main_count(store.read())
+            .await
+            .unwrap(),
+        1
+    );
+    exec(
+        store,
+        "INSERT INTO message_recipients (message_id,human,addressed_as) VALUES (4,'ana','human')",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fold_store::messages::pending_main_count(store.read())
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn messages_refuse_update_and_delete() {
     let project = seeded().await;
     assert_append_only(project.store(), "messages").await;
@@ -729,4 +780,59 @@ async fn a_no_reply_message_is_owed_to_a_stopped_agent_unless_it_holds_the_main_
         ],
         "the no_reply m-1 waits in the main agent's digest, the plain m-2 is owed to the main agent and the no_reply m-3 to the review lead"
     );
+}
+
+/// Main with its worker, a person's message to main that main never answered, and one that main answered, sent before direct sends had a receipt.
+#[cfg(test)]
+const MAIN_THREADS: &str = "
+INSERT INTO agents (id, name, created_at) VALUES (1, 'main', 0);
+INSERT INTO agent_tags (agent_id, tag, created_at) VALUES (1, 'main', 0);
+INSERT INTO workers (id, agent_id, name, created_at) VALUES (1, 1, 'main', 0);
+INSERT INTO messages (id, number, thread_id, sender_kind, sender_human, body, created_at)
+    VALUES (1, 1, 1, 'human', 'tanim', 'are you there?', 1), (2, 2, 2, 'human', 'tanim', 'plan it', 2);
+INSERT INTO messages (id, number, thread_id, reply_to, sender_kind, sender_worker_id, body, created_at)
+    VALUES (3, 3, 2, 2, 'worker', 1, 'planned', 3);
+INSERT INTO message_recipients (message_id, worker_id, addressed_as) VALUES (1, 1, 'agent'), (2, 1, 'agent');
+INSERT INTO message_recipients (message_id, human, addressed_as) VALUES (3, 'tanim', 'human');
+";
+
+#[tokio::test]
+async fn messages_to_main_from_before_direct_sends_wait_for_no_reply() {
+    use fold_core::{HumanName, MessageId};
+    use fold_store::messages;
+
+    let upgraded = crate::common::upgraded(116, MAIN_THREADS).await;
+    let store = &upgraded.store;
+    assert_eq!(messages::pending_main_count(store.read()).await.unwrap(), 0);
+    let mut conn = store.read().acquire().await.unwrap();
+    for number in [1, 2] {
+        let thread = MessageId::from_number(number).unwrap();
+        assert!(!messages::main_thread(&mut conn, thread).await.unwrap());
+    }
+    assert_eq!(
+        messages::thread(&mut conn, MessageId::from_number(2).unwrap())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    drop(conn);
+
+    // A send after the upgrade starts a conversation that waits for main.
+    fold_store::testing::execute(
+        store,
+        "INSERT INTO messages (id, number, thread_id, sender_kind, sender_human, body, created_at)
+             VALUES (4, 4, 4, 'human', 'tanim', 'and now?', 4);
+         INSERT INTO message_recipients (message_id, worker_id, addressed_as) VALUES (4, 1, 'agent');",
+    )
+    .await;
+    let human = HumanName::parse("tanim").unwrap();
+    store
+        .write(async |tx| {
+            messages::record_main_receipt(tx, &human, "send-1", MessageId::from_number(4).unwrap())
+                .await
+        })
+        .await
+        .unwrap();
+    assert_eq!(messages::pending_main_count(store.read()).await.unwrap(), 1);
 }

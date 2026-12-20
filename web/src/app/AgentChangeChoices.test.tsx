@@ -90,6 +90,8 @@ async function renderInbox(
   let settled = false;
   const calls = stubFetch({
     "GET /api/v1/session": { body: { human: "ana", authenticated: true } },
+    "GET /api/v1/projects/demo/main/plans": { body: { plans: [], next: null } },
+    "GET /api/v1/projects/demo/goals": { body: { goals: [], next: null } },
     "GET /api/v1/projects/demo/needs-you": () => ({
       body: { items: settled ? [] : items },
     }),

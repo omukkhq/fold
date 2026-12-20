@@ -237,7 +237,7 @@ fn a_turn_ends_with_a_result_that_counts_the_one_hour_cache() {
     assert!(!result.is_error);
     assert_eq!(result.num_turns, 2, "the Stop hook's block adds one turn");
     assert_eq!(result.result.as_deref(), Some("again"));
-    assert!(result.total_cost_usd > 0.0);
+    assert!(result.total_cost_usd.unwrap() > 0.0);
     let cache = result.usage.cache_creation.unwrap();
     assert!(cache.ephemeral_1h_input_tokens > 0);
     assert_eq!(cache.ephemeral_5m_input_tokens, 0);
@@ -260,7 +260,7 @@ fn a_turn_ends_with_a_result_that_counts_the_one_hour_cache() {
 #[test]
 fn the_five_minute_run_streams_events_and_counts_the_five_minute_cache() {
     let messages = read("cache_5m");
-    let usage = results(&messages)[0].usage;
+    let usage = results(&messages)[0].usage.clone();
     let cache = usage.cache_creation.unwrap();
     assert!(cache.ephemeral_5m_input_tokens > 0);
     assert_eq!(cache.ephemeral_1h_input_tokens, 0);
@@ -612,6 +612,10 @@ fn only_a_known_version_from_the_advisor_floor_takes_an_advisor() {
     assert!(!advisor_supported(Some(ClaudeVersion::new(2, 1, 334))));
     assert!(!advisor_supported(Some(MIN_CLAUDE_VERSION)));
     assert!(!advisor_supported(None));
+    assert!(effort_supported(Some(MIN_EFFORT_VERSION)));
+    assert!(effort_supported(Some(ClaudeVersion::new(2, 2, 0))));
+    assert!(!effort_supported(Some(ClaudeVersion::new(2, 1, 351))));
+    assert!(!effort_supported(None));
 }
 
 #[test]
@@ -633,4 +637,19 @@ fn auth_status_reads_only_the_sign_in_state() {
         Some(false)
     );
     assert_eq!(AuthStatus::parse("Not logged in"), None);
+}
+
+#[test]
+fn only_a_true_value_of_the_switch_turns_the_advisor_off() {
+    let env = |value: &str| vec![(ADVISOR_OFF_ENV.to_owned(), value.to_owned())];
+    for value in ["1", "true", "TRUE", " yes ", "on"] {
+        assert!(advisor_off(&env(value)), "{value}");
+    }
+    for value in ["0", "false", "", "off", "2"] {
+        assert!(!advisor_off(&env(value)), "{value}");
+    }
+    assert!(!advisor_off(&[]));
+    let mut later = env("1");
+    later.extend(env("0"));
+    assert!(!advisor_off(&later), "the last value wins, as in the child");
 }

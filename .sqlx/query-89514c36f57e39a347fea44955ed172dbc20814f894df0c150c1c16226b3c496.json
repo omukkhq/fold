@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.criterion_key, p.evidence_number FROM goal_outcome_proof p\n         JOIN goals g ON g.id = p.goal_id JOIN goal_criteria c\n           ON c.goal_id = p.goal_id AND c.version = p.version AND c.key = p.criterion_key\n         WHERE g.number = ? AND p.version = ? ORDER BY c.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "criterion_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_outcome_proof",
+            "name": "criterion_key"
+          }
+        }
+      },
+      {
+        "name": "evidence_number",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_outcome_proof",
+            "name": "evidence_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "89514c36f57e39a347fea44955ed172dbc20814f894df0c150c1c16226b3c496"
+}

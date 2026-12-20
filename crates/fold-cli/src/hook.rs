@@ -16,6 +16,8 @@ use hyper::Method;
 use serde_json::{Value, json};
 
 use fold_daemon::services::agents::MAIN_NOTE_FILE;
+use fold_daemon::services::agents::accounts::NATIVE_ACCOUNT_ENV;
+use fold_daemon::services::agents::claude::transcript_path;
 
 use crate::context_window::{WindowSources, session_window};
 use crate::init::project_root_at_or_above;
@@ -217,12 +219,27 @@ fn session_answer(
     let context = answer["context"].as_str().ok_or(codes::INTERNAL_ERROR)?;
     let line = main_record(input, agent).and_then(|(paths, agent, id)| {
         let previous = since_note::previous_session(&paths, &agent, &id, input["source"].as_str())?;
-        since_note::write_since_note(&paths, &previous, &answer, var).unwrap_or_else(|code| {
+        let read_messages = var(NATIVE_ACCOUNT_ENV).is_none()
+            || native_transcript(paths.root(), &previous, &var).is_some();
+        since_note::write_since_note(&paths, &previous, &answer, |name| {
+            if read_messages { var(name) } else { None }
+        })
+        .unwrap_or_else(|code| {
             let _ = report_failure(SESSION_START_HOOK, code);
             None
         })
     });
     Ok(Some(session_context(&with_line(context, line.as_deref()))))
+}
+
+/// `main_record` checked the hook's directory against its original host registration. Do not follow a `transcript_path` supplied by another session.
+fn native_transcript(
+    root: &Path,
+    id: &str,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    let dir = PathBuf::from(var("CLAUDE_CONFIG_DIR")?);
+    transcript_path(&dir, root, id).filter(|path| claude::private_transcript(path))
 }
 
 /// `context` with `line` after a blank line. The context is cut so the whole text stays within [`MAX_HOOK_TEXT`], and the line is never cut.
@@ -301,16 +318,20 @@ fn main_record(input: &Value, agent: &str) -> Option<(ProjectPaths, AgentName, S
     let cwd = std::fs::canonicalize(input["cwd"].as_str()?).ok()?;
     let agent = AgentName::parse(agent).ok()?;
     let paths = ProjectPaths::new(&project_root_at_or_above(&cwd)?);
-    (paths.main_session(&agent).is_file() && !main_supervised(&paths))
-        .then(|| (paths, agent, id.to_owned()))
+    if std::env::var_os(START_DIR_ENV).is_some() || !interactive_main(&paths) {
+        return None;
+    }
+    claude::claim_resume(&paths, &agent, id);
+    claude::recorded(&paths, &agent)?;
+    Some((paths, agent, id.to_owned()))
 }
 
-/// Whether the project's config runs the main agent as a supervised worker; `false` without a config file or with one that cannot be read or parsed.
-fn main_supervised(paths: &ProjectPaths) -> bool {
-    std::fs::read_to_string(paths.config())
-        .ok()
-        .and_then(|text| ProjectConfig::from_toml(&text).ok())
-        .is_some_and(|config| config.main.supervised)
+/// When the project runs a supervised main, a previous terminal's record does not describe that worker.
+pub(crate) fn interactive_main(paths: &ProjectPaths) -> bool {
+    match std::fs::read_to_string(paths.config()) {
+        Ok(text) => ProjectConfig::from_toml(&text).is_ok_and(|config| !config.main.supervised),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
 }
 
 /// The marker of a session that goes on in the same `claude` process after a `/clear` or a compaction: its session id, in a file next to the fingerprint record. The first prompt of that session moves the fingerprint record with the session record.
@@ -510,13 +531,23 @@ impl MainSession {
         if std::fs::read_to_string(&marker).is_ok_and(|text| text.trim() == self.session) {
             return false;
         }
-        let Some(call) = transcript.and_then(transcript_context) else {
-            return false;
+        let native = var(NATIVE_ACCOUNT_ENV).is_some();
+        let call = if native {
+            native_transcript(&self.root, &self.session, &var)
+                .as_deref()
+                .and_then(transcript_context)
+        } else {
+            transcript.and_then(transcript_context)
         };
+        let Some(call) = call else { return false };
         let Some(at) = main_handoff_at(&self.root) else {
             return false;
         };
-        let sources = WindowSources::read(&self.root, var);
+        let sources = if native {
+            WindowSources::default()
+        } else {
+            WindowSources::read(&self.root, var)
+        };
         let window = session_window(&sources, call.model.as_deref(), call.context);
         handoff_due(call.context, window, at) && std::fs::write(&marker, &self.session).is_ok()
     }
@@ -528,7 +559,10 @@ const PROMPT_HOOK: &str = "user-prompt-submit";
 /// Blocks the prompt of a window that lost the main role, and records nothing for it, because after a resume that window and the new one share their session id and so their records. Every other turn moves the session record to its session (see [`follow_prompt`]) and gets its due notes. Only the question about the role needs the daemon, and a turn goes on when it gets no answer.
 fn user_prompt_submit(options: &HookOptions, agent: &str) -> Result<Option<Value>, String> {
     let input = input()?;
-    if main_record(&input, agent).is_none() {
+    // An earlier terminal still needs the lost-role decision even when a new login owns the record.
+    if std::env::var_os(claude::INTERACTIVE_ROOT_ENV).is_none()
+        && main_record(&input, agent).is_none()
+    {
         return Ok(None);
     }
     let inbox = messaging(MESSAGING_SOCKET_ENV);

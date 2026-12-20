@@ -29,18 +29,21 @@ export function connectProject(
 ): StreamHandle {
   status.reset();
   let replaying = true;
+  let cursorless = false;
   const saved = cursorsOf(queryClient);
   const handle = startStream({
     transport,
     lastSeq: saved.get(slug) ?? null,
     handlers: {
-      onOpen: () => {
+      onOpen: (cursor) => {
         replaying = true;
+        cursorless = cursor === null;
         status.set({ state: "live", retryAt: null });
       },
       onEvent: (event) => {
-        applyEvent(queryClient, slug, event);
+        applyEvent(queryClient, slug, event, cursorless);
         if (isSnapshot(event)) {
+          cursorless = false;
           replaying = false;
         }
         observe(event, replaying);

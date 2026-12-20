@@ -1,11 +1,31 @@
 import { describe, expect, it } from "vitest";
 import type { ProjectSummary } from "@/api/projects";
-import { projectCost, taskCost, tokens } from "@/test/cost";
+import {
+  goalCost,
+  helper,
+  measurement,
+  projectCost,
+  taskCost,
+  tokens,
+} from "@/test/cost";
+import {
+  coverageText,
+  loginLabel,
+  reworkLabel,
+  usageOf,
+  usageRows,
+} from "./measurements";
 import {
   chartAxis,
   allProjectsCost,
   areaRows,
+  attributionText,
+  fixesText,
+  goalCostSummary,
   barLabel,
+  helperText,
+  measuredCost,
+  measuredTokens,
   costChart,
   costTiles,
   tileHoverText,
@@ -100,6 +120,7 @@ describe("costTiles", () => {
   it("says when there is no turn", () => {
     const empty = projectCost(TODAY, {
       first_turn_at: null,
+      measurements: [],
       total: { cost_micro_usd: 0, tokens: tokens(0), turns: 0, workers: 0 },
     });
     expect(costTiles(empty)[0]?.detail).toBe("no turns yet");
@@ -134,7 +155,9 @@ describe("costChart", () => {
     expect(chart.bars[14]?.height).toBeCloseTo(0.125);
     expect(chart.bars[0]?.cost).toBe(0);
     if (nine) {
-      expect(barLabel(nine)).toBe("09:00 today: $1.50 · 300.0k tokens");
+      expect(barLabel(nine, usageOf(projectCost(TODAY).measurements))).toBe(
+        "09:00 today: $1.50 · 300.0k tokens",
+      );
     }
   });
 
@@ -327,6 +350,9 @@ describe("breakdowns", () => {
     const base = projectCost(TODAY);
     const view = {
       ...base,
+      measurements: base.measurements.filter(
+        (row) => row.role !== "review_lead",
+      ),
       by_role: base.by_role.map((entry) =>
         entry.role === "review_lead"
           ? { ...entry, turns: 0, cost_micro_usd: 0 }
@@ -361,22 +387,22 @@ describe("breakdowns", () => {
   it("puts the reviews in one row of every area and names an unknown model", () => {
     expect(areaRows(projectCost(TODAY)).map((row) => row.name)).toEqual([
       "web",
-      "Reviews (all areas)",
+      "Review and main agents (all areas)",
     ]);
     expect(modelRows(projectCost(TODAY))).toEqual([
       {
         key: "claude-sonnet-5",
         name: "claude-sonnet-5",
         count: "30 turns",
-        amount: "$7.00",
+        amount: "$8.00",
         fill: 1,
       },
       {
         key: "",
         name: "Unknown model",
         count: "10 turns",
-        amount: "$3.00",
-        fill: 3 / 7,
+        amount: "$2.00",
+        fill: 2 / 8,
       },
     ]);
     expect(areaRows(projectCost(TODAY, { by_area: [] }))).toEqual([]);
@@ -504,6 +530,15 @@ describe("taskCostSection", () => {
         build_micro_usd: 0,
         review_micro_usd: 0,
         total_micro_usd: 0,
+        turns: 1,
+        tokens: tokens(0),
+        measurements: [
+          measurement({
+            worker: "reviewer-2",
+            role: "reviewer",
+            phase: "review",
+          }),
+        ],
         workers: [
           {
             name: "reviewer-2",
@@ -518,8 +553,284 @@ describe("taskCostSection", () => {
         ],
       }),
     );
-    expect(free.buildPart).toBe(0);
+    expect(free.buildPart).toBeNull();
+    expect(free.review).toBe("$0.00");
+    expect(free.build).toBe("—");
     expect(free.rows[0]?.line).toBe("reviewer · opus · 1 turn · reviewed");
+  });
+});
+
+describe("reported usage", () => {
+  it("counts interruptions only for cost and keeps nested tokens out of totals", () => {
+    const usage = usageOf([
+      measurement({
+        turns: 2,
+        interrupted: 1,
+        cost_micro_usd: 400_000,
+        cost_reports: 2,
+        tokens: tokens(100),
+        token_reports: 1,
+        advisor: helper("measured", {
+          reports: 1,
+          calls: 1,
+          tokens: tokens(200),
+          models: [{ model: "claude-opus-5-5", calls: 1, tokens: null }],
+          cost_micro_usd: 130_000,
+        }),
+        subagent: helper("measured", { reports: 2 }),
+      }),
+    ]);
+    expect(coverageText(usage)).toBe(
+      "Cost reports: 2 of 3 · Token reports: 1 of 2",
+    );
+    expect(measuredCost(usage.cost, usage)).toBe("$0.40 (partial)");
+    expect(measuredTokens(usage.tokens, usage)).toBe("100 (partial)");
+    expect(helperText(usage.advisor, usage.turns)).toBe(
+      "1 call · 200 tokens · claude-opus-5-5 ×1 · $0.13 own cost · 1 of 2 reports",
+    );
+    expect(helperText(usage.subagent, usage.turns, "request")).toBe(
+      "0 requests · 0 tokens · 2 of 2 reports",
+    );
+  });
+
+  it("tells a ruled-out helper from a missing report and keeps unknown parts unknown", () => {
+    const omp = usageOf([
+      measurement({
+        runtime: "omp",
+        turns: 3,
+        advisor: helper("not_applicable"),
+        subagent: helper("not_applicable"),
+      }),
+    ]);
+    expect(helperText(omp.advisor, omp.turns)).toBe("None");
+    expect(helperText(omp.subagent, omp.turns, "request")).toBe("None");
+    const mixed = usageOf([
+      measurement({ turns: 2, advisor: helper("not_applicable") }),
+      measurement({
+        turns: 3,
+        advisor: helper("measured", {
+          reports: 1,
+          calls: 2,
+          tokens: tokens(100),
+          models: null,
+          cost_micro_usd: null,
+        }),
+        subagent: helper("measured", {
+          reports: 3,
+          calls: 3,
+          tokens: null,
+          models: [
+            { model: "claude-haiku-5-5", calls: 1, tokens: null },
+            { model: null, calls: 2, tokens: null },
+          ],
+          cost_micro_usd: null,
+        }),
+      }),
+      measurement({ turns: 1 }),
+    ]);
+    expect(helperText(mixed.advisor, mixed.turns)).toBe(
+      "2 calls · 100 tokens · models unknown · cost not separable · 1 of 4 reports",
+    );
+    expect(helperText(mixed.subagent, mixed.turns, "request")).toBe(
+      "3 requests · tokens unknown · unnamed model ×2, claude-haiku-5-5 ×1 · cost not separable · 3 of 6 reports",
+    );
+    const none = usageOf([measurement({ turns: 2 })]);
+    expect(helperText(none.advisor, none.turns)).toBe("Breakdown unavailable");
+    expect(helperText(none.advisor, 0)).toBe("Breakdown unavailable");
+  });
+
+  it("keeps a charged interruption visible even without a completed turn", () => {
+    const interrupted = measurement({
+      turns: 0,
+      interrupted: 1,
+      cost_reports: 1,
+      cost_micro_usd: 300,
+    });
+    const view = projectCost(TODAY, {
+      total: { cost_micro_usd: 300, tokens: tokens(0), turns: 0, workers: 1 },
+      measurements: [interrupted],
+    });
+    expect(isEmptyCost(view)).toBe(false);
+    expect(costTiles(view)[0]?.amount).toBe("<$0.01");
+    expect(tokensCard(view).total).toBe("Unavailable");
+  });
+
+  it("marks missing reviews without turning a measured zero build into missing data", () => {
+    const base = projectCost(TODAY);
+    const view = projectCost(TODAY, {
+      tasks: base.tasks.map((task) => ({
+        ...task,
+        build_micro_usd: 0,
+        review_micro_usd: 0,
+        total_micro_usd: 0,
+        tokens: tokens(0),
+      })),
+      measurements: [
+        measurement({ phase: "rework", proposal: "P-3", proposal_version: 1 }),
+        measurement({
+          role: "reviewer",
+          worker: "reviewer-1",
+          phase: "review",
+          proposal: "P-3",
+          proposal_version: 2,
+          cost_micro_usd: null,
+          token_reports: 0,
+        }),
+      ],
+    });
+    expect(taskRows(view, 1).rows[0]).toMatchObject({
+      build: "$0.00",
+      review: "Unavailable",
+      total: "$0.00 (partial)",
+      tokens: "0 (partial)",
+    });
+    expect(workerRows(view)[1]).toMatchObject({
+      cost: "Unavailable",
+      tokens: "Unavailable",
+      output: "Unavailable",
+    });
+    expect(costTiles(view)[2]?.detail).not.toContain("%");
+    const bar = costChart(view, "today", NOW).bars[0];
+    if (!bar) throw new Error("Missing first hour");
+    expect(barLabel(bar, usageOf(view.measurements))).toContain(
+      "No reported cost · No reported tokens",
+    );
+  });
+
+  it("takes each task amount's report counts from the same part the daemon summed it from", () => {
+    const section = taskCostSection(
+      taskCost({
+        review_micro_usd: 0,
+        total_micro_usd: 4_000_000,
+        measurements: [
+          measurement({ turns: 14, cost_micro_usd: 4_000_000 }),
+          measurement({
+            worker: "web-worker",
+            part: "review",
+            proposal: "P-3",
+            cost_micro_usd: null,
+          }),
+        ],
+        workers: [
+          {
+            name: "web-worker",
+            role: "task_worker",
+            part: "build",
+            model: "claude-sonnet-5",
+            proposals: [],
+            turns: 14,
+            cost_micro_usd: 4_000_000,
+            tokens: tokens(0),
+          },
+          {
+            name: "web-worker",
+            role: "task_worker",
+            part: "review",
+            model: "claude-sonnet-5",
+            proposals: ["P-3"],
+            turns: 1,
+            cost_micro_usd: 0,
+            tokens: tokens(0),
+          },
+        ],
+      }),
+    );
+    expect(section.build).toBe("$4.00");
+    expect(section.review).toBe("Unavailable");
+    expect(section.total).toBe("$4.00 (partial)");
+    expect(section.rows.map((row) => row.amount)).toEqual([
+      "$4.00",
+      "Unavailable",
+    ]);
+    const view = projectCost(TODAY, {
+      measurements: [
+        measurement({ cost_micro_usd: 4_000_000 }),
+        measurement({ part: "review", proposal: "P-3", cost_micro_usd: null }),
+      ],
+    });
+    expect(taskRows(view, 1).rows[0]).toMatchObject({
+      build: "$4.00",
+      review: "Unavailable",
+    });
+  });
+
+  it("keeps versions separate and counts each turn once per grouping", () => {
+    const entries = [
+      measurement({ goal_version: 2, cost_micro_usd: 700_000 }),
+      measurement({ goal_version: 3, cost_micro_usd: 300_000 }),
+    ];
+    expect(usageRows("demo", entries, "Goal")).toMatchObject([
+      { label: "G-2", usage: { cost: 1_000_000 } },
+    ]);
+    expect(usageRows("demo", entries, "Milestone")).toMatchObject([
+      {
+        href: "/p/demo/goals/G-2?version=2&milestone=MS-5",
+        usage: { cost: 700_000 },
+      },
+      {
+        href: "/p/demo/goals/G-2?version=3&milestone=MS-5",
+        usage: { cost: 300_000 },
+      },
+    ]);
+    const { measurements } = projectCost(TODAY);
+    expect(usageRows("demo", measurements, "Goal")).toMatchObject([
+      { label: "G-2", usage: { cost: 7_500_000 } },
+      { label: "Shared", usage: { cost: 2_000_000 } },
+      { label: "Unattributed", usage: { cost: 500_000 } },
+    ]);
+    expect(
+      usageRows("demo", measurements, "Phase").map((row) => row.label),
+    ).toEqual(["Build", "Rework", "Shared", "Review", "Unknown phase"]);
+  });
+
+  it("splits usage by the login that ran it, never by the current selection", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const added = Date.UTC(2026, 9, 1);
+    const rows = [
+      measurement({ cost_micro_usd: 1_000_000 }),
+      measurement({
+        cost_micro_usd: 3_000_000,
+        account: "work-a",
+        account_added_at: added,
+      }),
+      measurement({
+        cost_micro_usd: 500_000,
+        runtime: "omp",
+        model: "openai-codex/gpt-6.4",
+        account: "work-a",
+        account_added_at: added,
+        provider: "openai-codex",
+      }),
+      measurement({
+        cost_micro_usd: 2_000_000,
+        account: "work-a",
+        account_added_at: added + DAY,
+      }),
+      measurement({
+        cost_micro_usd: 100_000,
+        runtime: null,
+        account: null,
+        account_added_at: null,
+        provider: null,
+      }),
+    ];
+    expect(
+      usageRows("demo", rows, "Account").map((row) => [
+        row.label,
+        row.usage.cost,
+      ]),
+    ).toEqual([
+      ["work-a (added 2026-10-01 00:00 UTC) · Claude Code", 3_000_000],
+      ["work-a (added 2026-10-02 00:00 UTC) · Claude Code", 2_000_000],
+      ["default · Claude Code", 1_000_000],
+      ["work-a (added 2026-10-01 00:00 UTC) · omp on openai-codex", 500_000],
+      ["No recorded login", 100_000],
+    ]);
+    expect(
+      loginLabel(
+        measurement({ runtime: "omp", account: "default", provider: null }),
+      ),
+    ).toBe("default · omp on an unknown provider");
   });
 });
 
@@ -529,6 +840,9 @@ describe("project cost", () => {
     today_micro_usd: 1_200_000,
     week_micro_usd: 5_670_000,
     all_time_tokens: 1_234_000,
+    all_time_reported: true,
+    today_reported: true,
+    week_reported: true,
   };
   const project = (all: number | null): ProjectSummary => ({
     slug: "web",
@@ -562,9 +876,132 @@ describe("project cost", () => {
     expect(projectCostLines(null)).toBeNull();
   });
 
+  it("shows a range whose turns reported no cost as unavailable, not $0.00", () => {
+    const unreported = project(0);
+    if (unreported.overview === null) throw new Error("expected an overview");
+    unreported.overview.cost = {
+      ...unreported.overview.cost,
+      all_time_reported: false,
+      today_micro_usd: 0,
+      today_reported: false,
+    };
+    expect(projectCostLines(unreported.overview)).toEqual({
+      total: "Unavailable",
+      recent: "today Unavailable · 7 days $5.67",
+      tokens: "1.2M tokens",
+    });
+    expect(allProjectsCost([unreported])).toEqual({
+      cost: "Unavailable",
+      tokens: "1.2M tokens",
+    });
+    expect(allProjectsCost([unreported, project(2_500_000)])).toEqual({
+      cost: "$2.50 (partial)",
+      tokens: "2.5M tokens",
+    });
+  });
+
   it("adds up the projects the list could read", () => {
     expect(
       allProjectsCost([project(1_000_000), project(null), project(2_500_000)]),
     ).toEqual({ cost: "$3.50", tokens: "2.5M tokens" });
+    expect(allProjectsCost([])).toEqual({ cost: "$0.00", tokens: "0 tokens" });
+    expect(allProjectsCost([project(null)])).toEqual({
+      cost: "Unavailable",
+      tokens: "0 tokens",
+    });
+  });
+});
+
+describe("attribution and rework", () => {
+  it("shows that goals, shared and unattributed work add up to the total", () => {
+    const view = projectCost(0);
+    const usage = usageOf(view.measurements);
+    expect(attributionText(view, usage)).toBe(
+      "Goals $7.50 + shared $2.00 + unattributed $0.50 = $10.00",
+    );
+    const unreported = usageOf(
+      view.measurements.map((row) => ({ ...row, cost_reports: 0 })),
+    );
+    expect(attributionText(view, unreported)).toBe(
+      "Goal attribution unavailable",
+    );
+    const partial = usageOf(
+      view.measurements.map((row, index) =>
+        index === 0 ? { ...row, cost_reports: 0 } : row,
+      ),
+    );
+    expect(attributionText(view, partial)).toBe(
+      "Goals $7.50 + shared $2.00 + unattributed $0.50 = $10.00 (partial)",
+    );
+  });
+
+  it("splits rework by its cause and review by the version it reviewed", () => {
+    const rows = [
+      measurement({
+        phase: "rework",
+        rework_cause: "checks",
+        cost_micro_usd: 3,
+      }),
+      measurement({ phase: "rework", rework_cause: null, cost_micro_usd: 1 }),
+      measurement({
+        phase: "review",
+        review_kind: "conflict_only",
+        cost_micro_usd: 2,
+      }),
+      measurement({ phase: "review", review_kind: null }),
+      measurement({ phase: "build", cost_micro_usd: 4 }),
+    ];
+    expect(rows.map(reworkLabel)).toEqual([
+      "Rework · checks failed",
+      "Rework · cause not recorded",
+      "Review · conflict only",
+      "Review · version not recorded",
+      "Build",
+    ]);
+    expect(
+      reworkLabel(measurement({ phase: "rework", rework_cause: "both" })),
+    ).toBe("Rework · changes and checks");
+    expect(
+      reworkLabel(measurement({ phase: "review", review_kind: "initial" })),
+    ).toBe("Review · first version");
+    expect(
+      usageRows("demo", rows, "Rework").map((row) => [
+        row.label,
+        row.usage.cost,
+      ]),
+    ).toEqual([
+      ["Build", 4],
+      ["Rework · checks failed", 3],
+      ["Review · conflict only", 2],
+      ["Rework · cause not recorded", 1],
+      ["Review · version not recorded", 0],
+    ]);
+    expect(fixesText(1)).toBe("Reviewer fixes made 1 version.");
+  });
+
+  it("sums a goal's cost and keeps unknown amounts unknown", () => {
+    const view = goalCost();
+    const summary = goalCostSummary(view, usageOf(view.measurements));
+    expect(summary).toEqual({
+      empty: false,
+      total: "$6.00",
+      owned: "$5.50",
+      unattributed: "$0.50",
+      rework: "Rework $1.20 · 20% of the goal",
+      unattributedTasks: [{ task: "T-9", title: "Old work", amount: "$0.50" }],
+    });
+    const unreported = view.measurements.map((row) => ({
+      ...row,
+      cost_micro_usd: null,
+      cost_reports: 0,
+    }));
+    const unknown = goalCostSummary(view, usageOf(unreported));
+    expect(unknown.total).toBe("Unavailable");
+    expect(unknown.owned).toBe("Unavailable");
+    expect(unknown.rework).toBe("Rework unavailable");
+    expect(unknown.unattributedTasks[0]?.amount).toBe("Unavailable");
+    expect(
+      goalCostSummary(goalCost({ measurements: [] }), usageOf([])).empty,
+    ).toBe(true);
   });
 });

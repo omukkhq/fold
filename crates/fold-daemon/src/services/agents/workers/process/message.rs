@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::atomic::Ordering;
 
+use fold_core::config::Runtime;
 use fold_core::events::types;
 use fold_core::roles::{BoundTask, MessageStart, MessageStartFacts, check_limits, message_start};
 use fold_core::{AgentName, Event, LiveEvent, Role, Sender, WorkerState, codes};
@@ -46,7 +47,7 @@ impl Supervisor {
         }
     }
 
-    /// Resumes the worker of `agent` in its own session for one turn that names the messages it owes. A parked worker starts only for a message from the agent that parked it or from a person, or for the review lead's message to a reviewer that fold's notice of an unanswered ask told it may ask (see [`Supervisor::review_lead_go`]); the turn then names every message it owes. Whether the worker starts, waits or sends the messages on is [`message_start`]'s decision. A worker whose own resume is owed, such as requested changes to a task worker or a new version to a reviewer, waits for that resume, which moves its start, and answers once it stops again: a start for a message first would move the start too and leave the owed work untold. A task worker that is not coding starts beyond full worker limits and stops again once it has answered. When the worker cannot start, because a worker limit refuses it or the owed resume, because its session is gone or because its process ends before it runs, every message goes on to a lead; see [`forward_in_tx`].
+    /// Resumes the worker of `agent` in its own session for one turn that names the messages it owes. A parked worker starts only for a message from the agent that parked it or from a person, or for the review lead's message to a reviewer that fold's notice of an unanswered ask told it may ask (see [`Supervisor::review_lead_go`]); the turn then names every message it owes. Whether the worker starts, waits or sends the messages on is [`message_start`]'s decision. A worker whose own resume is owed, such as requested changes to a task worker or a new version to a reviewer, waits for that resume, which moves its start, and answers once it stops again: a start for a message first would move the start too and leave the owed work untold. A task worker that is not coding starts beyond full worker limits and stops again once it has answered. A worker whose newest turn stopped at a spend limit or a full context does not start, because the same session would stop again: its messages wait for a restart, which tells them (see [`Supervisor::holds_for_stop`]). When the worker cannot start, because a worker limit refuses it or the owed resume, because its session is gone or because its process ends before it runs, every message goes on to a lead; see [`forward_in_tx`].
     async fn answer_messages(&self, agent: &AgentName) -> Result<(), AgentError> {
         if !self.start_ticket().await {
             return Ok(());
@@ -80,6 +81,10 @@ impl Supervisor {
         if owed.is_empty() {
             return Ok(());
         }
+        // The same session would stop again at once; the messages wait for a person's restart, which tells them.
+        if row.stop.is_some() {
+            return Ok(());
+        }
         if let Some(park) = &row.park
             && !owed.iter().any(|owed| is_go(&owed.sender, &park.by))
             && !self.review_lead_go(&row, &owed).await?
@@ -93,6 +98,14 @@ impl Supervisor {
         if self.owes_own_resume(&row).await? {
             drop(resuming);
             return self.after_own_resume(&row, &owed).await;
+        }
+        // An omp reviewer runs only on its review pin, which its launch reads too: without one, such as after its verdict or once its proposal integrated, no turn of its can answer, so the messages go on to a lead without a start that would only stop or fail it.
+        if row.planned_runtime == Runtime::Omp
+            && row.role == Role::Reviewer
+            && self.pin(&row).await.is_err()
+        {
+            drop(resuming);
+            return self.forward(&row, &owed, false).await;
         }
         #[cfg(feature = "failpoints")]
         fail::fail_point!("worker_answer_owed_work_read");
@@ -342,7 +355,7 @@ impl Supervisor {
     pub(super) async fn answered(&self, agent: &AgentName) -> Result<bool, StoreError> {
         let queued = lock(&self.inner.running)
             .get(agent)
-            .is_some_and(|run| run.open_turns.load(Ordering::SeqCst) > 0);
+            .is_some_and(|run| run.turns.is_open());
         if queued {
             return Ok(false);
         }
@@ -365,7 +378,12 @@ impl Supervisor {
         let waiting = match row.role {
             Role::TaskWorker => agents::tasks_awaiting_proposal(read, &[row.id]).await?,
             Role::Reviewer => agents::proposals_without_verdict(read, &[row.id]).await?,
-            Role::AreaLead | Role::ReviewLead | Role::Main => return Ok(true),
+            Role::Main => {
+                return Ok(messages::next_main_message(read, agent, None)
+                    .await?
+                    .is_none());
+            }
+            Role::AreaLead | Role::ReviewLead => return Ok(true),
         };
         Ok(waiting.get(&row.id) == Some(&0))
     }
@@ -426,7 +444,7 @@ fn answer_only_turn(owed: &[OwedMessage]) -> String {
 }
 
 /// The first line of a message turn and one line for each message of `owed`.
-fn owed_list(owed: &[OwedMessage]) -> String {
+pub(super) fn owed_list(owed: &[OwedMessage]) -> String {
     let mut text =
         String::from("fold started you again for a message sent to you while you were stopped:");
     for owed in owed {

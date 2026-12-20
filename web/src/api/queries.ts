@@ -39,7 +39,13 @@ import {
 } from "./reviews";
 import { getSession } from "./session";
 import { listStash } from "./stash";
-import { listNeedsYou, listWorkerQuestions, listWorkers } from "./workers";
+import { getConflictReport } from "./conflicts";
+import {
+  listNeedsYou,
+  listOmpModels,
+  listWorkerQuestions,
+  listWorkers,
+} from "./workers";
 import { getWorkspace } from "./workspaces";
 
 /** The list of the viewer's day at `now`: the next day reads it again, with the costs of that day. */
@@ -67,6 +73,12 @@ export const stashQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.stash(slug),
     queryFn: ({ signal }) => listStash(slug, signal),
+  });
+
+export const conflictsQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.conflicts(slug),
+    queryFn: ({ signal }) => getConflictReport(slug, signal),
   });
 
 export const sessionQuery = () =>
@@ -285,6 +297,14 @@ export const workersQuery = (slug: string) =>
     staleTime: Infinity,
   });
 
+/** omp's own catalog changes only with a sign-in or an omp update on the host, which no event reports; the daemon keeps it for a few minutes. */
+export const ompModelsQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.ompModels(slug),
+    queryFn: ({ signal }) => listOmpModels(slug, signal),
+    staleTime: 60_000,
+  });
+
 export const workerQuestionsQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.workerQuestions(slug),
@@ -292,11 +312,22 @@ export const workerQuestionsQuery = (slug: string) =>
     staleTime: Infinity,
   });
 
+/** The items of Needs you; `needsYouPeopleQuery` reads the same answer. */
 export const needsYouQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.needsYou(slug),
     queryFn: ({ signal }) => listNeedsYou(slug, signal),
     staleTime: Infinity,
+    select: (list) => list.items,
+  });
+
+/** The items of Needs you by the person who answers them, from the same read as `needsYouQuery`. */
+export const needsYouPeopleQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.needsYou(slug),
+    queryFn: ({ signal }) => listNeedsYou(slug, signal),
+    staleTime: Infinity,
+    select: (list) => list.people ?? [],
   });
 
 export const reviewBatchesQuery = (slug: string) =>

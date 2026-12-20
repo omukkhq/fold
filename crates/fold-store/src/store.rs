@@ -209,6 +209,32 @@ impl WriteTx {
     pub fn conn(&mut self) -> &mut SqliteConnection {
         &mut self.tx
     }
+
+    /// Run the real writes against this transaction's current state, then undo
+    /// just those writes. A rejected preview leaves the caller's prior work intact.
+    pub async fn preview<T, E>(
+        &mut self,
+        f: impl AsyncFnOnce(&mut WriteTx) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<StoreError>,
+    {
+        sqlx::query!("SAVEPOINT fold_preview")
+            .execute(self.conn())
+            .await
+            .map_err(StoreError::from)?;
+        let result = f(self).await;
+        // ROLLBACK TO rewinds the savepoint without removing it.
+        sqlx::query!("ROLLBACK TO fold_preview")
+            .execute(self.conn())
+            .await
+            .map_err(StoreError::from)?;
+        sqlx::query!("RELEASE fold_preview")
+            .execute(self.conn())
+            .await
+            .map_err(StoreError::from)?;
+        result
+    }
 }
 
 impl Store {
@@ -347,6 +373,12 @@ impl Store {
     #[cfg(any(test, feature = "testing"))]
     pub fn connections(&self) -> (u32, u32) {
         (self.writer.size(), self.readers.size())
+    }
+
+    /// Whether a write holds the writer connection, so a test that holds the database lock from another connection sees a command reach its write.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn writer_in_use(&self) -> bool {
+        usize::try_from(self.writer.size()).is_ok_and(|size| size > self.writer.num_idle())
     }
 
     /// The read pool. Its connections are opened read-only, so a write through them fails. A connection it opens after the database file was deleted or replaced fails the file check, so a read then fails with `PoolTimedOut` at the acquire timeout instead of reading the other file.

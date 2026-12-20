@@ -5,8 +5,8 @@ use fold_core::roles::{
 use fold_core::text::shorten;
 use fold_core::turn_errors;
 use fold_core::{
-    AgentName, AreaName, FoldError, LabelName, MessageId, ProposalId, ReviewPlanId, Role, Tag,
-    TaskId, codes,
+    AgentName, AreaName, FoldError, HumanName, LabelName, MessageId, ProposalId, ReviewPlanId,
+    Role, Tag, TaskId, codes,
 };
 use fold_store::agents::{AreaRow, HandoffRow, PreviousSessionRow, WorkerProcessRow};
 use rmcp::handler::server::common::schema_for_type;
@@ -29,7 +29,8 @@ use crate::services::agents::{
     WorkerOverview, WorkspaceSummary,
 };
 use crate::services::agents::{
-    AgentService, HandoffStored, NeedsYouGroup, NeedsYouItem, SessionContext,
+    AgentService, HandoffStored, NeedsYouGroup, NeedsYouItem, NeedsYouKind, SessionContext,
+    by_person,
 };
 
 pub const GET_ACTIVITY: &str = "get_activity";
@@ -117,12 +118,12 @@ pub struct UpdateAreaInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct StartWorkerInput {
-    /// area_lead or review_lead (started by the main agent), task_worker (started by an area lead) or reviewer (started by the review lead).
+    /// area_lead or review_lead (started by the main agent), task_worker (started by an area lead, or by the main agent when the project uses the compact team and the task's area has no lead) or reviewer (started by the review lead).
     pub role: String,
     /// The worker's agent name. Leave it out for a name from the role and area, such as web-lead or web-worker-2. An area keeps one lead and a project one review lead: when that lead exists and has stopped or failed, fold resumes it under its own name and does not use this name; the result then has resumed true and the unused name.
     #[serde(default)]
     pub name: Option<String>,
-    /// The area of an area lead. A task worker takes its lead's area; leave it out for the other roles.
+    /// The area of an area lead. A task worker takes its lead's area, or the area of its tasks' label when the main agent starts it; leave it out for the other roles.
     #[serde(default)]
     pub area: Option<String>,
     /// The tasks a task worker works on, such as T-12. Each must carry the area's label; fold gives the worker the claim on each.
@@ -264,7 +265,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             START_WORKER,
-            "Start a worker agent that fold runs and supervises: the main agent starts an area lead or the review lead, an area lead starts a task worker for tasks of its area, the review lead starts a reviewer for one proposal or a group of related proposals. fold gives the new worker its claims in the same step: the implementation claim on each task, or the review claim on the one proposal, or a review batch of two or more. A task or proposal that another running worker holds refuses the start with already_claimed; a stale claim, a claim of a worker that has ended and a task claim of your own agent move to the new worker. A group with a proposal whose task has the human review mark is refused with invalid_request: give that proposal to a reviewer alone. Refused over the worker limits with worker_limit_reached, also with details.reason owed_resume_waits when the free place goes first to a stopped worker that fold resumes for owed work, which details.agent names. A task worker's or reviewer's start waits in the queue instead by default (pass queue false to be refused; a limit of 0 always refuses a start that leaves queue out) and gives queued with its position, and fold starts it when a place frees and tells you; priority true puts it at the head of the queue, after the resumes fold owes. fold runs the [setup] of main's fold-checks.toml before task workers start: while its result is not there yet, a task worker's start with queue false is refused at once with setup_preflight_pending, and while it failed, with setup_preflight_failed until a human runs the setup again with a pass or lets starts continue; a start that queues waits for that instead. An area has one lead and the project one review lead: while it runs, a start is refused with area_has_lead or worker_exists; once it has stopped or failed, a start resumes that lead under its own name, ignores name, runs it with model (or with its earlier requested model when model is left out), and says resumed with its session. A running worker keeps its model until its next restart.",
+            "Start a worker agent that fold runs and supervises: the main agent starts an area lead or the review lead, an area lead starts a task worker for tasks of its area (in the compact team, which list_workers shows as team_mode compact, the main agent also starts the task worker of a task whose area has no lead; review stays with the review lead), the review lead starts a reviewer for one proposal or a group of related proposals. fold gives the new worker its claims in the same step: the implementation claim on each task, or the review claim on the one proposal, or a review batch of two or more. A task or proposal that another running worker holds refuses the start with already_claimed; a stale claim, a claim of a worker that has ended and a task claim of your own agent move to the new worker. A group with a proposal whose task has the human review mark is refused with invalid_request: give that proposal to a reviewer alone. Refused over the worker limits with worker_limit_reached, also with details.reason owed_resume_waits when the free place goes first to a stopped worker that fold resumes for owed work, which details.agent names. A task worker's or reviewer's start waits in the queue instead by default (pass queue false to be refused; a limit of 0 always refuses a start that leaves queue out) and gives queued with its position, and fold starts it when a place frees and tells you; priority true puts it at the head of the queue, after the resumes fold owes. fold runs the [setup] of main's fold-checks.toml before task workers start: while its result is not there yet, a task worker's start with queue false is refused at once with setup_preflight_pending, and while it failed, with setup_preflight_failed until a human runs the setup again with a pass or lets starts continue; a start that queues waits for that instead. An area has one lead and the project one review lead: while it runs, a start is refused with area_has_lead or worker_exists; once it has stopped or failed, a start resumes that lead under its own name, ignores name, runs it with model (or with its earlier requested model when model is left out), and says resumed with its session. A running worker keeps its model until its next restart.",
             schema_for_type::<StartWorkerInput>(),
         ),
         Tool::new(
@@ -274,7 +275,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             LIST_WORKERS,
-            "List the areas with their leads, models, advisors and MCP servers, and the workers that run or failed, each with its role, state, bound tasks or proposals, turns, cost, context size, newest hand-off note (its session, time and length; pass include_handoffs true for the start of its text) and, for a worker that had earlier sessions, the newest three of them and their count. A worker whose turns fail also has last_error, Claude Code's error text, and failed_turns, the turns in a row that reached no model; one that cannot reach the model has a hint for the human. A worker whose last turn ended because Claude Code could not reach the model or reached a usage limit, or whose login the API refused, has waits_for, network, usage_limit or login: fold runs that turn again in its session once the cause has passed (for login, once a person gives the account a working token or switches the account), so do not restart or replace it. stopped_count counts the stopped workers; pass include_stopped true to list them, such as to read a finished worker's sessions, and include_instructions true for each area's instructions. queue lists the worker starts that wait for a place, in the order fold runs them, each with waiting_for, why it waits now: next (nothing holds it; the next pass starts it), owed_resume (a resume fold owes the stopped worker owed_agent takes the free place first), setup_of_main (the setup preflight of main runs), setup_of_main_failed (it failed and no human let starts continue), role_limit, area_limit, project_paused, drops (its work is taken or has ended, or its start refuses it for a cause of its own such as a task on hold; the next pass drops it), or retry (its last try failed for a cause that passes, or fold cannot read .fold/config.toml; a later pass tries it again). A reviewer that fixes a member of a serial lane on main, after a conflict or failed integration checks once the lane moved, has lane_fix: each proposal with its lane name, position and held reason.",
+            "List the areas with their leads, models, advisors and MCP servers, and the workers that run or failed, each with its role, state, bound tasks or proposals, turns, cost, context size, newest hand-off note (its session, time and length; pass include_handoffs true for the start of its text) and, for a worker that had earlier sessions, the newest three of them and their count. A worker whose turns fail also has last_error, Claude Code's error text, and failed_turns, the turns in a row that reached no model; one that cannot reach the model has a hint for the human. A worker whose last turn ended because Claude Code could not reach the model or reached a usage limit, or whose login the API refused, has waits_for, network, usage_limit or login: fold runs that turn again in its session once the cause has passed (for login, once a person gives the account a working token or switches the account), so do not restart or replace it. team_mode is standard (only an area lead starts a task worker) or compact (the main agent may also start the task worker of a task whose area has no lead), which only a human changes in Settings → Agents. knowledge is on when a person turned Knowledge on there, so search_knowledge, record_observation and propose_project_rule work, else off. stopped_count counts the stopped workers; pass include_stopped true to list them, such as to read a finished worker's sessions, and include_instructions true for each area's instructions. queue lists the worker starts that wait for a place, in the order fold runs them, each with waiting_for, why it waits now: next (nothing holds it; the next pass starts it), owed_resume (a resume fold owes the stopped worker owed_agent takes the free place first), setup_of_main (the setup preflight of main runs), setup_of_main_failed (it failed and no human let starts continue), role_limit, area_limit, project_paused, goal_paused (a person paused the goal of one of its tasks; it waits for the goal's resume), drops (its work is taken or has ended, or its start refuses it for a cause of its own such as a task on hold; the next pass drops it), or retry (its last try failed for a cause that passes, or fold cannot read .fold/config.toml; a later pass tries it again). A reviewer that fixes a member of a serial lane on main, after a conflict or failed integration checks once the lane moved, has lane_fix: each proposal with its lane name, position and held reason.",
             schema_for_type::<ListWorkersInput>(),
         ),
         Tool::new(
@@ -304,7 +305,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_NEEDS_YOU,
-            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems, and approved proposals or review batches whose integration fold's own step blocks (integration_blocked, with version, run, blocked: fold_failed or check_dir_setup, and batch for a review batch's own run, where id is the member the run is stored on). Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
+            "Main agent only: list every item that waits for the user, oldest first, the same items as Needs you in the web app: open asks, permission questions, human reviews, request drafts, ready human tasks, holds, stalls, stale claims, worker and folder problems, project rules that agents proposed and no person decided yet (knowledge_rule, with id K-n: show the user the rule; the user decides it in Requests → Knowledge), goals (id G-n with version: goal_approval, a submitted version that waits for the user's approval in Goals; goal_paused, a goal the user paused, which waits for a person's resume and counts as held; goal_cancelled, a cancelled goal whose open proposals or claims the user still disposes of), and approved proposals or review batches whose integration fold's own step blocks (integration_blocked, with version, run, blocked: fold_failed or check_dir_setup, and batch for a review batch's own run, where id is the member the run is stored on). Each item has its kind, its id, its agent, its age and one line. Call it before you list open items for the user; never repeat such a list from memory.",
             schema_for_type::<GetNeedsYouInput>(),
         ),
     ]
@@ -452,15 +453,31 @@ pub async fn start_worker(server: &FoldServer, arguments: &JsonObject) -> Result
         instructions: input.instructions,
     };
     let actor = server.actor().await?;
+    let assigned = (role == Role::TaskWorker).then(|| request.tasks.clone());
     let outcome = server
         .agents
         .start_or_queue_worker(&actor, request, input.queue, input.priority)
         .await
         .map_err(from_agent)?;
-    Ok(match outcome {
+    let mut value = match outcome {
         StartOutcome::Started(started) => started_json(&started),
         StartOutcome::Queued(queued) => queued_json(&queued),
-    })
+    };
+    if let Some(assigned) = assigned.filter(|tasks| !tasks.is_empty()) {
+        // The start is done; a failed read of the warning must not report it as refused.
+        match server.tasks.overlap_warnings(&assigned).await {
+            Ok(warnings) if !warnings.is_empty() => {
+                value["overlap"] = super::tasks::overlap_json(&warnings);
+                value["overlap_hint"] = json!(super::tasks::OVERLAP_HINT);
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(
+                code = super::error::from_task(error).code(),
+                "could not read the overlap of a task worker start"
+            ),
+        }
+    }
+    Ok(value)
 }
 
 /// A start or restart that waits for a place: where it waits, and what comes next.
@@ -699,6 +716,12 @@ pub async fn list_workers(server: &FoldServer, arguments: &JsonObject) -> Result
         .map_err(from_agent)?;
     let config = server.agents.worker_config().await;
     let pause = server.agents.pause_state().await.map_err(from_agent)?;
+    let team_mode = server.agents.team_mode().await.map_err(from_agent)?;
+    let knowledge = server
+        .tasks
+        .knowledge_switch()
+        .await
+        .map_err(super::error::from_task)?;
     let queue = server.agents.queued_starts().await.map_err(from_agent)?;
     let lane_fixes = match &server.reviews {
         Some(reviews) => reviews.lane_fixes().await.map_err(from_review)?,
@@ -754,6 +777,8 @@ pub async fn list_workers(server: &FoldServer, arguments: &JsonObject) -> Result
         "stopped_count": stopped_count,
         "limits": config.as_ref().map_or(Value::Null, |config| limits_json(config.workers.limits())),
         "pause": pause_json(&pause),
+        "team_mode": team_mode.mode.as_str(),
+        "knowledge": if knowledge.enabled { "on" } else { "off" },
         "queue": queue.iter().map(queue_entry_json).collect::<Vec<_>>(),
     }))
 }
@@ -902,7 +927,30 @@ mod tests {
     use fold_core::Timestamp;
 
     use super::*;
-    use crate::services::agents::NeedsYouKind;
+
+    #[test]
+    fn a_usage_limit_line_says_once_that_its_reset_is_unknown() {
+        let since = Timestamp::from_millis(5).unwrap();
+        let mut item = NeedsYouItem::new(NeedsYouKind::UsageLimit, since);
+        item.title =
+            Some("The omp login of the model's provider reached a usage limit.".to_owned());
+        item.reason = Some(fold_core::turn_waits::limit_wait_hint(false).to_owned());
+        assert_eq!(
+            needs_you_line(&item).unwrap(),
+            format!(
+                "The omp login of the model's provider reached a usage limit.: Reset time unknown: {}",
+                fold_core::turn_waits::LIMIT_UNKNOWN_RESET_HINT
+            )
+        );
+        item.resets_at = Some(Timestamp::from_millis(9_000).unwrap());
+        item.reason = Some(fold_core::turn_waits::limit_wait_hint(true).to_owned());
+        assert!(
+            !needs_you_line(&item)
+                .unwrap()
+                .contains("Reset time unknown"),
+            "a known reset"
+        );
+    }
 
     #[test]
     fn a_human_review_item_names_a_changed_checks_file_only_when_it_changes() {
@@ -939,7 +987,6 @@ mod tests {
 
     #[test]
     fn a_blocked_integration_shows_its_version_run_and_reason_and_other_kinds_do_not() {
-        use crate::services::agents::NeedsYouKind;
         use crate::services::reviews::{BlockedIntegration, BlockedReason, BlockedRun};
         let item = NeedsYouItem::integration_blocked(BlockedIntegration {
             proposal: fold_core::ProposalId::from_number(61).unwrap(),
@@ -999,6 +1046,29 @@ mod tests {
             assert!(shown.get(field).is_none(), "{field}: {shown}");
         }
     }
+
+    #[test]
+    fn a_goal_item_names_the_goal_and_its_version() {
+        let mut item = NeedsYouItem::new(
+            NeedsYouKind::GoalApproval,
+            Timestamp::from_millis(1_000).unwrap(),
+        );
+        item.goal = "G-2".parse().ok();
+        item.version = Some(3);
+        item.title = Some("Reports load in a second".to_owned());
+        item.reason = Some("it replaces the active v2".to_owned());
+        let shown = needs_you_json(&item, Timestamp::from_millis(61_000).unwrap());
+        assert_eq!(
+            shown,
+            json!({
+                "kind": "goal_approval",
+                "id": "G-2",
+                "version": 3,
+                "age": "1m",
+                "line": "Reports load in a second: it replaces the active v2",
+            })
+        );
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1016,8 +1086,20 @@ pub async fn get_needs_you(
         .needs_you_for(&actor, server.notify.as_ref())
         .await?;
     let now = project.clock.now();
+    let people: Vec<Value> = by_person(&items, now)
+        .iter()
+        .map(|group| {
+            json!({
+                "human": group.human.as_ref().map_or("anyone", HumanName::as_str),
+                "items": group.items,
+                "new": group.new,
+                "oldest": age(group.oldest, now),
+            })
+        })
+        .collect();
     Ok(json!({
-        "items": items.iter().map(|item| needs_you_json(item, now)).collect::<Vec<_>>()
+        "items": items.iter().map(|item| needs_you_json(item, now)).collect::<Vec<_>>(),
+        "people": people,
     }))
 }
 
@@ -1028,8 +1110,30 @@ const NEEDS_YOU_LINE: usize = 120;
 fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     let mut object = serde_json::Map::new();
     object.insert("kind".into(), json!(item.kind.as_str()));
+    if let Some(provider) = &item.provider {
+        object.insert("provider".into(), json!(provider));
+    }
     if let Some(id) = needs_you_id(item) {
         object.insert("id".into(), json!(id));
+    }
+    if let Some((message, thread)) = item.message
+        && message != thread
+    {
+        object.insert("thread".into(), json!(thread.to_string()));
+    }
+    if !item.later_asks.is_empty() {
+        let later: Vec<String> = item.later_asks.iter().map(ToString::to_string).collect();
+        object.insert("later_asks".into(), json!(later));
+    }
+    match (&item.human, item.humans.as_slice()) {
+        (Some(human), _) => {
+            object.insert("for".into(), json!([human.as_str()]));
+        }
+        (None, []) => {}
+        (None, humans) => {
+            let names: Vec<&str> = humans.iter().map(HumanName::as_str).collect();
+            object.insert("for".into(), json!(names));
+        }
     }
     if let Some(agent) = item.agent.as_ref().or(item.agents.first()) {
         object.insert("agent".into(), json!(agent.as_str()));
@@ -1072,7 +1176,7 @@ fn needs_you_json(item: &NeedsYouItem, now: Timestamp) -> Value {
     Value::Object(object)
 }
 
-/// The id a person answers the item by: the ask's message, the permission question, the proposal of a review, the request of a draft, else the task.
+/// The id a person answers the item by: the ask's message, the permission question, the proposal of a review, the request of a draft, the proposed rule, the goal, else the task.
 fn needs_you_id(item: &NeedsYouItem) -> Option<String> {
     if let Some((message, _)) = item.message {
         return Some(message.to_string());
@@ -1085,6 +1189,12 @@ fn needs_you_id(item: &NeedsYouItem) -> Option<String> {
     }
     if let Some(request) = item.request {
         return Some(request.to_string());
+    }
+    if let Some(entry) = item.knowledge {
+        return Some(entry.to_string());
+    }
+    if let Some(goal) = item.goal {
+        return Some(goal.to_string());
     }
     item.task.map(|task| task.to_string())
 }
@@ -1099,7 +1209,20 @@ fn needs_you_line(item: &NeedsYouItem) -> Option<String> {
             None => format!("asks to use {tool}"),
         });
     }
-    match (&item.title, &item.reason) {
+    // The hint of a usage limit without a reset leaves the words out, so a line that also shows the limit says them once.
+    let unknown_reset;
+    let reason = match &item.reason {
+        Some(reason)
+            if item.kind == NeedsYouKind::UsageLimit
+                && item.reset.is_none()
+                && item.resets_at.is_none() =>
+        {
+            unknown_reset = format!("{}: {reason}", fold_core::recovery::RESET_UNKNOWN);
+            Some(&unknown_reset)
+        }
+        reason => reason.as_ref(),
+    };
+    match (&item.title, reason) {
         (Some(title), Some(reason)) => Some(format!("{title}: {reason}")),
         (Some(line), None) | (None, Some(line)) => Some(line.clone()),
         (None, None) => (!item.paths.is_empty()).then(|| item.paths.join(", ")),

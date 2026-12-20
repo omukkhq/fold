@@ -16,6 +16,7 @@ function NewTaskRoute() {
   return (
     <>
       <BoardScreen
+        key={slug}
         slug={slug}
         search={search}
         onSearch={(next) => {

@@ -14,6 +14,7 @@ use fold_core::{Clock, HumanName};
 use fold_daemon::config::{LOCK_FILE, SOCKET_FILE};
 use fold_daemon::projects::FolderFiles;
 use fold_daemon::services::agents::Launcher;
+use fold_daemon::services::agents::accounts::NATIVE_ACCOUNT_ENV;
 use fold_daemon::services::projects::DEFAULT_SESSION_LIFETIME;
 use fold_daemon::services::projects::sharing::Sharing;
 use fold_daemon::services::reviews::checks::CheckSettings;
@@ -352,7 +353,7 @@ fn write_skills(root: &Path, home: Option<&Path>) {
     }
 }
 
-/// A daemon that a `fld claude` session started, through its `fld mcp`, inherits the token of that session's project, marked by `FOLD_ACCOUNT`; it drops both, so a project without an account never runs on another project's subscription.
+/// A session's MCP adapter or hooks can start the host daemon. Neither its account nor its private Claude Code folder is a host default.
 pub fn run(args: &ServeArgs) -> Result<(), ServeError> {
     tracing_subscriber::fmt()
         .json()
@@ -363,9 +364,16 @@ pub fn run(args: &ServeArgs) -> Result<(), ServeError> {
         .init();
     #[cfg(feature = "failpoints")]
     let _failpoints = fold_daemon::failpoints_from_env();
-    if std::env::var_os(ACCOUNT_ENV).is_some() {
-        // SAFETY: no other thread runs yet: the tokio runtime is built below, and neither the log subscriber nor the failpoints start one, so nothing reads the environment while it changes.
-        unsafe {
+    let native = std::env::var_os(NATIVE_ACCOUNT_ENV).is_some();
+    // SAFETY: no other thread runs yet: the tokio runtime is built below, and neither the log subscriber nor the failpoints start one, so nothing reads the environment while it changes.
+    unsafe {
+        std::env::remove_var(crate::claude::INTERACTIVE_ROOT_ENV);
+        std::env::remove_var(crate::claude::PENDING_RESUME_ENV);
+        if native {
+            std::env::remove_var(NATIVE_ACCOUNT_ENV);
+            std::env::remove_var("CLAUDE_CONFIG_DIR");
+        }
+        if native || std::env::var_os(ACCOUNT_ENV).is_some() {
             std::env::remove_var(ACCOUNT_ENV);
             std::env::remove_var(OAUTH_TOKEN_ENV);
         }
@@ -398,7 +406,8 @@ pub fn run(args: &ServeArgs) -> Result<(), ServeError> {
         accounts: Some(config.accounts_dir()),
         ..Launcher::default()
     }
-    .with_claude_location(|name| std::env::var_os(name));
+    .with_claude_location(|name| std::env::var_os(name))
+    .with_advisor_switch(|name| std::env::var_os(name));
     let home = dirs.home.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

@@ -2,7 +2,9 @@ import type { AgentView } from "@/api/agents";
 import type { BoardCard, BoardLabel } from "@/api/board";
 import type { ReviewBatch } from "@/api/reviews";
 import type {
+  ApplyRoleSettingsBody,
   AreaEntry,
+  PreviousSession,
   RoleEntry,
   WorkerList,
   WorkerProcess,
@@ -10,7 +12,14 @@ import type {
   WorkerRole,
   WorkerState,
 } from "@/api/workers";
+import {
+  loginUsed,
+  roleAccount,
+  runtimeNames,
+} from "@/features/settings/accountModel";
+import { blockedRole, destination } from "@/features/settings/agentModel";
 import type { WorkerSteps } from "@/live/apply";
+import type { TeamFilter } from "./search";
 import { type SessionView, sessionView } from "./session";
 import { waitWords } from "@/live/turnWaits";
 
@@ -72,7 +81,7 @@ export function workerPill(state: WorkerState): StatePill {
   return { label: state, tone: state };
 }
 
-/** While the project's agents are paused, a worker that was working, idle or starting has no process and runs again in its own session at the resume. */
+/** The project pause holds even if the account for the next start changes. */
 export function isPausedWorker(state: WorkerState, paused: boolean): boolean {
   return (
     paused && (state === "working" || state === "idle" || state === "starting")
@@ -182,6 +191,17 @@ export function errorHoverText(error: RowError): string {
 
 /** The row's error line; null for a worker whose last turn ended without an error. A turn that waits for the network, a usage limit or a working login names the wait, which fold ends itself. */
 export function rowError(worker: WorkerProcess): RowError | null {
+  if (
+    worker.state === "failed" &&
+    worker.failed_reason === "account_not_found"
+  ) {
+    return {
+      title: "account not found",
+      text: worker.last_error ?? "The account was not available at launch.",
+      hint: "Check the selected account in Settings.",
+      waits: false,
+    };
+  }
   if (worker.last_error === null) return null;
   if (worker.waits_for !== null) {
     return {
@@ -212,6 +232,8 @@ export interface TeamRow {
   /** The worker's session last read the skill text of an older fold; its next turn tells it to load its role skill again. */
   olderFold: boolean;
   bound: Bound;
+  /** There is no supervised launch for a personal terminal session. */
+  launch: readonly [string, string][];
   model: string;
   turns: string;
   cost: string;
@@ -225,12 +247,33 @@ export interface TeamRow {
   stopNote: string | null;
   /** A named human may start the worker again in a new session. */
   restart: boolean;
-  /** The ids of the sessions the worker had before its current one, oldest first. */
-  previousSessions: string[];
-  /** The worker's Claude Code session; null for the interactive main agent, whose session fold does not run. */
+  previousSessions: readonly PreviousSession[];
+  /** Null for the interactive main agent, whose session fold does not run. */
   session: SessionView | null;
+  handoff: {
+    body: ApplyRoleSettingsBody;
+    /** The route the assignment keeps until the move: its planned runtime and model with the login it runs on, or the login its provider's selection names. */
+    source: string;
+    destination: string;
+    blocked: string | null;
+    /** The assignment has no process: the move pins the settings for its next start. */
+    atRest: boolean;
+  } | null;
   /** The main agent that fold runs as a supervised worker, with no terminal. */
   supervised: boolean;
+  /** The login of the latest launch; null for a row without a supervised launch. */
+  account: TeamAccount | null;
+  /** The worker waits: for a usage limit, a login or the network, for its lead's go, or for a person's answer. */
+  waiting: boolean;
+}
+
+export interface TeamAccount {
+  /** The account the latest launch ran on, `default` for the harness's own login. */
+  name: string;
+  /** The process still runs on it. */
+  running: boolean;
+  /** The project's selection for the launch's provider when it names another account; null when they agree or the selection is unknown. */
+  selected: string | null;
 }
 
 export interface TeamGroup {
@@ -266,6 +309,9 @@ export function areaProfile(area: AreaEntry | null): AreaProfileView {
 
 export interface TeamInput {
   workers: WorkerList;
+  stale: boolean;
+  checkingSettings: boolean;
+  checkingBatches: boolean;
   agents: readonly AgentView[];
   questions: readonly WorkerQuestion[];
   steps: WorkerSteps;
@@ -281,6 +327,15 @@ const NONE = "-";
 /** `$5.87`; the daemon counts millionths of a US dollar. */
 export function costText(micro: number): string {
   return `$${(micro / 1_000_000).toFixed(2)}`;
+}
+
+/** A worker whose turns reported no cost shows that, never a measured zero. */
+export function workerCost(
+  worker: Pick<WorkerProcess, "turns" | "cost_micro_usd">,
+): string {
+  return worker.turns > 0 && worker.cost_micro_usd === 0
+    ? "Unavailable"
+    : costText(worker.cost_micro_usd);
 }
 
 /** `164k`; a worker without a request yet has no context. */
@@ -349,13 +404,133 @@ export function workerStep(
   }
 }
 
-/** The Sessions fact of a worker's open row: `first session`, or how many came before with the start of each id, oldest first. */
-export function sessionsFact(previous: readonly string[]): string {
+const SESSION_END: Record<PreviousSession["reason"], string> = {
+  account_changed: "binding changed · new session, same assignment",
+  handoff: "handoff",
+  lost: "session lost",
+  requested: "restart requested",
+};
+
+export function sessionsFact(previous: readonly PreviousSession[]): string {
   if (previous.length === 0) return "first session";
-  return `${String(previous.length)} earlier: ${previous.map((id) => id.slice(0, SESSION_SHORT)).join(", ")}`;
+  return previous
+    .map(
+      (session) =>
+        `${session.session_id.slice(0, 8)} · ${session.runtime ? `${runtimeNames[session.runtime]} · ` : ""}${session.account ?? "account unknown"} · ${SESSION_END[session.reason]}`,
+    )
+    .join("; ");
 }
 
-const SESSION_SHORT = 8;
+/** Compare assignment inputs, not the most recent model reported by the provider. */
+function roleHandoff(
+  worker: WorkerProcess,
+  input: TeamInput,
+  asks: boolean,
+): TeamRow["handoff"] {
+  const list = input.workers;
+  const entry = list.roles.find((row) => row.role === worker.role);
+  const atRest = worker.state === "stopped" || worker.state === "failed";
+  if (
+    !entry ||
+    !list.limits ||
+    !(atRest || (isRunning(worker.state) && worker.route?.running))
+  )
+    return null;
+  const runtime = entry.runtime;
+  if (
+    worker.planned_runtime === runtime &&
+    (worker.planned_model ?? null) === entry.model
+  )
+    return null;
+  const account = roleAccount(list, runtime, entry.model)?.account ?? "default";
+  let blocked = blockedRole(list, entry, runtime, entry.model);
+  if (input.stale || input.checkingSettings)
+    blocked = "Wait for current worker and account details.";
+  else if (list.pause.paused_since !== null) blocked = "The project is paused.";
+  else if (
+    worker.requested_model ||
+    list.areas.some((area) => area.name === worker.area && area.model)
+  )
+    blocked = "A model override takes precedence.";
+  else if (runtime === "omp" && input.checkingBatches)
+    blocked = "Wait for current review batch details.";
+  else if (
+    runtime === "omp" &&
+    (worker.proposals.length !== 1 ||
+      input.batches.some(
+        (batch) =>
+          batch.state === "open" &&
+          (batch.holder === worker.name ||
+            batch.members.some(
+              (member) =>
+                member.in_batch && member.proposal === worker.proposals[0],
+            )),
+      ))
+  ) {
+    blocked = "omp requires one proposal outside a review batch.";
+  } else if (asks) blocked = "Answer the permission request first.";
+  else if (!atRest && worker.state !== "idle")
+    blocked = "Wait until the worker is idle.";
+  const planned = worker.planned_model ?? null;
+  const from =
+    worker.route?.runtime === worker.planned_runtime
+      ? worker.route.account
+      : (roleAccount(list, worker.planned_runtime, planned)?.account ??
+        "default");
+  return {
+    source: destination(list, worker.planned_runtime, planned, from),
+    destination: destination(list, runtime, entry.model, account),
+    blocked,
+    atRest,
+    body: {
+      expected_session: worker.session_id,
+      expected_runtime: runtime,
+      expected_model: entry.model,
+      expected_account: account,
+    },
+  };
+}
+
+/** Only the daemon can match the recorded launch to the attached process. Neither a worker state nor a project default establishes that match. */
+function launchFacts(
+  worker: WorkerProcess,
+  input: TeamInput,
+): [string, string][] {
+  const { route, requested_model: override } = worker;
+  const selection = route
+    ? roleAccount(input.workers, route.runtime, route.model)
+    : roleAccount(input.workers, worker.planned_runtime, worker.planned_model);
+  const facts: [string, string][] = [
+    selection === null
+      ? ["Selection", "Unknown"]
+      : [input.stale ? "Last selection" : "Selected", selection.account],
+  ];
+  if (route) {
+    const label = !route.running
+      ? "Last launch"
+      : input.stale
+        ? "Last seen on"
+        : "Running on";
+    facts.push(
+      [label, loginUsed(route.runtime, route.account)],
+      ["Runtime", runtimeNames[route.runtime]],
+    );
+    if (!route.running) facts.push(["Binding", "Inactive"]);
+    if (route.native && route.runtime === "claude")
+      facts.push(["Sign-in", "Separate profile"]);
+    if (route.model) facts.push(["Launch model", route.model]);
+    if (route.advisor) facts.push(["Advisor", route.advisor]);
+    // No runtime reports the level it runs at, so only an effort fold passed is shown.
+    if (route.effort) facts.push(["Effort", `${route.effort} (set by fold)`]);
+  } else {
+    facts.push(["Launch", "No binding recorded"]);
+  }
+  const destination = worker.planned_destination;
+  if (destination)
+    facts.push(["Destination", `${destination.api} · ${destination.base_url}`]);
+  if (override) facts.push(["Model override", override]);
+  return facts;
+}
 
 /** A worker that fold is not stopping can start again in a new session; a running one is stopped first. */
 export function canRestart(state: WorkerState): boolean {
@@ -505,7 +680,7 @@ function workerRow(
     return {
       ...runningRow(worker, input, child),
       pill: PAUSED_PILL,
-      step: sentence("paused · resumes in its own session"),
+      step: sentence("waiting for the project to resume"),
       stop: null,
       restart: false,
     };
@@ -539,20 +714,24 @@ function runningRow(
   input: TeamInput,
   child: boolean,
 ): TeamRow {
+  const error = rowError(worker);
+  const asks = input.questions.some(
+    (q) => q.worker === worker.name && q.answer === null,
+  );
   return {
     name: worker.name,
     child,
     role: roleName(worker.role),
     roleLine: roleLine(worker),
     pill: workerPill(worker.state),
-    asks: input.questions.some(
-      (q) => q.worker === worker.name && q.answer === null,
-    ),
+    asks,
+    handoff: roleHandoff(worker, input, asks),
     olderFold: worker.older_fold,
     bound: boundOf(worker, input, input.workers.areas),
-    model: worker.model ?? roleModel(input.workers.roles, worker.role) ?? NONE,
+    launch: launchFacts(worker, input),
+    model: worker.model ?? NONE,
     turns: String(worker.turns),
-    cost: costText(worker.cost_micro_usd),
+    cost: workerCost(worker),
     context: contextText(worker.context_tokens),
     step: withChecks(
       workerStep(
@@ -564,15 +743,86 @@ function runningRow(
         worker.state !== "failed" &&
         runsChecks(input.agents, worker.name),
     ),
-    error: rowError(worker),
-    errorInStep: worker.last_error !== null,
+    error,
+    errorInStep: error !== null,
     stop: stopControl(worker.state),
     stopNote: worker.role === "main" ? MAIN_STOP_NOTE : null,
     restart: canRestart(worker.state),
-    previousSessions: worker.previous_sessions.map((s) => s.session_id),
+    previousSessions: worker.previous_sessions,
     session: sessionView(worker),
     supervised: worker.role === "main",
+    account: teamAccount(worker, input),
+    waiting: worker.waits_for !== null || worker.parked !== null || asks,
   };
+}
+
+/** The account column of a worker: the login its latest launch ran on, beside the selection when the two differ. */
+function teamAccount(
+  worker: WorkerProcess,
+  input: TeamInput,
+): TeamAccount | null {
+  const route = worker.route;
+  if (!route) return null;
+  const selection = roleAccount(input.workers, route.runtime, route.model);
+  return {
+    name: route.account,
+    running: route.running,
+    selected:
+      selection !== null && selection.account !== route.account
+        ? selection.account
+        : null,
+  };
+}
+
+/** The words of the account column: the account, with the selection under it when they differ. */
+export function accountCell(account: TeamAccount | null): {
+  name: string;
+  note: string | null;
+} {
+  if (account === null) return { name: NONE, note: null };
+  const notes = [
+    ...(account.running ? [] : ["last launch"]),
+    ...(account.selected === null ? [] : [`selected ${account.selected}`]),
+  ];
+  return {
+    name: account.name,
+    note: notes.length === 0 ? null : notes.join(" · "),
+  };
+}
+
+/** The accounts the rows' latest launches ran on, by name. */
+export function teamAccounts(groups: readonly TeamGroup[]): string[] {
+  const names = new Set<string>();
+  for (const group of groups)
+    for (const row of group.rows) if (row.account) names.add(row.account.name);
+  return Array.from(names).sort((a, b) => a.localeCompare(b));
+}
+
+/** Whether a filter of the Team tab is set. */
+export function isFilteredTeam(filter: TeamFilter): boolean {
+  return (
+    filter.agent !== undefined ||
+    filter.account !== undefined ||
+    filter.waiting !== undefined
+  );
+}
+
+/** The groups with only the rows the filter keeps; a group without a kept row is left out. Without a filter, the groups as they are. */
+export function filterTeam(
+  groups: readonly TeamGroup[],
+  filter: TeamFilter,
+): TeamGroup[] {
+  if (!isFilteredTeam(filter)) return [...groups];
+  return groups.flatMap((group) => {
+    const rows = group.rows.filter(
+      (row) =>
+        (filter.agent === undefined || row.name === filter.agent) &&
+        (filter.account === undefined ||
+          row.account?.name === filter.account) &&
+        (filter.waiting === undefined || row.waiting),
+    );
+    return rows.length === 0 ? [] : [{ ...group, rows }];
+  });
 }
 
 /** The main agent's step when a connected session cannot get fold's notices, so it learns of a message only when it reads its inbox; null otherwise. */
@@ -601,6 +851,7 @@ function mainRow(agent: AgentView, human: string | null): TeamRow {
       human === null
         ? { kind: "text", text: NONE }
         : { kind: "person", name: `human:${human}` },
+    launch: [],
     model: NONE,
     turns: NONE,
     cost: NONE,
@@ -613,7 +864,10 @@ function mainRow(agent: AgentView, human: string | null): TeamRow {
     restart: false,
     previousSessions: [],
     session: null,
+    handoff: null,
     supervised: false,
+    account: null,
+    waiting: false,
   };
 }
 

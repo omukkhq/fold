@@ -1,6 +1,6 @@
 import * as RadixTabs from "@radix-ui/react-tabs";
 import { skipToken, useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Bot, Terminal, UserPlus } from "lucide-react";
+import { Bot, SearchX, Terminal, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { boardCards, boardQuery } from "@/api/board";
 import { keys } from "@/api/keys";
@@ -12,34 +12,144 @@ import {
   workersQuery,
 } from "@/api/queries";
 import { labelsQuery } from "@/api/tasks";
+import {
+  switchPendingLabel,
+  waitingAgents,
+  waitingReset,
+  waitsForLogin,
+} from "@/app/limitActionsModel";
+import { HrefLink } from "@/app/HrefLink";
+import { LimitActions } from "@/app/LimitActions";
+import { SwitchProgress } from "@/app/SwitchProgress";
+import { projectPath } from "@/routes/paths";
 import { Button } from "@/components/button/Button";
 import { TAB_BY_STATE, TAB_LIST } from "@/components/overlay/tabStyles";
 import {
   SEGMENT_LIST,
   segmentClasses,
 } from "@/components/segments/segmentStyles";
+import { ErrorBanner } from "@/components/states/ErrorBanner";
+import { ReconnectingBanner } from "@/components/states/ReconnectingBanner";
 import { Skeleton } from "@/components/states/Skeleton";
 import { CostTab } from "@/features/cost/CostTab";
 import { COST_RANGES } from "@/features/cost/cost";
+import type { ProviderAccount, WorkerList } from "@/api/workers";
+import {
+  ANTHROPIC,
+  projectAccount,
+  providerName,
+} from "@/features/settings/accountModel";
+import {
+  useAccountStatus,
+  useAnyAccountPending,
+} from "@/features/settings/useAccountSelection";
+import { ErrorNote } from "@/features/workers/parts";
 import { PermissionPanel } from "@/features/workers/PermissionPanel";
 import { StartLeadDialog } from "@/features/workers/StartLeadDialog";
 import { StartQueue } from "@/features/workers/StartQueue";
 import { TeamTable } from "@/features/workers/TeamTable";
 import {
   askingRow,
+  filterTeam,
   hasNoLeads,
   isEmptyTeam,
   mainAgentName,
+  teamAccounts,
   teamGroups,
 } from "@/features/workers/team";
 import { teamScopeNote } from "@/features/workers/scope";
-import type { AgentsSearch } from "@/features/workers/search";
+import {
+  type AgentsSearch,
+  costFilter,
+  costSearch,
+  teamFilter,
+  teamSearch,
+} from "@/features/workers/search";
+import { TeamFilters } from "@/features/workers/TeamFilters";
+import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
 import type { WorkerSteps } from "@/live/apply";
+import { useLiveRetry } from "@/live/retry";
+import { useLiveStatus } from "@/live/status";
 import { useNow } from "@/live/useNow";
 
 const NO_STEPS: WorkerSteps = {};
+
+/** The selection of one provider other than Anthropic, with its own switch under way. */
+function ProviderLine({
+  slug,
+  view,
+  stale,
+}: {
+  slug: string;
+  view: ProviderAccount;
+  stale: boolean;
+}) {
+  const status = useAccountStatus(slug, view.provider);
+  return (
+    <p>
+      {providerName(view.provider)} · {stale ? "Last selection" : "Selected"}{" "}
+      <span className="font-semibold text-text">{view.account}</span>
+      {view.accounts.includes(view.account)
+        ? null
+        : " · Not available on this host"}
+      <span role="status">
+        {status.pending !== undefined
+          ? ` · ${switchPendingLabel(status.pending)}`
+          : null}
+      </span>
+    </p>
+  );
+}
+
+/** The switch that a wait of one provider's workers offers, or the refusal of the last one. */
+function ProviderSwitch({
+  slug,
+  list,
+  view,
+  now,
+  named,
+  refreshing,
+}: {
+  slug: string;
+  list: WorkerList;
+  view: ProviderAccount;
+  now: number;
+  /** Only a named human retries the failed agents of a switch. */
+  named: boolean;
+  refreshing: boolean;
+}) {
+  const status = useAccountStatus(slug, view.provider);
+  const waiting = waitingAgents(list, view.provider);
+  if (waiting.length > 0 && view.account) {
+    const reset = waitingReset(list, view.provider, now);
+    return (
+      <LimitActions
+        key={`${slug}:${view.provider}:${view.account}`}
+        slug={slug}
+        provider={view.provider}
+        selected={view.account}
+        accounts={view.accounts.filter((name) => name !== view.account)}
+        waiting={waiting}
+        wait={{ reset, login: waitsForLogin(list, view.provider) }}
+        refreshing={refreshing}
+      />
+    );
+  }
+  return (
+    <>
+      <SwitchProgress
+        slug={slug}
+        provider={view.provider}
+        view={view}
+        named={named}
+        disabled={refreshing || status.pending !== undefined}
+      />
+      {status.failure ? <ErrorNote failure={status.failure} /> : null}
+    </>
+  );
+}
 
 export function AgentsScreen({
   slug,
@@ -50,7 +160,19 @@ export function AgentsScreen({
   search: AgentsSearch;
   onSearch: (next: AgentsSearch) => void;
 }) {
-  const { data: workers } = useSuspenseQuery(workersQuery(slug));
+  const list = useSuspenseQuery(workersQuery(slug));
+  const workers = list.data;
+  const selection = projectAccount(workers, ANTHROPIC);
+  const others =
+    workers.limits === null
+      ? []
+      : workers.providers.filter((entry) => entry.provider !== ANTHROPIC);
+  const live = useLiveStatus();
+  const retry = useLiveRetry();
+  const account = useAccountStatus(slug, ANTHROPIC);
+  const anyPending = useAnyAccountPending(slug);
+  const stale =
+    live.state === "reconnecting" || list.isRefetchError || list.isStale;
   const { data: agents } = useSuspenseQuery(agentsQuery(slug));
   const now = useNow(true, 30_000);
   const questions = useQuery(workerQuestionsQuery(slug));
@@ -64,10 +186,19 @@ export function AgentsScreen({
     queryFn: skipToken,
   });
   const [starting, setStarting] = useState(false);
-  const human = session.data?.human ?? null;
+  const human = session.isError ? null : (session.data?.human ?? null);
   const open = questions.data ?? [];
   const groups = teamGroups({
     workers,
+    stale,
+    checkingSettings:
+      list.isFetching ||
+      !questions.isSuccess ||
+      questions.isFetching ||
+      questions.isStale ||
+      anyPending,
+    checkingBatches:
+      !batches.isSuccess || batches.isFetching || batches.isStale,
     agents,
     questions: open,
     steps: steps.data ?? NO_STEPS,
@@ -77,6 +208,8 @@ export function AgentsScreen({
     human,
   });
   const scope = teamScopeNote(agents, workers.workers);
+  const filter = teamFilter(search);
+  const shown = filterTeam(groups, filter);
   const asking = search.question;
   const tab = search.tab ?? "team";
   const range = search.range ?? "all";
@@ -115,7 +248,9 @@ export function AgentsScreen({
           value={tab}
           onValueChange={(value) => {
             onSearch(
-              value === "cost" ? { tab: "cost", range: search.range } : {},
+              value === "cost"
+                ? costSearch(search, costFilter(search))
+                : teamSearch({}, teamFilter(search)),
             );
           }}
           className="flex flex-col gap-16"
@@ -143,11 +278,11 @@ export function AgentsScreen({
                     type="button"
                     aria-pressed={range === option.value}
                     onClick={() => {
-                      onSearch(
-                        option.value === "all"
-                          ? { tab: "cost" }
-                          : { tab: "cost", range: option.value },
-                      );
+                      onSearch({
+                        ...costSearch(search, costFilter(search)),
+                        range:
+                          option.value === "all" ? undefined : option.value,
+                      });
                     }}
                     className={cn(
                       segmentClasses(range === option.value),
@@ -158,23 +293,140 @@ export function AgentsScreen({
                   </button>
                 ))}
               </div>
-            ) : null}
+            ) : (
+              <HrefLink
+                href={`${projectPath(slug, "settings")}#agents`}
+                className={cn(
+                  "text-14 text-text underline underline-offset-2",
+                  focusRing,
+                )}
+              >
+                Role settings
+              </HrefLink>
+            )}
           </div>
-          <RadixTabs.Content value="team" className={focusRing}>
+          <RadixTabs.Content
+            value="team"
+            className={cn("flex flex-col gap-16", focusRing)}
+          >
+            {live.state === "reconnecting" ? (
+              <ReconnectingBanner
+                shown="worker accounts"
+                asOf={list.dataUpdatedAt}
+                now={now}
+                retryAt={live.retryAt ?? undefined}
+                onRetry={retry}
+              />
+            ) : null}
+            {list.isRefetchError ? (
+              <ErrorBanner
+                title="Could not refresh workers."
+                message="The account and process details may be out of date."
+                onRetry={() => void list.refetch()}
+              />
+            ) : null}
+            <div className="flex flex-col gap-4 text-14 wrap-anywhere text-text-2">
+              <p>
+                {selection === null ? (
+                  "Selection unknown · Check .fold/config.toml"
+                ) : (
+                  <>
+                    Anthropic · {stale ? "Last selection" : "Selected"}{" "}
+                    <span className="font-semibold text-text">
+                      {selection.account}
+                    </span>
+                    {selection.account &&
+                    selection.accounts.includes(selection.account)
+                      ? null
+                      : " · Not available on this host"}
+                  </>
+                )}
+                {workers.pause.paused_since !== null
+                  ? " · Project paused"
+                  : null}
+                <span role="status">
+                  {account.pending !== undefined
+                    ? ` · ${switchPendingLabel(account.pending)}`
+                    : null}
+                </span>
+                {list.isFetching && account.pending === undefined
+                  ? " · Refreshing worker status…"
+                  : null}
+              </p>
+              {others.map((view) => (
+                <ProviderLine
+                  key={view.provider}
+                  slug={slug}
+                  view={view}
+                  stale={stale}
+                />
+              ))}
+              <p>
+                Worker accounts and launch models show how fold started the
+                process. They do not confirm the provider login or the model
+                that answered.{" "}
+                <HrefLink
+                  href={`${projectPath(slug, "settings")}#accounts`}
+                  className={cn(
+                    "text-text underline underline-offset-2",
+                    focusRing,
+                  )}
+                >
+                  Manage accounts
+                </HrefLink>
+              </p>
+            </div>
+            {[...(selection ? [selection] : []), ...others].map((view) => (
+              <ProviderSwitch
+                key={view.provider}
+                slug={slug}
+                list={workers}
+                view={view}
+                now={now}
+                named={human !== null}
+                refreshing={stale || list.isFetching}
+              />
+            ))}
             {isEmptyTeam(groups) ? (
               <EmptyTeam onStartLead={startLead} />
             ) : (
               <div className="flex flex-col gap-16">
                 <StartQueue queue={workers.queue} now={now} />
+                <TeamFilters
+                  accounts={teamAccounts(groups)}
+                  filter={filter}
+                  onFilter={(next) => {
+                    onSearch(teamSearch(search, next));
+                  }}
+                />
                 <div className="flex flex-col gap-16 lg:flex-row lg:items-start">
-                  <TeamTable
-                    slug={slug}
-                    groups={groups}
-                    human={human}
-                    noLeads={hasNoLeads(groups)}
-                    mainName={mainAgentName(groups)}
-                    onStartLead={startLead}
-                  />
+                  {shown.length === 0 ? (
+                    <EmptyPanel
+                      icon={SearchX}
+                      title="No agents match the filters"
+                      className="min-w-0 flex-1"
+                      action={
+                        <Button
+                          onClick={() => {
+                            onSearch(teamSearch(search, {}));
+                          }}
+                        >
+                          Clear filters
+                        </Button>
+                      }
+                    >
+                      Choose another account or show every agent.
+                    </EmptyPanel>
+                  ) : (
+                    <TeamTable
+                      slug={slug}
+                      groups={shown}
+                      human={human}
+                      noLeads={hasNoLeads(groups)}
+                      mainName={mainAgentName(groups)}
+                      onStartLead={startLead}
+                    />
+                  )}
                   {asking === undefined ? null : (
                     <PermissionPanel
                       key={asking}
@@ -185,7 +437,7 @@ export function AgentsScreen({
                       human={human}
                       now={now}
                       onClose={() => {
-                        onSearch({});
+                        onSearch(teamSearch({}, filter));
                       }}
                     />
                   )}
@@ -197,7 +449,16 @@ export function AgentsScreen({
             )}
           </RadixTabs.Content>
           <RadixTabs.Content value="cost" className={focusRing}>
-            {tab === "cost" ? <CostTab slug={slug} range={range} /> : null}
+            {tab === "cost" ? (
+              <CostTab
+                slug={slug}
+                range={range}
+                filter={costFilter(search)}
+                onFilter={(next) => {
+                  onSearch(costSearch(search, next));
+                }}
+              />
+            ) : null}
           </RadixTabs.Content>
         </RadixTabs.Root>
         <StartLeadDialog

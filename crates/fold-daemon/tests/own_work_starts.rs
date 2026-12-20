@@ -171,6 +171,20 @@ async fn a_lost_session_hands_the_own_work_of_its_turn_to_the_new_session() {
     ] {
         assert!(turn.contains(wanted), "{wanted} in {turn}");
     }
+    let line: Value = serde_json::from_str(&turn).unwrap();
+    let text = line["message"]["content"].as_str().unwrap();
+    let summary = text
+        .split("\n\n")
+        .find(|part| part.starts_with("Your tasks, from fold records:"))
+        .unwrap_or_else(|| panic!("no summary in {text}"));
+    assert!(
+        summary.contains(&format!("\n- workspace {} on r1", work.workspace)),
+        "{summary}"
+    );
+    assert!(
+        !summary.contains("- P-1 v1:") && !summary.contains("changes requested on v1"),
+        "the turn tells the requested changes of P-1 once: {summary}"
+    );
 }
 
 /// The own work that a daemon start adds to a `--resume` turn that its session runs is not kept for a later new session, so a restart in a new session after the worker handled it does not tell it again.

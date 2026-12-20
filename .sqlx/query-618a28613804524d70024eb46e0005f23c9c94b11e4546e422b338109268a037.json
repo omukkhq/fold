@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO main_session_processes (pid, started, recorded_at) VALUES (?, ?, ?)\n         ON CONFLICT (pid) DO UPDATE SET started = excluded.started, recorded_at = excluded.recorded_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "618a28613804524d70024eb46e0005f23c9c94b11e4546e422b338109268a037"
+}

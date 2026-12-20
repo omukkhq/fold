@@ -1056,12 +1056,17 @@ impl Projects {
             if let Err(error) = handle.agents().close_orphan_sessions().await {
                 tracing::error!(project = %row.slug, code = code_of(&error), "could not end orphan sessions");
             }
+            if let Err(error) = handle.tasks.rebuild_goal_wakes().await {
+                tracing::error!(project = %row.slug, code = error.log_code(), "could not rebuild the goal wakes of main");
+            }
             if let Some(dir) = &self.push_files {
                 handle.push.keep_files_in(dir.join(&row.slug));
             }
             if let Some(dir) = &self.main_copies {
                 handle.main_copies.keep_in(dir.join(&row.slug));
-                tokio::spawn(Arc::clone(&handle.main_copies).sweep(handle.clock.now()));
+                tokio::spawn(
+                    Arc::clone(&handle.main_copies).sweep(handle.store.clone(), handle.clock.now()),
+                );
             }
             if let Err(error) = handle.agents().restore_push_targets().await {
                 tracing::error!(project = %row.slug, code = code_of(&error), "could not restore the kept inbox sockets");

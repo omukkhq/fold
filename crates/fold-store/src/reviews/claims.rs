@@ -8,6 +8,8 @@ use crate::store::WriteTx;
 /// An unreleased review claim. `worker_id` is a row id and stays inside the daemon; the public handle of the holder is `worker`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewClaimRow {
+    /// Internal identity: a release and reacquisition can have the same timestamp.
+    pub id: i64,
     pub proposal: ProposalId,
     pub worker_id: i64,
     pub worker: WorkerName,
@@ -48,7 +50,7 @@ pub async fn unreleased_review_claim(
 ) -> Result<Option<ReviewClaimRow>, StoreError> {
     let number = proposal.to_db();
     let row = sqlx::query!(
-        r#"SELECT c.worker_id, w.name AS worker, c.acquired_at, c.renewed_at, c.stale_at
+        r#"SELECT c.id, c.worker_id, w.name AS worker, c.acquired_at, c.renewed_at, c.stale_at
            FROM claims c
            JOIN proposals p ON p.id = c.proposal_id
            JOIN workers w ON w.id = c.worker_id
@@ -59,6 +61,7 @@ pub async fn unreleased_review_claim(
     .await?;
     row.map(|row| {
         Ok(ReviewClaimRow {
+            id: row.id,
             proposal,
             worker_id: row.worker_id,
             worker: WorkerName::parse(&row.worker)

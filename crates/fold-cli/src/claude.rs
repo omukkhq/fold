@@ -10,13 +10,13 @@ use fold_cli::claude_files;
 use fold_cli::claude_user::{self, UserFiles};
 use fold_cli::daemon_client::{self, ClientError, DaemonClient, Response};
 use fold_cli::main_reload::{Current, Loaded, main_hooks, reload_due};
-use fold_core::accounts::{ACCOUNT_ENV, AccountName, AccountToken, OAUTH_TOKEN_ENV};
-use fold_core::layout::{MCP_COMMAND, session_settings};
+use fold_core::accounts::{ACCOUNT_ENV, AccountName, OAUTH_TOKEN_ENV};
+use fold_core::layout::{MAIN_SINCE_NOTE_FILE, MCP_COMMAND, START_DIR_ENV, session_settings};
 use fold_core::roles::Role;
 use fold_core::transcript::{claude_config_dir, is_session_id};
 use fold_core::{AgentName, FoldError, MAIN_TAG, ProjectConfig, ProjectPaths, codes};
 use fold_daemon::mcp::tool_schema_hashes;
-use fold_daemon::services::agents::accounts;
+use fold_daemon::services::agents::accounts::{self, Binding, NATIVE_ACCOUNT_ENV};
 use fold_daemon::services::agents::claude::transcript_path;
 use fold_daemon::services::agents::{MAIN_HANDOFF_WAIT, new_session_id};
 use fold_daemon::services::projects::{ProjectError, load_config, registration_for_dir_on_host};
@@ -27,6 +27,10 @@ use crate::claude_setup::Offer;
 use crate::init::host_paths;
 use crate::platform::Probe;
 use crate::serve::{self, Dirs};
+
+/// Hooks can run after a shell has changed projects, or in a worker with the same agent name.
+pub(crate) const INTERACTIVE_ROOT_ENV: &str = "FOLD_INTERACTIVE_ROOT";
+pub(crate) const PENDING_RESUME_ENV: &str = "FOLD_PENDING_RESUME";
 
 #[derive(Args, Debug)]
 pub struct ClaudeArgs {
@@ -39,7 +43,7 @@ pub struct ClaudeArgs {
     /// Keep the agent's live main sessions connected next to the new one; without it, the new session takes them over
     #[arg(long)]
     keep_others: bool,
-    /// Arguments for claude itself, after `--`
+    /// Arguments for claude itself, after `--`. A named native login accepts a prompt, --model, --effort, --permission-mode and --verbose
     #[arg(last = true)]
     claude_args: Vec<OsString>,
 }
@@ -149,7 +153,7 @@ pub fn run_new(args: &NewArgs, dirs: &Dirs) -> Result<(), ClaudeError> {
     }
 }
 
-/// Starts the daemon when it is not running, then replaces this process with the user's own `claude`, an interactive session in the project root that is the main agent. `FOLD_AGENT` and `--name` give the session its agent name and its messaging socket, and `FOLD_AGENT_TAGS` makes `fld mcp` register it with the `main` tag. The main agent prompt is appended to the session's system prompt on every start and resume, because a system prompt flag holds only for the `claude` run that gets it. fold chooses the id of every new session and records it, so that [`Session::Continue`] resumes the session `fld` started and never one the user started without it, which `claude --continue` could pick. It offers once to add fold to the user's Claude Code configuration, and a session of a user without that setup gets fold's server, permission and hooks as flags; every session gets the main agent's own hooks, which move the session record at each prompt, repeat the reload note until the session loads its skill and give a compaction the newest hand-off note, by `--settings` unless the user's own arguments pass one; it writes no project settings, and only the files of fold's skills that differ from this binary's. Before it takes over a live main session, it asks that session for its hand-off note and waits for the daemon's answer. Before it resumes a session, it warns for each live process that still has that session open. It returns only when it could not start `claude`.
+/// Starts the daemon when it is not running, then replaces this process with the user's own `claude`, an interactive session in the project root that is the main agent. `FOLD_AGENT` and `--name` give the session its agent name and its messaging socket, and `FOLD_AGENT_TAGS` makes `fld mcp` register it with the `main` tag. The main agent prompt is appended to the session's system prompt on every start and resume, because a system prompt flag holds only for the `claude` run that gets it. fold chooses the id of every new session and records it, so that [`Session::Continue`] resumes the session `fld` started and never one the user started without it, which `claude --continue` could pick. It offers once to add fold to the user's Claude Code configuration, and a session of a user without that setup gets fold's server, permission and hooks as flags; every session gets the main agent's own hooks, which move the session record at each prompt, repeat the reload note until the session loads its skill and give a compaction the newest hand-off note, by `--settings` unless the user's own arguments pass one; it writes no project settings, and only the files of fold's skills that differ from this binary's. Before it takes over a live main session, it asks that session for its hand-off note and waits for the daemon's answer. Before it resumes a session, it warns for each live process that still has that session open. Its last request records its own process with the daemon as a personal main session; `claude` keeps that pid, so no command that the session runs decides as the person. It returns only when it could not start `claude`.
 pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeError> {
     let agent = AgentName::parse(&args.name).map_err(FoldError::from)?;
     let host = host_paths(dirs)?;
@@ -160,18 +164,30 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
     let socket = args.socket.is_some().then(|| config.socket.clone());
     let human = crate::fold_name::current();
     let runtime = serve::current_thread_runtime().map_err(ClaudeError::Runtime)?;
-    let (root, account) = runtime.block_on(async {
-        let found = registration_for_dir_on_host(&host, &cwd).await?;
-        let slug = found.row.slug;
-        let root = PathBuf::from(found.row.root);
-        // Before the daemon starts, so a refused start runs nothing. A config that fold cannot read stops no session here; the daemon reports it where it reads it.
-        let mut account = None;
-        if let Ok(project) = load_config(&ProjectPaths::new(&root)).await {
-            not_supervised(&project)?;
-            if let Some(name) = &project.account {
-                account = Some(project_account(&host, name)?);
-            }
+    let found = runtime.block_on(registration_for_dir_on_host(&host, &cwd))?;
+    let slug = found.row.slug;
+    let root = PathBuf::from(found.row.root);
+    let paths = ProjectPaths::new(&root);
+    // Resolve the selection before starting a daemon or asking another window to hand off. An unreadable selection is not a request for the default login.
+    let project = runtime.block_on(load_config(&paths))?;
+    not_supervised(&project)?;
+    let account = project
+        .account
+        .as_ref()
+        .map(|name| project_account(&host, name))
+        .transpose()?;
+    let native_dir = account
+        .as_ref()
+        .and_then(|(_, binding)| binding.native_dir());
+    let native = match (&account, native_dir) {
+        (Some((name, _)), Some(dir)) => {
+            check_native_args(&args.claude_args)?;
+            let key = accounts::native_key(dir).ok_or_else(|| accounts::not_found(name))?;
+            Some((name.clone(), key.to_owned()))
         }
+        _ => None,
+    };
+    runtime.block_on(async {
         daemon_client::connect(&config).await?;
         // The daemon's open route notes that a person uses the project, which orders the recent projects of the web interface, and brings a project a person removed back into fold.
         let client = DaemonClient::new(config.clone(), human.clone());
@@ -187,8 +203,8 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
                 &format!("project {slug} is back in fold"),
             );
         }
-        if let Some(human) = human {
-            let client = DaemonClient::new(config, Some(human));
+        if let Some(human) = human.clone() {
+            let client = DaemonClient::new(config.clone(), Some(human));
             let path = format!("/api/v1/projects/{slug}/agents");
             let agents = client.request(Method::GET, &path, None).await?;
             main_is_free(&agents, &agent)?;
@@ -205,7 +221,7 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
                 .await;
             }
         }
-        Ok::<_, ClaudeError>((root, account))
+        Ok::<_, ClaudeError>(())
     })?;
     drop(runtime);
     // A daemon that already runs opened the project before this binary may have changed, so the main agent's session writes the skills its prompt names too. A refused write only warns: the session starts with the skills the folder holds.
@@ -215,26 +231,35 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
             &format!("warning: fold's skills were not updated: {error}"),
         );
     }
-    crate::serve::warn_personal_skills(dirs, &mut io::stdout());
-    let paths = ProjectPaths::new(&root);
+    if native.is_none() {
+        crate::serve::warn_personal_skills(dirs, &mut io::stdout());
+    }
     let prompt = if picks_system_prompt(&args.claude_args) {
         None
     } else {
         Some(prompt_file(&paths).map_err(ClaudeError::Prompt)?)
     };
-    let config_dir = local_config_dir(&root);
+    let local = if native.is_none() {
+        local_config_dir(&root)
+    } else {
+        None
+    };
+    let config_dir = native_dir.or(local.as_deref());
+    let mut pending = None;
     let start = if picks_session(&args.claude_args) {
+        pending = explicit_resume(&paths, &agent, &args.claude_args)?;
         None
     } else {
         Some(start(
             &paths,
             &agent,
             session,
-            config_dir.as_deref(),
+            config_dir,
+            native.as_ref(),
             || Ok(new_session_id()?),
         )?)
     };
-    if let (Some(Start::Resume(id)), Some(dir)) = (&start, config_dir.as_deref()) {
+    if let (Some(Start::Resume(id)), Some(dir)) = (&start, config_dir) {
         for pid in open_session_pids(dir, &Probe::new("/"), id) {
             let _ = crate::output::line(&mut io::stdout(), &open_session_line(&agent, pid));
         }
@@ -267,20 +292,25 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
     if let Some(Start::New(id)) = &start {
         record_loaded(&fingerprint_record, &current.loaded_by(id));
     }
-    let files = UserFiles::from_env();
-    let set_up = crate::claude_setup::offer_on_terminal(
-        dirs,
-        files.as_ref(),
-        Offer::Start,
-        &mut io::stdout(),
-    );
-    crate::news::ask_once_on_terminal(dirs);
-    let own_settings = picks_settings(&args.claude_args);
-    let own = if set_up {
-        OwnSetup::for_binary(Path::new("fld"), &agent, true, true, own_settings)
+    let own = if native.is_some() {
+        // Native sessions ignore user and project settings. Explicit flags supply the hooks without changing either login's files.
+        OwnSetup::new(&agent, None, false)
     } else {
-        OwnSetup::new(&agent, files.as_ref(), own_settings)
+        let files = UserFiles::from_env();
+        let set_up = crate::claude_setup::offer_on_terminal(
+            dirs,
+            files.as_ref(),
+            Offer::Start,
+            &mut io::stdout(),
+        );
+        let own_settings = picks_settings(&args.claude_args);
+        if set_up {
+            OwnSetup::for_binary(Path::new("fld"), &agent, true, true, own_settings)
+        } else {
+            OwnSetup::new(&agent, files.as_ref(), own_settings)
+        }
     };
+    crate::news::ask_once_on_terminal(dirs);
     let mut claude = command(
         Path::new("claude"),
         &root,
@@ -293,16 +323,83 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
         Some(&own),
         account.as_ref(),
     );
-    // Only on this command: the session's `fld mcp` reads it at every handshake, reconnects included. Without the flag a value inherited from an earlier session's shell goes, so the session takes over as the printed line says.
+    if let Some(key) = pending {
+        claude.env(PENDING_RESUME_ENV, key);
+    } else {
+        claude.env_remove(PENDING_RESUME_ENV);
+    }
+    // The session's `fld mcp` reads this at every handshake. Without the flag, discard any value inherited from an earlier session's shell.
     if args.keep_others {
         claude.env(claude_files::KEEP_OTHERS_ENV, "1");
     } else {
         claude.env_remove(claude_files::KEEP_OTHERS_ENV);
     }
+    // The last request of this process: from here on the daemon refuses its human decisions, as it refuses those of every process the session starts.
+    let runtime = serve::current_thread_runtime().map_err(ClaudeError::Runtime)?;
+    runtime.block_on(register_main_session(&DaemonClient::new(config, human)))?;
+    drop(runtime);
     Err(ClaudeError::Exec(claude.exec()))
 }
 
-/// Whether the user's own arguments for `claude` already choose the session. fold then adds no session argument of its own, which `claude` would refuse or take in place of the user's, and keeps its record as it is.
+/// The daemon route that records this process as the Claude Code process of a personal main session.
+const MAIN_SESSION_PATH: &str = "/api/v1/hooks/main-session";
+
+/// Records this process, which `exec` turns into `claude` with the same pid and start time, as a personal main session, so that no command in the session's Bash decides as the person. A daemon that cannot record it stops the start, as every other refusal before `claude` starts does: a main session that the daemon does not know would let its Bash decide for the person.
+async fn register_main_session(client: &DaemonClient) -> Result<(), ClaudeError> {
+    let response = client
+        .request(Method::POST, MAIN_SESSION_PATH, None)
+        .await?;
+    main_session_recorded(&response)
+}
+
+/// The daemon's answer to [`MAIN_SESSION_PATH`]. A daemon that started from an older `fld` does not have the route.
+fn main_session_recorded(response: &Response) -> Result<(), ClaudeError> {
+    if response.status == 404 {
+        return Err(ClaudeError::Refused {
+            code: codes::NOT_FOUND.to_owned(),
+            message: "the running daemon is older than this fld and cannot record the main session"
+                .to_owned(),
+            hint: Some("run `fld restart`, then start the main session again".to_owned()),
+        });
+    }
+    accepted(response)
+}
+
+/// A second settings source, plugin, MCP server or explicit resume can bypass the selected login or open a worker's session.
+fn check_native_args(extra: &[OsString]) -> Result<(), FoldError> {
+    let mut args = extra.iter();
+    let mut prompt = false;
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+        let (flag, value) = text
+            .split_once('=')
+            .map_or((text.as_ref(), None), |(flag, value)| (flag, Some(value)));
+        let allowed = match flag {
+            "--model" | "--effort" | "--permission-mode" => match value {
+                Some(value) => !value.is_empty(),
+                None => args.next().is_some_and(|value| {
+                    !value.is_empty() && !value.as_encoded_bytes().starts_with(b"-")
+                }),
+            },
+            "--verbose" => value.is_none(),
+            _ if !prompt && !text.starts_with('-') => {
+                prompt = true;
+                true
+            }
+            _ => false,
+        };
+        if !allowed {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "a named native login requires fold to choose the Claude Code settings, tools and session",
+            )
+            .with_hint("run `fld claude` with only a prompt, --model, --effort, --permission-mode or --verbose after `--`"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the user's own arguments choose the session. Claude Code refuses a second session argument.
 fn picks_session(extra: &[OsString]) -> bool {
     extra.iter().any(|arg| {
         let arg = arg.to_string_lossy();
@@ -312,6 +409,64 @@ fn picks_session(extra: &[OsString]) -> bool {
         ) || arg.starts_with("--resume=")
             || arg.starts_with("--session-id=")
     })
+}
+
+/// A named native login does not permit explicit session flags. When leaving one, detach its record before Claude Code starts in the local folder. A picker, `--continue` or a fork discloses its actual id only to the new terminal's hooks.
+fn explicit_resume(
+    paths: &ProjectPaths,
+    agent: &AgentName,
+    extra: &[OsString],
+) -> Result<Option<String>, ClaudeError> {
+    let path = paths.main_session(agent);
+    let Ok(previous) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    if !previous.starts_with("pending ")
+        && !SessionRecord::parse(&previous).is_some_and(|old| old.native())
+    {
+        return Ok(None);
+    }
+    clear_private_note(paths)?;
+    let id = extra.iter().enumerate().find_map(|(at, arg)| {
+        let arg = arg.to_str()?;
+        match arg {
+            "-r" | "--resume" | "--session-id" => extra.get(at + 1)?.to_str(),
+            _ => arg
+                .strip_prefix("--resume=")
+                .or_else(|| arg.strip_prefix("--session-id=")),
+        }
+    });
+    let _ = std::fs::remove_file(replaced_marker(paths, agent));
+    if let Some(id) = id.filter(|id| is_session_id(id))
+        && !extra.iter().any(|arg| arg == "--fork-session")
+    {
+        write_record(&path, id, None).map_err(ClaudeError::Record)?;
+        return Ok(None);
+    }
+    let key = new_session_id()?;
+    fold_vcs::atomic::write_atomic(&path, format!("pending {key}\n").as_bytes())
+        .map_err(ClaudeError::Record)?;
+    Ok(Some(key))
+}
+
+/// Only the terminal that opened the picker can publish its choice. A retained window has no matching launch key.
+pub(crate) fn claim_resume(paths: &ProjectPaths, agent: &AgentName, id: &str) {
+    let Ok(key) = std::env::var(PENDING_RESUME_ENV) else {
+        return;
+    };
+    if !is_session_id(id)
+        || std::env::var_os(NATIVE_ACCOUNT_ENV).is_some()
+        || std::env::var_os(INTERACTIVE_ROOT_ENV).as_deref() != Some(paths.root().as_os_str())
+        || std::env::var_os(claude_files::AGENT_TAGS_ENV).as_deref() != Some(MAIN_TAG.as_ref())
+    {
+        return;
+    }
+    let path = paths.main_session(agent);
+    if std::fs::read_to_string(&path)
+        .is_ok_and(|text| text.trim().strip_prefix("pending ") == Some(key.as_str()))
+    {
+        let _ = write_record(&path, id, None);
+    }
 }
 
 /// Whether the user's own arguments for `claude` set a system prompt. fold then appends none of its own, so the user's prompt is the one the session gets.
@@ -356,19 +511,44 @@ fn start(
     agent: &AgentName,
     session: Session,
     config_dir: Option<&Path>,
+    native: Option<&NativeProfile>,
     new_id: impl FnOnce() -> Result<String, ClaudeError>,
 ) -> Result<Start, ClaudeError> {
-    if session == Session::Continue
-        && let Some(id) = recorded(paths, agent)
-        && config_dir.is_some_and(|dir| transcript_exists(dir, paths.root(), &id))
-    {
-        return Ok(Start::Resume(id));
-    }
+    let previous = match SessionRecord::read(paths, agent) {
+        Some(old)
+            if session == Session::Continue
+                && old.native.as_ref() == native
+                && config_dir.is_some_and(|dir| transcript_exists(dir, paths.root(), &old.id)) =>
+        {
+            return Ok(Start::Resume(old.id));
+        }
+        other => other,
+    };
+    let changed = previous
+        .as_ref()
+        .is_some_and(|old| old.native.as_ref() != native);
     let id = new_id()?;
-    let replaced = recorded(paths, agent).filter(|old| *old != id);
-    write_record(&paths.main_session(agent), &id).map_err(ClaudeError::Record)?;
-    note_replaced(paths, agent, &id, replaced.as_deref());
+    if changed {
+        clear_private_note(paths)?;
+    }
+    let replaced = previous.filter(|old| !changed && old.id != id);
+    write_record(&paths.main_session(agent), &id, native).map_err(ClaudeError::Record)?;
+    note_replaced(
+        paths,
+        agent,
+        &id,
+        replaced.as_ref().map(|old| old.id.as_str()),
+    );
     Ok(Start::New(id))
+}
+
+/// A project hand-off may cross login folders; private transcript excerpts may not.
+fn clear_private_note(paths: &ProjectPaths) -> Result<(), ClaudeError> {
+    match std::fs::remove_file(paths.root().join(MAIN_SINCE_NOTE_FILE)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(ClaudeError::Record(error)),
+    }
 }
 
 /// The marker of the session that the new session in the record replaced: `<new id> <old id>`, next to the record. Its `.` keeps it apart from the session records, as no agent name holds one.
@@ -433,9 +613,79 @@ fn takes_prompt(extra: &[OsString]) -> bool {
     true
 }
 
-/// Writes the record through `write_atomic`, so a reader never sees half an id and two starts of one agent never share a temporary file.
-fn write_record(path: &Path, id: &str) -> io::Result<()> {
-    fold_vcs::atomic::write_atomic(path, format!("{id}\n").as_bytes())
+/// A name can be removed and registered again. The key is compared with the host's registration, never interpreted as a path.
+type NativeProfile = (AccountName, String);
+
+pub(crate) struct SessionRecord {
+    pub id: String,
+    native: Option<NativeProfile>,
+}
+
+impl SessionRecord {
+    pub(crate) fn read(paths: &ProjectPaths, agent: &AgentName) -> Option<Self> {
+        let text = std::fs::read_to_string(paths.main_session(agent)).ok()?;
+        Self::parse(&text)
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut fields = text.split_ascii_whitespace();
+        let id = fields.next()?;
+        if !is_session_id(id) {
+            return None;
+        }
+        let native = match fields.next() {
+            None => None,
+            Some(name) => Some((
+                AccountName::parse(name).ok()?.stored()?,
+                fields.next()?.to_owned(),
+            )),
+        };
+        fields.next().is_none().then(|| Self {
+            id: id.to_owned(),
+            native,
+        })
+    }
+
+    pub(crate) fn native(&self) -> bool {
+        self.native.is_some()
+    }
+
+    pub(crate) fn config_dir(&self, root: &Path) -> Result<Option<PathBuf>, FoldError> {
+        let Some((name, key)) = &self.native else {
+            return Ok(local_config_dir(root));
+        };
+        let host = host_paths(&Dirs::from_env())?;
+        Ok(accounts::native_dir(&host.accounts_dir(), name)?
+            .filter(|dir| accounts::native_key(dir) == Some(key.as_str())))
+    }
+
+    /// The selection may already have changed while an earlier terminal is still running. Its hooks follow only its own registration and project.
+    fn for_hook(paths: &ProjectPaths, agent: &AgentName) -> Option<Self> {
+        let record = Self::read(paths, agent)?;
+        let native = std::env::var_os(NATIVE_ACCOUNT_ENV).is_some();
+        if native != record.native() {
+            return None;
+        }
+        if let Some((name, _)) = &record.native
+            && (std::env::var_os(INTERACTIVE_ROOT_ENV)?.as_os_str() != paths.root().as_os_str()
+                || std::env::var_os(claude_files::AGENT_TAGS_ENV)? != MAIN_TAG
+                || std::env::var_os(ACCOUNT_ENV)? != name.as_str()
+                || std::env::var_os("CLAUDE_CONFIG_DIR")?
+                    != record.config_dir(paths.root()).ok()??)
+        {
+            return None;
+        }
+        Some(record)
+    }
+}
+
+/// The id and its optional registration move together, including after a `/clear`.
+fn write_record(path: &Path, id: &str, native: Option<&NativeProfile>) -> io::Result<()> {
+    let text = match native {
+        Some((name, key)) => format!("{id} {name} {key}\n"),
+        None => format!("{id}\n"),
+    };
+    fold_vcs::atomic::write_atomic(path, text.as_bytes())
 }
 
 /// Replaces the recorded session of `agent` with `id` when `agent` has a record that names another session. Only `fld claude` and `fld new` create a record, so an agent they never started, such as a worker, keeps having none. With `continues`, `id` goes on in the `claude` process of the session it replaces, after a `/clear` or a compaction, under the same `fld claude` start and its skill files, so the fingerprint record of the old session moves to `id` too. A session the user opens with `/resume` gets no fingerprint, as fold cannot know which skill text it read.
@@ -445,17 +695,18 @@ pub(crate) fn follow_record(
     id: &str,
     continues: bool,
 ) -> io::Result<()> {
-    let path = paths.main_session(agent);
-    let old = recorded(paths, agent);
-    if !is_session_id(id) || !path.is_file() || old.as_deref() == Some(id) {
+    let Some(old) = SessionRecord::for_hook(paths, agent) else {
+        return Ok(());
+    };
+    if !is_session_id(id) || old.id == id {
         return Ok(());
     }
-    write_record(&path, id)?;
-    if continues && let Some(old) = old {
+    write_record(&paths.main_session(agent), id, old.native.as_ref())?;
+    if continues {
         let record = paths.main_session_fingerprint(agent);
         let text = std::fs::read_to_string(&record).unwrap_or_default();
         if let Some(mut loaded) = Loaded::parse(&text)
-            && loaded.session == old
+            && loaded.session == old.id
         {
             loaded.session = id.to_owned();
             fold_vcs::atomic::write_atomic(&record, loaded.render().as_bytes())?;
@@ -464,21 +715,46 @@ pub(crate) fn follow_record(
     Ok(())
 }
 
-/// The recorded session id of `agent`, when the record holds one.
+/// The recorded session visible to this terminal's hooks.
 pub(crate) fn recorded(paths: &ProjectPaths, agent: &AgentName) -> Option<String> {
-    let text = std::fs::read_to_string(paths.main_session(agent)).ok()?;
-    let id = text.trim();
-    is_session_id(id).then(|| id.to_owned())
+    SessionRecord::for_hook(paths, agent).map(|record| record.id)
 }
 
-/// Claude Code's own folder for a `claude` that runs in `root` with this process's environment; see [`claude_config_dir`].
-pub(crate) fn local_config_dir(root: &Path) -> Option<PathBuf> {
-    claude_config_dir(|name| std::env::var_os(name)).map(|dir| root.join(dir))
+/// An inherited named login is not the local default, even inside another terminal's shell.
+fn local_var(name: &str) -> Option<OsString> {
+    if name == "CLAUDE_CONFIG_DIR" && std::env::var_os(NATIVE_ACCOUNT_ENV).is_some() {
+        return None;
+    }
+    std::env::var_os(name)
+}
+
+fn local_config_dir(root: &Path) -> Option<PathBuf> {
+    claude_config_dir(local_var).map(|dir| root.join(dir))
 }
 
 /// Whether Claude Code still has the session `id` of the project at `root`. An interactive `claude --resume` of a session it does not have stops at "No conversation found", and an `exec` cannot recover from that, so fold checks first that the session's transcript file exists. It tests only that the file is there and never opens it, because the transcript holds the user's conversation. Where the file lives is Claude Code's own layout, not a documented interface (see [`transcript_path`]): when the layout changes, the file is not found and a new session starts, which loses the old conversation but never stops the user at an error. A transcript appears only after the first message, so a session the user left empty starts again as a new one.
 fn transcript_exists(config_dir: &Path, root: &Path, id: &str) -> bool {
-    transcript_path(config_dir, root, id).is_some_and(|path| path.is_file())
+    transcript_path(config_dir, root, id).is_some_and(|path| {
+        if accounts::native_key(config_dir).is_some() {
+            private_transcript(&path)
+        } else {
+            path.is_file()
+        }
+    })
+}
+
+/// A transcript in a named login may not be a link into another login or to a credential file. Check both subfolders below the registered directory too.
+pub(crate) fn private_transcript(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let Some(project) = path.parent() else {
+        return false;
+    };
+    let Some(projects) = project.parent() else {
+        return false;
+    };
+    std::fs::symlink_metadata(projects).is_ok_and(|meta| meta.is_dir())
+        && std::fs::symlink_metadata(project).is_ok_and(|meta| meta.is_dir())
+        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.nlink() == 1)
 }
 
 /// What fold reads of the record that Claude Code keeps in `sessions/<pid>.json` of its folder for each of its running processes. Claude Code rewrites `sessionId` when the process goes to another session, as on `/clear` or `/resume`, which the process's arguments do not show. Like the place of a transcript, this layout is not a documented interface: when it changes, fold finds no process and gives no warning.
@@ -550,9 +826,24 @@ fn command(
     first_turn: Option<&str>,
     socket: Option<&Path>,
     own: Option<&OwnSetup>,
-    account: Option<&(AccountName, AccountToken)>,
+    account: Option<&(AccountName, Binding)>,
 ) -> Command {
     let mut command = Command::new(claude);
+    let inherited_native = std::env::var_os(NATIVE_ACCOUNT_ENV).is_some();
+    if inherited_native {
+        command
+            .env_remove(NATIVE_ACCOUNT_ENV)
+            .env_remove("CLAUDE_CONFIG_DIR");
+    }
+    if inherited_native || std::env::var_os(ACCOUNT_ENV).is_some() {
+        command.env_remove(ACCOUNT_ENV).env_remove(OAUTH_TOKEN_ENV);
+    }
+    if let Some((name, binding)) = account {
+        binding.apply(&mut command, name);
+        if binding.native_dir().is_some() {
+            command.args(["--setting-sources", "", "--strict-mcp-config"]);
+        }
+    }
     // Before `--name`, which ends the list of `--mcp-config`, so that it never takes a word of the user's own arguments.
     if let Some(own) = own {
         if let Some(mcp) = &own.mcp {
@@ -575,27 +866,32 @@ fn command(
         .args(first_turn)
         .args(extra)
         .current_dir(root)
+        .env_remove(START_DIR_ENV)
+        .env(INTERACTIVE_ROOT_ENV, root)
         .env(claude_files::AGENT_ENV, agent.as_str())
         .env(claude_files::AGENT_TAGS_ENV, MAIN_TAG);
     if let Some(socket) = socket {
         command.env(serve::SOCKET_ENV, socket);
     }
-    // Only on this command, never on fld's own environment: the daemon that this process starts must not take the project's token for every project.
-    if let Some((name, token)) = account {
-        command
-            .env(OAUTH_TOKEN_ENV, token.expose())
-            .env(ACCOUNT_ENV, name.as_str());
-    }
     command
 }
 
-/// The name and token of the project's account `name`, refused when the host has no such account: the session would otherwise run on Claude Code's own login, another subscription than the project chose.
+/// Resolve the project's account without falling back to another subscription. The account's omp login is never one Claude Code can use; the omp index is read only to name that refusal.
 fn project_account(
     host: &fold_core::HostPaths,
     name: &AccountName,
-) -> Result<(AccountName, AccountToken), ClaudeError> {
-    match accounts::token(&host.accounts_dir(), name)? {
-        Some((_, token)) => Ok((name.clone(), token)),
+) -> Result<(AccountName, Binding), ClaudeError> {
+    let dir = host.accounts_dir();
+    match accounts::binding(&dir, name)? {
+        Some((_, binding)) => Ok((name.clone(), binding)),
+        None if accounts::omp::holds_anthropic(&dir, name).unwrap_or(false) => {
+            Err(accounts::runtime_mismatch(
+                fold_core::config::Runtime::Claude,
+                fold_core::config::ANTHROPIC,
+                name,
+            )
+            .into())
+        }
         None => Err(accounts::not_found(name).into()),
     }
 }
@@ -1016,7 +1312,7 @@ mod tests {
         let lead = AgentName::parse("lead").unwrap();
         let fresh = |id: &'static str| move || Ok::<_, ClaudeError>(id.to_owned());
         let begin = |agent: &AgentName, session, config: Option<&Path>, new_id| {
-            start(&paths, agent, session, config, new_id)
+            start(&paths, agent, session, config, None, new_id)
         };
         let continued = begin(&main, Session::Continue, Some(config.path()), fresh(ID));
         assert_eq!(continued.unwrap(), Start::New(ID.to_owned()));
@@ -1063,9 +1359,14 @@ mod tests {
         std::fs::write(paths.fold_dir(), "").unwrap();
         let unrecorded = begin(&main, Session::New, Some(config.path()), fresh(ID));
         assert!(matches!(unrecorded, Err(ClaudeError::Record(_))));
-        let failed = start(&paths, &main, Session::New, Some(config.path()), || {
-            Err(ClaudeError::Runtime(io::Error::other("x")))
-        });
+        let failed = start(
+            &paths,
+            &main,
+            Session::New,
+            Some(config.path()),
+            None,
+            || Err(ClaudeError::Runtime(io::Error::other("x"))),
+        );
         assert!(matches!(failed, Err(ClaudeError::Runtime(_))));
     }
 
@@ -1080,19 +1381,19 @@ mod tests {
         let fresh = |id: &'static str| move || Ok::<_, ClaudeError>(id.to_owned());
 
         // The first session replaces none.
-        start(&paths, &main, Session::New, None, fresh(ID)).unwrap();
+        start(&paths, &main, Session::New, None, None, fresh(ID)).unwrap();
         assert_eq!(take_replaced(&paths, &main, ID), None);
         // `fld new`, and `fld claude` without the old transcript, replace the recorded one.
-        start(&paths, &main, Session::New, None, fresh(other)).unwrap();
+        start(&paths, &main, Session::New, None, None, fresh(other)).unwrap();
         assert_eq!(take_replaced(&paths, &main, third), None, "another id");
         assert_eq!(take_replaced(&paths, &main, other).as_deref(), Some(ID));
         assert_eq!(take_replaced(&paths, &main, other), None, "taken once");
-        start(&paths, &main, Session::Continue, None, fresh(third)).unwrap();
+        start(&paths, &main, Session::Continue, None, None, fresh(third)).unwrap();
         // A start that records no other session clears an old marker.
-        start(&paths, &main, Session::New, None, fresh(third)).unwrap();
+        start(&paths, &main, Session::New, None, None, fresh(third)).unwrap();
         assert_eq!(take_replaced(&paths, &main, third), None);
         std::fs::write(paths.main_session(&main), "not an id\n").unwrap();
-        start(&paths, &main, Session::New, None, fresh(other)).unwrap();
+        start(&paths, &main, Session::New, None, None, fresh(other)).unwrap();
         assert_eq!(take_replaced(&paths, &main, other), None);
     }
 
@@ -1221,7 +1522,7 @@ mod tests {
             !paths.main_session(&worker).exists(),
             "a worker gets no record"
         );
-        write_record(&paths.main_session(&main), ID).unwrap();
+        write_record(&paths.main_session(&main), ID, None).unwrap();
         follow_record(&paths, &main, "not an id", true).unwrap();
         assert_eq!(recorded(&paths, &main).as_deref(), Some(ID));
         follow_record(&paths, &main, other, false).unwrap();
@@ -1241,7 +1542,7 @@ mod tests {
         let record = paths.main_session_fingerprint(&main);
         let cleared = "11111111-2222-4333-8444-555555555555";
         let resumed = "22222222-3333-4444-8555-666666666666";
-        write_record(&paths.main_session(&main), ID).unwrap();
+        write_record(&paths.main_session(&main), ID, None).unwrap();
         std::fs::write(&record, format!("{ID} aaaa\n")).unwrap();
         follow_record(&paths, &main, cleared, true).unwrap();
         assert_eq!(recorded(&paths, &main).as_deref(), Some(cleared));
@@ -1393,9 +1694,9 @@ mod tests {
     #[test]
     fn the_projects_account_reaches_only_the_claude_command_and_never_its_arguments() {
         let agent = AgentName::parse("main").unwrap();
-        let token =
-            fold_core::accounts::check_token("sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
-        let account = (AccountName::parse("work-a").unwrap(), token);
+        let secret = "sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaa";
+        let token = fold_core::accounts::check_token(secret).unwrap();
+        let account = (AccountName::parse("work-a").unwrap(), Binding::Token(token));
         let with = command(
             Path::new("claude"),
             Path::new("/src/app"),
@@ -1421,15 +1722,12 @@ mod tests {
             .iter()
             .find(|(key, _)| key == OAUTH_TOKEN_ENV)
             .and_then(|(_, value)| value.as_deref());
-        assert!(
-            given == Some(account.1.expose()),
-            "the token is in the environment"
-        );
+        assert!(given == Some(secret), "the token is in the environment");
         assert!(env.contains(&(ACCOUNT_ENV.to_owned(), Some("work-a".to_owned()))));
         assert!(
             !with
                 .get_args()
-                .any(|arg| arg.to_string_lossy().contains(account.1.expose())),
+                .any(|arg| arg.to_string_lossy().contains(secret)),
             "no argument holds the token"
         );
         let without = command(
@@ -1454,6 +1752,39 @@ mod tests {
         let missing = project_account(&host, &account.0).unwrap_err();
         assert_eq!(missing.code(), Some(codes::ACCOUNT_NOT_FOUND));
         assert!(missing.hint().unwrap().contains("fld account add work-a"));
+    }
+
+    #[test]
+    fn fld_claude_never_runs_on_the_omp_login_of_its_account() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let data = tempfile::tempdir().unwrap();
+        let host = fold_core::HostPaths::new(data.path().to_str(), None).unwrap();
+        let dir = host.accounts_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let index = accounts::omp::index_path(&dir);
+        std::fs::write(
+            &index,
+            serde_json::json!({"accounts": [{
+                "name": "work-a", "provider": "anthropic", "profile": "fold-work-a", "added_at": 1,
+                "identity": "b".repeat(64), "rpc_identity": "a".repeat(64), "key": "a".repeat(32)
+            }]})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let name = AccountName::parse("work-a").unwrap();
+        let refused = project_account(&host, &name).unwrap_err();
+        assert_eq!(refused.code(), Some(codes::ACCOUNT_RUNTIME_MISMATCH));
+        assert!(
+            refused
+                .hint()
+                .unwrap()
+                .starts_with("add a Claude Code login to work-a"),
+            "{:?}",
+            refused.hint()
+        );
     }
 
     #[test]
@@ -1575,6 +1906,32 @@ mod tests {
         let error = main_is_free(&bare, &agent).unwrap_err();
         assert_eq!(error.code(), Some(codes::INTERNAL_ERROR));
         assert_eq!(error.hint(), None);
+    }
+
+    #[test]
+    fn a_daemon_without_the_main_session_route_asks_for_a_restart() {
+        let recorded = Response {
+            status: 200,
+            body: json!({"pid": 4242}),
+        };
+        assert!(main_session_recorded(&recorded).is_ok());
+        let older = Response {
+            status: 404,
+            body: json!({"error": {"code": "not_found", "message": "not found"}}),
+        };
+        let error = main_session_recorded(&older).unwrap_err();
+        assert_eq!(error.code(), Some(codes::NOT_FOUND));
+        assert_eq!(
+            error.hint(),
+            Some("run `fld restart`, then start the main session again")
+        );
+        let refused = Response {
+            status: 403,
+            body: json!({"error": {"code": "main_session_peer_refused", "message": "no", "details": {"hint": "run it in your own terminal"}}}),
+        };
+        let error = main_session_recorded(&refused).unwrap_err();
+        assert_eq!(error.code(), Some("main_session_peer_refused"));
+        assert_eq!(error.hint(), Some("run it in your own terminal"));
     }
 
     #[test]

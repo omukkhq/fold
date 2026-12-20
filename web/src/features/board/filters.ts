@@ -1,22 +1,50 @@
-import type { BoardCard, BoardLabel } from "@/api/board";
-import { parseTypedTaskId } from "@/format/ids";
+import type { Board, BoardCard, BoardLabel } from "@/api/board";
+import { parseTypedId } from "@/format/ids";
 import { ownsCard, type Owners } from "./owners";
 import type { BoardSearch } from "./search";
 
-function matchesText(card: BoardCard, q: string): boolean {
-  return (
-    card.task === parseTypedTaskId(q) ||
-    card.title.toLowerCase().includes(q.toLowerCase())
-  );
+export interface GoalOptions {
+  goals: string[];
+  versions: number[];
+  milestones: string[];
+}
+
+/** Only published work on this board supplies choices. A link can select an absent value without adding it to these lists. */
+export function goalOptions(
+  ownership: Board["ownership"],
+  goal?: string,
+  goalVersion?: number,
+): GoalOptions {
+  const goals = new Set<string>();
+  const versions = new Set<number>();
+  const milestones = new Set<string>();
+  for (const item of ownership ?? []) {
+    goals.add(item.goal);
+    if (goal && item.goal !== goal) continue;
+    versions.add(item.goal_version);
+    if (goalVersion && item.goal_version !== goalVersion) continue;
+    milestones.add(item.milestone);
+  }
+  return {
+    goals: [...goals].sort(byId),
+    versions: [...versions].sort((a, b) => b - a),
+    milestones: [...milestones].sort(byId),
+  };
+}
+
+// Public IDs of the same kind have a fixed prefix and no leading zeroes.
+function byId(a: string, b: string): number {
+  return a.length - b.length || a.localeCompare(b);
 }
 
 /** Every filter that is set must match; inside the Labels and Owner filters one ticked entry is enough. `owners` is null until the workers answer arrives. */
 export function applyFilters(
   cards: readonly BoardCard[],
-  filters: BoardSearch,
+  filters: Omit<BoardSearch, "goal" | "goalVersion" | "milestone">,
   owners: Owners | null,
 ): BoardCard[] {
-  const q = filters.q?.trim();
+  const q = filters.q?.trim().toLowerCase();
+  const id = q ? parseTypedId(q)?.text : undefined;
   const labels = filters.label ?? [];
   const keys = filters.owner ?? [];
   return cards.filter(
@@ -26,7 +54,10 @@ export function applyFilters(
         card.labels.some((label) => labels.includes(label.name))) &&
       (!filters.blocked || card.blocked) &&
       (!filters.needs || card.attention.length > 0) &&
-      (!q || matchesText(card, q)),
+      (!q ||
+        (id !== undefined &&
+          (id === card.task || id === card.goal || id === card.milestone)) ||
+        card.title.toLowerCase().includes(q)),
   );
 }
 

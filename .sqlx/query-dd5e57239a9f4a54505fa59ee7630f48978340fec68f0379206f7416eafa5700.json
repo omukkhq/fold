@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO milestone_task_moves (task_number, kind, name, version, position)\n                 SELECT ?4, 'adoption', ?1, ?2, ?3\n                 WHERE NOT EXISTS (SELECT 1 FROM milestone_adoptions WHERE name = ?1 AND version = ?2 AND position = ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "dd5e57239a9f4a54505fa59ee7630f48978340fec68f0379206f7416eafa5700"
+}

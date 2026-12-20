@@ -112,6 +112,9 @@ describe("Projects screen", () => {
                   all_time_micro_usd: 12_340_000,
                   today_micro_usd: 1_200_000,
                   week_micro_usd: 5_670_000,
+                  all_time_reported: true,
+                  today_reported: true,
+                  week_reported: true,
                 },
               },
             },
@@ -122,7 +125,7 @@ describe("Projects screen", () => {
     });
     renderAt("/projects");
     const demo = await screen.findByRole("link", { name: /Demo/ });
-    expect(demo.getAttribute("href")).toBe("/p/demo/board");
+    expect(demo.getAttribute("href")).toBe("/p/demo");
     expect(within(demo).getByText(/17 tasks/)).toBeTruthy();
     expect(within(demo).getByText(/main r5/)).toBeTruthy();
     expect(within(demo).getByText("@frontend")).toBeTruthy();
@@ -161,6 +164,9 @@ describe("Projects screen", () => {
                   all_time_micro_usd: 0,
                   today_micro_usd: 0,
                   week_micro_usd: 0,
+                  all_time_reported: true,
+                  today_reported: true,
+                  week_reported: true,
                 },
               },
             },
@@ -615,6 +621,75 @@ describe("A project fold removed", () => {
     expect(alert.textContent).toContain("Project not found");
     expect(screen.queryByText(/did not arrive/)).toBeNull();
     expect(screen.queryByRole("region", { name: "No agents yet" })).toBeNull();
+  });
+});
+
+describe("The project home", () => {
+  function goal(id: string, active: number | null) {
+    return {
+      goal: id,
+      version: 1,
+      outcome: `Outcome of ${id}`,
+      owner: "human:tanim",
+      created_by: "human:tanim",
+      created_at: 1,
+      review: {
+        active_version: active,
+        submitted_by: null,
+        submitted_at: null,
+        decision: active === null ? null : "approve",
+        decided_by: null,
+        decided_at: null,
+        reason: null,
+      },
+    };
+  }
+
+  function stubProject(goals: StubReply) {
+    stubFetch({
+      ...shellRoutes(["demo"]),
+      "GET /api/v1/projects/demo/workers": { body: workerList() },
+      "GET /api/v1/projects/demo/events": () =>
+        new Promise<StubReply>(() => undefined),
+      "GET /api/v1/projects/demo/goals": goals,
+    });
+  }
+
+  it("opens Goals for a project with an approved goal, in place of the bare address", async () => {
+    stubProject({ body: { goals: [goal("G-1", 1)], next: null } });
+    const router = renderAt("/p/demo");
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/p/demo/goals");
+    });
+    expect(
+      await screen.findByRole("heading", { name: "Goals", level: 1 }),
+    ).toBeTruthy();
+    // The redirect replaces the bare address, so Back never returns to it to redirect again.
+    expect(router.history.length).toBe(1);
+  });
+
+  it("opens the board while no goal is approved, and when the goals cannot be read", async () => {
+    // The daemon's `approved` filter leaves the drafts out.
+    stubProject({ body: { goals: [], next: null } });
+    let router = renderAt("/p/demo");
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/p/demo/board");
+    });
+    cleanup();
+    stubProject(errorReply(500, "internal"));
+    router = renderAt("/p/demo/");
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/p/demo/board");
+    });
+  });
+
+  it("keeps a bookmarked screen of a goal-led project", async () => {
+    stubProject({ body: { goals: [goal("G-1", 1)], next: null } });
+    const router = renderAt("/p/demo/agents");
+    expect(
+      await screen.findByRole("region", { name: "No agents yet" }),
+    ).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/p/demo/agents");
   });
 });
 

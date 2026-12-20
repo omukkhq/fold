@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO experiment_arms\n                     (experiment_id, task_id, arm, area_id, task_kind, human_review, runtime, model, assigned_at)\n                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "experiment_arms",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "deb0346657b42de9b114ee1e1ae9babaeaa5dc0b0e03b993a3641055ab1cc3c2"
+}

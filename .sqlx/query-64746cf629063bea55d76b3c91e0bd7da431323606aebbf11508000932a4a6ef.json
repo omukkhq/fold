@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.number AS \"goal!: i64\", a.version AS \"version!: i64\"\n           FROM milestone_task_owners p\n           JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a\n             ON a.goal_id = p.goal_id\n           JOIN goals g ON g.id = a.goal_id\n           WHERE p.task_number = ?\n             AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = a.goal_id AND o.version = a.version)\n           LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "goal!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "version!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "64746cf629063bea55d76b3c91e0bd7da431323606aebbf11508000932a4a6ef"
+}

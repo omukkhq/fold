@@ -11,7 +11,7 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::actor::{HUMAN_HEADER, refuse_worker_pid};
+use super::actor::{HUMAN_HEADER, refuse_pid};
 use super::error::{ApiError, ErrorEnvelope};
 use super::{Project, SocketOnly};
 use crate::daemon::AppState;
@@ -117,7 +117,7 @@ async fn admit(state: &AppState, parts: &mut Parts) -> Result<HumanName, ApiErro
         .extensions
         .get::<SocketPeer>()
         .and_then(|peer| peer.pid);
-    refuse_worker_pid(state, pid).await?;
+    refuse_pid(state, pid, false).await?;
     let uid = parts
         .extensions
         .get::<PeerUid>()
@@ -192,7 +192,7 @@ pub fn classify(
             SocketCommand::Log
         }
         ("GET", Some("/check-runs/{id}" | "/checks/flaky")) => SocketCommand::Checks,
-        ("GET", Some("/cost" | "/cost/tasks/{id}")) => SocketCommand::Cost,
+        ("GET", Some("/cost" | "/cost/tasks/{id}" | "/goals/{goal}/cost")) => SocketCommand::Cost,
         ("GET", Some("/workers")) => SocketCommand::Transcript,
         ("GET", Some("/git")) => SocketCommand::GitStatus,
         ("POST", Some("/record")) => SocketCommand::Record,
@@ -231,6 +231,7 @@ mod tests {
         ("GET", "/api/v1/projects/{slug}/checks/flaky"),
         ("GET", "/api/v1/projects/{slug}/cost"),
         ("GET", "/api/v1/projects/{slug}/cost/tasks/{id}"),
+        ("GET", "/api/v1/projects/{slug}/goals/{goal}/cost"),
         ("GET", "/api/v1/projects/{slug}/workers"),
         ("GET", "/api/v1/projects/{slug}/git"),
         ("POST", "/api/v1/projects/{slug}/record"),

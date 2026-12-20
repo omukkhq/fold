@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT section, text FROM goal_boundaries WHERE goal_id = ? AND version = ? ORDER BY section, position",
+  "describe": {
+    "columns": [
+      {
+        "name": "section",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_boundaries",
+            "name": "section"
+          }
+        }
+      },
+      {
+        "name": "text",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_boundaries",
+            "name": "text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d6afeba9e40f49bc2ba7db5f8042448437e96baf4c68251437c1bd3047331fbb"
+}

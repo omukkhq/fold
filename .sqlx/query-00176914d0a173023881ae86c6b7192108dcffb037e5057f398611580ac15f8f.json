@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "SAVEPOINT fold_preview",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "00176914d0a173023881ae86c6b7192108dcffb037e5057f398611580ac15f8f"
+}

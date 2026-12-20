@@ -64,45 +64,72 @@ describe("hoverPeek", () => {
     expect(changes).toEqual([]);
   });
 
-  it("opens at once on focus and stays while focus moves inside", () => {
+  it("never opens on its own for the keyboard: the details button opens it, and closes what it opened", () => {
     const { peek, changes } = setup();
-    peek.focusIn();
-    peek.focusOut(true);
+    peek.toggle();
     expect(changes).toEqual([true]);
-    peek.pointerEnter("mouse");
-    peek.pointerLeave();
-    vi.advanceTimersByTime(CLOSE_DELAY_MS);
-    expect(changes).toEqual([true]);
-    peek.focusOut(false);
+    expect(peek.chosen()).toBe(true);
+    peek.toggle();
     expect(changes).toEqual([true, false]);
+    // A dismiss keeps how the panel opened, so its close still gives the focus back to the button.
+    peek.toggle();
+    peek.dismiss();
+    expect(changes).toEqual([true, false, true, false]);
+    expect(peek.chosen()).toBe(true);
   });
 
-  it("stays open on blur while the pointer rests on it", () => {
+  it("keeps a panel the button opened while the pointer comes and goes", () => {
     const { peek, changes } = setup();
-    peek.focusIn();
+    peek.toggle();
     peek.pointerEnter("mouse");
-    peek.focusOut(false);
+    peek.pointerLeave();
+    vi.advanceTimersByTime(CLOSE_DELAY_MS + OPEN_DELAY_MS);
     expect(changes).toEqual([true]);
     peek.dismiss();
     expect(changes).toEqual([true, false]);
   });
 
-  it("does not open for the focus a press on the card brings, and opens for the next focus", () => {
+  it("takes over a panel the pointer opened when the button is pressed, and a later hover opens one that is not chosen", () => {
     const { peek, changes } = setup();
-    peek.cardPress();
-    peek.focusIn();
-    expect(changes).toEqual([]);
-    peek.focusOut(false);
-    peek.focusIn();
+    peek.pointerEnter("mouse");
+    vi.advanceTimersByTime(OPEN_DELAY_MS);
+    expect(peek.chosen()).toBe(false);
+    peek.toggle();
+    expect(peek.chosen()).toBe(true);
+    peek.pointerLeave();
+    vi.advanceTimersByTime(CLOSE_DELAY_MS);
     expect(changes).toEqual([true]);
+    peek.toggle();
+    expect(changes).toEqual([true, false]);
+    peek.pointerEnter("mouse");
+    vi.advanceTimersByTime(OPEN_DELAY_MS);
+    expect(changes).toEqual([true, false, true]);
+    expect(peek.chosen()).toBe(false);
   });
 
-  it("forgets a press on the card that brought no focus once the pointer leaves", () => {
+  it("closes a panel the pointer opened when the focus reaches the card, and keeps one the button opened", () => {
     const { peek, changes } = setup();
-    peek.cardPress();
+    peek.focusCard();
+    expect(changes).toEqual([]);
+    peek.pointerEnter("mouse");
+    vi.advanceTimersByTime(OPEN_DELAY_MS);
+    peek.press();
+    peek.focusCard();
+    expect(changes).toEqual([true, false]);
+    peek.toggle();
+    peek.focusCard();
+    expect(changes).toEqual([true, false, true]);
+  });
+
+  it("opens from the button while a close under the pointer waits", () => {
+    const { peek, changes } = setup();
+    peek.pointerEnter("mouse");
+    vi.advanceTimersByTime(OPEN_DELAY_MS);
     peek.pointerLeave();
-    peek.focusIn();
+    peek.toggle();
+    vi.advanceTimersByTime(CLOSE_DELAY_MS);
     expect(changes).toEqual([true]);
+    expect(peek.chosen()).toBe(true);
   });
 
   it("holds the panel after a press inside it until the pointer comes back and leaves, or a dismiss", () => {
@@ -111,8 +138,6 @@ describe("hoverPeek", () => {
     peek.pointerEnter("mouse");
     vi.advanceTimersByTime(OPEN_DELAY_MS);
     peek.press();
-    peek.focusIn();
-    peek.focusOut(false);
     peek.pointerLeave();
     vi.advanceTimersByTime(CLOSE_DELAY_MS);
     expect(changes).toEqual([true]);

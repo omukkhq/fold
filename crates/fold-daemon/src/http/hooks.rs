@@ -2,13 +2,14 @@ use std::path::{Path, PathBuf};
 
 use axum::extract::State;
 use axum::{Extension, Json};
-use fold_core::{AgentName, FoldError, MessageId};
+use fold_core::{AgentName, FoldError, MessageId, codes};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use super::SocketOnly;
+use super::actor::refuse_pid;
 use super::error::{ApiError, ApiJson, ErrorEnvelope};
 use crate::daemon::AppState;
 use crate::services::agents::{ChangesAfterNote, peers};
@@ -21,6 +22,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(main_role))
         .routes(routes!(main_handoff_text))
         .routes(routes!(main_handoff_request))
+        .routes(routes!(main_session))
         .routes(routes!(stop))
         .routes(routes!(stop_delivered))
         .routes(routes!(edit))
@@ -324,6 +326,45 @@ pub async fn main_handoff_request(
         outcome: asked.outcome.as_str().to_owned(),
         waited_ms: asked.waited_ms,
     }))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MainSessionRecorded {
+    /// The recorded pid: the kernel's peer pid of the request, which the Claude Code process that replaces the launcher keeps.
+    pub pid: u32,
+}
+
+/// Records the process that sends it, `fld claude` or `fld new` just before it replaces itself with `claude`, as the Claude Code process of a personal main session. From then on, while that process runs, also across a daemon restart, a request from it or from any process it starts names a human only for a read and never decides as one, so the main agent's Bash cannot approve, delegate or sign in for the person. The pid is the kernel's peer pid, never one the request states. Socket only, and refused from the tree of a worker, a check or a main session that is already recorded.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hooks/main-session",
+    operation_id = "hook_main_session",
+    responses(
+        (status = 200, description = "The process is recorded", body = MainSessionRecorded),
+        (status = 403, description = "`worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: the request comes from the process tree of a personal main session", body = ErrorEnvelope),
+        (status = 404, description = "Not on the socket", body = ErrorEnvelope),
+        (status = 500, description = "Internal error, or the daemon could not read the process that sent the request", body = ErrorEnvelope),
+    )
+)]
+pub async fn main_session(
+    _socket: SocketOnly,
+    State(state): State<AppState>,
+    peer: Option<Extension<SocketPeer>>,
+) -> Result<Json<MainSessionRecorded>, ApiError> {
+    let pid = pid(peer);
+    refuse_pid(&state, pid, true).await?;
+    let recorded = match pid {
+        Some(pid) => peers::register_main_session(&state.registry, state.clock.now(), pid).await?,
+        None => None,
+    };
+    let pid = recorded.ok_or_else(|| {
+        FoldError::new(
+            codes::INTERNAL_ERROR,
+            "the daemon could not read the process that started the main session",
+        )
+        .with_hint("run the command again")
+    })?;
+    Ok(Json(MainSessionRecorded { pid }))
 }
 
 /// The Claude Code stop hook of an agent: how many messages from other senders the agent has not acknowledged, and the text that carries those it has not seen yet. A message the agent sent itself is in neither, so it never keeps a turn going. Nothing is marked here, because the hook may give up on the answer; the hook reports what it used to `/api/v1/hooks/stop/delivered`. Socket only. A process under a worker names only that worker's own agent.

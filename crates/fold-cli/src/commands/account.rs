@@ -5,13 +5,15 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use fold_core::accounts::{
-    ACCOUNT_ENV, AccountName, AccountToken, OAUTH_TOKEN_ENV, OVERRIDING_ENV, TOKEN_CHECK_PROMPT,
-    TOKEN_CHECK_TIMEOUT, TokenCheck, TokenCheckRun, Unchecked, check_token, token_check,
+    AccountName, AccountToken, IdentityCheck, LoginState, TokenCheck, Unchecked, check_token,
     token_rejected,
 };
-use fold_core::{Clock, FoldError, HostPaths};
+use fold_core::config::{ANTHROPIC, Runtime};
+use fold_core::{Clock, FoldError};
 use fold_daemon::SystemClock;
 use fold_daemon::services::agents::accounts;
+use fold_daemon::services::agents::accounts::lifecycle::{self as login_states, LoginKey};
+use fold_daemon::services::agents::accounts::{check, omp as omp_accounts};
 use hyper::Method;
 use serde_json::json;
 use thiserror::Error;
@@ -20,6 +22,10 @@ use super::remote::{RemoteError, refusal, request_project_with};
 use crate::init::host_paths;
 use crate::output;
 use crate::serve::{Dirs, current_thread_runtime};
+
+mod lifecycle;
+mod omp;
+mod preview;
 
 /// The most bytes `fld account add` reads from a pipe: far more than a token, so a file given by mistake is refused as no token.
 const MAX_INPUT: u64 = 64 * 1024;
@@ -36,7 +42,15 @@ impl AccountArgs {
         match &self.command {
             AccountCommand::Use(args) => args.project.as_deref(),
             AccountCommand::Add(_)
-            | AccountCommand::List
+            | AccountCommand::Disable(_)
+            | AccountCommand::Drain(_)
+            | AccountCommand::Enable(_)
+            | AccountCommand::Inspect(_)
+            | AccountCommand::Verify(_)
+            | AccountCommand::Login(_)
+            | AccountCommand::Link { .. }
+            | AccountCommand::List { .. }
+            | AccountCommand::Preview(_)
             | AccountCommand::Remove(_)
             | AccountCommand::Update(_) => None,
         }
@@ -45,28 +59,96 @@ impl AccountArgs {
 
 #[derive(Subcommand, Debug)]
 enum AccountCommand {
-    /// Add a Claude subscription under a new name, with the token that `claude setup-token` printed, read from stdin; one small Claude Code turn checks the token first
-    Add(NameArgs),
-    /// List the accounts, default (Claude Code's own login, shown while `claude login` stored one on this host) first: name, when the token was added and which projects use each, never the token
-    List,
-    /// Remove an account and its token; refused while a project uses it
-    Remove(NameArgs),
-    /// Make the account the one of the project in this folder, default for Claude Code's own login: each worker continues in its own session with it when its turn ends
+    /// Sign in at a host terminal: with Claude Code on Linux for Anthropic, or with omp in a private profile fold-NAME (`--runtime omp`, the only choice for another provider). An Anthropic account holds one login of each harness, so this adds the missing one to an existing name. Does not run a model turn
+    Login(LoginArgs),
+    /// Register the login a private omp profile holds for one provider, as the omp login of the account NAME, which can hold a Claude Code login of Anthropic too. omp's own login needs no link: it is the account default. Does not change the terminal login
+    Link {
+        name: String,
+        /// The provider id as omp names it, such as anthropic or openai-codex
+        #[arg(long)]
+        provider: String,
+        /// The omp profile that holds the login
+        #[arg(long)]
+        profile: String,
+    },
+    /// Add a Claude subscription with a `claude setup-token` token from stdin. With --verify, or when you agree at a terminal, one small paid Claude Code turn checks the token first; without a check it shows as Not verified
+    Add(TokenArgs),
+    /// Check a login now and record it as verified when the check passes. A Claude Code check is one small paid turn, which you confirm; an omp check sends no prompt
+    Verify(lifecycle::VerifyArgs),
+    /// Stop new starts on a login: agents that run on it keep it until their work ends. Removal stays refused while agents use it
+    Drain(lifecycle::TargetArgs),
+    /// Stop every use of a login now: fold ends the processes on it and its agents wait for a login, never on another one. Revoke the login at the provider too if it leaked
+    Disable(lifecycle::TargetArgs),
+    /// Make a drained or disabled login active again, after it passes a new check
+    Enable(lifecycle::VerifyArgs),
+    /// Show a login's state, the projects that select it, and the agents that run on it, wait for it or would start on it
+    Inspect(lifecycle::TargetArgs),
+    /// List the provider's registered accounts and the projects that use each
+    List {
+        /// The provider id as omp names it
+        #[arg(long, default_value = ANTHROPIC)]
+        provider: String,
+    },
+    /// Show registered projects, their accounts and role models, and optional host profile mappings without changing anything or contacting a provider
+    Preview(preview::PreviewArgs),
+    /// Remove an account, or with --runtime only its login of one harness. This deletes a setup token but only unlinks a native login. Revoke access at the provider
+    Remove(RemoveArgs),
+    /// Select the project's account for one provider; default is the own login of whichever harness a role runs on. Workers switch between turns. A change of native login starts a new session
     Use(UseArgs),
-    /// Give an account a new token from stdin, as for an expired or revoked one; one small Claude Code turn checks the token first
-    Update(NameArgs),
+    /// Give an account a new token from stdin, as for an expired or revoked one; with --verify, or when you agree at a terminal, one small paid Claude Code turn checks the token first
+    Update(TokenArgs),
 }
 
 #[derive(Args, Debug)]
-struct NameArgs {
+struct TokenArgs {
     /// The account's name, such as work-a
     name: String,
+    #[command(flatten)]
+    check: lifecycle::VerifyChoice,
+}
+
+#[derive(Args, Debug)]
+pub(super) struct NativeArgs {
+    /// The account's name, such as work-a
+    pub(super) name: String,
+    /// The provider id as omp names it, such as anthropic or openai-codex
+    #[arg(long, default_value = ANTHROPIC)]
+    pub(super) provider: String,
+}
+
+#[derive(Args, Debug)]
+struct RemoveArgs {
+    #[command(flatten)]
+    account: NativeArgs,
+    /// Remove only the account's login of this harness and keep its other login
+    #[arg(long, value_parser = ["claude", "omp"])]
+    runtime: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct LoginArgs {
+    #[command(flatten)]
+    account: NativeArgs,
+    /// The harness whose login this is; Claude Code by default for Anthropic, omp for every other provider
+    #[arg(long, value_parser = ["claude", "omp"])]
+    runtime: Option<String>,
+    /// Sign in again to an existing login in place: fold compares the new identity with the recorded one before the agents on it use the new sign-in
+    #[arg(long)]
+    again: bool,
+    /// With --again, take a new sign-in whose identity differs from the recorded one, or that fold cannot match; the agents on the login start new sessions
+    #[arg(long, requires = "again")]
+    accept_new_identity: bool,
+}
+
+pub(super) fn checked_provider(provider: &str) -> Result<&str, AccountError> {
+    omp_accounts::check_provider(provider)?;
+    Ok(provider)
 }
 
 #[derive(Args, Debug)]
 struct UseArgs {
-    /// The account's name, such as work-a
-    name: String,
+    #[command(flatten)]
+    account: NativeArgs,
     /// Unix socket of the daemon; overrides daemon.toml (default $XDG_RUNTIME_DIR/fold/fold.sock)
     #[arg(long)]
     socket: Option<PathBuf>,
@@ -81,6 +163,8 @@ pub enum AccountError {
     Fold(#[from] FoldError),
     #[error(transparent)]
     Daemon(#[from] RemoteError),
+    #[error("{0}")]
+    Login(&'static str),
     #[error("cannot read the token from stdin: {0}")]
     Read(io::Error),
     #[error("cannot start the async runtime: {0}")]
@@ -95,7 +179,7 @@ impl AccountError {
         match self {
             Self::Fold(error) => Some(error.code()),
             Self::Daemon(error) => error.code(),
-            Self::Read(_) | Self::Runtime(_) | Self::Write(_) => None,
+            Self::Login(_) | Self::Read(_) | Self::Runtime(_) | Self::Write(_) => None,
         }
     }
 
@@ -109,7 +193,7 @@ impl AccountError {
     }
 }
 
-/// `add`, `list` and `remove` read and write the host's accounts directly, the way `fld token list` reads the registry, so they work while the daemon is down; a worker reads its account's token at its start. `use` goes through the daemon, which changes the project's config and lets each worker continue with the new account.
+/// Host provisioning works while the daemon is down. Only `use` goes through the daemon to change the project's selection.
 pub fn run(
     args: &AccountArgs,
     dirs: &Dirs,
@@ -118,16 +202,82 @@ pub fn run(
     out: &mut impl Write,
 ) -> Result<(), AccountError> {
     match &args.command {
+        AccountCommand::Link {
+            name,
+            provider,
+            profile,
+        } => {
+            omp::link(
+                dirs,
+                checked_provider(provider)?,
+                &AccountName::parse(name)?,
+                profile.clone(),
+                out,
+            )?;
+        }
+        AccountCommand::Login(args)
+            if args.account.provider != ANTHROPIC || args.runtime.as_deref() == Some("omp") =>
+        {
+            if args.runtime.as_deref() == Some("claude") {
+                return Err(AccountError::Login(
+                    "Claude Code signs in to Anthropic only; use --runtime omp for another provider",
+                ));
+            }
+            let provider = checked_provider(&args.account.provider)?;
+            let name = AccountName::parse(&args.account.name)?;
+            if args.again {
+                omp::relogin(
+                    dirs,
+                    provider,
+                    &name,
+                    args.accept_new_identity,
+                    terminal,
+                    out,
+                )?;
+                lifecycle::apply(dirs, out)?;
+            } else {
+                omp::login(dirs, provider, &name, terminal, out)?;
+            }
+        }
+        AccountCommand::Login(login_args) => {
+            let args = &login_args.account;
+            let name = AccountName::parse(&args.name)?;
+            name.check_not_reserved()?;
+            if !terminal {
+                return Err(AccountError::Login(
+                    "run `fld account login <name>` in a terminal on the host, without piping input",
+                ));
+            }
+            if fold_core::profiles::looks_like_credential(name.as_str()) {
+                return Err(AccountError::Login(
+                    "use a name such as work-a, not a credential",
+                ));
+            }
+            let dir = host_paths(dirs)?.accounts_dir();
+            if login_args.again {
+                let check = relogin(&dir, &name, login_args.accept_new_identity)?;
+                output::line(out, &relogin_line(&name, check))?;
+                lifecycle::apply(dirs, out)?;
+            } else {
+                login(&dir, &name)?;
+                output::line(out, &added_line(&name))?;
+                output::line(out, &not_verified_line(&name))?;
+            }
+        }
         AccountCommand::Add(args) => {
             let name = AccountName::parse(&args.name)?;
             name.check_not_reserved()?;
             let token = check_token(&read_token(input, terminal)?)?;
             let dir = host_paths(dirs)?.accounts_dir();
             accounts::check_change(&dir, &name, false)?;
-            let checked = checked_token(&name, &token, false, terminal)?;
+            let checked = if args.check.wanted(terminal)? {
+                Some(checked_token(&name, &token, false, terminal)?)
+            } else {
+                None
+            };
             accounts::add(&dir, &name, &token, SystemClock.now())?;
             output::line(out, &added_line(&name))?;
-            warn_unchecked(out, &name, checked)?;
+            after_store(&dir, out, &name, checked)?;
         }
         AccountCommand::Update(args) => {
             let name = AccountName::parse(&args.name)?;
@@ -135,12 +285,19 @@ pub fn run(
             let token = check_token(&read_token(input, terminal)?)?;
             let dir = host_paths(dirs)?.accounts_dir();
             accounts::check_change(&dir, &name, true)?;
-            let checked = checked_token(&name, &token, true, terminal)?;
+            let checked = if args.check.wanted(terminal)? {
+                Some(checked_token(&name, &token, true, terminal)?)
+            } else {
+                None
+            };
             accounts::update(&dir, &name, &token, SystemClock.now())?;
             output::line(out, &updated_line(&name))?;
-            warn_unchecked(out, &name, checked)?;
+            after_store(&dir, out, &name, checked)?;
         }
-        AccountCommand::List => {
+        AccountCommand::List { provider } if provider != ANTHROPIC => {
+            omp::list(dirs, checked_provider(provider)?, out)?;
+        }
+        AccountCommand::List { .. } => {
             let host = host_paths(dirs)?;
             let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
             let usage = runtime.block_on(accounts::usage_on_host(&host))?;
@@ -150,34 +307,105 @@ pub fn run(
                 let projects = usage.get(&default).map(Vec::as_slice).unwrap_or(&[]);
                 output::line(out, &default_line(projects))?;
             }
+            let dir = host.accounts_dir();
             for account in listed {
                 let projects = usage.get(&account.name).map(Vec::as_slice).unwrap_or(&[]);
+                let kind = if account.native {
+                    "native Claude login"
+                } else {
+                    "stored setup token"
+                };
                 output::line(
                     out,
-                    &list_line(
-                        &account.name,
-                        &output::local_time(account.added_at),
-                        projects,
+                    &format!(
+                        "{}; {}",
+                        list_line(
+                            &account.name,
+                            account.native,
+                            &output::local_time(account.added_at),
+                            projects,
+                        ),
+                        lifecycle::list_words(
+                            &dir,
+                            Runtime::Claude,
+                            ANTHROPIC,
+                            &account.name,
+                            account.added_at,
+                            kind,
+                        )
+                    ),
+                )?;
+            }
+            omp::list(dirs, ANTHROPIC, out)?;
+        }
+        AccountCommand::Preview(args) => preview::run(args, dirs, out)?,
+        AccountCommand::Verify(args) => lifecycle::verify(dirs, args, terminal, out)?,
+        AccountCommand::Drain(args) => {
+            lifecycle::set_state(dirs, args, LoginState::Draining, out)?;
+        }
+        AccountCommand::Disable(args) => {
+            lifecycle::set_state(dirs, args, LoginState::Disabled, out)?;
+        }
+        AccountCommand::Enable(args) => lifecycle::enable(dirs, args, terminal, out)?,
+        AccountCommand::Inspect(args) => lifecycle::inspect(dirs, args, out)?,
+        AccountCommand::Remove(args) => {
+            let name = AccountName::parse(&args.account.name)?;
+            let provider = checked_provider(&args.account.provider)?;
+            let runtime = match args.runtime.as_deref() {
+                Some("claude") => Some(Runtime::Claude),
+                Some(_) => Some(Runtime::Omp),
+                None => None,
+            };
+            name.check_not_reserved()?;
+            lifecycle::refuse_removal_in_use(dirs, provider, &name, runtime)?;
+            let host = host_paths(dirs)?;
+            let tokio = current_thread_runtime().map_err(AccountError::Runtime)?;
+            let removed =
+                tokio.block_on(accounts::remove_on_host(&host, provider, &name, runtime))?;
+            match removed.claude {
+                Some(true) => output::line(
+                    out,
+                    &format!(
+                        "unlinked the Claude Code login of account {name} from fold. Claude Code kept its login and files. To revoke access, disconnect Claude Code in your Claude account settings."
+                    ),
+                )?,
+                Some(false) => {
+                    output::line(out, &format!("removed the token of account {name}"))?;
+                }
+                None => {}
+            }
+            if removed.omp {
+                output::line(
+                    out,
+                    &format!(
+                        "unlinked the omp login of account {name} for {provider} from fold. omp kept its login and files. Revoke access in the provider's account settings."
                     ),
                 )?;
             }
         }
-        AccountCommand::Remove(args) => {
-            let name = AccountName::parse(&args.name)?;
-            name.check_not_reserved()?;
-            remove(&host_paths(dirs)?, &name)?;
-            output::line(out, &format!("removed account {name} and its token"))?;
+        AccountCommand::Use(args) if args.account.provider != ANTHROPIC => {
+            omp::select(
+                args,
+                checked_provider(&args.account.provider)?,
+                &AccountName::parse(&args.account.name)?,
+                out,
+            )?;
         }
         AccountCommand::Use(args) => {
-            let name = AccountName::parse(&args.name)?;
-            let body = json!({ "account": name.as_str() });
-            let response = request_project_with(
-                args.socket.as_deref(),
-                args.project.as_deref(),
-                Method::PUT,
-                "account",
-                Some(&body),
-            )?;
+            let name = AccountName::parse(&args.account.name)?;
+            let request = |method, action, body| {
+                request_project_with(
+                    args.socket.as_deref(),
+                    args.project.as_deref(),
+                    method,
+                    action,
+                    body,
+                )
+            };
+            let current = request(Method::GET, "workers", None)?;
+            refusal(&current)?;
+            let body = selection_body(ANTHROPIC, &name, &current.body);
+            let response = request(Method::PUT, "account", Some(&body))?;
             refusal(&response)?;
             output::line(out, &use_line(&name))?;
         }
@@ -185,17 +413,167 @@ pub fn run(
     Ok(())
 }
 
-/// The variables of a Claude Code session that a check's turn never takes, besides the ones that rank above the token ([`OVERRIDING_ENV`]): the check is no session of the caller's, and a token of an account fold gave the caller is not the new one.
-const CHECK_DROPPED_ENV: [&str; 8] = [
-    ACCOUNT_ENV,
-    "CLAUDECODE",
-    "CLAUDE_CODE_ENTRYPOINT",
-    "CLAUDE_CODE_MESSAGING_SOCKET",
-    "CLAUDE_CODE_MESSAGING_TOKEN",
-    "CLAUDE_CODE_SESSION_ID",
-    "CLAUDE_CODE_SSE_PORT",
-    "CLAUDE_CONFIG_DIR",
-];
+fn login(dir: &Path, name: &AccountName) -> Result<(), AccountError> {
+    let home = accounts::prepare_native(dir, name)?;
+    let binding = accounts::Binding::Native(home.clone());
+    let auth = || {
+        let mut command = Command::new("claude");
+        binding.apply(&mut command, name);
+        command.current_dir(&home).arg("auth");
+        command
+    };
+    // Only the interactive command inherits the terminal. Claude Code handles the whole sign-in.
+    let result = auth().arg("login").status().map_err(|_| {
+        AccountError::Login("cannot run `claude auth login`; check that Claude Code is on PATH")
+    })?;
+    if !result.success() {
+        return Err(AccountError::Login(
+            "Claude Code did not complete sign-in. fold did not add the account.",
+        ));
+    }
+    let Some(identity) = signed_in(
+        dir,
+        auth().args(["status", "--json"]),
+        Duration::from_secs(10),
+    )?
+    else {
+        return Err(AccountError::Login(
+            "`claude auth status` did not confirm a Claude.ai login. fold did not add the account. Sign in again with `fld account login <name>`.",
+        ));
+    };
+    accounts::register_native(dir, name, &home, identity, SystemClock.now())?;
+    Ok(())
+}
+
+/// Signs the native login `name` in again into a fresh folder and moves it into the account only when its identity is the recorded one, or when the person accepts the other one with `accept` or at the terminal. The running agents keep the old login until then.
+fn relogin(dir: &Path, name: &AccountName, accept: bool) -> Result<IdentityCheck, AccountError> {
+    let staging = accounts::prepare_relogin(dir, name)?;
+    let binding = accounts::Binding::Native(staging.clone());
+    let auth = || {
+        let mut command = Command::new("claude");
+        binding.apply(&mut command, name);
+        command.current_dir(&staging).arg("auth");
+        command
+    };
+    let result = auth().arg("login").status().map_err(|_| {
+        AccountError::Login("cannot run `claude auth login`; check that Claude Code is on PATH")
+    })?;
+    let identity = if result.success() {
+        signed_in(
+            dir,
+            auth().args(["status", "--json"]),
+            Duration::from_secs(10),
+        )
+        .inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&staging);
+        })?
+    } else {
+        None
+    };
+    let Some(identity) = identity else {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(AccountError::Login(
+            "Claude Code did not confirm the new sign-in. fold kept the old login.",
+        ));
+    };
+    let recorded = login_states::identity(dir, &LoginKey::new(Runtime::Claude, ANTHROPIC, name))?;
+    let check = fold_core::accounts::identity_check(recorded.as_deref(), identity.as_deref());
+    let accept = accept
+        || (check != IdentityCheck::Same
+            && lifecycle::confirm(&format!(
+                "{} Use the new sign-in for {name}? Its agents start new sessions [y/N]",
+                fold_core::accounts::identity_changed(check, ANTHROPIC, name).message()
+            ))?);
+    Ok(accounts::replace_native(
+        dir,
+        name,
+        &staging,
+        identity,
+        accept,
+        SystemClock.now(),
+    )?)
+}
+
+fn relogin_line(name: &AccountName, check: IdentityCheck) -> String {
+    let effect = if check == IdentityCheck::Same {
+        "the same identity: each agent on it continues in its own session at its next safe boundary"
+    } else {
+        "another identity, which you accepted: each agent on it starts a new session for the same assignment at its next safe boundary"
+    };
+    format!(
+        "signed {name} in again with {effect}. It is Not verified until `fld account verify {name}`"
+    )
+}
+
+fn not_verified_line(name: &AccountName) -> String {
+    format!(
+        "{name} is Not verified: `fld account verify {name}` checks it with one small paid turn"
+    )
+}
+
+/// Keep status output off disk and out of diagnostics. A helper can hold the pipe open even after Claude Code exits, so the deadline covers both EOF and exit. `Some` with the host-keyed digest of the login's identity in `dir`, when the status names one, once Claude Code confirms a Claude.ai login.
+fn signed_in(
+    dir: &Path,
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<Option<Option<String>>, AccountError> {
+    let Some(status) = confirmed_status(command, timeout) else {
+        return Ok(None);
+    };
+    Ok(Some(login_states::claude_identity_of(dir, &status)?))
+}
+
+/// The output of `claude auth status --json` when it confirms a Claude.ai login.
+fn confirmed_status(command: &mut Command, timeout: Duration) -> Option<Vec<u8>> {
+    use std::os::unix::process::CommandExt as _;
+
+    let Ok(mut child) = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+    else {
+        return None;
+    };
+    match read_status(&mut child, timeout) {
+        Ok(verified) => verified,
+        Err(_) => {
+            check::kill_group(&mut child);
+            None
+        }
+    }
+}
+
+fn read_status(child: &mut std::process::Child, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+    const MAX_STATUS: u64 = 64 * 1024;
+    let stdout = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+    rustix::fs::fcntl_setfl(&stdout, rustix::fs::OFlags::NONBLOCK)?;
+    let mut pipe = stdout.take(MAX_STATUS + 1);
+    let mut bytes = Vec::new();
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        match pipe.read_to_end(&mut bytes) {
+            _ if pipe.limit() == 0 => return Err(io::ErrorKind::InvalidData.into()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+            Ok(_) => {
+                if let Some(exit) = child.try_wait()? {
+                    let confirmed = exit.success()
+                        && serde_json::from_slice::<
+                            fold_daemon::services::agents::claude::AuthStatus,
+                        >(&bytes)
+                        .is_ok_and(|status| {
+                            status.logged_in && status.auth_method.as_deref() == Some("claude.ai")
+                        });
+                    return Ok(confirmed.then_some(bytes));
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err(io::ErrorKind::TimedOut.into())
+}
 
 /// Refuses `token` for the account `name` when the check's turn shows that the API refuses it; otherwise gives what the check found, which the caller stores the token after. `update` names the command in the refusal.
 fn checked_token(
@@ -210,10 +588,40 @@ fn checked_token(
             "fold checks the token with one small Claude Code turn…",
         );
     }
-    match check_with_claude(Path::new("claude"), token) {
+    match check::check_with_claude(
+        Path::new("claude"),
+        &accounts::Binding::Token(token.clone()),
+        name,
+    ) {
         TokenCheck::Rejected => Err(token_rejected(name, update).into()),
         checked => Ok(checked),
     }
+}
+
+/// The lines after a stored token: verified when the check's turn worked, else why fold could not check it, or that fold ran no check.
+fn after_store(
+    dir: &Path,
+    out: &mut impl Write,
+    name: &AccountName,
+    checked: Option<TokenCheck>,
+) -> Result<(), AccountError> {
+    match checked {
+        Some(TokenCheck::Works) => {
+            if let Some(stamp) = accounts::stamp(dir, name)? {
+                login_states::mark_verified(
+                    dir,
+                    &LoginKey::new(Runtime::Claude, ANTHROPIC, name),
+                    stamp.added_at,
+                    SystemClock.now(),
+                    None,
+                )?;
+            }
+            output::line(out, &format!("verified the token of {name}"))?;
+        }
+        Some(checked) => warn_unchecked(out, name, checked)?,
+        None => output::line(out, &not_verified_line(name))?,
+    }
+    Ok(())
 }
 
 /// The lines after a change whose token fold could not check: why, and what the person can do.
@@ -234,144 +642,6 @@ fn unchecked_line(why: Unchecked) -> String {
         "warning: fold could not check the token now: {}. fold stored it; a worker whose login the API refuses waits for a working login, and Needs you names the account",
         why.words()
     )
-}
-
-/// Runs one small turn of `claude` with `token` as the only login and reads its result (see [`token_check`]): the smallest model, no tools, no MCP server, no saved session, a temporary folder as the working folder and Claude Code's folder, and [`TOKEN_CHECK_TIMEOUT`]. The token goes only into the process's environment, never into an argument, a file or an output. A `claude` that cannot run, or that runs too long, leaves the token unchecked.
-fn check_with_claude(claude: &Path, token: &AccountToken) -> TokenCheck {
-    let Ok(dir) = tempfile::Builder::new()
-        .prefix("fold-token-check-")
-        .tempdir()
-    else {
-        return TokenCheck::Unchecked(Unchecked::NoAnswer);
-    };
-    let output = dir.path().join("result.json");
-    let mcp = dir.path().join("mcp.json");
-    if std::fs::write(&mcp, b"{\"mcpServers\":{}}\n").is_err() {
-        return TokenCheck::Unchecked(Unchecked::NoAnswer);
-    }
-    let config = dir.path().join("claude");
-    if std::fs::create_dir(&config).is_err() {
-        return TokenCheck::Unchecked(Unchecked::NoAnswer);
-    }
-    let mut command = Command::new(claude);
-    command
-        .args([
-            "-p",
-            "--output-format",
-            "json",
-            "--model",
-            "haiku",
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--mcp-config",
-        ])
-        .arg(&mcp)
-        .args(["--no-session-persistence", "--max-turns", "1"])
-        .arg(TOKEN_CHECK_PROMPT)
-        .current_dir(dir.path())
-        .stdin(Stdio::null())
-        .stderr(Stdio::null());
-    for name in OVERRIDING_ENV.iter().chain(CHECK_DROPPED_ENV.iter()) {
-        command.env_remove(name);
-    }
-    command
-        .env("CLAUDE_CONFIG_DIR", &config)
-        .env(OAUTH_TOKEN_ENV, token.expose());
-    match run_bounded(&mut command, &output, TOKEN_CHECK_TIMEOUT) {
-        Ok(run) => token_check(run.as_ref()),
-        Err(why) => TokenCheck::Unchecked(why),
-    }
-}
-
-/// The most bytes fold reads of the check's output: its result is one short JSON object.
-const MAX_CHECK_OUTPUT: u64 = 1024 * 1024;
-
-/// The result of `command` as `--output-format json` writes it into the file `output`, `None` when it wrote no result; an error when it cannot start or runs past `timeout`, which kills its process group. The output goes into a file, not a pipe, so a process that the turn left running cannot hold the read open. The exit status is not read: Claude Code exits with 1 after a result that is an error, and the result says why.
-fn run_bounded(
-    command: &mut Command,
-    output: &Path,
-    timeout: Duration,
-) -> Result<Option<TokenCheckRun>, Unchecked> {
-    use std::os::unix::process::CommandExt as _;
-    let file = std::fs::File::create(output).map_err(|_| Unchecked::NoAnswer)?;
-    let mut child = command
-        .stdout(file)
-        .process_group(0)
-        .spawn()
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => Unchecked::NotFound,
-            _ => Unchecked::NoAnswer,
-        })?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Ok(None) => {
-                kill_group(&mut child);
-                return Err(Unchecked::Timeout);
-            }
-            Err(_) => {
-                kill_group(&mut child);
-                return Err(Unchecked::NoAnswer);
-            }
-        }
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(output)
-        .and_then(|file| file.take(MAX_CHECK_OUTPUT).read_to_end(&mut bytes))
-        .map_err(|_| Unchecked::NoAnswer)?;
-    Ok(check_result(&String::from_utf8_lossy(&bytes)))
-}
-
-/// Kills the check's process and every process of its group, and reaps it. The group is the child's own (`process_group(0)`) and the child is not reaped yet, so its id still names that group.
-fn kill_group(child: &mut std::process::Child) {
-    if let Some(group) = i32::try_from(child.id())
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-    {
-        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// The `result` object in Claude Code's output, the last one when it wrote several lines.
-fn check_result(output: &str) -> Option<TokenCheckRun> {
-    output.lines().rev().find_map(|line| {
-        let value: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
-        if value["type"] != "result" {
-            return None;
-        }
-        let usage = &value["usage"];
-        let tokens = [
-            "input_tokens",
-            "output_tokens",
-            "cache_creation_input_tokens",
-            "cache_read_input_tokens",
-        ]
-        .iter()
-        .map(|field| usage[field].as_u64().unwrap_or(0))
-        .fold(0_u64, u64::saturating_add);
-        Some(TokenCheckRun {
-            is_error: value["is_error"].as_bool().unwrap_or(true),
-            text: value["result"].as_str().map(str::to_owned),
-            reached_model: tokens > 0,
-            refused_login: fold_core::turn_waits::is_refused_login(
-                value["api_error_status"].as_u64(),
-                value["api_error_type"].as_str(),
-            ),
-        })
-    })
-}
-
-fn remove(host: &HostPaths, name: &AccountName) -> Result<(), AccountError> {
-    let runtime = current_thread_runtime().map_err(AccountError::Runtime)?;
-    runtime.block_on(accounts::remove_on_host(host, name))?;
-    Ok(())
 }
 
 fn added_line(name: &AccountName) -> String {
@@ -402,8 +672,9 @@ fn default_line(projects: &[String]) -> String {
     )
 }
 
-fn list_line(name: &AccountName, added: &str, projects: &[String]) -> String {
-    format!("{name} added {added} used by {}", used_by(projects))
+fn list_line(name: &AccountName, native: bool, added: &str, projects: &[String]) -> String {
+    let kind = if native { " (native Claude login)" } else { "" };
+    format!("{name}{kind} added {added} used by {}", used_by(projects))
 }
 
 /// The token: one hidden line on a terminal, else everything the pipe gives.
@@ -415,9 +686,29 @@ fn read_token(input: &mut impl Read, terminal: bool) -> Result<String, AccountEr
     }
 }
 
+/// The selection of `name` for `provider`, with the selection the daemon reported in `workers` as `expected_account`, so a change made since is refused as stale. A daemon that reports no `providers` reports Anthropic's selection as `account`; a label that is no account name, as a redacted one, sends no expectation.
+fn selection_body(
+    provider: &str,
+    name: &AccountName,
+    workers: &serde_json::Value,
+) -> serde_json::Value {
+    let reported = workers["providers"]
+        .as_array()
+        .and_then(|providers| providers.iter().find(|entry| entry["provider"] == provider))
+        .map(|entry| &entry["account"])
+        .or_else(|| (provider == ANTHROPIC).then(|| &workers["account"]["account"]))
+        .and_then(serde_json::Value::as_str)
+        .filter(|label| AccountName::parse(label).is_ok());
+    let mut body = json!({ "provider": provider, "account": name.as_str() });
+    if let Some(expected) = reported {
+        body["expected_account"] = json!(expected);
+    }
+    body
+}
+
 fn use_line(name: &AccountName) -> String {
     format!(
-        "the project uses account {name}: each worker continues in its own session with it when its turn ends, an idle one at once; a running `fld claude` session keeps its account until you start it again"
+        "the project uses account {name}: workers switch between turns. A change of native login starts a new session with the same assignment. A running `fld claude` keeps its account until you start it again."
     )
 }
 
@@ -502,12 +793,13 @@ mod tests {
     #[test]
     fn the_lines_name_accounts_and_projects_and_never_a_token() {
         assert_eq!(
-            list_line(&name("work-a"), "2026-11-14 10:00", &[]),
+            list_line(&name("work-a"), false, "2026-11-14 10:00", &[]),
             "work-a added 2026-11-14 10:00 used by no project"
         );
         assert_eq!(
             list_line(
                 &name("work-a"),
+                false,
                 "2026-11-14 10:00",
                 &["demo".to_owned(), "shop".to_owned()]
             ),
@@ -523,34 +815,41 @@ mod tests {
     }
 
     #[test]
-    fn the_check_reads_claude_codes_result_and_its_usage() {
-        let refused = r#"{"type":"result","subtype":"success","is_error":true,"result":"Invalid API key · Please run /login","usage":{"input_tokens":0,"output_tokens":0}}"#;
+    fn a_selection_expects_the_reported_selection_of_its_provider() {
+        let view = json!({
+            "account": {"account": "work-a"},
+            "providers": [
+                {"provider": "anthropic", "account": "work-a"},
+                {"provider": "openai-codex", "account": "default"},
+            ],
+        });
         assert_eq!(
-            check_result(&format!("noise\n{refused}\n")),
-            Some(TokenCheckRun {
-                is_error: true,
-                text: Some("Invalid API key · Please run /login".to_owned()),
-                reached_model: false,
-                refused_login: false,
-            })
+            selection_body(ANTHROPIC, &name("work-b"), &view),
+            json!({"provider": "anthropic", "account": "work-b", "expected_account": "work-a"})
         );
-        let recorded = check_result(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../fold-daemon/tests/fixtures/claude/login_refused_result.json"
-        )))
-        .unwrap();
-        assert!(recorded.refused_login && recorded.is_error && !recorded.reached_model);
-        assert_eq!(token_check(Some(&recorded)), TokenCheck::Rejected);
-        let unknown = check_result(
-            r#"{"type":"result","is_error":true,"result":"Some new wording","api_error_status":401,"usage":{"input_tokens":0}}"#,
-        );
-        assert_eq!(token_check(unknown.as_ref()), TokenCheck::Rejected);
-        let answered = r#"{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":3,"output_tokens":1}}"#;
         assert_eq!(
-            token_check(check_result(answered).as_ref()),
-            TokenCheck::Works
+            selection_body("openai-codex", &name("codex"), &view)["expected_account"],
+            "default"
         );
-        assert_eq!(check_result("{\"type\":\"system\"}\nnot json"), None);
+        let older = json!({"account": {"account": "default"}});
+        assert_eq!(
+            selection_body(ANTHROPIC, &name("work-b"), &older)["expected_account"],
+            "default"
+        );
+        let redacted = json!({"account": {"account": "[redacted]"}});
+        assert_eq!(
+            selection_body(ANTHROPIC, &name("work-b"), &redacted),
+            json!({"provider": "anthropic", "account": "work-b"})
+        );
+        assert!(
+            selection_body("openai-codex", &name("codex"), &older)
+                .get("expected_account")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_unchecked_token_names_why_and_the_next_step() {
         assert!(unchecked_line(Unchecked::Network).starts_with(
             "warning: fold could not check the token now: Claude Code could not reach the model."
         ));
@@ -567,43 +866,23 @@ mod tests {
                 && shown.contains("\nhint: `fld account update work-a`"),
             "{shown}"
         );
+        assert!(not_verified_line(&name("work-a")).contains("fld account verify work-a"));
+        assert!(relogin_line(&name("work-a"), IdentityCheck::Same).contains("its own session"));
+        assert!(relogin_line(&name("work-a"), IdentityCheck::Different).contains("new session"));
     }
 
     #[test]
-    fn a_claude_that_cannot_run_or_runs_too_long_leaves_the_token_unchecked() {
-        let token = check_token("sk-ant-oat01-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
-        assert_eq!(
-            check_with_claude(Path::new("/nonexistent/claude"), &token),
-            TokenCheck::Unchecked(Unchecked::NotFound)
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let output = dir.path().join("result.json");
-        let started = Instant::now();
-        let mut slow = Command::new("sh");
-        slow.args(["-c", "sleep 30 & sleep 30"]);
-        assert_eq!(
-            run_bounded(&mut slow, &output, Duration::from_millis(200)),
-            Err(Unchecked::Timeout)
-        );
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "the turn is killed at the timeout"
-        );
-
-        let started = Instant::now();
-        let mut left = Command::new("sh");
-        left.stderr(Stdio::null()).args([
-            "-c",
-            r#"sleep 15 </dev/null 2>/dev/null & echo '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":3}}'"#,
-        ]);
-        let run = run_bounded(&mut left, &output, Duration::from_secs(20))
-            .unwrap()
-            .unwrap();
-        assert!(run.reached_model && !run.is_error, "{run:?}");
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "a process the turn left running does not hold the read"
-        );
+    fn a_status_probe_never_accepts_truncated_output_or_waits_for_a_lingering_helper() {
+        for script in [
+            r#"echo '{"loggedIn":true,"authMethod":"claude.ai"}'; printf '%70000s' ' '"#,
+            r#"echo '{"loggedIn":true,"authMethod":"claude.ai"}'; sleep 30 &"#,
+        ] {
+            let mut probe = Command::new("sh");
+            probe.args(["-c", script]);
+            let started = Instant::now();
+            assert!(confirmed_status(&mut probe, Duration::from_millis(250)).is_none());
+            assert!(started.elapsed() < Duration::from_secs(5));
+        }
     }
 
     #[test]

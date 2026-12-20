@@ -8,12 +8,21 @@ use crate::events::EventActor;
 use crate::text::one_line;
 use crate::time::Timestamp;
 
+pub mod adoption;
+pub mod amendments;
 pub mod areas;
 pub mod claims;
 pub mod container;
 pub mod dag;
 pub mod decisions;
+pub mod delegation;
+pub mod evidence;
+pub mod goal_control;
+pub mod goals;
 pub mod holds;
+pub mod knowledge;
+pub mod milestones;
+pub mod overlap;
 mod plan;
 mod plan_keys;
 pub mod readiness;
@@ -21,6 +30,7 @@ pub mod reopen;
 pub mod requests;
 pub mod similar;
 pub mod status;
+pub mod transfer;
 
 pub use plan::{
     DraftFacts, MAX_DRAFT_TASKS, MAX_PLAN_TASKS, PlanRef, PlannedChecklistItem, PlannedReview,

@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(SUM(arm = 'control'), 0) AS \"control!: i64\",\n                          COALESCE(SUM(arm = 'treatment'), 0) AS \"treatment!: i64\"\n                   FROM experiment_arms\n                   WHERE experiment_id = ? AND area_id IS ? AND task_kind = ? AND human_review = ?\n                     AND runtime = ? AND model IS ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "control!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "treatment!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "12722d1ac55dd4c32a8ac0b309546d4ff822446933f1a849bba77715aee62435"
+}

@@ -2,12 +2,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use crate::services::agents::claude::measurement::TurnUsage;
 use fold_core::accounts::AccountName;
-use fold_core::agent_changes::may_write_files;
+use fold_core::config::Runtime;
 use fold_core::events::types;
 use fold_core::roles::MCP_UNAVAILABLE;
 use fold_core::turn_errors::MODEL_UNREACHABLE_TURNS;
-use fold_core::turn_waits::{LimitKind, TurnWait, WaitGroup, released_by};
+use fold_core::turn_waits::{LimitKind, TurnWait, WaitGroup};
 use fold_core::{AgentName, EventActor, LiveEvent, NewEvent, WorkerState, codes};
 use fold_store::StoreError;
 use fold_store::agents::{self, ProcessEnd, TurnTotals};
@@ -16,19 +17,20 @@ use tokio::process::{Child, ChildStdout};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 
-use super::super::output::{
-    LineEffect, RowChange, TurnError, effect_of, fold_unreachable, micro_usd,
-};
+use super::super::output::{Activity, LineEffect, Request, RowChange, ToolEvent, TurnError};
 use super::lines::Lines;
 use super::resume;
 use super::stop::stopped_event;
-use super::{Inner, Input, Process, Supervisor, lock};
+use super::turns;
+use super::{Control, Inner, Input, Process, Supervisor, lock};
+use crate::push::Receipt;
 use crate::services::agents::AgentError;
-use crate::services::agents::claude::{ClaudeMessage, ContentBlock, UserContent};
 use crate::services::agents::workers::code_of;
 use crate::services::events::{BusMessage, EventBuffer};
 use crate::services::projects::file_clock_now;
 use crate::services::tasks::notify_ended_requester_in_tx;
+
+mod claude;
 
 /// How long the reader waits for one more line after the process ended.
 const LAST_LINES: Duration = Duration::from_millis(200);
@@ -45,11 +47,12 @@ impl Supervisor {
         reaped: Arc<AtomicBool>,
     ) {
         let mut lines = Lines::new(stdout);
+        let mut usage = TurnUsage::default();
         let status = loop {
             tokio::select! {
                 line = lines.next_line() => match line {
                     Ok(Some(line)) => {
-                        self.on_line(&process, &line, detached.load(Ordering::SeqCst)).await;
+                        self.on_line(&process, &line, detached.load(Ordering::SeqCst), &mut usage).await;
                     }
                     Ok(None) | Err(_) => {
                         let status = child.wait().await;
@@ -63,7 +66,7 @@ impl Supervisor {
                     while let Ok(Ok(Some(line))) =
                         tokio::time::timeout(LAST_LINES, lines.next_line()).await
                     {
-                        self.on_line(&process, &line, detached.load(Ordering::SeqCst)).await;
+                        self.on_line(&process, &line, detached.load(Ordering::SeqCst), &mut usage).await;
                     }
                     break status;
                 }
@@ -72,6 +75,15 @@ impl Supervisor {
         self.inner
             .tool_windows
             .close_all(&process.agent, file_clock_now());
+        // The notices whose turns the process never answered go back to the wakes before its exit is recorded, so the exit's serving of owed messages finds them. A process that the daemon's stop let go of keeps their marks: the next start points the worker to its inbox.
+        let unanswered = process.turns.drain();
+        if detached.load(Ordering::SeqCst) {
+            unanswered.into_iter().for_each(Receipt::forget);
+        } else {
+            for receipt in unanswered {
+                receipt.dropped().await;
+            }
+        }
         let code = status.ok().and_then(exit_code);
         if let Err(error) = self
             .on_exit(&process, code, detached.load(Ordering::SeqCst))
@@ -87,38 +99,72 @@ impl Supervisor {
             .is_some_and(|run| run.generation != process.generation);
         if !newer {
             lock(&self.inner.replays).remove(&process.agent);
-            self.forget_answering(&process.agent);
+            if !lock(&self.inner.switching).contains(&process.agent) {
+                self.forget_answering(&process.agent);
+                let held = lock(&self.inner.switch_turns).remove(&process.agent);
+                let receipts = held
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(_, receipt)| receipt);
+                if detached.load(Ordering::SeqCst) {
+                    receipts.for_each(Receipt::forget);
+                } else {
+                    self.drop_receipts(receipts).await;
+                }
+                self.drop_stop_turns(&process.agent, detached.load(Ordering::SeqCst))
+                    .await;
+            }
             lock(&self.inner.kept_waiting).remove(&process.agent);
         }
         self.forget(&process);
+        self.forget_wait_generation(process.generation);
         self.forget_waiters(process.generation);
         let _ = exit.send(true);
     }
 
     /// A process the daemon lets go of at its stop changes no row: the interrupted turn's result would make a working worker look idle, and the next start resumes the worker by the state it had.
-    async fn on_line(&self, process: &Process, line: &str, detached: bool) {
-        let Ok(message) = ClaudeMessage::parse(line) else {
-            tracing::debug!(agent = %process.agent, "a worker wrote a line that is not JSON");
+    async fn on_line(&self, process: &Process, line: &str, detached: bool, usage: &mut TurnUsage) {
+        let decoded = match process.runtime {
+            Runtime::Claude => claude::decode(line, process.resumed, usage).map_err(|_| ()),
+            Runtime::Omp => super::super::output::omp::decode(
+                line,
+                process.resumed,
+                process.model.as_deref(),
+                self.inner.clock.now(),
+            ),
+        };
+        let Ok((session, output)) = decoded else {
+            tracing::debug!(agent = %process.agent, "a worker wrote an invalid output line");
             return;
         };
-        if process.confined {
-            self.track_tool_calls(&process.agent, &message);
+        let LineEffect {
+            step,
+            activity,
+            change,
+            request,
+            input,
+        } = output;
+        let starts = matches!(change, RowChange::TurnStarted { .. });
+        if !detached && (input || starts) {
+            // Only Claude Code starts a turn for lines it queued while another turn ran.
+            process
+                .turns
+                .boundary(starts && process.runtime == Runtime::Claude);
+        }
+        if process.confined
+            && let Activity::Tools { calls, .. } = &activity
+        {
+            self.track_tool_calls(&process.agent, calls);
         }
         if !detached {
             self.inner.streams.line(
                 &process.agent,
                 process.generation,
                 self.inner.clock.now(),
-                &message,
+                activity,
             );
         }
-        let LineEffect {
-            step,
-            mut change,
-            reply,
-            permission,
-        } = effect_of(&message);
-        if let Some(went) = resume::session_signal(&message, process.resumed) {
+        if let Some(went) = session {
             let first = process.session.send_if_modified(|seen| {
                 let first = seen.is_none();
                 if first {
@@ -130,73 +176,145 @@ impl Supervisor {
             if first && went {
                 lock(&self.inner.resumed_own_work).remove(&process.agent);
             }
-            // A lost session ran no turn, so its error result counts none.
-            if !went {
-                change = RowChange::None;
+            if !first && !went && !detached && process.runtime == Runtime::Omp {
+                process.lost_after_ready.send_replace(true);
             }
         }
-        if !detached && fold_unreachable(&message) {
-            self.fail_unreachable(process).await;
-            return;
-        }
-        if let Some(reply) = reply
-            && let Ok(line) = reply.to_line()
-        {
-            let input = lock(&self.inner.running)
-                .get(&process.agent)
-                .map(|run| run.input.clone());
-            if let Some(input) = input {
-                let _ = input.send(Input::Line(line));
+        match request {
+            Some(Request::Unsupported(id)) => {
+                if let Some(run) = lock(&self.inner.running)
+                    .get(&process.agent)
+                    .filter(|run| run.generation == process.generation)
+                {
+                    let _ = run.input.send(Input::Control(Control::Unsupported(id)));
+                }
             }
-        }
-        if let Some(request) = permission
-            && !detached
-        {
-            self.on_tool_request(process, request).await;
+            Some(Request::Permission(request)) if !detached => {
+                self.on_tool_request(process, request).await;
+            }
+            Some(Request::Permission(_)) | None => {}
         }
         let id = process.id;
         let mut ended = None;
         let mut waits = false;
         let written: Result<(), AgentError> = match change {
+            RowChange::TurnEnded { totals, .. } if detached && process.runtime == Runtime::Omp => {
+                let now = self.inner.clock.now();
+                self.inner
+                    .store
+                    .write(async |tx| {
+                        if agents::find_worker_process(tx.conn(), &process.agent)
+                            .await?
+                            .is_some_and(|current| {
+                                current.id == process.id
+                                    && current.session_id == process.session_id
+                                    && current.pid == process.pid.map(i64::from)
+                            })
+                        {
+                            agents::record_interruption(tx, process.id, (*totals).clone(), now)
+                                .await?;
+                        }
+                        Ok::<_, StoreError>(())
+                    })
+                    .await
+                    .map_err(AgentError::from)
+            }
             _ if detached => Ok(()),
             RowChange::None => Ok(()),
+            RowChange::RegistrationFailed => {
+                self.fail_unreachable(process).await;
+                return;
+            }
+            RowChange::Unsupported => {
+                tracing::warn!(agent = %process.agent, "the omp on the host is older than the oldest supported release");
+                self.fail_registration(process, fold_core::roles::OMP_UNSUPPORTED)
+                    .await;
+                return;
+            }
+            RowChange::ModelNotListed => {
+                tracing::warn!(agent = %process.agent, "omp lists no such model for the reviewer's login");
+                self.fail_registration(process, codes::OMP_MODEL_NOT_LISTED)
+                    .await;
+                return;
+            }
+            RowChange::EffortNotListed => {
+                tracing::warn!(agent = %process.agent, "an omp reviewer's model does not run at the role's effort");
+                self.fail_registration(process, codes::OMP_EFFORT_NOT_LISTED)
+                    .await;
+                return;
+            }
+            RowChange::RouteChanged => {
+                tracing::warn!(agent = %process.agent, "an omp reviewer found its model's destination changed");
+                self.fail_registration(process, codes::OMP_ROUTE_CHANGED)
+                    .await;
+                return;
+            }
+            RowChange::Destination { api, base_url } => {
+                let kept = self
+                    .inner
+                    .store
+                    .write(async |tx| {
+                        let kept = agents::routes::pin_destination(tx, id, &api, &base_url).await?;
+                        if kept {
+                            agents::routes::registered(tx, id, &process.session_id).await?;
+                        }
+                        Ok::<_, fold_store::StoreError>(kept)
+                    })
+                    .await;
+                match kept {
+                    Ok(true) => Ok(()),
+                    Ok(false) => {
+                        tracing::warn!(agent = %process.agent, "an omp reviewer reported another destination than its assignment's first launch");
+                        self.fail_registration(process, codes::OMP_ROUTE_CHANGED)
+                            .await;
+                        return;
+                    }
+                    Err(error) => Err(AgentError::from(error)),
+                }
+            }
             RowChange::TurnStarted { model } => self
                 .inner
                 .store
                 .write(async |tx| {
-                    let model = (!model.is_empty()).then_some(model.as_str());
-                    agents::set_worker_context(tx, id, model, None).await?;
+                    agents::set_worker_context(tx, id, model.as_deref(), None).await?;
                     agents::mark_worker_working(tx, id).await?;
                     Ok::<_, StoreError>(())
                 })
                 .await
                 .map_err(AgentError::from),
             RowChange::Context { tokens, model } => {
-                self.record_context(process, tokens, model.as_deref()).await
+                let recorded = self.record_context(process, tokens, model.as_deref()).await;
+                // The model's answer has read the notices that its turn showed it: their messages are read before the turn's Stop hook counts the unread ones.
+                if tokens > 0 {
+                    for receipt in process.turns.answered() {
+                        receipt.taken().await;
+                    }
+                }
+                recorded
             }
             RowChange::TurnEnded {
-                total_cost_usd,
-                usage,
+                totals,
                 windows,
-                error,
+                mut error,
             } => {
+                if process.native
+                    && process.runtime == Runtime::Claude
+                    && let Some(error) = &mut error
+                {
+                    error.text = "Claude Code reported an error on the named native login. Check the account on the host.".to_owned();
+                }
                 ended = Some(windows);
-                let totals = TurnTotals {
-                    reported_micro_usd: micro_usd(total_cost_usd),
-                    input_tokens: usage.input_tokens,
-                    output_tokens: usage.output_tokens,
-                    cache_read_tokens: usage.cache_read_input_tokens,
-                    cache_write_tokens: usage.cache_creation_input_tokens,
-                    failed: error.is_some(),
-                    waited: error.as_ref().is_some_and(|error| error.wait.is_some()),
-                };
-                let _ =
-                    process
-                        .open_turns
-                        .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |open| {
-                            open.checked_sub(1)
-                        });
-                match self.end_turn(process, totals, error.as_ref()).await {
+                // A turn that ended well and reached the model read the notices it showed the model, even without a reported context; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread. A turn that never reached the model, waits, or ended in an interrupt or error gives the messages it did not settle back to the wakes.
+                let settled = process
+                    .turns
+                    .ended(error.is_none() && turns::reached_model(&totals));
+                for receipt in settled.taken {
+                    receipt.taken().await;
+                }
+                for receipt in settled.dropped {
+                    receipt.dropped().await;
+                }
+                match self.end_turn(process, *totals, error.as_deref()).await {
                     Ok(true) => {
                         waits = true;
                         Ok(())
@@ -222,32 +340,29 @@ impl Supervisor {
             && !waits
         {
             self.after_turn(&process.agent, &windows).await;
+            if !process.confined {
+                tokio::spawn(self.clone().offer_main_message());
+            }
         }
     }
 
-    /// Notes each tool call of a confined worker's line that can write files where no guard looks ([`may_write_files`]) as it starts, from its `tool_use` block, and ends, from the `tool_result` block that names it, so a change of the project folder made meanwhile counts as the worker's.
-    fn track_tool_calls(&self, agent: &AgentName, message: &ClaudeMessage) {
+    /// Write attribution includes nested calls and continues while a detached process drains.
+    fn track_tool_calls(&self, agent: &AgentName, calls: &[ToolEvent]) {
         let windows = &self.inner.tool_windows;
-        match message {
-            ClaudeMessage::Assistant(assistant) => {
-                for block in &assistant.message.content {
-                    if let ContentBlock::ToolUse { id, name, .. } = block
-                        && may_write_files(name)
-                    {
-                        windows.open(agent, id, file_clock_now());
-                    }
+        for call in calls {
+            match call {
+                ToolEvent::Opened {
+                    id,
+                    may_write: true,
+                    ..
+                } => {
+                    windows.open(agent, id, file_clock_now());
                 }
+                ToolEvent::Opened {
+                    may_write: false, ..
+                } => {}
+                ToolEvent::Closed { id } => windows.close(agent, id, file_clock_now()),
             }
-            ClaudeMessage::User(user) => {
-                if let UserContent::Blocks(blocks) = &user.message.content {
-                    for block in blocks {
-                        if let ContentBlock::ToolResult { tool_use_id, .. } = block {
-                            windows.close(agent, tool_use_id, file_clock_now());
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
@@ -281,7 +396,7 @@ impl Supervisor {
             .await?;
         self.inner.bus.publish(buffer);
         if cleared.is_some() {
-            self.owed_turns_changed(released_by(true, cleared));
+            self.turn_answered(process, true, cleared);
         }
         Ok(())
     }
@@ -299,25 +414,21 @@ impl Supervisor {
         let mut buffer = EventBuffer::new();
         let wait = error.and_then(|error| error.wait.as_ref());
         // The account the process ran with is the one whose login a refused turn names; a project's own account can have changed since the start.
-        let ran_with = lock(&self.inner.running)
+        let Some(account) = lock(&self.inner.running)
             .get(agent)
-            .filter(|run| run.generation == process.generation)
+            .filter(|run| {
+                run.generation == process.generation && !run.detached.load(Ordering::SeqCst)
+            })
             .map(|run| {
                 run.account
                     .as_ref()
                     .map_or_else(AccountName::default_account, |stamp| stamp.name.clone())
-            });
-        let answered = error.is_none_or(|error| error.reached_model);
-        let account = match ran_with.clone() {
-            Some(account) => account,
-            None if wait.is_none() => AccountName::default_account(),
-            None => self
-                .current_account()
-                .await
-                .ok()
-                .flatten()
-                .map_or_else(AccountName::default_account, |stamp| stamp.name),
+            })
+        else {
+            // A detached result neither changes the replacement's row nor starts its hand-off.
+            return Ok(true);
         };
+        let answered = error.is_none_or(|error| error.reached_model);
         let cleared = self
             .inner
             .store
@@ -328,7 +439,7 @@ impl Supervisor {
                         let new =
                             agents::record_turn_wait(tx, id, &error.text, wait, &account, now)
                                 .await?;
-                        if matches!(wait, TurnWait::Login) {
+                        if matches!(wait, TurnWait::Login) && process.runtime == Runtime::Claude {
                             agents::record_refused_login(tx, &account, now).await?;
                         }
                         if new == Some(true) {
@@ -360,11 +471,17 @@ impl Supervisor {
                         }
                     }
                     (Some(error), None) => {
+                        if !process.confined
+                            && let Some(row) = agents::find_worker_process(tx.conn(), agent).await?
+                        {
+                            self.note_main_failure(process.generation, row.turns);
+                        }
                         let failed = agents::record_turn_error(
                             tx,
                             id,
                             &error.text,
                             error.reached_model,
+                            error.stop,
                             now,
                         )
                         .await?;
@@ -380,11 +497,13 @@ impl Supervisor {
                     }
                     (None, _) => agents::clear_turn_error(tx, id).await?,
                 }
-                // An answer on Claude Code's own login shows that its login works, which no token's date can tell; an account's token stays refused until it has a newer one, since another process can answer with an older token of it.
-                if let (true, None, Some(account)) = (answered, wait, &ran_with)
-                    && account.is_default()
+                // Native renewal keeps the registration stamp. A setup token instead needs a new stamp.
+                if process.runtime == Runtime::Claude
+                    && answered
+                    && wait.is_none()
+                    && (account.is_default() || process.native)
                 {
-                    agents::clear_refused_login(tx, account).await?;
+                    agents::clear_refused_login(tx, &account).await?;
                 }
                 if wait.is_none() {
                     cleared = agents::clear_turn_wait(tx, id).await?;
@@ -392,7 +511,7 @@ impl Supervisor {
                         buffer.append(tx, &wait_ended(agent, group)?, now).await?;
                     }
                 }
-                agents::record_turn(tx, id, totals, now).await?;
+                agents::record_turn(tx, id, totals.clone(), now).await?;
                 Ok::<_, AgentError>(cleared)
             })
             .await?;
@@ -400,18 +519,24 @@ impl Supervisor {
         self.turn_ended(agent);
         if let Some(wait) = wait {
             tracing::info!(%agent, reason = wait.group().reason.as_str(), "a worker's turn waits for a cause outside it");
-            self.owed_turns_changed(Vec::new());
+            self.turn_waiting(process, wait.group());
         } else {
-            let released = released_by(answered, cleared);
-            if cleared.is_some() || self.has_owed_turns() {
-                self.owed_turns_changed(released);
-            }
+            self.turn_answered(process, answered, cleared);
+        }
+        if error.is_none() {
+            self.release_stop_turns(process);
         }
         Ok(wait.is_some())
     }
 
     /// Ends a worker whose fold MCP server did not connect, which without the fold tools can only end its turns: the row ends `failed` with [`MCP_UNAVAILABLE`] at once, and the process is let go of and stopped, so the rest of its turn changes no row. A worker that a stop is ending is left to the stop. A failure that cannot be recorded still stops the process, whose exit then records the failure. The stop runs in a task of its own, because it waits for the exit that this process's reader records.
     async fn fail_unreachable(&self, process: &Process) {
+        tracing::warn!(agent = %process.agent, "the fold MCP server of a worker did not connect");
+        self.fail_registration(process, MCP_UNAVAILABLE).await;
+    }
+
+    /// [`Supervisor::fail_unreachable`] with another failure `reason`, for a process that registered where it must not run.
+    async fn fail_registration(&self, process: &Process, reason: &str) {
         let run = lock(&self.inner.running)
             .get(&process.agent)
             .filter(|run| run.generation == process.generation)
@@ -419,13 +544,12 @@ impl Supervisor {
         let Some(run) = run else {
             return;
         };
-        tracing::warn!(agent = %process.agent, "the fold MCP server of a worker did not connect");
         // Let go of before the row ends, so a resume that sees the failed row also waits for this process. A process that a pause or the daemon's stop let go of already is theirs.
         if run.detached.swap(true, Ordering::SeqCst) {
             return;
         }
         let failed = self
-            .fail_when(process.id, &process.agent, MCP_UNAVAILABLE, |row| {
+            .fail_when(process.id, &process.agent, reason, |row| {
                 row.state != WorkerState::Stopping
             })
             .await;
@@ -464,6 +588,8 @@ impl Supervisor {
         }
         let stderr = match code {
             Some(0) => None,
+            _ if process.runtime==Runtime::Omp => Some("The omp process stopped unexpectedly. Check the login, then restart this reviewer.".to_owned()),
+            _ if process.native => Some("Claude Code exited unsuccessfully on the named native login. Check the account on the host.".to_owned()),
             _ => process.stderr.text(LAST_LINES).await,
         };
         // A `--resume` that found no session exits too; fold starts the worker in a new session next, so the event says so.
@@ -519,6 +645,7 @@ impl Supervisor {
         self.clone().give_owed_conflicts().await;
         self.clone().resume_owed_messages().await;
         self.clone().resume_owed_ask_notices().await;
+        self.clone().catch_up_main().await;
         self.resume_pending().await;
     }
 }
@@ -576,6 +703,12 @@ pub(super) async fn watch_done(
         }
         if event.event_type == types::WORKER_STOPPED {
             tokio::spawn(supervisor.clone().catch_up_after_stop(event.clone()));
+        }
+        if let Some((goal, control)) = super::goal_pause::stopped_goal(&event) {
+            tokio::spawn(supervisor.clone().stop_goal_workers(goal, control));
+        }
+        if let Some(goal) = super::goal_pause::resumed_goal(&event) {
+            tokio::spawn(supervisor.clone().resume_goal_workers(goal));
         }
         let done = match supervisor.done_workers(&event).await {
             Ok(done) => done,
@@ -652,6 +785,15 @@ pub(super) async fn watch_done(
         }
         if event.event_type == types::WORKERS_ACCOUNT_CHANGED {
             supervisor.switch_accounts();
+            let waiting = supervisor.clone();
+            tokio::spawn(async move {
+                if let Err(error) = waiting.resume_login_waits().await {
+                    tracing::warn!(
+                        code = super::super::code_of(&error),
+                        "could not run the workers that waited for a login again"
+                    );
+                }
+            });
         }
         // A message to a stopped worker starts it; one sent while it was stopping waits for its stop.
         if event.event_type == types::MESSAGE_SENT

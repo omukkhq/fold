@@ -16,6 +16,7 @@ import {
   restartWorker,
   runSetupPreflightAgain,
   setProjectAccount,
+  setTeamMode,
   startWorker,
   stopWorker,
 } from "./workers";
@@ -49,13 +50,27 @@ describe("workers", () => {
     expect((await stopWorker("demo", "web-lead")).state).toBe("stopping");
   });
 
+  it("chooses the team mode and passes a refusal on with its code", async () => {
+    const chosen = { mode: "compact", set_by: "human:ana", set_at: 5 } as const;
+    const calls = stubFetch({ [`PUT ${BASE}/team-mode`]: { body: chosen } });
+    expect(await setTeamMode("demo", "compact")).toEqual(chosen);
+    expect(calls[0]?.body).toEqual({ mode: "compact" });
+    stubFetch({
+      [`PUT ${BASE}/team-mode`]: errorReply(401, "human_name_required"),
+    });
+    const refused: unknown = await setTeamMode("demo", "standard").catch(
+      (error: unknown) => error,
+    );
+    expect(isApiError(refused, "human_name_required")).toBe(true);
+  });
+
   it("chooses the project's account by name and refuses an unknown one", async () => {
     const calls = stubFetch({
       [`PUT ${BASE}/account`]: {
         body: { account: "work-b", accounts: ["work-a", "work-b"] },
       },
     });
-    expect(await setProjectAccount("demo", "work-b")).toEqual({
+    expect(await setProjectAccount("demo", { account: "work-b" })).toEqual({
       account: "work-b",
       accounts: ["work-a", "work-b"],
     });
@@ -63,7 +78,7 @@ describe("workers", () => {
     stubFetch({
       [`PUT ${BASE}/account`]: errorReply(404, "account_not_found"),
     });
-    const refused = await setProjectAccount("demo", "gone").catch(
+    const refused = await setProjectAccount("demo", { account: "gone" }).catch(
       (error: unknown) => error,
     );
     expect(isApiError(refused, "account_not_found")).toBe(true);
@@ -139,6 +154,6 @@ describe("questions", () => {
   it("lists what needs a human", async () => {
     const item = needsItem();
     stubFetch({ [`GET ${BASE}/needs-you`]: { body: { items: [item] } } });
-    expect(await listNeedsYou("demo")).toEqual([item]);
+    expect(await listNeedsYou("demo")).toEqual({ items: [item] });
   });
 });

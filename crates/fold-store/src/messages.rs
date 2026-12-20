@@ -383,6 +383,119 @@ pub async fn find(
     .transpose()
 }
 
+/// The canonical message of one person's submission, including the original
+/// body and parent used for the idempotency check.
+pub async fn main_receipt(
+    conn: &mut SqliteConnection,
+    human: &HumanName,
+    submission_id: &str,
+) -> Result<Option<MessageRow>, StoreError> {
+    let name = human.as_str();
+    let number = sqlx::query_scalar!(
+        r#"SELECT message_number AS "number!: i64" FROM main_conversations
+           WHERE human = ? AND submission_id = ?"#,
+        name,
+        submission_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(number) = number else {
+        return Ok(None);
+    };
+    get(
+        conn,
+        message_id(number, "main_conversations.message_number")?,
+    )
+    .await
+}
+
+pub async fn record_main_receipt(
+    tx: &mut WriteTx,
+    human: &HumanName,
+    submission_id: &str,
+    message: MessageId,
+) -> Result<(), StoreError> {
+    let name = human.as_str();
+    let number = message.to_db();
+    sqlx::query!(
+        "INSERT INTO main_conversations (human, submission_id, message_number) VALUES (?, ?, ?)",
+        name,
+        submission_id,
+        number
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+pub async fn main_thread(
+    conn: &mut SqliteConnection,
+    thread: MessageId,
+) -> Result<bool, StoreError> {
+    let number = thread.to_db();
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM main_conversations WHERE message_number = ?) AS "direct!: bool""#,
+        number
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
+/// Outstanding conversation sends survive delivery, acknowledgment and restarts.
+pub async fn pending_main_count(executor: impl SqliteExecutor<'_>) -> Result<u64, StoreError> {
+    let count =
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "count!: i64" FROM pending_main_messages"#)
+            .fetch_one(executor)
+            .await?;
+    u64::try_from(count).map_err(|_| StoreError::Corrupt("pending_main_messages"))
+}
+
+/// An explicit recovery action is needed only until the failed send is answered.
+pub async fn main_message_pending(
+    executor: impl SqliteExecutor<'_>,
+    message: MessageId,
+) -> Result<bool, StoreError> {
+    let number = message.to_db();
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM pending_main_messages WHERE number = ?) AS "pending!: bool""#,
+        number
+    ).fetch_one(executor).await?)
+}
+
+/// Next distinct direct turn of this process. A new process starts with no
+/// cursor and checks for committed replies, not the previous push timestamps.
+pub async fn next_main_message(
+    executor: impl SqliteExecutor<'_>,
+    agent: &AgentName,
+    after: Option<MessageId>,
+) -> Result<Option<OwedMessage>, StoreError> {
+    let name = agent.as_str();
+    let after = after.map_or(0, MessageId::to_db);
+    let row = sqlx::query!(
+        r#"SELECT p.number AS "number!: i64", p.thread_id AS "thread!: i64", p.human AS "human!: String"
+           FROM pending_main_messages p JOIN agents a ON a.id = p.agent_id
+           WHERE a.name = ?1 AND p.number > ?2
+           ORDER BY p.number LIMIT 1"#,
+        name,
+        after
+    )
+    .fetch_optional(executor)
+    .await?;
+    row.map(|row| {
+        Ok(OwedMessage {
+            agent: agent.clone(),
+            message: message_id(row.number, "messages.number")?,
+            thread: message_id(row.thread, "messages.thread_id")?,
+            task: None,
+            sender: Sender::Human(
+                HumanName::parse(&row.human)
+                    .map_err(|_| StoreError::Corrupt("main_conversations.human"))?,
+            ),
+        })
+    })
+    .transpose()
+}
+
 /// The thread of the request's messages: the thread its first message started. `None` before anyone wrote about the request.
 pub async fn request_thread(
     conn: &mut SqliteConnection,
@@ -476,7 +589,73 @@ pub struct InboxRow {
     pub worker: WorkerName,
     pub addressed_as: AddressedAs,
     pub delivered_at: Option<Timestamp>,
+    /// Dispatched individually by the supervised main, never batched into another notice.
+    pub main_conversation: bool,
     pub message: MessageRow,
+}
+
+/// The worker inbox, including wakes recovered after a daemon restart, sees
+/// only messages within a private review's current claim. Keep the receipt
+/// predicate identical: a hidden row must not be acknowledged by id or range.
+/// `r` is the recipient and `m` the message. An ordinary worker has no filter.
+macro_rules! inbox_query {
+    ($query:ident, $select:literal, $tail:literal, $($arg:expr),+ $(,)?) => {
+        sqlx::$query!(
+            $select + r#"
+            AND NOT EXISTS (
+                SELECT 1 FROM workers recipient
+                JOIN worker_processes wp ON wp.agent_id = recipient.agent_id
+                WHERE recipient.id = r.worker_id
+                  AND (wp.planned_runtime = 'omp' OR (
+                      SELECT runtime FROM worker_session_routes
+                      WHERE worker_process_id = wp.id AND session_id = wp.session_id
+                      ORDER BY id DESC LIMIT 1
+                  ) = 'omp')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM worker_proposals b
+                      JOIN proposals proposal ON proposal.id = b.proposal_id
+                      JOIN claims c ON c.proposal_id = b.proposal_id AND c.worker_id = recipient.id
+                      WHERE b.worker_process_id = wp.id AND wp.role = 'reviewer'
+                        AND c.kind = 'review' AND c.released_at IS NULL AND c.stale_at IS NULL
+                        AND proposal.state = 'open'
+                        AND (m.proposal_id IS NULL OR m.proposal_id = b.proposal_id)
+                        AND (m.task_id IS NULL OR m.task_id = proposal.task_id)
+                        AND m.request_id IS NULL
+                        AND NOT EXISTS (SELECT 1 FROM worker_proposals other
+                                        WHERE other.worker_process_id = wp.id AND other.proposal_id <> b.proposal_id)
+                  )
+            )
+            "# + $tail,
+            $($arg),+
+        )
+    };
+}
+
+/// Whether the private reviewer's assigned inbox still has this message to
+/// show. A wake is a pointer only; the guarded inbox call delivers the body.
+pub async fn review_wake(
+    executor: impl SqliteExecutor<'_>,
+    agent: &AgentName,
+    message: MessageId,
+) -> Result<bool, StoreError> {
+    let name = agent.as_str();
+    let number = message.to_db();
+    Ok(inbox_query!(
+        query_scalar,
+        r#"SELECT EXISTS (
+               SELECT 1 FROM message_recipients r
+               JOIN workers w ON w.id = r.worker_id
+               JOIN agents a ON a.id = w.agent_id
+               JOIN messages m ON m.id = r.message_id
+               WHERE a.name = ?1 AND w.parent_worker_id IS NULL AND m.number = ?2
+                 AND r.delivered_at IS NULL AND r.acked_at IS NULL
+                 AND (m.sender_worker_id IS NULL OR m.sender_worker_id <> w.id)"#,
+        r#") AS "pending!: bool""#,
+        name,
+        number
+    )
+    .fetch_one(executor)
+    .await?)
 }
 
 /// The unacknowledged rows of the workers `worker_ids`, ordered by message number and then worker.
@@ -485,14 +664,16 @@ pub async fn inbox(
     worker_ids: &[i64],
 ) -> Result<Vec<InboxRow>, StoreError> {
     let ids = id_list(worker_ids)?;
-    let rows = sqlx::query!(
+    let rows = inbox_query!(
+        query,
         r#"SELECT r.id AS "row!: i64", rw.name AS recipient, r.addressed_as, r.delivered_at,
-                  m.number
+                  m.number, EXISTS(SELECT 1 FROM main_conversations c
+                      WHERE c.message_number = m.number) AS "direct!: bool"
            FROM message_recipients r
            JOIN workers rw ON rw.id = r.worker_id
            JOIN messages m ON m.id = r.message_id
-           WHERE r.worker_id IN (SELECT value FROM json_each(?)) AND r.acked_at IS NULL
-           ORDER BY m.number, rw.id"#,
+           WHERE r.worker_id IN (SELECT value FROM json_each(?)) AND r.acked_at IS NULL"#,
+        "ORDER BY m.number, rw.id",
         ids
     )
     .fetch_all(&mut *conn)
@@ -514,6 +695,7 @@ pub async fn inbox(
                 .into_row(Vec::new(), asked)?;
             Ok(InboxRow {
                 row: row.row,
+                main_conversation: row.direct,
                 worker: WorkerName::parse(&row.recipient)
                     .map_err(|_| StoreError::Corrupt("workers.name"))?,
                 addressed_as: row
@@ -574,6 +756,42 @@ pub async fn mark_pushed(
     Ok(done.rows_affected())
 }
 
+/// Takes back the marks that one notice to `agent` wrote at `at` and that no read has settled since: `delivered_at` on the rows `carried`, and `pushed_at` on `agent`'s rows of each of `pushed`. A row with another time, or one the worker has acknowledged, keeps its marks. Returns how many rows changed.
+pub async fn unmark_pushed(
+    tx: &mut WriteTx,
+    agent: &AgentName,
+    pushed: &[MessageId],
+    carried: &[i64],
+    at: Timestamp,
+) -> Result<u64, StoreError> {
+    let rows = id_list(carried)?;
+    let numbers: Vec<i64> = pushed.iter().map(|id| id.to_db()).collect();
+    let numbers = id_list(&numbers)?;
+    let agent = agent.as_str();
+    let at = at.as_millis();
+    let delivered = sqlx::query!(
+        "UPDATE message_recipients SET delivered_at = NULL
+         WHERE id IN (SELECT value FROM json_each(?1)) AND delivered_at = ?2 AND acked_at IS NULL",
+        rows,
+        at
+    )
+    .execute(tx.conn())
+    .await?;
+    let pushed = sqlx::query!(
+        "UPDATE message_recipients SET pushed_at = NULL
+         WHERE pushed_at = ?1 AND acked_at IS NULL
+           AND message_id IN (SELECT id FROM messages WHERE number IN (SELECT value FROM json_each(?2)))
+           AND worker_id IN (SELECT w.id FROM workers w JOIN agents a ON a.id = w.agent_id
+                             WHERE a.name = ?3)",
+        at,
+        numbers,
+        agent
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(delivered.rows_affected() + pushed.rows_affected())
+}
+
 /// A message to a stopped or failed worker that it has not read, that no notice reached and that fold has not settled by sending it on: the worker must start again to answer it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwedMessage {
@@ -585,7 +803,7 @@ pub struct OwedMessage {
     pub sender: Sender,
 }
 
-/// Every [`OwedMessage`] in message number order, of `agent` alone when it is given. Only rows addressed to the agent by name count, also those to a row named `agent/name` that a project still holds, so a message to a tag or to every agent starts no stopped worker, and fold's own messages never do. A message marked `no_reply` to an agent with the `main` tag is not owed work: the main agent reads it in its digest of notices that need no action, and it stays unread until the main agent reads its inbox. An agent with a connected session, or with a session opened since its process stopped, such as one a person runs in a terminal of their own, is left out: that session takes the message, and a second process must not run beside it.
+/// Every [`OwedMessage`] in message number order, of `agent` alone when it is given. Only rows addressed to the agent by name count, also those to a row named `agent/name` that a project still holds, so a message to a tag or to every agent starts no stopped worker, and fold's own messages never do. A message marked `no_reply` to an agent with the `main` tag is not owed work: the main agent reads it in its digest of notices that need no action, and it stays unread until the main agent reads its inbox. An agent with a connected session, or with a session opened since its process stopped, such as one a person runs in a terminal of their own, is left out: that session takes the message, and a second process must not run beside it. An omp reviewer owes only the messages of its private review while that review is live, as its guarded inbox shows; once its claim is released or stale or its proposal is no longer open, every message to it is owed again, so one that its review no longer shows still goes on to a lead instead of staying unserved.
 pub async fn owed_to_stopped(
     executor: impl SqliteExecutor<'_>,
     agent: Option<&AgentName>,
@@ -604,6 +822,7 @@ pub async fn owed_to_stopped(
            LEFT JOIN tasks t ON t.id = m.task_id
            WHERE p.state IN ('stopped', 'failed') AND (?1 IS NULL OR g.name = ?1)
              AND r.addressed_as IN ('agent', 'worker') AND m.sender_kind <> 'fold'
+             AND NOT EXISTS (SELECT 1 FROM main_conversations c WHERE c.message_number = m.number)
              AND r.delivered_at IS NULL AND r.acked_at IS NULL AND r.pushed_at IS NULL
              AND r.forwarded_at IS NULL
              AND NOT (m.no_reply = 1 AND EXISTS (
@@ -612,6 +831,37 @@ pub async fn owed_to_stopped(
              AND NOT EXISTS (
                  SELECT 1 FROM sessions s
                  WHERE s.agent_id = g.id AND (s.ended_at IS NULL OR s.started_at > p.stopped_at)
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM workers recipient
+                 JOIN worker_processes wp ON wp.agent_id = recipient.agent_id
+                 WHERE recipient.id = r.worker_id
+                   AND (wp.planned_runtime = 'omp' OR (
+                       SELECT runtime FROM worker_session_routes
+                       WHERE worker_process_id = wp.id AND session_id = wp.session_id
+                       ORDER BY id DESC LIMIT 1
+                   ) = 'omp')
+                   AND EXISTS (
+                       SELECT 1 FROM worker_proposals b
+                       JOIN proposals proposal ON proposal.id = b.proposal_id
+                       JOIN claims c ON c.proposal_id = b.proposal_id AND c.worker_id = recipient.id
+                       WHERE b.worker_process_id = wp.id AND wp.role = 'reviewer'
+                         AND c.kind = 'review' AND c.released_at IS NULL AND c.stale_at IS NULL
+                         AND proposal.state = 'open'
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM worker_proposals b
+                       JOIN proposals proposal ON proposal.id = b.proposal_id
+                       JOIN claims c ON c.proposal_id = b.proposal_id AND c.worker_id = recipient.id
+                       WHERE b.worker_process_id = wp.id AND wp.role = 'reviewer'
+                         AND c.kind = 'review' AND c.released_at IS NULL AND c.stale_at IS NULL
+                         AND proposal.state = 'open'
+                         AND (m.proposal_id IS NULL OR m.proposal_id = b.proposal_id)
+                         AND (m.task_id IS NULL OR m.task_id = proposal.task_id)
+                         AND m.request_id IS NULL
+                         AND NOT EXISTS (SELECT 1 FROM worker_proposals other
+                                         WHERE other.worker_process_id = wp.id AND other.proposal_id <> b.proposal_id)
+                   )
              )
            ORDER BY m.number, g.name"#,
         agent
@@ -702,19 +952,50 @@ pub async fn is_recipient(
     .await?)
 }
 
+/// The messages that people and agents sent to `agent` at or after `since`, by number, whether or not a notice already carried them: the messages that reached a worker while its newest turn stopped, whose notices a daemon restart can lose.
+pub async fn received_since(
+    executor: impl SqliteExecutor<'_>,
+    agent: &AgentName,
+    since: Timestamp,
+) -> Result<Vec<MessageId>, StoreError> {
+    let agent = agent.as_str();
+    let since = since.as_millis();
+    let numbers = sqlx::query_scalar!(
+        r#"SELECT DISTINCT m.number AS "number!: i64"
+           FROM message_recipients r
+           JOIN messages m ON m.id = r.message_id
+           JOIN workers w ON w.id = r.worker_id
+           JOIN agents a ON a.id = w.agent_id
+           WHERE a.name = ?1 AND m.created_at >= ?2 AND m.sender_kind <> 'fold'
+             AND r.addressed_as IN ('agent', 'worker')
+           ORDER BY m.number"#,
+        agent,
+        since
+    )
+    .fetch_all(executor)
+    .await?;
+    numbers
+        .into_iter()
+        .map(|number| message_id(number, "messages.number"))
+        .collect()
+}
+
 /// How many rows of `agent`'s worker no inbox has returned yet.
 pub async fn undelivered_count(
     executor: impl SqliteExecutor<'_>,
     agent: &AgentName,
 ) -> Result<u64, StoreError> {
     let agent = agent.as_str();
-    let count = sqlx::query_scalar!(
+    let count = inbox_query!(
+        query_scalar,
         r#"SELECT COUNT(*) AS "count!: i64"
            FROM message_recipients r
+           JOIN messages m ON m.id = r.message_id
            JOIN workers w ON w.id = r.worker_id
            JOIN agents a ON a.id = w.agent_id
            WHERE a.name = ? AND w.parent_worker_id IS NULL
              AND r.delivered_at IS NULL AND r.acked_at IS NULL"#,
+        "",
         agent
     )
     .fetch_one(executor)
@@ -731,11 +1012,12 @@ pub async fn acknowledge(
     now: Timestamp,
 ) -> Result<Option<Vec<MessageId>>, StoreError> {
     let number = message.to_db();
-    let found = sqlx::query_scalar!(
+    let found = inbox_query!(
+        query_scalar,
         r#"SELECT EXISTS (
                SELECT 1 FROM message_recipients r JOIN messages m ON m.id = r.message_id
-               WHERE r.worker_id = ?1 AND m.number = ?2
-           ) AS "found!: bool""#,
+               WHERE r.worker_id = ?1 AND m.number = ?2"#,
+        r#") AS "found!: bool""#,
         worker_id,
         number
     )
@@ -745,11 +1027,12 @@ pub async fn acknowledge(
         return Ok(None);
     }
     let low = if up_to { 1 } else { number };
-    let rows = sqlx::query!(
+    let rows = inbox_query!(
+        query,
         r#"SELECT r.id AS "row!: i64", m.number
            FROM message_recipients r JOIN messages m ON m.id = r.message_id
-           WHERE r.worker_id = ?1 AND r.acked_at IS NULL AND m.number BETWEEN ?2 AND ?3
-           ORDER BY m.number"#,
+           WHERE r.worker_id = ?1 AND r.acked_at IS NULL AND m.number BETWEEN ?2 AND ?3"#,
+        "ORDER BY m.number",
         worker_id,
         low,
         number
@@ -816,11 +1099,14 @@ pub async fn unread_count(
     executor: impl SqliteExecutor<'_>,
     agent_id: i64,
 ) -> Result<u64, StoreError> {
-    let count = sqlx::query_scalar!(
+    let count = inbox_query!(
+        query_scalar,
         r#"SELECT COUNT(*) AS "count!: i64"
            FROM workers w
            JOIN message_recipients r ON r.worker_id = w.id
+           JOIN messages m ON m.id = r.message_id
            WHERE w.agent_id = ? AND w.parent_worker_id IS NULL AND r.acked_at IS NULL"#,
+        "",
         agent_id
     )
     .fetch_one(executor)
@@ -831,6 +1117,8 @@ pub async fn unread_count(
 /// Which threads a listing returns. Every set field must match some message of the thread.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadFilter {
+    /// Only threads started by a direct send to supervised main.
+    pub main: bool,
     /// The agent sent or received a message of the thread.
     pub agent: Option<AgentName>,
     pub task: Option<TaskId>,
@@ -848,6 +1136,7 @@ pub struct ThreadFilter {
 pub struct ThreadHead {
     pub thread: MessageId,
     pub last: MessageId,
+    pub main: bool,
 }
 
 /// Up to `limit` threads that match, newest message first.
@@ -860,13 +1149,17 @@ pub async fn thread_page(
     let task = filter.task.map(TaskId::to_db);
     let proposal = filter.proposal.map(ProposalId::to_db);
     let awaiting = filter.awaiting_human;
+    let main = filter.main;
     let before = filter.before.map(MessageId::to_db);
     let limit = i64::from(limit);
     let human = filter.human.as_ref().map(HumanName::as_str);
     let rows = sqlx::query!(
-        r#"SELECT m.thread_id AS "thread!: i64", MAX(m.number) AS "last!: i64"
+        r#"SELECT m.thread_id AS "thread!: i64", MAX(m.number) AS "last!: i64",
+                  c.message_number IS NOT NULL AS "direct!: bool"
            FROM messages m
-           WHERE (?1 IS NULL OR EXISTS (
+           LEFT JOIN main_conversations c ON c.message_number = m.thread_id
+           WHERE (NOT ?8 OR c.message_number IS NOT NULL)
+             AND (?1 IS NULL OR EXISTS (
                      SELECT 1 FROM messages x JOIN tasks t ON t.id = x.task_id
                      WHERE x.thread_id = m.thread_id AND t.number = ?1))
              AND (?2 IS NULL OR EXISTS (
@@ -906,7 +1199,8 @@ pub async fn thread_page(
         awaiting,
         before,
         limit,
-        human
+        human,
+        main
     )
     .fetch_all(conn)
     .await?;
@@ -915,6 +1209,7 @@ pub async fn thread_page(
             Ok(ThreadHead {
                 thread: message_id(row.thread, "messages.thread_id")?,
                 last: message_id(row.last, "messages.number")?,
+                main: row.direct,
             })
         })
         .collect()
@@ -966,13 +1261,19 @@ pub async fn threads_awaiting_human(
 pub async fn thread_awaits_human(
     executor: impl SqliteExecutor<'_>,
     thread: MessageId,
+    human: Option<&HumanName>,
 ) -> Result<Option<bool>, StoreError> {
     let thread = thread.to_db();
+    let human = human.map(HumanName::as_str);
     Ok(sqlx::query_scalar!(
         r#"SELECT MAX(NOT EXISTS (SELECT 1 FROM worker_question_messages w WHERE w.message_id = q.id))
                       AS "closable: bool"
-           FROM open_human_questions q WHERE q.thread_id = ?"#,
-        thread
+           FROM open_human_questions q WHERE q.thread_id = ?1
+             AND (?2 IS NULL OR EXISTS (
+                 SELECT 1 FROM message_recipients r WHERE r.message_id = q.id
+                   AND (r.human = ?2 OR r.addressed_as = 'humans')))"#,
+        thread,
+        human
     )
     .fetch_one(executor)
     .await?)

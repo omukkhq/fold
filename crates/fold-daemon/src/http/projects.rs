@@ -10,7 +10,9 @@ use super::agents::cost::time_param;
 use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
 use super::{Project, SocketOnly};
 use crate::daemon::{AppState, StartedBy};
-use crate::services::agents::{FolderDecision, FolderKeep, WorkerFolder};
+use crate::services::agents::{
+    FolderDecision, FolderKeep, SessionDecision, SessionFiles, SessionKeep, WorkerFolder,
+};
 use crate::services::projects::{
     self, ProjectReset, PullOutcome, PushOutcome, RecordOutcome, RemoteTarget, ResetOutcome,
     ResetScope, StashDrop, StashEntry, StashOutcome, UnstashOutcome,
@@ -126,6 +128,12 @@ pub struct ProjectCostTotals {
     pub week_micro_usd: u64,
     /// Every token of every turn, each turn's own from the usage Claude Code reported.
     pub all_time_tokens: u64,
+    /// False when the project has turns and none of them reported a cost: `all_time_micro_usd` is then unknown, not zero.
+    pub all_time_reported: bool,
+    /// False when turns ended today and none of them reported a cost.
+    pub today_reported: bool,
+    /// False when turns ended in the last seven days and none of them reported a cost.
+    pub week_reported: bool,
 }
 
 /// Why the project, rather than one of its tasks, needs a person. The daemon decides every kind. `uncommitted_changes`: the project folder has changes that no revision records, which the human records with `fld record` or puts aside with `fld stash`; such a change on a path main changed, or the conflict markers of `fld unstash`, keep the whole folder where it is until then. `head_moved`: the Git branch or HEAD shows a change fold did not make, such as another branch checked out, a reset or a stash, so the project folder stops following main until the human brings the branch back.
@@ -194,6 +202,9 @@ impl From<projects::ProjectOverview> for ProjectOverview {
                 today_micro_usd: overview.cost.today,
                 week_micro_usd: overview.cost.week,
                 all_time_tokens: overview.cost.all_time_tokens,
+                all_time_reported: overview.cost.all_time_reported,
+                today_reported: overview.cost.today_reported,
+                week_reported: overview.cost.week_reported,
             },
         }
     }
@@ -336,6 +347,8 @@ impl From<StartedBy> for DaemonStartedBy {
 pub struct DaemonView {
     /// The fold version the daemon runs, such as `0.3.0`.
     pub version: String,
+    /// Whether this daemon can launch the scripted workers of a disposable development project.
+    pub dev_launcher: bool,
     /// The address and port the HTTP listener is bound to, such as `127.0.0.1:7420`.
     pub listen: String,
     /// The process id of the daemon.
@@ -368,6 +381,7 @@ pub async fn show_daemon(_socket: SocketOnly, State(state): State<AppState>) -> 
     let environment = state.projects.environment();
     Json(DaemonView {
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        dev_launcher: cfg!(feature = "dev-launcher"),
         listen: state.listen.to_string(),
         pid: start.pid,
         started_at: start.started_at,
@@ -625,6 +639,98 @@ pub struct GcCounts {
     /// Every cleanup the run ran, or in a dry run would run, sorted by folder: the check folder first, then workspaces by number.
     #[serde(default)]
     pub cleanups: Vec<GcCleanup>,
+    /// Sessions whose files the run removed: in fold's accounts folder, transcripts of named native Claude Code logins and omp session files; in the person's own Claude Code folder, only the transcripts of this project's workers, in the folders Claude Code names after their start folders.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub sessions_removed: u64,
+    /// The bytes of those files.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub session_bytes_freed: u64,
+    /// The session files of each agent last used longer than `session_days` ago, by agent: one entry for what goes and one for each reason to keep.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub sessions: Vec<GcSession>,
+}
+
+/// Why the run removes or keeps the files of an agent's sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GcSessionReason {
+    /// Nothing can resume the sessions: the agent left them for newer ones, or its row ended with nothing owed to it.
+    Unused,
+    /// It is the main agent's newest session, which `fld claude` continues.
+    MainSession,
+    /// Its last turn ended for a cause outside it, and fold owes it a re-run.
+    Waiting,
+    /// An agent stopped the worker to wait for its go.
+    Parked,
+    /// fold owes the worker a resume.
+    OwedResume,
+    /// A message waits for the worker.
+    OwedMessage,
+    /// A queued start names the agent.
+    Queued,
+    /// A file is no plain file or folder, or a folder above it is a symlink.
+    InvalidPath,
+    /// The removal failed; the next run tries again.
+    Failed,
+}
+
+impl GcSessionReason {
+    /// Every reason, so the reference can be checked against the names `fld gc` answers with.
+    pub const ALL: [Self; 9] = [
+        Self::Unused,
+        Self::MainSession,
+        Self::Waiting,
+        Self::Parked,
+        Self::OwedResume,
+        Self::OwedMessage,
+        Self::Queued,
+        Self::InvalidPath,
+        Self::Failed,
+    ];
+}
+
+/// The session files of one agent that the run removed, or would remove, or kept for one reason.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct GcSession {
+    /// The agent name.
+    pub agent: String,
+    /// How many sessions had files.
+    pub sessions: u64,
+    /// The bytes of those files.
+    pub bytes: u64,
+    pub action: GcAction,
+    pub reason: GcSessionReason,
+}
+
+impl From<&SessionFiles> for GcSession {
+    fn from(files: &SessionFiles) -> Self {
+        let (action, reason) = match files.decision {
+            SessionDecision::Remove => (GcAction::Remove, GcSessionReason::Unused),
+            SessionDecision::Keep(keep) => (
+                GcAction::Keep,
+                match keep {
+                    SessionKeep::MainSession => GcSessionReason::MainSession,
+                    SessionKeep::Waiting => GcSessionReason::Waiting,
+                    SessionKeep::Parked => GcSessionReason::Parked,
+                    SessionKeep::OwedResume => GcSessionReason::OwedResume,
+                    SessionKeep::OwedMessage => GcSessionReason::OwedMessage,
+                    SessionKeep::Queued => GcSessionReason::Queued,
+                    SessionKeep::InvalidPath => GcSessionReason::InvalidPath,
+                    SessionKeep::Failed => GcSessionReason::Failed,
+                },
+            ),
+        };
+        Self {
+            agent: files.agent.to_string(),
+            sessions: files.sessions,
+            bytes: files.bytes,
+            action,
+            reason,
+        }
+    }
 }
 
 /// How a cleanup ended; `would_run` marks one that a dry run lists and does not run.
@@ -843,7 +949,7 @@ impl From<&WorkerFolder> for GcWorker {
     }
 }
 
-/// Collects the project's garbage: prunes checkpoints, removes the closed workspace directories that are due and the folders of finished task workers and reviewers, and deletes unreferenced objects. Socket only; used by `fld gc`.
+/// Collects the project's garbage: prunes checkpoints, removes the closed workspace directories that are due, the folders of finished task workers and reviewers and the files of unused sessions in fold's accounts folder and of this project's workers in the person's own Claude Code folder, and deletes unreferenced objects. Socket only; used by `fld gc`.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/gc",
@@ -879,6 +985,9 @@ pub async fn collect_garbage(
         workspaces: report.workspaces.iter().map(GcWorkspace::from).collect(),
         workers: report.workers.iter().map(GcWorker::from).collect(),
         cleanups: report.cleanups.iter().map(GcCleanup::from).collect(),
+        sessions_removed: report.sessions_removed,
+        session_bytes_freed: report.session_bytes_freed,
+        sessions: report.sessions.iter().map(GcSession::from).collect(),
     }))
 }
 

@@ -42,6 +42,12 @@ pub struct SendMessageInput {
     /// Link the message to this proposal, such as P-3. A reply takes its parent's proposal when left out.
     #[serde(default)]
     pub proposal: Option<String>,
+    /// For a supervised reviewer, pin this send to your single pending review with proposal and version. Require reviewer_bound: true in the result.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
+    /// The assigned proposal version when using reviewer_session.
+    #[serde(default, deserialize_with = "super::args::optional_version")]
+    pub version: Option<u32>,
     /// Reply to this message, such as m-31; the reply joins its thread and acknowledges the message for you when it was sent to you.
     #[serde(default)]
     pub reply_to: Option<String>,
@@ -158,7 +164,17 @@ fn choices_json(choices: &[Choice]) -> Value {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
-pub struct GetInboxInput {}
+pub struct GetInboxInput {
+    /// For a supervised reviewer, pin delivery to your single pending review with proposal and version. Require reviewer_bound: true in the result.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
+    /// The assigned proposal, such as P-3, when using reviewer_session.
+    #[serde(default)]
+    pub proposal: Option<String>,
+    /// The assigned proposal version when using reviewer_session.
+    #[serde(default, deserialize_with = "super::args::optional_version")]
+    pub version: Option<u32>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -181,6 +197,15 @@ pub struct AcknowledgeMessageInput {
     /// Also acknowledge every earlier unacknowledged message of yours, for each id.
     #[serde(default)]
     pub up_to: bool,
+    /// For a supervised reviewer, pin acknowledgement to your single pending review with proposal and version. Require reviewer_bound: true in the result.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
+    /// The assigned proposal, such as P-3, when using reviewer_session.
+    #[serde(default)]
+    pub proposal: Option<String>,
+    /// The assigned proposal version when using reviewer_session.
+    #[serde(default, deserialize_with = "super::args::optional_version")]
+    pub version: Option<u32>,
 }
 
 pub fn tools() -> Vec<Tool> {
@@ -417,12 +442,19 @@ pub async fn send_message(server: &FoldServer, arguments: &JsonObject) -> Result
         asks_human: input.asks_human,
         no_reply: input.no_reply,
     };
+    let guard = server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            message.proposal,
+            input.version,
+        )
+        .await?;
     let sent = server
         .messages
-        .send_with_marks(&actor, message, request, marks)
+        .send_authorized(&actor, message, request, marks, guard.as_deref())
         .await
         .map_err(from_message)?;
-    Ok(json!({
+    let mut result = json!({
         "id": sent.id.to_string(),
         "thread": sent.thread.to_string(),
         "recipients": sent
@@ -430,13 +462,34 @@ pub async fn send_message(server: &FoldServer, arguments: &JsonObject) -> Result
             .iter()
             .map(|recipient| recipient.name.to_string())
             .collect::<Vec<_>>(),
-    }))
+    });
+    if guard.is_some() {
+        result["awaiting_answer"] = json!(
+            !sent.questions.is_empty()
+                && sent
+                    .recipients
+                    .iter()
+                    .any(|recipient| matches!(recipient.name, fold_core::Target::Human(_)))
+        );
+    }
+    Ok(result)
 }
 
 pub async fn get_inbox(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
-    let _: GetInboxInput = parse(arguments)?;
+    let input: GetInboxInput = parse(arguments)?;
     let actor = server.actor().await?;
-    let items = server.messages.inbox(&actor).await.map_err(from_message)?;
+    let guard = server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            input.proposal.as_deref().map(str::parse).transpose()?,
+            input.version,
+        )
+        .await?;
+    let items = server
+        .messages
+        .authorized_inbox(&actor, guard.as_deref())
+        .await
+        .map_err(from_message)?;
     Ok(json!({ "messages": items.iter().map(inbox_json).collect::<Vec<_>>() }))
 }
 
@@ -472,9 +525,16 @@ pub async fn acknowledge_message(
         );
     }
     let actor = server.actor().await?;
+    let guard = server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            input.proposal.as_deref().map(str::parse).transpose()?,
+            input.version,
+        )
+        .await?;
     let done = server
         .messages
-        .acknowledge_all(&actor, &targets, input.up_to)
+        .acknowledge_authorized(&actor, &targets, input.up_to, guard.as_deref())
         .await
         .map_err(from_message)?;
     let mut value = json!({ "acknowledged": ids(&done.acknowledged) });

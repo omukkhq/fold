@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT role, first_context_tokens, peak_context_tokens,\n                  cache_write_5m_tokens, cache_write_1h_tokens\n           FROM worker_turns WHERE created_at >= ?1 AND NOT interrupted\n           ORDER BY created_at, id",
+  "describe": {
+    "columns": [
+      {
+        "name": "role",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_turns",
+            "name": "role"
+          }
+        }
+      },
+      {
+        "name": "first_context_tokens",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turns",
+            "name": "first_context_tokens"
+          }
+        }
+      },
+      {
+        "name": "peak_context_tokens",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turns",
+            "name": "peak_context_tokens"
+          }
+        }
+      },
+      {
+        "name": "cache_write_5m_tokens",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turns",
+            "name": "cache_write_5m_tokens"
+          }
+        }
+      },
+      {
+        "name": "cache_write_1h_tokens",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turns",
+            "name": "cache_write_1h_tokens"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "788fe38e2329b6e891d55d55e90a6cdaf6934c1fad71233db58b4c556b51b863"
+}

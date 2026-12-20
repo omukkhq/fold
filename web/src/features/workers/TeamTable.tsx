@@ -18,9 +18,11 @@ import { PersonName } from "@/people/PersonName";
 import { projectPath } from "@/routes/paths";
 import { ErrorTitle, RowErrorText, StatePill, StepText } from "./parts";
 import { RestartWorker } from "./RestartWorker";
+import { RoleHandoff } from "./RoleHandoff";
 import { SessionLine } from "./SessionLine";
 import { StopWorker } from "./StopWorker";
 import {
+  accountCell,
   areaNote,
   groupName,
   instructionsSubject,
@@ -33,11 +35,11 @@ import {
 } from "./team";
 
 /**
- * One grid for the column heads and every row from `md`: worker, state, bound to, cost, actions.
- * Below `md` a row is a card of two columns: name and state, then bound and cost, then the step and the actions across.
+ * One grid for the column heads and every row from `md`: worker, state, bound to, account, cost, actions.
+ * Below `md` a row is a card of two columns: name and state, then bound and cost, then the step and the actions across; the launch line under it names the account.
  */
 const GRID =
-  "grid grid-cols-[minmax(0,1fr)_auto] gap-x-12 gap-y-4 md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)] md:gap-x-18";
+  "grid grid-cols-[minmax(0,1fr)_auto] gap-x-12 gap-y-4 md:grid-cols-[minmax(0,5fr)_minmax(0,6fr)_minmax(0,3fr)_minmax(0,3fr)_minmax(0,2fr)_minmax(0,3fr)] md:gap-x-18";
 
 const CELL = {
   who: "col-start-1 row-start-1 md:row-span-2 md:self-center",
@@ -45,8 +47,10 @@ const CELL = {
   step: "col-span-2 row-start-3 md:col-span-1 md:col-start-2 md:row-start-2 md:self-start",
   bound:
     "col-start-1 row-start-2 md:col-start-3 md:row-span-2 md:row-start-1 md:self-center",
-  cost: "col-start-2 row-start-2 text-right md:col-start-4 md:row-span-2 md:row-start-1 md:self-center",
-  acts: "col-span-2 row-start-4 md:col-span-1 md:col-start-5 md:row-span-2 md:row-start-1 md:self-center md:justify-self-end",
+  account:
+    "hidden md:col-start-4 md:row-span-2 md:row-start-1 md:flex md:self-center",
+  cost: "col-start-2 row-start-2 text-right md:col-start-5 md:row-span-2 md:row-start-1 md:self-center",
+  acts: "col-span-2 row-start-5 md:col-span-1 md:col-start-6 md:row-span-2 md:row-start-1 md:self-center md:justify-self-end",
 } as const;
 
 const KEY = "font-title text-13 leading-tight font-semibold text-text-2";
@@ -73,6 +77,24 @@ function BoundCell({ slug, row }: { slug: string; row: TeamRow }) {
     >
       {text}
     </HrefLink>
+  );
+}
+
+/** The login of the latest launch, with the selection under it when the two differ. */
+function AccountCell({ row }: { row: TeamRow }) {
+  const cell = accountCell(row.account);
+  return (
+    <div
+      className={cn(
+        CELL.account,
+        "min-w-0 flex-col gap-2 leading-tight wrap-anywhere",
+      )}
+    >
+      <span className="text-14 text-text">{cell.name}</span>
+      {cell.note === null ? null : (
+        <span className="text-13 text-text-2">{cell.note}</span>
+      )}
+    </div>
   );
 }
 
@@ -150,9 +172,19 @@ function Row({
         <div className={cn(CELL.bound, "min-w-0")}>
           <BoundCell slug={slug} row={row} />
         </div>
+        <AccountCell row={row} />
         <div className={cn(CELL.cost, "text-14 text-text tabular-nums")}>
           {row.cost}
         </div>
+        {open || row.launch.length === 0 ? null : (
+          <div className="col-span-full row-start-4 flex min-w-0 flex-wrap gap-x-14 gap-y-4 text-13 wrap-anywhere text-text-2 md:row-start-3">
+            {row.launch.map(([label, value]) => (
+              <span key={label}>
+                {label} <span className="font-medium text-text">{value}</span>
+              </span>
+            ))}
+          </div>
+        )}
         <div className={cn(CELL.acts, "flex items-start gap-6")}>
           {stop === null ? null : (
             <StopWorker
@@ -191,6 +223,16 @@ function Row({
           ) : null}
         </div>
       </div>
+      {row.handoff ? (
+        <RoleHandoff
+          key={`${slug}:${human ?? ""}:${row.handoff.body.expected_session}:${row.handoff.destination}:${row.bound.kind === "ids" ? row.bound.text : ""}`}
+          slug={slug}
+          name={row.name}
+          assignment={row.bound.kind === "ids" ? row.bound.text : null}
+          handoff={row.handoff}
+          canWrite={human !== null}
+        />
+      ) : null}
       {open ? (
         <Detail id={detailId} slug={slug} row={row} human={human} />
       ) : null}
@@ -211,25 +253,27 @@ function Detail({
   human: string | null;
 }) {
   const facts: [string, string][] = [
-    ["Model", row.model],
+    ...row.launch,
+    ["Latest model", row.model],
     ["Turns", row.turns],
     ["Context", row.context],
-    ["Sessions", sessionsFact(row.previousSessions)],
   ];
   return (
     <div
       id={id}
       className="mx-16 mt-2 mb-10 grid grid-cols-1 gap-x-28 gap-y-14 rounded-m bg-fill px-16 py-14 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]"
     >
-      <dl className="grid grid-cols-2 content-start gap-x-28 gap-y-8 sm:grid-cols-4 lg:grid-cols-2 xl:grid-cols-4">
+      <dl className="grid min-w-0 grid-cols-2 content-start gap-x-16 gap-y-8 sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
         {facts.map(([key, value]) => (
           <div key={key} className="flex min-w-0 flex-col gap-2">
             <dt className={KEY}>{key}</dt>
-            <dd className="text-14 text-text tabular-nums">{value}</dd>
+            <dd className="text-14 wrap-anywhere text-text tabular-nums">
+              {value}
+            </dd>
           </div>
         ))}
       </dl>
-      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-14 gap-y-6">
+      <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] content-start items-baseline gap-x-14 gap-y-6">
         {row.error === null ? null : (
           <>
             <span className={KEY}>Error</span>
@@ -237,6 +281,10 @@ function Detail({
           </>
         )}
         {row.session === null ? null : <SessionLine session={row.session} />}
+        <span className={KEY}>History</span>
+        <span className="text-13 wrap-anywhere text-text-2">
+          {sessionsFact(row.previousSessions)}
+        </span>
       </div>
       {human !== null && row.restart ? (
         <div className="flex flex-wrap items-center gap-12 lg:col-span-2">
@@ -247,8 +295,8 @@ function Detail({
             className="bg-surface"
           />
           <span className="max-w-measure text-13 text-text-2">
-            Stops the worker and starts it again with a new Claude Code session.
-            It keeps its name, its claims and its workers.
+            Starts a fresh session with this assignment’s runtime and model. It
+            keeps its name, claims and workers.
           </span>
         </div>
       ) : null}
@@ -340,6 +388,7 @@ export function TeamTable({
         <span>Worker</span>
         <span>State</span>
         <span>Bound to</span>
+        <span>Account</span>
         <span className="text-right">Cost</span>
         <span />
       </div>

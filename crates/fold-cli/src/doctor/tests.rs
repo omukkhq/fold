@@ -1091,6 +1091,87 @@ fn a_role_model_that_claude_would_not_take_warns() {
 }
 
 #[test]
+fn doctor_reports_intentional_opt_out_and_rejects_a_contradictory_role() {
+    let fixture = Fixture::new();
+    let host = fixture.linux_host(524_288);
+    let root = fixture.plain_project("advisor-off");
+    let config = ProjectPaths::new(&root).config();
+    let off = "[roles.reviewer]\nadvisor_enabled = false\n";
+    std::fs::write(&config, off).unwrap();
+    let checks = project_report(&host, &root, at(1_000));
+    let advisor = find(&checks, "advisor");
+    assert_eq!(advisor.status, Status::Ok);
+    assert!(
+        advisor
+            .message
+            .contains("roles.reviewer.advisor_enabled is false")
+    );
+    assert_eq!(find(&checks, "models").status, Status::Ok);
+
+    std::fs::write(&config, format!("{off}advisor = \"opus\"\n")).unwrap();
+    let checks = project_report(&host, &root, at(1_000));
+    let invalid = find(&checks, "config");
+    assert_eq!(invalid.status, Status::Fail);
+    assert!(invalid.message.contains("roles.reviewer.advisor_enabled"));
+    assert!(invalid.message.contains("remove roles.reviewer.advisor"));
+}
+
+#[test]
+fn doctor_escapes_control_characters_in_refused_config_keys() {
+    let fixture = Fixture::new();
+    let host = fixture.linux_host(524_288);
+    let root = fixture.plain_project("invalid-key");
+    std::fs::write(
+        ProjectPaths::new(&root).config(),
+        r#""bad\n\u001b[31m" = true"#,
+    )
+    .unwrap();
+    let checks = project_report(&host, &root, at(1_000));
+    let invalid = find(&checks, "config");
+    assert_eq!(invalid.status, Status::Fail);
+    assert!(invalid.message.contains(r"bad\n\u{1b}[31m"));
+    assert!(!invalid.message.chars().any(char::is_control));
+}
+
+#[test]
+fn an_omp_reviewer_does_not_trigger_a_claude_model_warning() {
+    const ASTRA: &str = "openai-codex/gpt-6.3-astra";
+    let config = ProjectConfig::from_toml(&format!(
+        "[accounts]\nopenai-codex = 'review'\n[roles.reviewer]\nruntime = 'omp'\nmodel = '{ASTRA}'\n[roles.task_worker]\nmodel = 'sonnet'"
+    )).unwrap();
+    let mut facts = DatabaseFacts::default();
+    assert_eq!(models_check(&config, &facts).status, Status::Ok);
+    facts
+        .area_models
+        .push(("web".to_owned(), "sonet".to_owned()));
+    let check = models_check(&config, &facts);
+    assert_eq!(check.status, Status::Warn);
+    assert!(check.message.contains("sonet"));
+    assert!(!check.message.contains(ASTRA));
+}
+
+#[test]
+fn an_area_advisor_name_matters_until_both_roles_that_can_use_it_opt_out() {
+    let facts = DatabaseFacts {
+        area_advisors: vec![("web".to_owned(), "fabel".to_owned())],
+        ..DatabaseFacts::default()
+    };
+    let off = "[roles.area_lead]\nadvisor_enabled = false\n";
+    let lead_only = ProjectConfig::from_toml(off).unwrap();
+    assert_eq!(models_check(&lead_only, &facts).status, Status::Warn);
+    let both = ProjectConfig::from_toml(&format!(
+        "{off}[roles.task_worker]\nadvisor_enabled = false\n"
+    ))
+    .unwrap();
+    let models = models_check(&both, &facts);
+    assert_eq!(models.status, Status::Ok);
+    assert_eq!(
+        models.message,
+        "no applicable model or advisor names to check"
+    );
+}
+
+#[test]
 fn an_advisor_name_that_claude_would_not_take_warns() {
     let fixture = Fixture::new();
     let host = fixture.linux_host(524_288);
@@ -1599,7 +1680,8 @@ fn the_claude_files_warn_for_each_missing_fold_entry() {
             ".claude/skills/fold/MAIN_SESSION.md is missing",
             ".claude/skills/fold/SECURITY.md is missing",
             ".claude/skills/fold/AUDIT.md is missing",
-            ".claude/skills/fold/FLOW_TEST.md is missing"
+            ".claude/skills/fold/FLOW_TEST.md is missing",
+            ".claude/skills/fold/KNOWLEDGE.md is missing"
         ]
     );
     assert_eq!(
@@ -1868,6 +1950,7 @@ fn a_relative_project_directory_is_made_absolute() {
     let fixture = Fixture::new();
     let root = fixture.project("demo");
     let args = DoctorArgs {
+        command: None,
         project: Some(root.join("../demo")),
         socket: None,
     };
@@ -1965,6 +2048,7 @@ fn the_summary_repeats_every_failed_and_warned_check_with_its_fix() {
 fn collect_states_a_missing_daemon_in_the_header_and_adds_no_daemon_check() {
     let fixture = Fixture::new();
     let args = DoctorArgs {
+        command: None,
         project: None,
         socket: Some(fixture.path("absent.sock")),
     };
@@ -1994,6 +2078,7 @@ fn collect_checks_one_project_without_a_daemon() {
     let root = fixture.project("demo");
     std::fs::write(root.join(".fold/fold.db"), b"damaged").unwrap();
     let args = DoctorArgs {
+        command: None,
         project: Some(root.clone()),
         socket: None,
     };
@@ -2012,6 +2097,7 @@ fn collect_reads_the_projects_from_the_registry() {
     let host = fixture.bare_host();
     let runtime = rt();
     let args = DoctorArgs {
+        command: None,
         project: None,
         socket: None,
     };
@@ -2056,6 +2142,7 @@ fn a_host_without_a_home_cannot_find_the_registry() {
     host.dirs.home = None;
     host.dirs.data_home = None;
     let args = DoctorArgs {
+        command: None,
         project: None,
         socket: None,
     };

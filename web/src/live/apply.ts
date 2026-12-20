@@ -22,6 +22,12 @@ const DOMAINS = new Set([
   "worker",
   "workers",
   "session",
+  "goal",
+  "experiment",
+  "team_mode",
+  "knowledge",
+  "plan",
+  "milestone",
   "task",
   "label",
   "dependency",
@@ -219,14 +225,20 @@ function patchTask(
   if (event.task === null) {
     return;
   }
-  const board = queryClient.getQueryData(keys.board(slug));
+  const boardKey = keys.board(slug);
+  const board = queryClient.getQueryState(boardKey);
   if (board !== undefined) {
-    const next = patchBoard(board, event.task, patch);
-    if (next) {
-      queryClient.setQueryData(keys.board(slug), next);
-    } else {
-      invalidateLive(queryClient, { queryKey: keys.board(slug) });
+    const next = patchBoard(board.data, event.task, patch);
+    if (next) queryClient.setQueryData(boardKey, next);
+    // A status patch clears the cache's stale flag but cannot supply work published during a gap or while the board was closed.
+    if (!next || board.isInvalidated || board.fetchStatus === "fetching") {
+      invalidateLive(queryClient, { queryKey: boardKey, exact: true });
     }
+  }
+  // A status or block frame has no ownership or Done-window boundary. Never patch a scoped board from the project board.
+  const scopes = { queryKey: keys.boardScopes(slug), exact: false };
+  if (queryClient.getQueryCache().find(scopes)) {
+    invalidateLive(queryClient, scopes);
   }
   // A task read has no `blocked_by`: it lists the edges with their statuses.
   const taskPatch: CardPatch = {};
@@ -372,7 +384,7 @@ function versionKeys(slug: string, event: StoredEvent): QueryKey[] {
     : [];
 }
 
-/** A published plan has no event of its own: its tasks are created with it, and a deleted task leaves its plan. */
+/** Task events also cover plans published without staging a candidate. */
 const PLAN_CHANGES: ReadonlySet<string> = new Set([
   "task.created",
   "task.deleted",
@@ -425,6 +437,34 @@ function requesterEndKeys(slug: string): QueryKey[] {
   return [keys.requestAll(slug), keys.requests(slug), keys.needsYou(slug)];
 }
 
+/** Drafts move the latest goal and milestone links. Approval changes active_version on every version, including earlier decisions. */
+function goalReads(
+  slug: string,
+  goal?: unknown,
+  draftOnly = false,
+): QueryKey[] {
+  const reads: QueryKey[] = [
+    keys.goals(slug),
+    keys.milestones(slug),
+    typeof goal === "string"
+      ? keys.goalHistory(slug, goal)
+      : [slug, "goal-history"],
+    typeof goal === "string" ? keys.goal(slug, goal) : [slug, "goal"],
+    typeof goal === "string"
+      ? keys.goalProgress(slug, goal)
+      : [slug, "goal-progress"],
+  ];
+  if (!draftOnly) {
+    reads.push(
+      typeof goal === "string"
+        ? keys.goalVersions(slug, goal)
+        : [slug, "goal-version"],
+      keys.planCandidates(slug),
+    );
+  }
+  return reads;
+}
+
 function invalidationKeys(
   slug: string,
   type: string,
@@ -442,14 +482,38 @@ function invalidationKeys(
   const requestKey = request === null ? [] : [keys.request(slug, request)];
 
   switch (domain) {
+    case "goal":
+      // A submission, a decision, a newer version and a pause, resume or cancellation each start or end a goal item of Needs you; a cancellation also releases the goal's tasks, so the board shows them without its goal.
+      return [
+        ...goalReads(slug, event.data.goal, type === "goal.drafted"),
+        keys.needsYou(slug),
+        ...(type === "goal.cancelled" ? [board, keys.taskList(slug)] : []),
+      ];
+    case "plan":
+    case "milestone":
+      return [
+        ...(domain === "milestone" ? [[slug, "goal-progress"]] : []),
+        [slug, "goal-history"],
+        keys.planCandidates(slug),
+        keys.needsYou(slug),
+        ...(type === "milestone.plan_published" ||
+        (type === "plan.decided" && event.data.action === "approve_and_publish")
+          ? [board, keys.taskList(slug), keys.taskPlans(slug)]
+          : []),
+        ...(type === "milestone.task_transferred"
+          ? [board, keys.taskList(slug), keys.milestones(slug), ...taskKey]
+          : []),
+      ];
     case "agent":
     case "session":
       return [
+        keys.mainStatus(slug),
         keys.agents(slug),
         ...(REQUESTER_ENDS.has(type) ? requesterEndKeys(slug) : []),
       ];
     case "worker":
       return [
+        keys.mainStatus(slug),
         keys.agents(slug),
         keys.workers(slug),
         keys.workerQuestions(slug),
@@ -458,6 +522,15 @@ function invalidationKeys(
       ];
     case "area":
       return [keys.workers(slug)];
+    case "experiment":
+      return [keys.experiments(slug)];
+    case "team_mode":
+      return [keys.workers(slug)];
+    case "knowledge":
+      // Needs you lists the proposed rules that no person decided yet.
+      return type === "knowledge.switched"
+        ? [keys.knowledge(slug), keys.workers(slug)]
+        : [keys.knowledge(slug), keys.needsYou(slug)];
     case "workers":
       // The usage-limit and refused-login items of Needs you offer a switch to every account but the project's.
       return [keys.workers(slug), keys.needsYou(slug)];
@@ -468,6 +541,18 @@ function invalidationKeys(
       const readers = task === null ? [] : [keys.taskReaders(slug, task)];
       const lists = [
         keys.taskList(slug),
+        ...([
+          "task.completed",
+          "task.status_changed",
+          "task.reopened",
+          "task.archived",
+          "task.deleted",
+        ].includes(type) ||
+        (type === "task.updated" &&
+          Array.isArray(event.data.fields) &&
+          event.data.fields.includes("feature"))
+          ? [[slug, "goal-progress"]]
+          : []),
         ...(PLAN_CHANGES.has(type) ? [keys.taskPlans(slug)] : []),
       ];
       return type === "task.human_review_set" ||
@@ -489,26 +574,40 @@ function invalidationKeys(
             keys.needsYou(slug),
             // The work that waits for main titles each task workspace by its task.
             ...(type === "task.updated" ? [keys.waitingChanges(slug)] : []),
+            // The conflict report compares the expected paths of the tasks with a claim.
+            ...(type === "task.updated" &&
+            Array.isArray(event.data.fields) &&
+            event.data.fields.includes("expected_paths")
+              ? [keys.conflicts(slug)]
+              : []),
           ];
     }
     case "dependency":
     case "checklist":
-    case "flow_test":
       return [board, ...taskKey];
+    case "flow_test":
+      return [board, ...taskKey, [slug, "goal-progress"]];
     case "claim":
-      // A review claim names its proposal, whose list row and page say whether a reviewer holds it. A stale claim that waits for a person is an item of Needs you.
+      // A review claim names its proposal, whose list row and page say whether a reviewer holds it. A stale claim that waits for a person is an item of Needs you. The conflict report pairs the tasks with an implementation claim.
       return [
         board,
         keys.workspaces(slug),
         keys.agents(slug),
         keys.needsYou(slug),
+        keys.conflicts(slug),
         ...taskKey,
         ...workspaceKey,
         ...(proposal === null ? [] : [keys.proposals(slug), ...proposalKey]),
       ];
     case "workspace":
-      // A card names its task's live workspace, which opens, closes and moves with these events.
-      return [keys.workspaces(slug), ...workspaceKey, ...taskKey, board];
+      // A card names its task's live workspace, which opens, closes and moves with these events. A sync records the workspace's conflicts, which the conflict report reads.
+      return [
+        keys.workspaces(slug),
+        ...workspaceKey,
+        ...taskKey,
+        board,
+        keys.conflicts(slug),
+      ];
     case "checkpoint":
     case "changeset":
       return [keys.workspaces(slug), ...workspaceKey, ...taskKey];
@@ -521,6 +620,8 @@ function invalidationKeys(
         ...taskKey,
         keys.reviewBatches(slug),
         keys.needsYou(slug),
+        // The conflict report reads the changed files of every version and the integrations.
+        keys.conflicts(slug),
         ...(type === "proposal.integrated" ? [repository] : []),
       ];
     case "review":
@@ -599,10 +700,12 @@ function invalidationKeys(
         ...(event.type === "integration.held" ? [keys.needsYou(slug)] : []),
         // The run list's queued rows include main's direct change, whose integration names no proposal and no batch.
         keys.checkRunLists(slug),
+        keys.conflicts(slug),
       ];
     case "main":
       // Needs you lists main's invalid checks file only while main stays on the revision that holds the integrations. A batch's merged change is built on main's head, and a direct change that main now holds no longer waits.
       return [
+        [slug, "goal-progress"],
         repository,
         board,
         keys.needsYou(slug),
@@ -652,7 +755,12 @@ function invalidationKeys(
       // Needs you lists the shared files that changed while a worker worked until a human dismisses them, and the repository screen names the shared paths, which `shared.paths_changed` changes.
       return [keys.needsYou(slug), keys.shared(slug)];
     case "project":
-      return [keys.project(slug), keys.workers(slug), keys.agents(slug)];
+      return [
+        keys.project(slug),
+        keys.workers(slug),
+        keys.agents(slug),
+        keys.mainStatus(slug),
+      ];
     // A failed setup preflight of main opens its Needs you item, and a pass or a human's override ends it and lets the queued task worker starts run.
     case "setup":
       return [keys.needsYou(slug), keys.workers(slug)];
@@ -730,7 +838,7 @@ const STREAM_ONLY = new Set<unknown>([
   keys.revisionFile("", "", "")[1],
 ]);
 
-/** Refetches every observed query of the project after stored events went missing. Live workspace state and worker steps come only from the stream, so they are left for the next frames; a revision's trees and files never change. */
+/** Refetches observed project reads after a gap, except stream-only state and immutable revision files and trees. */
 export function invalidateProject(
   queryClient: QueryClient,
   slug: string,
@@ -757,6 +865,7 @@ function applyWorkerOutput(
   }));
   // A turn's start and end move the worker between working and idle without a stored event, so the agents and the workers are read again then.
   if (TURN_STEPS.has(frame.step)) {
+    invalidateLive(queryClient, { queryKey: keys.mainStatus(slug) });
     invalidateLive(queryClient, { queryKey: keys.agents(slug) });
     invalidateLive(queryClient, { queryKey: keys.workers(slug) });
   }
@@ -832,9 +941,16 @@ export function applyEvent(
   queryClient: QueryClient,
   slug: string,
   event: EventEnvelope,
+  cursorless = false,
 ): void {
   if (event.kind === "snapshot") {
     applySnapshot(queryClient, slug, event.workspaces);
+    if (cursorless) {
+      // A GET may have completed before this first snapshot, with no replay to bridge the gap.
+      for (const queryKey of [...goalReads(slug), keys.messages(slug)]) {
+        invalidateLive(queryClient, { queryKey });
+      }
+    }
     return;
   }
   if (event.kind === "workspace_changed") {

@@ -35,6 +35,11 @@ pub struct Turn {
 pub enum Step {
     /// A call of a tool of the `fold` MCP server.
     Call(Call),
+    /// An offline advisory read through this reviewer's own MCP connection. It has no publication step.
+    OmpReview {
+        proposal: String,
+        version: u32,
+    },
     /// Writes a whole file, creating it and its folders when they are new.
     Write {
         path: String,

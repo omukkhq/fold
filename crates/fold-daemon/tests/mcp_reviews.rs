@@ -8,10 +8,11 @@ use std::sync::Arc;
 use crate::common::roles::{give_main_tag, give_review_claim, give_role};
 use crate::daemon_support::command_events_after;
 use crate::proposal_tools_support::{Fixture, human};
+use crate::workers_support::FakeClaude;
 use fold_core::roles::Role;
-use fold_core::{TaskDescription, TaskTitle};
+use fold_core::{AgentName, ProjectConfig, TaskDescription, TaskTitle};
 use fold_daemon::mcp::{FoldServer, FooterCounts, FooterPart, FooterSource};
-use fold_daemon::services::agents::SessionContext;
+use fold_daemon::services::agents::{SessionContext, StartWorker, peers};
 use fold_daemon::services::events::EventService;
 use fold_daemon::services::messages::MessageService;
 use fold_daemon::services::tasks::CreateTask;
@@ -69,11 +70,14 @@ impl FooterSource for One {
 /// An adapter session built from the project handle as the handshake builds it, served over an in-memory stream and registered as `name`.
 #[cfg(test)]
 async fn connect(fx: &Fixture, name: &str) -> Client {
+    connect_session(fx, name, fx.agents().start_session(7).await.unwrap()).await
+}
+
+#[cfg(test)]
+async fn connect_session(fx: &Fixture, name: &str, session: SessionContext) -> Client {
     let handle = &fx.handle;
-    let agents = fx.agents();
-    let session = agents.start_session(7).await.unwrap();
     let server = FoldServer::new(
-        agents,
+        fx.agents(),
         EventService::new(handle.store.clone(), handle.bus.clone()),
         fx.workspaces(),
         handle.tasks.clone(),
@@ -334,6 +338,558 @@ async fn get_proposal_shows_versions_gates_and_files() {
     assert_eq!(error["code"], "proposal_not_found");
     let error = err(&review, "get_proposal", json!({"id": "nine"})).await;
     assert_eq!(error["code"], "invalid_id");
+}
+
+/// Use a supervised process and the same process-tree lookup as an adapter handshake. Keep its temporary program alive until the process exits.
+#[cfg(test)]
+async fn start_reviewer(fx: &Fixture, proposals: &[&str]) -> (FakeClaude, Client, String, u32) {
+    let fake = FakeClaude::new("init");
+    fx.handle.workers.set_launcher(fake.launcher.clone());
+    let lead = fx.agent("review-lead").await;
+    grant_role(fx, "review-lead", Role::ReviewLead).await;
+    let worker = fx
+        .agents()
+        .start_worker(
+            &lead,
+            StartWorker {
+                role: Some(Role::Reviewer),
+                name: Some(AgentName::parse("review").unwrap()),
+                proposals: proposals.iter().map(|id| id.parse().unwrap()).collect(),
+                ..StartWorker::default()
+            },
+        )
+        .await
+        .unwrap()
+        .worker;
+    let pid = u32::try_from(worker.pid.unwrap()).unwrap();
+    let mut session = fx.agents().start_session(pid).await.unwrap();
+    session.peer = peers::session_peer(
+        peers::peer_worker(&fx.state.projects, Some(pid))
+            .await
+            .unwrap(),
+        &fx.handle.slug,
+    );
+    let client = connect_session(fx, "review", session).await;
+    (fake, client, worker.session_id, pid)
+}
+
+#[tokio::test]
+async fn knowing_the_reviewers_session_and_pid_does_not_make_an_adapter_its_peer() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, pid) = start_reviewer(&fx, &["P-1"]).await;
+    // Without a kernel peer, the handshake records the PID from the client's hello.
+    let outside =
+        connect_session(&fx, "review", fx.agents().start_session(pid).await.unwrap()).await;
+    for tool in ["get_proposal", "get_proposal_diff"] {
+        let pinned = json!({"id": "P-1", "version": 1, "reviewer_session": session});
+        let denied = err(&outside, tool, pinned.clone()).await;
+        assert_eq!(denied["code"], "worker_peer_refused");
+        assert!(!denied.to_string().contains(&session));
+        let spoof = err(
+            &review,
+            tool,
+            json!({"id": "P-1", "version": 1, "reviewer_session": "not-my-session"}),
+        )
+        .await;
+        assert_eq!(spoof, denied);
+        let missing = err(
+            &review,
+            tool,
+            json!({"id": "P-1", "reviewer_session": session}),
+        )
+        .await;
+        assert_eq!(missing["details"]["field"], "version");
+        let mut ordinary = ok(&outside, tool, json!({"id": "P-1"})).await;
+        assert!(ordinary.get("reviewer_bound").is_none());
+        ordinary["reviewer_bound"] = json!(true);
+        let bound = ok(&review, tool, pinned).await;
+        assert!(!bound.to_string().contains(&session));
+        assert_eq!(bound, ordinary);
+    }
+    fx.agents().pause_project(&human("tanim")).await.unwrap();
+    let denied = err(
+        &review,
+        "get_proposal",
+        json!({"id": "P-1", "version": 1, "reviewer_session": session}),
+    )
+    .await;
+    assert_eq!(denied["code"], "worker_peer_refused");
+
+    // A resumed worker keeps its UUID and claim, not the old adapter's authority.
+    fx.agents().resume_project(&human("tanim")).await.unwrap();
+    let decision = json!({
+        "id": "P-1", "version": 1, "reviewer_session": session,
+        "verdict": "approve", "body": "Read the rename.",
+    });
+    let stale = err(&review, "submit_review", decision.clone()).await;
+    assert_eq!(stale["code"], "worker_peer_refused");
+    let resumed = fx
+        .handle
+        .workers
+        .pid(&AgentName::parse("review").unwrap())
+        .unwrap();
+    let mut adapter = fx.agents().start_session(resumed).await.unwrap();
+    adapter.peer = peers::session_peer(
+        peers::peer_worker(&fx.state.projects, Some(resumed))
+            .await
+            .unwrap(),
+        &fx.handle.slug,
+    );
+    let current = connect_session(&fx, "review", adapter).await;
+    let approved = ok(&current, "submit_review", decision).await;
+    assert_eq!(approved["reviewer_bound"], true);
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn pinned_reads_require_the_current_version_and_renew_only_a_live_claim() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    fx.write(1, "src/lib.rs", "pub fn z() {}\n");
+    ok(
+        &frontend,
+        "update_proposal",
+        json!({"intent": whole_change_json(&["src/lib.rs"]), "id": "P-1"}),
+    )
+    .await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    for tool in ["get_proposal", "get_proposal_diff"] {
+        let old = err(
+            &review,
+            tool,
+            json!({"id": "P-1", "version": "v1", "reviewer_session": session}),
+        )
+        .await;
+        assert_eq!(old["code"], "stale_version");
+        let ordinary = ok(&review, tool, json!({"id": "P-1", "version": 1})).await;
+        assert_eq!(ordinary["version"], "v1");
+        let other = err(
+            &review,
+            tool,
+            json!({"id": "P-2", "version": 1, "reviewer_session": session}),
+        )
+        .await;
+        assert_eq!(other["code"], "review_claim_required");
+    }
+    let clock = fx.project.clock();
+    let renewed = clock.advance(std::time::Duration::from_secs(1)).unwrap();
+    let diff = ok(
+        &review,
+        "get_proposal_diff",
+        json!({"id": "P-1", "version": 2, "since": 1, "path": "src/lib.rs", "reviewer_session": session}),
+    )
+    .await;
+    assert_eq!(diff["reviewer_bound"], true);
+    assert_eq!(diff["hunks"][0]["lines"][1], "+1 pub fn z() {}\n");
+    let args = json!({"id": "P-1", "version": 2, "reviewer_session": session});
+    let view = ok(&review, "get_proposal", args.clone()).await;
+    assert_eq!(view["claim"]["renewed_at"], renewed.as_millis());
+    clock
+        .advance(std::time::Duration::from_secs(
+            ProjectConfig::default().lease_minutes * 60,
+        ))
+        .unwrap();
+    for tool in ["get_proposal", "get_proposal_diff"] {
+        let denied = err(&review, tool, args.clone()).await;
+        assert_eq!(denied["code"], "review_claim_required");
+    }
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_pinned_verdict_decides_only_one_pending_version_once() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, pid) = start_reviewer(&fx, &["P-1"]).await;
+    let outside =
+        connect_session(&fx, "review", fx.agents().start_session(pid).await.unwrap()).await;
+    let decision = |version: u32, verdict: &str| {
+        json!({
+            "id": "P-1", "version": version, "reviewer_session": session,
+            "verdict": verdict, "body": "Checked the exported function.",
+        })
+    };
+    let spoof = err(&outside, "submit_review", decision(1, "approve")).await;
+    assert_eq!(spoof["code"], "worker_peer_refused");
+    assert!(!spoof.to_string().contains(&session));
+    for verdict in ["reject", "comment"] {
+        let refused = err(&review, "submit_review", decision(1, verdict)).await;
+        assert_eq!(refused["code"], "invalid_request");
+    }
+    let changes = ok(&review, "submit_review", decision(1, "request_changes")).await;
+    assert_eq!(changes["reviewer_bound"], true);
+    assert_eq!(changes["turn"], "with_author");
+    assert!(!changes.to_string().contains(&session));
+    let refused = err(&review, "submit_review", decision(1, "approve")).await;
+    assert_eq!(refused["code"], "review_claim_required");
+
+    fx.write(1, "src/lib.rs", "pub fn z() {}\n");
+    ok(
+        &frontend,
+        "update_proposal",
+        json!({
+            "id": "P-1", "intent": whole_change_json(&["src/lib.rs"])
+        }),
+    )
+    .await;
+    let old = err(&review, "submit_review", decision(1, "approve")).await;
+    assert_eq!(old["code"], "stale_version");
+    let (a, b) = tokio::join!(
+        call_raw(&review, "submit_review", decision(2, "approve")),
+        call_raw(&review, "submit_review", decision(2, "approve")),
+    );
+    let (accepted, refused) = if a.is_error == Some(false) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(body(&accepted)["reviewer_bound"], true);
+    assert_eq!(body(&refused)["error"]["code"], "review_claim_required");
+    let view = ok(&frontend, "get_proposal", json!({"id": "P-1"})).await;
+    let reviews = view["reviews"].as_array().unwrap();
+    assert_eq!(reviews.len(), 2);
+    assert_eq!(reviews[0]["verdict"], "request_changes");
+    assert_eq!(reviews[1]["version"], "v2");
+    assert_eq!(reviews[1]["verdict"], "approve");
+    fx.handle.workers.shutdown().await;
+}
+
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replacing_a_claim_after_validation_refuses_the_pending_write() {
+    use crate::workers_failpoints::{arrival, hold};
+    use fold_store::reviews;
+
+    let scenario = fail::FailScenario::setup();
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    let (arrived, release) = hold("review_before_write");
+    let replace = async {
+        arrival(arrived).await;
+        let proposal = "P-1".parse().unwrap();
+        fx.handle
+            .store
+            .write(async |tx| {
+                let claim = reviews::unreleased_review_claim(tx.conn(), proposal)
+                    .await?
+                    .unwrap();
+                reviews::release_review_claim(tx, proposal, "released", claim.acquired_at).await?;
+                // Even the same holder and timestamp cannot revive the superseded claim.
+                reviews::insert_review_claim(tx, proposal, claim.worker_id, claim.acquired_at).await
+            })
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+    };
+    let decision = err(
+        &review,
+        "submit_review",
+        json!({
+            "id": "P-1", "version": 1, "reviewer_session": session,
+            "verdict": "approve", "body": "Checked v1.",
+        }),
+    );
+    let (refused, ()) = tokio::join!(decision, replace);
+    scenario.teardown();
+    assert_eq!(refused["code"], "review_claim_required");
+    let view = ok(&frontend, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(view["reviews"], json!([]));
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn private_messages_require_the_same_live_review_as_decisions() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    let pin = json!({"proposal": "P-1", "version": 1, "reviewer_session": session});
+    // This fixture uses a Claude process. Leave the message for the private inbox instead of letting Claude's stdin push read it first.
+    fx.handle
+        .push
+        .clear_stdin(&AgentName::parse("review").unwrap());
+    let sent = ok(
+        &frontend,
+        "send_message",
+        json!({
+            "to": ["review"], "proposal": "P-1", "body": "Check the rename."
+        }),
+    )
+    .await;
+    let inbox = ok(&review, "get_inbox", pin.clone()).await;
+    assert_eq!(inbox["reviewer_bound"], true);
+    assert!(
+        inbox["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["id"] == sent["id"])
+    );
+    let mut ack = pin.clone();
+    ack["ids"] = json!([sent["id"]]);
+    let done = ok(&review, "acknowledge_message", ack.clone()).await;
+    assert_eq!(done["reviewer_bound"], true);
+    assert_eq!(done["acknowledged"], ack["ids"]);
+    let mut send = pin.clone();
+    send["to"] = json!(["frontend"]);
+    send["body"] = json!("Was the old name public?");
+    let answer = ok(&review, "send_message", send.clone()).await;
+    assert_eq!(answer["reviewer_bound"], true);
+    assert_eq!(answer["awaiting_answer"], false);
+    let mut ask = send.clone();
+    ask["to"] = json!(["humans"]);
+    ask["asks_human"] = json!(true);
+    let question = ok(&review, "send_message", ask).await;
+    assert_eq!(question["awaiting_answer"], true);
+    let inbox = ok(&frontend, "get_inbox", json!({})).await;
+    assert!(
+        inbox["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["id"] == answer["id"] && message["proposal"] == "P-1")
+    );
+
+    ok(&review, "release_review", json!({"id": "P-1"})).await;
+    for (tool, args) in [
+        ("send_message", send),
+        ("get_inbox", pin),
+        ("acknowledge_message", ack),
+    ] {
+        let denied = err(&review, tool, args).await;
+        assert_eq!(denied["code"], "review_claim_required");
+    }
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_omp_reviewer_never_starts_on_a_claude_code_login_a_hand_edit_selected() {
+    use fold_core::ManualClock;
+
+    use crate::accounts::{accounts_with_two, host_accounts};
+
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_accounts, dir) = accounts_with_two(&ManualClock::new());
+    let mut fake = FakeClaude::new("init");
+    host_accounts(&mut fake, &dir, true);
+    fx.handle.workers.set_launcher(fake.launcher.clone());
+    // Settings would refuse this selection; a hand edit of the file bypasses it.
+    std::fs::write(
+        fx.handle.paths.config(),
+        "account = \"work-a\"\n[roles.reviewer]\nruntime = \"omp\"\nmodel = \"anthropic/claude-opus-5-5\"\n",
+    )
+    .unwrap();
+    let lead = fx.agent("review-lead").await;
+    grant_role(&fx, "review-lead", Role::ReviewLead).await;
+    let refused = fx
+        .agents()
+        .start_worker(
+            &lead,
+            StartWorker {
+                role: Some(Role::Reviewer),
+                name: Some(AgentName::parse("review").unwrap()),
+                proposals: vec!["P-1".parse().unwrap()],
+                ..StartWorker::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.log_code(), "account_runtime_mismatch");
+    // Only a person chooses the login, so the review lead asks one.
+    let fold_daemon::services::agents::AgentError::Fold(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    let hint = refused.hint().unwrap();
+    assert!(
+        hint.starts_with("ask a human to add an omp login to work-a (`fld account login work-a --provider anthropic --runtime omp` on the host) or select default"),
+        "{hint}"
+    );
+    assert!(fake.runs_of("review").is_empty());
+    let mut conn = fx.handle.store.read().acquire().await.unwrap();
+    let row =
+        fold_store::agents::find_worker_process(&mut conn, &AgentName::parse("review").unwrap())
+            .await
+            .unwrap();
+    assert!(row.is_none());
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_claude_code_reviewer_never_starts_on_an_account_that_has_only_an_omp_login() {
+    use fold_core::{Clock as _, ManualClock};
+
+    use crate::accounts::{accounts_with_two, host_accounts};
+
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let clock = ManualClock::new();
+    let (_accounts, dir) = accounts_with_two(&clock);
+    let mut fake = FakeClaude::new("init");
+    host_accounts(&mut fake, &dir, true);
+    fx.handle.workers.set_launcher(fake.launcher.clone());
+    let index = fold_daemon::services::agents::accounts::omp::index_path(&dir);
+    std::fs::write(
+        &index,
+        json!({"accounts": [{
+            "name": "omp-a", "provider": "anthropic", "profile": "fold-omp-a", "added_at": clock.now(),
+            "identity": "b".repeat(64), "rpc_identity": "a".repeat(64), "key": "a".repeat(32)
+        }]})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&index, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    // Settings would refuse this selection; a hand edit of the file bypasses it.
+    std::fs::write(fx.handle.paths.config(), "account = \"omp-a\"\n").unwrap();
+    let lead = fx.agent("review-lead").await;
+    grant_role(&fx, "review-lead", Role::ReviewLead).await;
+    let refused = fx
+        .agents()
+        .start_worker(
+            &lead,
+            StartWorker {
+                role: Some(Role::Reviewer),
+                name: Some(AgentName::parse("review").unwrap()),
+                proposals: vec!["P-1".parse().unwrap()],
+                ..StartWorker::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    let fold_daemon::services::agents::AgentError::Fold(refused) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(refused.code(), "account_runtime_mismatch");
+    // Only a person adds the login or chooses another account, so the review lead asks one.
+    assert_eq!(
+        refused.hint(),
+        Some(
+            "ask a human to add a Claude Code login to omp-a (`fld account login omp-a` on the host) or select default (Claude Code's own login) in Settings → Accounts"
+        )
+    );
+    assert!(fake.runs_of("review").is_empty());
+    let mut conn = fx.handle.store.read().acquire().await.unwrap();
+    let row =
+        fold_store::agents::find_worker_process(&mut conn, &AgentName::parse("review").unwrap())
+            .await
+            .unwrap();
+    assert!(row.is_none());
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_existing_unbound_adapter_cannot_inherit_an_omp_assignment() {
+    use fold_core::config::Runtime;
+    const ASTRA: &str = "openai-codex/gpt-6.3-astra";
+    use fold_store::agents;
+
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let review = reviewer(&fx).await;
+    give_p1(&fx).await;
+    let name = AgentName::parse("review").unwrap();
+    fx.handle
+        .store
+        .write(async |tx| {
+            let row = agents::find_worker_process(tx.conn(), &name)
+                .await?
+                .unwrap();
+            agents::routes::plan(tx, row.id, Runtime::Omp, Some(ASTRA)).await
+        })
+        .await
+        .unwrap();
+    let mut names: Vec<_> = review
+        .list_all_tools()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "acknowledge_message",
+            "get_inbox",
+            "get_proposal",
+            "get_proposal_diff",
+            "send_message",
+            "submit_review",
+        ]
+    );
+    for (tool, args) in [
+        ("get_proposal", json!({"id": "P-1"})),
+        ("get_inbox", json!({})),
+        ("release_review", json!({"id": "P-1"})),
+        ("create_review_checkout", json!({"id": "P-1"})),
+        (
+            "submit_review",
+            json!({"id": "P-1", "version": 1, "verdict": "approve", "body": "ok"}),
+        ),
+        (
+            "submit_review",
+            json!({"id": "P-1", "version": 1, "reviewer_session": "guess", "verdict": "approve", "body": "ok"}),
+        ),
+    ] {
+        let denied = err(&review, tool, args).await;
+        assert_eq!(denied["code"], "worker_peer_refused");
+    }
+    let mut session = fx.agents().start_session(7).await.unwrap();
+    let refused = fx
+        .agents()
+        .register_agent(&mut session, &name, &[])
+        .await
+        .unwrap_err();
+    assert_eq!(refused.log_code(), "worker_peer_refused");
+    let view = ok(&frontend, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(view["claim"]["holder"], "review");
+    assert_eq!(view["reviews"], json!([]));
+}
+
+#[tokio::test]
+async fn a_released_assignment_does_not_authorize_a_pinned_read() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    ok(&review, "release_review", json!({"id": "P-1"})).await;
+    let denied = err(
+        &review,
+        "get_proposal",
+        json!({"id": "P-1", "version": 1, "detail": "full", "reviewer_session": session}),
+    )
+    .await;
+    assert_eq!(denied["code"], "review_claim_required");
+    let view = ok(&review, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(view["claim"], Value::Null);
+    fx.handle.workers.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_batch_reviewer_cannot_pin_one_members_diff() {
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    fx.proposal(&fx.agent("backend").await, 2, "pub fn z() {}\n")
+        .await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1", "P-2"]).await;
+    let denied = err(
+        &review,
+        "get_proposal_diff",
+        json!({"id": "P-1", "version": 1, "path": "src/lib.rs", "reviewer_session": session}),
+    )
+    .await;
+    assert_eq!(denied["code"], "review_claim_required");
+    fx.handle.workers.shutdown().await;
 }
 
 #[tokio::test]
@@ -1891,11 +2447,19 @@ async fn create_proposal_answers_with_the_run_and_wait_for_events_wakes_on_its_e
 #[tokio::test]
 async fn an_approve_waits_while_an_update_runs_the_checks_of_the_next_version() {
     let fx = Fixture::new().await;
-    let review = reviewer(&fx).await;
     let author = fx.agent("frontend").await;
     let gate = tempfile::tempdir().unwrap();
     let go = gate.path().join("go");
     let update = fx.updating_proposal(&author, &go).await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    let pinned = err(
+        &review,
+        "submit_review",
+        json!({"id": "P-1", "version": 1, "reviewer_session": session,
+            "verdict": "request_changes", "body": "The author is updating this."}),
+    )
+    .await;
+    assert_eq!(pinned["code"], "review_claim_required");
     let view = ok(&review, "get_proposal", json!({"id": "P-1"})).await;
     assert_eq!(
         view["update_run"],
@@ -1935,6 +2499,7 @@ async fn an_approve_waits_while_an_update_runs_the_checks_of_the_next_version() 
         json!({"id": "P-1", "version": 2, "verdict": "approve", "body": "ok"}),
     )
     .await;
+    fx.handle.workers.shutdown().await;
 }
 
 #[tokio::test]

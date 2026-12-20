@@ -434,7 +434,7 @@ async fn the_events_of_a_deleted_task_stay_readable_and_its_number_is_never_reus
 
 #[tokio::test]
 async fn delete_after_a_workspace_a_proposal_a_completion_or_a_message_is_refused() {
-    let fx = Fixture::new(5).await;
+    let fx = Fixture::new(6).await;
     fx.workspace(1, "abandoned").await;
     fx.proposal(2, "closed").await;
     fx.complete(3).await;
@@ -445,6 +445,20 @@ async fn delete_after_a_workspace_a_proposal_a_completion_or_a_message_is_refuse
         &[Int(5)],
     )
     .await;
+    fx.run("UPDATE tasks SET feature = 1 WHERE number = 6", &[])
+        .await;
+    fx.run(
+        "INSERT INTO flow_test_captures (revision_id, completion_id, captured_at, task_id, human)
+         SELECT 1, (SELECT MAX(id) FROM completions), 1, id, 'ana' FROM tasks WHERE number = 6",
+        &[],
+    )
+    .await;
+    fx.run(
+        "INSERT INTO flow_test_origins (origin, capture_id)
+         SELECT 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG', id FROM flow_test_captures",
+        &[],
+    )
+    .await;
 
     for (task, kept) in [
         (1, json!(["workspace"])),
@@ -452,6 +466,7 @@ async fn delete_after_a_workspace_a_proposal_a_completion_or_a_message_is_refuse
         (3, json!(["completion"])),
         (4, json!(["workspace"])),
         (5, json!(["message"])),
+        (6, json!(["flow_test"])),
     ] {
         let before = fx.head().await;
         let error = fx.tasks.delete_task(&agent(), t(task)).await.unwrap_err();

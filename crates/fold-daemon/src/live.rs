@@ -896,6 +896,7 @@ fn moves_owners(event: &fold_core::Event) -> bool {
         types::WORKER_STARTED,
         types::WORKER_RESUMED,
         types::WORKER_REFRESHED,
+        types::WORKER_ROUTE_BOUND,
         types::WORKER_STOPPED,
         types::WORKER_FAILED,
         types::WORKER_PARKED,

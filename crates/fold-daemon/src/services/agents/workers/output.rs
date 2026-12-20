@@ -1,22 +1,53 @@
+use std::collections::BTreeMap;
+
+use fold_core::agent_changes::may_write_files;
+use fold_core::context_size::CacheWrites;
+use fold_core::cost::{Tokens, TurnModel};
 use fold_core::layout::MCP_SERVER_NAME;
+use fold_core::recovery::turn_stop;
+use fold_core::stall::CallKind;
 use fold_core::turn_errors;
 use fold_core::turn_waits::{TurnWait, is_refused_login, turn_wait};
-use serde_json::{Value, json};
+use fold_store::agents::TurnTotals;
 
 use crate::services::agents::claude::{
-    CanUseTool, ClaudeInput, ClaudeMessage, ContentBlock, ControlRequest, ControlResponseBody,
-    IncomingRequest, ResultMessage, SystemMessage, Usage, UserContent,
+    CanUseTool, ClaudeMessage, ContentBlock, ControlRequest, IncomingRequest, ModelUsage,
+    ResultMessage, SystemMessage, Usage, UserContent,
 };
 
-/// What one stdout line of a worker changes. It holds counts, names and lengths, never text: the step goes into the live `worker.output` event and the change into the worker's row.
-#[derive(Debug, Clone, PartialEq)]
+mod events;
+pub(super) mod omp;
+
+use events::Step;
+pub(super) use events::{Activity, RowChange, ToolEvent, TurnError};
+
+/// A line has one public step, but may contain several tool calls, including ones after a text block.
+#[derive(Debug)]
 pub(super) struct LineEffect {
     pub step: Step,
+    pub activity: Activity,
     pub change: RowChange,
-    /// The answer fold writes back on stdin, for a request Claude Code sent.
-    pub reply: Option<ClaudeInput>,
-    /// A `can_use_tool` request, which waits for a human's answer or a stored one.
-    pub permission: Option<ToolRequest>,
+    pub request: Option<Request>,
+    /// A user frame of the session's own loop, such as a tool result: the model's next request in the turn carries the user lines that Claude Code queued until then.
+    pub input: bool,
+}
+
+impl LineEffect {
+    fn new(step: Step) -> Self {
+        Self {
+            step,
+            activity: Activity::Output,
+            change: RowChange::None,
+            request: None,
+            input: false,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum Request {
+    Permission(ToolRequest),
+    Unsupported(String),
 }
 
 /// A `can_use_tool` request and the id its answer must carry.
@@ -26,214 +57,194 @@ pub(super) struct ToolRequest {
     pub call: Box<CanUseTool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Step {
-    pub kind: &'static str,
-    pub tool: Option<String>,
-    pub text_length: Option<usize>,
-}
-
-impl Step {
-    fn kind(kind: &'static str) -> Self {
-        Self {
-            kind,
-            tool: None,
-            text_length: None,
-        }
-    }
-
-    /// The `data` of the live event: the worker's agent and the step's kind, tool name and text length.
-    pub fn data(&self, agent: &str) -> Value {
-        let mut data = json!({"agent": agent, "step": self.kind});
-        if let Some(tool) = &self.tool {
-            data["tool"] = json!(tool);
-        }
-        if let Some(length) = self.text_length {
-            data["text_length"] = json!(length);
-        }
-        data
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum RowChange {
-    None,
-    /// `system/init` starts every user turn and names the model in use; empty when it names none, or one that [`real_model`] refuses.
-    TurnStarted {
-        model: String,
-    },
-    /// The tokens one request sent, which is the size of the worker's context, and the model that answered it.
-    Context {
-        tokens: u64,
-        model: Option<String>,
-    },
-    /// The end of a turn. `total_cost_usd` is the running total of the session: the probe's turns report 0.00297, 0.00355, … up to 0.00613 for an interrupted turn that cost nothing more, and the `--resume` of that session goes on with 0.00651. The usage is the turn's own.
-    TurnEnded {
-        total_cost_usd: f64,
-        usage: Usage,
-        /// The context window of each model the process used, by model name.
-        windows: Vec<(String, u64)>,
-        /// The error a turn ended in; `None` for a turn that ended well.
-        error: Option<TurnError>,
-    },
-}
-
-/// The error a turn ended in: Claude Code's text, bounded by [`turn_errors::error_text`], whether any token of the turn reached the model, and the cause outside the worker that the text names, if any. The text goes onto the worker's row only, never into a log or an event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct TurnError {
-    pub text: String,
-    pub reached_model: bool,
-    pub wait: Option<TurnWait>,
-}
-
 /// The last error of a turn whose result names none.
 const NO_ERROR_TEXT: &str = "Claude Code ended the turn in an error without a message";
 
-/// The result's final text when it has one, else its `errors`. A result whose structured fields name a refused login waits for a working login whatever its text says. `usage` is the turn's own, so a turn that made no model call has 0 in every count; the running cost and `modelUsage` count the whole process.
-fn turn_error(result: &ResultMessage) -> TurnError {
-    let named = result
+/// A result without the error flag can signal a wait only when the turn reached no model. Its usage counts this turn alone, unlike the running cost and `modelUsage`.
+fn result_error(result: &ResultMessage) -> Option<TurnError> {
+    let reached_model = result.usage.output_tokens != 0 || context(&result.usage) != 0;
+    if !result.is_error && reached_model {
+        return None;
+    }
+    let text = result
         .result
         .as_deref()
         .and_then(turn_errors::error_text)
-        .or_else(|| turn_errors::error_text(&result.errors.join("\n")));
-    let usage = &result.usage;
-    let tokens = usage
-        .input_tokens
-        .saturating_add(usage.output_tokens)
-        .saturating_add(usage.cache_creation_input_tokens)
-        .saturating_add(usage.cache_read_input_tokens);
-    let text = named.unwrap_or_else(|| NO_ERROR_TEXT.to_owned());
-    let refused = is_refused_login(result.api_error_status, result.api_error_type.as_deref());
-    TurnError {
-        wait: if refused {
-            Some(TurnWait::Login)
-        } else {
-            turn_wait(&text)
-        },
-        text,
-        reached_model: tokens > 0,
-    }
-}
-
-/// The error of a result: every result marked as an error, and one that is not but reached no model and names the network, a usage limit or a working login, which Claude Code's documentation leaves open.
-fn result_error(result: &ResultMessage) -> Option<TurnError> {
-    let error = turn_error(result);
-    (result.is_error || (!error.reached_model && error.wait.is_some())).then_some(error)
-}
-
-pub(super) fn effect_of(message: &ClaudeMessage) -> LineEffect {
-    let plain = |kind| LineEffect {
-        step: Step::kind(kind),
-        change: RowChange::None,
-        reply: None,
-        permission: None,
+        .or_else(|| turn_errors::error_text(&result.errors.join("\n")))
+        .unwrap_or_else(|| NO_ERROR_TEXT.to_owned());
+    // A structured login refusal outranks any wording in the result.
+    let wait = if is_refused_login(result.api_error_status, result.api_error_type.as_deref()) {
+        Some(TurnWait::Login)
+    } else {
+        turn_wait(&text)
     };
+    let stop = wait.is_none().then(|| turn_stop(&text)).flatten();
+    (result.is_error || wait.is_some()).then_some(TurnError {
+        text,
+        reached_model,
+        wait,
+        stop,
+    })
+}
+
+pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
+    let plain = |kind| LineEffect::new(Step::kind(kind));
     match message {
-        ClaudeMessage::System(SystemMessage::Init(init)) => LineEffect {
-            step: Step::kind("init"),
-            change: RowChange::TurnStarted {
-                model: real_model(&init.model).unwrap_or_default().to_owned(),
-            },
-            reply: None,
-            permission: None,
-        },
-        ClaudeMessage::System(SystemMessage::PermissionDenied(denied)) => LineEffect {
-            step: Step {
-                kind: "permission_denied",
-                tool: Some(denied.tool_name.clone()),
-                text_length: None,
-            },
-            change: RowChange::None,
-            reply: None,
-            permission: None,
-        },
+        ClaudeMessage::System(SystemMessage::Init(init)) => {
+            // A pending server can still connect during the turn. No entry means fold configured none.
+            let failed = init
+                .mcp_servers
+                .iter()
+                .any(|server| server.name == MCP_SERVER_NAME && server.status == "failed");
+            LineEffect {
+                change: if failed {
+                    RowChange::RegistrationFailed
+                } else {
+                    RowChange::TurnStarted {
+                        model: Some(init.model).filter(|model| real_model(model).is_some()),
+                    }
+                },
+                ..plain("init")
+            }
+        }
+        ClaudeMessage::System(SystemMessage::PermissionDenied(denied)) => LineEffect::new(Step {
+            kind: "permission_denied",
+            tool: Some(denied.tool_name),
+            text_length: None,
+        }),
         ClaudeMessage::System(_) => plain("system"),
         ClaudeMessage::Assistant(assistant) => {
-            let step = assistant
-                .message
+            let message = assistant.message;
+            let step = message
                 .content
                 .first()
                 .map_or_else(|| Step::kind("assistant"), block_step);
-            let made_up = assistant
-                .message
+            let made_up = message
                 .model
                 .as_deref()
                 .is_some_and(|model| real_model(model).is_none());
-            let change = match assistant.message.usage {
-                Some(usage) if !made_up => RowChange::Context {
-                    tokens: context(&usage),
-                    model: assistant.message.model.clone(),
-                },
+            let change = match message.usage {
+                Some(usage) if !made_up && assistant.parent_tool_use_id.is_none() => {
+                    RowChange::Context {
+                        tokens: context(&usage),
+                        model: message.model,
+                    }
+                }
                 _ => RowChange::None,
             };
+            let calls = message.content.into_iter().filter_map(|block| match block {
+                ContentBlock::ToolUse { id, name, .. } => Some(ToolEvent::Opened {
+                    id,
+                    kind: CallKind::of(&name),
+                    may_write: may_write_files(&name),
+                }),
+                _ => None,
+            });
             LineEffect {
-                step,
+                activity: tools(assistant.parent_tool_use_id.is_some(), calls),
                 change,
-                reply: None,
-                permission: None,
+                ..LineEffect::new(step)
             }
         }
-        ClaudeMessage::User(user) => match &user.message.content {
-            UserContent::Blocks(blocks) if !blocks.is_empty() => LineEffect {
-                step: block_step(&blocks[0]),
-                change: RowChange::None,
-                reply: None,
-                permission: None,
-            },
-            UserContent::Blocks(_) | UserContent::Text(_) => plain("user"),
-        },
+        ClaudeMessage::User(user) => {
+            let input = user.parent_tool_use_id.is_none();
+            let UserContent::Blocks(blocks) = user.message.content else {
+                return LineEffect {
+                    input,
+                    ..plain("user")
+                };
+            };
+            let step = blocks
+                .first()
+                .map_or_else(|| Step::kind("user"), block_step);
+            let calls = blocks.into_iter().filter_map(|block| match block {
+                ContentBlock::ToolResult { tool_use_id, .. } => {
+                    Some(ToolEvent::Closed { id: tool_use_id })
+                }
+                _ => None,
+            });
+            LineEffect {
+                activity: tools(!input, calls),
+                input,
+                ..LineEffect::new(step)
+            }
+        }
         ClaudeMessage::StreamEvent(_) => plain("stream"),
-        ClaudeMessage::Result(result) => LineEffect {
-            step: Step {
-                kind: if result.is_error {
-                    "result_error"
-                } else {
-                    "result"
+        ClaudeMessage::Result(result) => {
+            let error = result_error(&result);
+            let totals = TurnTotals {
+                reported_micro_usd: micro_usd(result.total_cost_usd.unwrap_or_default()),
+                cost_reported: result.total_cost_usd.is_some_and(|cost| cost >= 0.0),
+                baseline_micro_usd: None,
+                tokens_reported: result.usage.reported,
+                models: result
+                    .model_usage_since_last_result
+                    .as_ref()
+                    .and_then(turn_models)
+                    .unwrap_or_default(),
+                thinking_tokens: result.usage.thinking_tokens,
+                input_tokens: result.usage.input_tokens,
+                output_tokens: result.usage.output_tokens,
+                cache_read_tokens: result.usage.cache_read_input_tokens,
+                cache_write_tokens: result.usage.cache_creation_input_tokens,
+                cache_writes: result
+                    .usage
+                    .cache_creation
+                    .filter(|_| result.usage.reported)
+                    .and_then(|split| {
+                        CacheWrites::of(
+                            split.ephemeral_5m_input_tokens,
+                            split.ephemeral_1h_input_tokens,
+                            result.usage.cache_creation_input_tokens,
+                        )
+                    }),
+                failed: error.is_some(),
+                waited: error.as_ref().is_some_and(|error| error.wait.is_some()),
+                ..TurnTotals::default()
+            };
+            LineEffect {
+                step: Step {
+                    kind: if result.is_error {
+                        "result_error"
+                    } else {
+                        "result"
+                    },
+                    tool: None,
+                    text_length: result.result.as_ref().map(String::len),
                 },
-                tool: None,
-                text_length: result.result.as_ref().map(String::len),
-            },
-            change: RowChange::TurnEnded {
-                total_cost_usd: result.total_cost_usd,
-                usage: result.usage,
-                windows: result
-                    .model_usage
-                    .iter()
-                    .filter(|(model, _)| real_model(model).is_some())
-                    .map(|(model, usage)| (model.clone(), usage.context_window))
-                    .collect(),
-                error: result_error(result),
-            },
-            reply: None,
-            permission: None,
-        },
+                activity: Activity::Settled,
+                change: RowChange::TurnEnded {
+                    totals: Box::new(totals),
+                    windows: result
+                        .model_usage
+                        .into_iter()
+                        .filter(|(model, _)| real_model(model).is_some())
+                        .map(|(model, usage)| (model, usage.context_window))
+                        .collect(),
+                    error: error.map(Box::new),
+                },
+                request: None,
+                input: false,
+            }
+        }
         ClaudeMessage::ControlRequest(ControlRequest {
             request_id,
             request,
         }) => match request {
-            IncomingRequest::CanUseTool(request) => LineEffect {
-                step: Step {
+            IncomingRequest::CanUseTool(call) => {
+                let step = Step {
                     kind: "permission_request",
-                    tool: Some(request.tool_name.clone()),
+                    tool: Some(call.tool_name.clone()),
                     text_length: None,
-                },
-                change: RowChange::None,
-                reply: None,
-                permission: Some(ToolRequest {
-                    request_id: request_id.clone(),
-                    call: request.clone(),
-                }),
-            },
+                };
+                LineEffect {
+                    request: Some(Request::Permission(ToolRequest { request_id, call })),
+                    ..LineEffect::new(step)
+                }
+            }
             IncomingRequest::Other => LineEffect {
-                step: Step::kind("control_request"),
-                change: RowChange::None,
-                reply: Some(ClaudeInput::ControlResponse {
-                    response: ControlResponseBody::Error {
-                        request_id: request_id.clone(),
-                        error: "fold does not handle this request".to_owned(),
-                    },
-                }),
-                permission: None,
+                request: Some(Request::Unsupported(request_id)),
+                ..plain("control_request")
             },
         },
         ClaudeMessage::ControlResponse(_) => plain("control_response"),
@@ -241,19 +252,18 @@ pub(super) fn effect_of(message: &ClaudeMessage) -> LineEffect {
     }
 }
 
-/// `model` when it names a model. Claude Code writes the messages it makes itself, such as `Not logged in · Please run /login`, with the model `<synthetic>` and no request behind them; such a name is never stored, never sized as a context and never passed back as `--model`, where it would make every later turn fail the same way.
-pub(super) fn real_model(model: &str) -> Option<&str> {
-    (!model.is_empty() && !model.starts_with('<')).then_some(model)
+fn tools(nested: bool, calls: impl Iterator<Item = ToolEvent>) -> Activity {
+    let calls: Vec<_> = calls.collect();
+    if calls.is_empty() {
+        Activity::Output
+    } else {
+        Activity::Tools { nested, calls }
+    }
 }
 
-/// Whether the line is a `system/init` whose `fold` MCP server failed to connect, so the turn it starts has no fold tool. Only `failed` counts: a server that is still `pending` can connect during the turn, and an init without a `fold` entry names no server fold configured.
-pub(super) fn fold_unreachable(message: &ClaudeMessage) -> bool {
-    let ClaudeMessage::System(SystemMessage::Init(init)) = message else {
-        return false;
-    };
-    init.mcp_servers
-        .iter()
-        .any(|server| server.name == MCP_SERVER_NAME && server.status == "failed")
+/// Claude Code labels messages without a model request `<synthetic>`. Never store that label as a model for a later start.
+fn real_model(model: &str) -> Option<&str> {
+    (!model.is_empty() && !model.starts_with('<')).then_some(model)
 }
 
 fn block_step(block: &ContentBlock) -> Step {
@@ -281,8 +291,32 @@ fn context(usage: &Usage) -> u64 {
         .saturating_add(usage.cache_read_input_tokens)
 }
 
+/// Each real model's own counts and dollars since the process's previous result; `None` when any entry lacks one of them, so a partial split is never stored.
+fn turn_models(since: &BTreeMap<String, ModelUsage>) -> Option<Vec<TurnModel>> {
+    since
+        .iter()
+        .filter(|(model, _)| real_model(model).is_some())
+        .map(|(model, usage)| {
+            let cost = usage
+                .cost_usd
+                .filter(|cost| cost.is_finite() && *cost >= 0.0)?;
+            Some(TurnModel {
+                model: model.clone(),
+                cost_micro_usd: micro_usd(cost),
+                tokens: Tokens {
+                    input: usage.input_tokens?,
+                    output: usage.output_tokens?,
+                    cache_read: usage.cache_read_input_tokens?,
+                    cache_write: usage.cache_creation_input_tokens?,
+                },
+                thinking_tokens: usage.thinking_tokens,
+            })
+        })
+        .collect()
+}
+
 /// Dollars as whole millionths, the unit of `worker_processes.cost_micro_usd`.
-pub(super) fn micro_usd(dollars: f64) -> u64 {
+fn micro_usd(dollars: f64) -> u64 {
     let micro = (dollars * 1_000_000.0).round();
     if micro.is_finite() && micro > 0.0 {
         // The value is finite, positive and rounded, so the conversion only saturates.
@@ -295,6 +329,8 @@ pub(super) fn micro_usd(dollars: f64) -> u64 {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use serde_json::json;
 
     use super::*;
 
@@ -310,19 +346,20 @@ mod tests {
     }
 
     fn effects(name: &str) -> Vec<LineEffect> {
-        lines(name).iter().map(effect_of).collect()
+        lines(name).into_iter().map(effect_of).collect()
     }
 
     #[test]
     fn only_an_init_whose_fold_server_failed_counts_as_unreachable() {
-        let failed: Vec<bool> = lines("mcp_failed").iter().map(fold_unreachable).collect();
+        let fold_unreachable = |effect: &LineEffect| effect.change == RowChange::RegistrationFailed;
+        let failed: Vec<bool> = effects("mcp_failed").iter().map(fold_unreachable).collect();
         assert_eq!(failed, [false, false, false, true]);
-        assert!(!lines("init").iter().any(fold_unreachable));
+        assert!(!effects("init").iter().any(fold_unreachable));
         let init = |servers: &str| {
-            ClaudeMessage::parse(&format!(
+            effect_of(ClaudeMessage::parse(&format!(
                 r#"{{"type":"system","subtype":"init","session_id":"s","mcp_servers":{servers}}}"#
             ))
-            .unwrap()
+            .unwrap())
         };
         assert!(!fold_unreachable(&init("[]")));
         assert!(!fold_unreachable(&init(
@@ -344,7 +381,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(all.iter().any(|effect| matches!(
             &effect.change,
-            RowChange::TurnStarted { model } if !model.is_empty()
+            RowChange::TurnStarted { model: Some(model) } if !model.is_empty()
         )));
         assert!(
             all.iter().any(|effect| matches!(
@@ -359,18 +396,14 @@ mod tests {
         assert_eq!(text.step.text_length, Some("ok heron".len()));
         let end = all
             .iter()
-            .find_map(|effect| match effect.change {
-                RowChange::TurnEnded {
-                    total_cost_usd,
-                    usage,
-                    ..
-                } => Some((total_cost_usd, usage)),
+            .find_map(|effect| match &effect.change {
+                RowChange::TurnEnded { totals, .. } => Some(totals),
                 _ => None,
             })
             .unwrap();
-        assert!(end.0 > 0.0);
-        assert!(end.1.cache_read_input_tokens > 0);
-        assert!(all.iter().all(|effect| effect.reply.is_none()));
+        assert!(end.reported_micro_usd > 0);
+        assert!(end.cache_read_tokens > 0);
+        assert!(all.iter().all(|effect| effect.request.is_none()));
         assert!(all.iter().any(|effect| effect.step.kind == "system"));
         assert!(all.iter().any(|effect| effect.step.kind == "thinking"));
         assert!(
@@ -404,14 +437,15 @@ mod tests {
             .find(|effect| effect.step.kind == "permission_request")
             .unwrap();
         assert_eq!(asked.step.tool.as_deref(), Some("Bash"));
-        assert!(asked.reply.is_none());
-        let request = asked.permission.as_ref().unwrap();
+        let Some(Request::Permission(request)) = &asked.request else {
+            panic!("a permission question must wait for an answer");
+        };
         assert_eq!(request.request_id, "00000000-0000-4000-8000-000000000103");
         assert_eq!(request.call.input["command"], "echo fold-probe-allow");
         assert!(
             all.iter()
                 .filter(|effect| effect.step.kind != "permission_request")
-                .all(|effect| effect.permission.is_none())
+                .all(|effect| !matches!(effect.request, Some(Request::Permission(_))))
         );
         let denied = effects("denied_by_rule");
         assert!(
@@ -420,16 +454,14 @@ mod tests {
                 .any(|effect| effect.step.kind == "permission_denied")
         );
         let unknown = effect_of(
-            &ClaudeMessage::parse(
+            ClaudeMessage::parse(
                 r#"{"type":"control_request","request_id":"r1","request":{"subtype":"mcp_message"}}"#,
             )
             .unwrap(),
         );
         assert!(matches!(
-            unknown.reply,
-            Some(ClaudeInput::ControlResponse {
-                response: ControlResponseBody::Error { .. }
-            })
+            unknown.request,
+            Some(Request::Unsupported(id)) if id == "r1"
         ));
     }
 
@@ -438,25 +470,24 @@ mod tests {
         let all = effects("interrupt");
         assert!(all.iter().any(|effect| effect.step.kind == "result_error"));
         let text = effect_of(
-            &ClaudeMessage::parse(r#"{"type":"user","message":{"content":"go on"}}"#).unwrap(),
+            ClaudeMessage::parse(r#"{"type":"user","message":{"content":"go on"}}"#).unwrap(),
         );
         assert_eq!(text.step.kind, "user");
         let empty = effect_of(
-            &ClaudeMessage::parse(r#"{"type":"assistant","message":{"content":[]}}"#).unwrap(),
+            ClaudeMessage::parse(r#"{"type":"assistant","message":{"content":[]}}"#).unwrap(),
         );
         assert_eq!(empty.step.kind, "assistant");
         assert_eq!(empty.change, RowChange::None);
-        let blocks = effect_of(
-            &ClaudeMessage::parse(r#"{"type":"user","message":{"content":[]}}"#).unwrap(),
-        );
+        let blocks =
+            effect_of(ClaudeMessage::parse(r#"{"type":"user","message":{"content":[]}}"#).unwrap());
         assert_eq!(blocks.step.kind, "user");
         let stream = effect_of(
-            &ClaudeMessage::parse(r#"{"type":"stream_event","event":{"type":"message_stop"}}"#)
+            ClaudeMessage::parse(r#"{"type":"stream_event","event":{"type":"message_stop"}}"#)
                 .unwrap(),
         );
         assert_eq!(stream.step.kind, "stream");
         let other_block = effect_of(
-            &ClaudeMessage::parse(
+            ClaudeMessage::parse(
                 r#"{"type":"assistant","message":{"content":[{"type":"image"}]}}"#,
             )
             .unwrap(),
@@ -475,7 +506,7 @@ mod tests {
 
     #[test]
     fn a_result_whose_fields_name_a_refused_login_waits_for_a_working_login() {
-        let recorded = effect_of(&ClaudeMessage::parse(refused_result().trim()).unwrap());
+        let recorded = effect_of(ClaudeMessage::parse(refused_result().trim()).unwrap());
         assert_eq!(
             turn_error_of(&[recorded]),
             Some(Some(TurnError {
@@ -483,10 +514,11 @@ mod tests {
                     .to_owned(),
                 reached_model: false,
                 wait: Some(TurnWait::Login),
+                stop: None,
             }))
         );
         let unknown_words = effect_of(
-            &ClaudeMessage::parse(
+            ClaudeMessage::parse(
                 r#"{"type":"result","subtype":"success","is_error":true,"session_id":"s","result":"Some new wording","api_error_status":401,"usage":{"input_tokens":0,"output_tokens":0}}"#,
             )
             .unwrap(),
@@ -497,7 +529,7 @@ mod tests {
             "the fields outrank the text"
         );
         let typed = effect_of(
-            &ClaudeMessage::parse(
+            ClaudeMessage::parse(
                 r#"{"type":"result","subtype":"success","is_error":true,"session_id":"s","result":"x","api_error_type":"authentication_error","usage":{"input_tokens":0,"output_tokens":0}}"#,
             )
             .unwrap(),
@@ -507,14 +539,14 @@ mod tests {
             Some(TurnWait::Login)
         );
         let forbidden = effect_of(
-            &ClaudeMessage::parse(
+            ClaudeMessage::parse(
                 r#"{"type":"result","subtype":"success","is_error":true,"session_id":"s","result":"API Error: 403 forbidden","api_error_status":403,"api_error_type":"permission_error","usage":{"input_tokens":0,"output_tokens":0}}"#,
             )
             .unwrap(),
         );
         assert_eq!(turn_error_of(&[forbidden]).flatten().unwrap().wait, None);
         let midway = effect_of(
-            &ClaudeMessage::parse(
+            ClaudeMessage::parse(
                 r#"{"type":"result","subtype":"success","is_error":true,"session_id":"s","result":"Some new wording","api_error_status":401,"usage":{"input_tokens":120,"output_tokens":30}}"#,
             )
             .unwrap(),
@@ -529,7 +561,7 @@ mod tests {
 
     fn turn_error_of(effects: &[LineEffect]) -> Option<Option<TurnError>> {
         effects.iter().find_map(|effect| match &effect.change {
-            RowChange::TurnEnded { error, .. } => Some(error.clone()),
+            RowChange::TurnEnded { error, .. } => Some(error.as_deref().cloned()),
             _ => None,
         })
     }
@@ -543,6 +575,7 @@ mod tests {
                     .to_owned(),
                 reached_model: false,
                 wait: None,
+                stop: None,
             }))
         );
         assert_eq!(turn_error_of(&effects("result")), Some(None));
@@ -551,7 +584,7 @@ mod tests {
             !interrupted.reached_model,
             "an interrupted turn reports no tokens of its own"
         );
-        let result = |line: &str| turn_error_of(&[effect_of(&ClaudeMessage::parse(line).unwrap())]);
+        let result = |line: &str| turn_error_of(&[effect_of(ClaudeMessage::parse(line).unwrap())]);
         assert_eq!(
             result(
                 r#"{"type":"result","subtype":"success","is_error":true,"session_id":"s","result":"\u001b[31mNo access\u001b[0m","errors":["other"],"usage":{"output_tokens":5}}"#
@@ -560,6 +593,7 @@ mod tests {
                 text: "No access".to_owned(),
                 reached_model: true,
                 wait: None,
+                stop: None,
             }))
         );
         assert_eq!(
@@ -570,6 +604,7 @@ mod tests {
                 text: "first\nsecond".to_owned(),
                 reached_model: false,
                 wait: None,
+                stop: None,
             }))
         );
         assert_eq!(
@@ -580,6 +615,7 @@ mod tests {
                 text: NO_ERROR_TEXT.to_owned(),
                 reached_model: false,
                 wait: None,
+                stop: None,
             }))
         );
     }
@@ -598,7 +634,25 @@ mod tests {
                 resets_at: None,
             })
         );
-        let result = |line: &str| turn_error_of(&[effect_of(&ClaudeMessage::parse(line).unwrap())]);
+        let result = |line: &str| turn_error_of(&[effect_of(ClaudeMessage::parse(line).unwrap())]);
+        for (text, stop) in [
+            (
+                "You've hit your monthly spend limit · Run /usage-credits to raise it",
+                fold_core::recovery::TurnStop::CostCap,
+            ),
+            (
+                "Prompt is too long",
+                fold_core::recovery::TurnStop::ContextExhausted,
+            ),
+        ] {
+            let line = json!({"type":"result","subtype":"success","is_error":true,"session_id":"s","result":text}).to_string();
+            let error = result(&line).flatten().unwrap();
+            assert_eq!(
+                (error.wait, error.stop),
+                (None, Some(stop)),
+                "a spend limit or a full context is no usage limit: {text}"
+            );
+        }
         let unmarked = result(
             r#"{"type":"result","subtype":"success","is_error":false,"session_id":"s","result":"You've hit your weekly limit · resets Mon 12:00am"}"#,
         );
@@ -632,6 +686,41 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_comes_only_from_claude_codes_error_and_never_from_the_models_words() {
+        let result =
+            |line: String| turn_error_of(&[effect_of(ClaudeMessage::parse(&line).unwrap())]);
+        let line = |is_error: bool, text: &str, output: u64| {
+            json!({"type":"result","subtype":"success","is_error":is_error,"session_id":"s","result":text,"usage":{"output_tokens":output}}).to_string()
+        };
+        for text in [
+            "Prompt is too long: the agent wrote this as its answer",
+            "You've hit your monthly spend limit, as the docs say",
+        ] {
+            assert_eq!(
+                result(line(false, text, 40)),
+                Some(None),
+                "an answer of the model is no error: {text}"
+            );
+            assert_eq!(
+                result(line(false, text, 0)),
+                Some(None),
+                "a result without the error flag never stops a turn: {text}"
+            );
+        }
+        for text in [
+            "The tool failed\nPrompt is too long",
+            "The reviewer said: Prompt is too long",
+            "Note: You've hit your monthly spend limit",
+        ] {
+            let error = result(line(true, text, 0)).flatten().unwrap();
+            assert_eq!(
+                error.stop, None,
+                "only the start of the error's first line counts: {text}"
+            );
+        }
+    }
+
+    #[test]
     fn a_model_claude_code_made_up_is_never_reported() {
         let all = effects("synthetic_error");
         let changes: Vec<&RowChange> = all.iter().map(|effect| &effect.change).collect();
@@ -639,7 +728,7 @@ mod tests {
             changes[..2],
             [
                 &RowChange::TurnStarted {
-                    model: "claude-haiku-5-5".to_owned()
+                    model: Some("claude-haiku-5-5".to_owned())
                 },
                 &RowChange::None,
             ],
@@ -651,22 +740,18 @@ mod tests {
                 text: "Not logged in · Please run /login".to_owned(),
                 reached_model: false,
                 wait: Some(TurnWait::Login),
+                stop: None,
             }))
         );
         let init = effect_of(
-            &ClaudeMessage::parse(
+            ClaudeMessage::parse(
                 r#"{"type":"system","subtype":"init","session_id":"s","model":"<synthetic>"}"#,
             )
             .unwrap(),
         );
-        assert_eq!(
-            init.change,
-            RowChange::TurnStarted {
-                model: String::new()
-            }
-        );
+        assert_eq!(init.change, RowChange::TurnStarted { model: None });
         let windows = effect_of(
-            &ClaudeMessage::parse(
+            ClaudeMessage::parse(
                 r#"{"type":"result","subtype":"success","is_error":true,"session_id":"s","modelUsage":{"<synthetic>":{"contextWindow":5},"opus":{"contextWindow":9}}}"#,
             )
             .unwrap(),

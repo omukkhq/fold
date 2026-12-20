@@ -77,15 +77,7 @@ async fn a_held_author_whose_stop_meets_a_new_turn_still_stops_once_it_has_answe
     .await;
     let now = harness.project.now();
     on_row(&harness, async |tx, id| {
-        let totals = TurnTotals {
-            reported_micro_usd: 0,
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-            failed: false,
-            waited: false,
-        };
+        let totals = TurnTotals::default();
         agents::record_turn(tx, id, totals, now).await
     })
     .await;

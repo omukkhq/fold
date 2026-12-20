@@ -31,10 +31,12 @@ async function renderBar() {
     overview: { paused_since: null },
   });
   client.setQueryData(keys.session(), { human: "tanim", authenticated: true });
-  client.setQueryData(keys.needsYou(LONG_SLUG), [
-    needsItem({ kind: "question", message: FIRST }),
-    needsItem({ kind: "question", message: SECOND }),
-  ]);
+  client.setQueryData(keys.needsYou(LONG_SLUG), {
+    items: [
+      needsItem({ kind: "question", message: FIRST }),
+      needsItem({ kind: "question", message: SECOND }),
+    ],
+  });
   const root = createRootRoute({
     component: () => (
       <>

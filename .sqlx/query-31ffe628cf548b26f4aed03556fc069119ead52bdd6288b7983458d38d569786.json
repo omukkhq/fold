@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.criterion_key, o.flow_task_number, COUNT(*) AS \"count!: i64\" FROM plan_operations o\n           JOIN plan_decisions d ON d.name = o.name AND d.version = o.version\n           JOIN plan_candidates c ON c.name = o.name AND c.version = o.version\n           JOIN goals g ON g.id = c.goal_id\n           WHERE o.op = 'retry' AND d.action = 'delegated' AND g.number = ? AND c.goal_version = ?\n           GROUP BY o.criterion_key, o.flow_task_number\n           ORDER BY o.criterion_key, o.flow_task_number",
+  "describe": {
+    "columns": [
+      {
+        "name": "criterion_key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "plan_operations",
+            "name": "criterion_key"
+          }
+        }
+      },
+      {
+        "name": "flow_task_number",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "plan_operations",
+            "name": "flow_task_number"
+          }
+        }
+      },
+      {
+        "name": "count!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "31ffe628cf548b26f4aed03556fc069119ead52bdd6288b7983458d38d569786"
+}

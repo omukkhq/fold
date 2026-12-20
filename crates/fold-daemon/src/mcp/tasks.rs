@@ -3,9 +3,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::str::FromStr;
 
+use fold_core::container::FlowTestState;
 use fold_core::policy::UserWords;
 use fold_core::roles::check_model;
 use fold_core::tasks::decisions::DecisionLine;
+use fold_core::tasks::overlap::{
+    ConflictReport, ExpectedPath, LiveSide, OverlapWarning, expected_paths_again,
+};
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask};
 use fold_core::{
     Actor, AreaName, ChecklistItemId, ChecklistName, FoldError, HumanName, IdParseError,
@@ -25,23 +29,32 @@ use super::{full_detail, parse};
 use crate::services::agents::{AgentService, SessionContext};
 use crate::services::tasks::{
     ChecklistItemPatch, ClaimView, Claimed, CreateTask, CreatedAs, DecisionFilter, DetailEdge,
-    ItemContent, LabelView, NewChecklistItem, TaskDetail, TaskPatch, TaskService, WatchNotify,
-    WatchView, item_content, model_change,
+    FlowTestReport, ItemContent, LabelView, NewChecklistItem, NewTaskOptions, TaskDetail,
+    TaskPatch, TaskService, WatchNotify, WatchView, item_content, model_change,
 };
 use crate::services::tasks::{
-    PlanContent, PublishMode, Published, RESULT_FAILED, RESULT_PASSED, ReopenFields, problem_json,
+    PlanContent, PlanSource, PublishMode, Published, RESULT_FAILED, RESULT_PASSED, ReopenFields,
+    problem_json,
 };
 
+mod adoption;
+pub mod candidates;
+mod goals;
+mod knowledge;
 pub mod requests;
 
 pub const GET_TASK_GRAPH: &str = "get_task_graph";
 pub const GET_READY_TASKS: &str = "get_ready_tasks";
 pub const GET_TASK: &str = "get_task";
 pub const LIST_DECISIONS: &str = "list_decisions";
+pub const GET_CONFLICT_REPORT: &str = "get_conflict_report";
 pub const CREATE_TASK: &str = "create_task";
 pub const CREATE_TASK_PLAN: &str = "create_task_plan";
 pub const PUBLISH_TASK_PLAN: &str = "publish_task_plan";
 pub const GET_TASK_PLAN: &str = "get_task_plan";
+pub const GET_PLAN_CANDIDATE: &str = "get_plan_candidate";
+pub const PROPOSE_REPLAN: &str = "propose_replan";
+pub const GET_REPLAN: &str = "get_replan";
 pub const DISCARD_TASK_PLAN: &str = "discard_task_plan";
 pub const UPDATE_TASK: &str = "update_task";
 pub const DELETE_TASK: &str = "delete_task";
@@ -88,6 +101,11 @@ pub struct GetReadyTasksInput {
     #[serde(default)]
     pub area: Option<String>,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+pub struct GetConflictReportInput {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -178,6 +196,11 @@ pub struct CreateTaskInput {
     /// True marks the new task as a feature parent: its acceptance is a whole user flow, so after every child is Done it waits for a passed flow test (record_flow_test) before it is Done. Only the main agent, a human or the lead of the task's area (the task carries its label) may set it (main_agent_required). Leave it out for an ordinary task.
     #[serde(default)]
     pub feature: bool,
+    /// Required for supervised main only. Stages one task with key task; other roles leave this out.
+    pub candidate: Option<candidates::CandidateInput>,
+    /// Files or folders the task is expected to change, relative to the project root, such as crates/fold-core/src/tasks or web/src/board.ts; a folder covers what is inside it. At most 20. Optional. start_worker compares them with the live work and warns of an overlap; they never block, order or lock work.
+    #[serde(default)]
+    pub expected_paths: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -297,6 +320,9 @@ pub struct PlannedTaskInput {
     /// The Claude Code model of the task's task worker, such as opus, for work whose complexity needs another model than the area's: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model. Not in a draft: a plan with draft and a task with model is refused with invalid_request (details.reason model_in_draft); publish the draft, then call update_task with model.
     #[serde(default)]
     pub model: Option<String>,
+    /// Files or folders the task is expected to change, relative to the project root, such as crates/fold-core/src/tasks or web/src/board.ts; a folder covers what is inside it. At most 20. Optional. start_worker compares them with the live work and warns of an overlap; they never block, order or lock work. Not in a draft (details.reason expected_paths_in_draft): publish the draft, then call update_task with expected_paths.
+    #[serde(default)]
+    pub expected_paths: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -305,9 +331,11 @@ pub struct PlannedTaskInput {
 pub struct CreateTaskPlanInput {
     /// Between 1 and 100 tasks with their dependencies, parent links, human review marks and holds. Only the main agent, a human or the lead of each task's area may publish them or add them to a draft. Any refusal leaves the entire call uncreated.
     pub tasks: Vec<PlannedTaskInput>,
-    /// The name of a draft plan, one line of 1 to 80 characters such as billing-v2. The tasks then go into that draft instead of the graph, and no agent sees them until publish_task_plan; the first call with a new name creates the draft. Needs and parents may name the keys of other parts of the same draft, and every key is unique in the draft. Leave it out to publish the tasks at once.
+    /// Add a part to a draft instead of publishing. Give its name, one line of 1 to 80 characters such as billing-v2. The first call creates the draft. Needs and parents may name keys in other parts, and every key is unique in the draft.
     #[serde(default)]
     pub draft: Option<String>,
+    /// Required for supervised main and milestone plans. Leave out for a draft part; pass it to publish_task_plan instead.
+    pub candidate: Option<candidates::CandidateInput>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -316,15 +344,17 @@ pub struct CreateTaskPlanInput {
 pub struct PublishTaskPlanInput {
     /// The draft to publish, by the name create_task_plan gave it.
     pub draft: String,
-    /// Set it to true before the user's OK: the call checks the whole draft, creates nothing and gives the task count and the problems, with ready true when there are none. Then show the user the plan summary. Leave it out to publish, which you do only after the user's OK.
+    /// Set it to true before the user's OK: the call checks the whole draft, creates nothing and gives the task count and the problems, with ready true when there are none. Then show the user the plan summary. In a personal session, leave it out to publish, which you do only after the user's OK. Supervised main leaves it out to stage a candidate for a human decision.
     #[serde(default)]
     pub dry_run: bool,
-    /// What the plan does, in a few lines, stored on the plan record. Needed unless dry_run.
+    /// What the plan does, in a few lines. Required unless dry_run or supplied in candidate.
     #[serde(default)]
     pub summary: Option<String>,
-    /// The user's words that approved the plan, stored on the plan record. Needed unless dry_run.
+    /// The user's words for terminal publication. Required unless dry_run or supplied in candidate. Never authorizes supervised publication.
     #[serde(default)]
     pub approval: Option<String>,
+    /// Required for supervised main and milestone publication. The whole draft is checked and frozen together.
+    pub candidate: Option<candidates::CandidateInput>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -367,16 +397,27 @@ pub struct UpdateTaskInput {
     /// True marks the task as a feature parent, false takes the mark off. A feature parent whose children are all Done waits for a passed flow test (record_flow_test) before it is Done. Only the main agent or a human takes the mark off (main_agent_required for any other agent); the main agent, a human or the lead of the task's area puts it on. Leave it out to keep the mark.
     #[serde(default)]
     pub feature: Option<bool>,
+    /// The whole new list of files or folders the task is expected to change, relative to the project root; a folder covers what is inside it. At most 20; an empty list removes them. Leave it out to keep them. start_worker compares them with the live work and warns of an overlap; they never block, order or lock work.
+    #[serde(default)]
+    pub expected_paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
 pub struct RecordFlowTestInput {
     /// The feature parent that was tested, such as T-12.
     pub task: String,
-    /// True when the whole user flow worked on the preview stack in a separate copy of main at one fixed revision, false when a step failed.
+    /// The exact copy name returned by create_main_copy, such as r812-1. Never a path.
+    // Let old clients reach flow_origin_invalid and its recovery hint, not a shape error.
+    #[schemars(with = "String", required)]
+    pub copy: Option<Value>,
+    /// The opaque origin returned alongside copy by that same create_main_copy.
+    #[schemars(with = "String", required)]
+    pub origin: Option<Value>,
+    /// True when the whole user flow worked on the preview stack in that copy, false when a step failed.
     pub passed: bool,
-    /// The revision of the copy of main that you tested, and what you ran and what you saw: the steps of the flow and the result of each, not empty, at most 20000 characters. A failed test names the step that failed.
+    /// What you ran and saw: the steps of the flow and the result of each, not empty, at most 20000 characters. A failed test names the step that failed.
     pub evidence: String,
 }
 
@@ -447,7 +488,7 @@ pub struct CreateLabelInput {
 }
 
 pub fn tools() -> Vec<Tool> {
-    vec![
+    let mut tools = vec![
         Tool::new(
             GET_TASK_GRAPH,
             "Read the task graph: every task that is not archived and not Done, or with include_done the Done tasks too, with its status, blocked flag, kind, labels, the tasks it needs and its claim holder, the reason of its hold when it is on hold, and held_by, the held tasks it waits on directly or through other open tasks, feature (true for a feature parent), and done_count, the number of Done tasks. A task without labels, needs, holder or held_by leaves that field out; pass detail full for every field on each task. No agent takes a human task or a task on hold.",
@@ -460,7 +501,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             GET_TASK,
-            "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), for a feature parent feature true and its flow_tests (result, by, at and evidence, newest first), for a no_proposal task its reports and lead checks, and waits_for: what the task waits for (kind, item, since, next, position), or null. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
+            "Read one task: description, labels, checklists with progress, dependencies, dependents, claim, workspace, its hold with the reason, held_by (the held tasks it waits on directly or through other open tasks; the status reason names them), for a feature parent feature true and flow_test_state when all children are Done (ready, failed or passed), flow_tests even after the feature mark is removed (result, by, at, evidence, origin, revision and current, newest first), for a no_proposal task its reports and lead checks, and waits_for: what the task waits for (kind, item, since, next, position), or null. history holds the newest 5 events of the task, newest first, and history_count the number that history all gives (at most 50); pass history all to read them, such as to see who changed the task and when.",
             schema_for_type::<GetTaskInput>(),
         ),
         Tool::new(
@@ -469,24 +510,44 @@ pub fn tools() -> Vec<Tool> {
             schema_for_type::<ListDecisionsInput>(),
         ),
         Tool::new(
+            GET_CONFLICT_REPORT,
+            "Read the project's conflict report, from stored ids and paths only; the history counts read the newest 500 proposals: conflicts (conflicted integrations), proposals (those that conflicted) out of touched (those with recorded changed files), paths (the most conflicted files with conflicts, proposals, touched and clean, the proposals that changed the file without a conflict), conflict_only_versions (versions that only moved a reviewed change onto a newer main), wait_ms (the median time from claim to integration) and live (pairs of tasks with an implementation claim whose expected paths, newest proposal version or workspace conflicts touch the same paths, with their proposal and workspace). It never blocks, orders or locks work: use it to plan independent tasks.",
+            schema_for_type::<GetConflictReportInput>(),
+        ),
+        Tool::new(
             CREATE_TASK,
-            "Create a task, with its dependencies and its parent link in the same step. A refused dependency, such as a cycle, creates nothing. Pass kind no_proposal for work that changes no project file, and kind human for work only a person can do. Pass model only when the task's complexity needs another model for its task worker.",
+            "Create a task with its dependencies and parent link atomically. Supervised main must pass candidate: this stages the task for human approval instead of creating it, unless a granted goal delegation covers it. Use create_task_plan for personal milestone work. Pass kind no_proposal for work that changes no project file, and kind human for work only a person can do. Pass model only when the task's complexity needs a different model.",
             schema_for_type::<CreateTaskInput>(),
         ),
         Tool::new(
             CREATE_TASK_PLAN,
-            "Publish an approved plan atomically: create all tasks, dependencies, parent links, human review marks, holds and plain checklist items before workers receive ready notices. Each task has kind proposal, no_proposal or human. A refusal creates nothing. Re-read the graph before retrying an uncertain result. With draft, the tasks go into that draft plan instead, as one part of up to 100 tasks. A draft is no work yet, so add its parts before the user's OK; publish_task_plan checks and publishes the whole draft.",
+            "Prepare up to 100 tasks with dependencies, parent links, human review marks, holds and checklist items. Supervised main must pass candidate and gets awaiting_approval, not task ids, unless a granted goal delegation covers the plan (route delegated). Personal main publishes after terminal consent or under such a delegation; for milestone plans pass candidate with scope and approval. Area leads publish in their own area without candidate. Recover an uncertain result with get_plan_candidate or, without candidate, get_task_graph. With draft, add a part without publishing; use publish_task_plan for the whole draft.",
             schema_for_type::<CreateTaskPlanInput>(),
         ),
         Tool::new(
             PUBLISH_TASK_PLAN,
-            "Publish a draft plan of up to 1000 tasks in one step: check the whole draft, then create every task, dependency, parent link, human review mark, hold and checklist item, and store the plan record with the summary and the approval. Any problem creates nothing and keeps the draft (invalid_draft lists the problems). Call it with dry_run true before the user's OK to check the whole draft: it creates nothing and gives the task count and the problems. Then show the user the plan summary. Call it without dry_run, with summary and the user's words as approval, only after the user's OK to publish. The same planners as for create_task_plan may publish.",
+            "Check a draft of up to 1000 tasks for atomic publication. Call with dry_run true before the user's OK: it creates nothing and gives the task count and the problems. Then show the user the plan summary. Supervised main passes candidate to stage for human review; approval text cannot publish it. For terminal publication call without dry_run, with summary and the user's words as approval, only after the user's OK. For milestone work include candidate.scope in both calls; personal main must return the preview's draft_digest in candidate.draft_digest. If the draft changes, preview it and ask again. A refusal keeps the draft.",
             schema_for_type::<PublishTaskPlanInput>(),
         ),
         Tool::new(
             GET_TASK_PLAN,
             "Read a plan by name: a draft with its planned tasks (feature true on a feature parent), or a published plan with its summary, approval and the task each key created. Leave name out to list the plans you can see.",
             schema_for_type::<GetTaskPlanInput>(),
+        ),
+        Tool::new(
+            GET_PLAN_CANDIDATE,
+            "Main agent only. Read a frozen candidate by name and optional version, including frozen_tasks, decision and published key-to-id mapping. With milestone alone, read its plan history and revision. With neither, list latest summaries; pass next as after for another page. Read before retrying a lost result. This tool cannot approve work.",
+            schema_for_type::<candidates::GetPlanCandidateInput>(),
+        ),
+        Tool::new(
+            PROPOSE_REPLAN,
+            "Main agent only. Change a milestone's published work with named operations: split an unstarted task into linked children, order two unstarted tasks, add a prerequisite, or retry the latest failure of a criterion or a feature's flow test with a corrective task. Give the reason and the criteria served. Under a goal delegation that covers the change, fold publishes it (route delegated); otherwise it waits for a person (state awaiting_approval, with escalations), or personal main passes the user's words as approval. A started target is refused. With only adopt operations and no tasks it stages an adoption of existing tasks from get_adoption_preview, which a person always decides. Use dry_run true to see the route first.",
+            schema_for_type::<candidates::ProposeReplanInput>(),
+        ),
+        Tool::new(
+            GET_REPLAN,
+            "Main agent only. Read how a goal's plans changed. With milestone, its published revisions in order, each with kind (plan, amendment or adoption), route (delegated, human or terminal), reason, operations, exposure and the decision with its actor; with revision too, only that one. With goal, the goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements, regressions and the moves of tasks into or out of its milestones (task_transferred, with transfer naming the task and both milestones); pass next as after for another page.",
+            schema_for_type::<candidates::GetReplanInput>(),
         ),
         Tool::new(
             DISCARD_TASK_PLAN,
@@ -585,7 +646,7 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             RECORD_FLOW_TEST,
-            "Main agent only (or a human in the web interface): record the result of a flow test of a feature parent, that is, a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision (other integrations continue during the test). A feature parent whose children are all Done waits for a passed flow test: a test that passed and was recorded strictly later than the newest completion of its children completes it, and a failed test keeps it open, so create a fix child under it, and test again when the fix is Done. The result names the task, the result (passed or failed) and done, true when the pass completed the parent. The evidence is the revision of the copy of main that you tested and the steps you ran and what you saw: not empty, at most 20000 characters; fold keeps it on the task and puts none of it in an event. Refusals: main_agent_required (any other agent; a lead or a worker sends the result to the main agent), task_not_found, task_closed (archived), task_not_feature_parent, feature_children_not_done (a child is not Done, or the parent has no child), invalid_request (empty or too long evidence).",
+            "Main agent only. After all children are Done, test the feature's whole user flow in an isolated copy of main, inspect the subagent's report and pass copy and origin from that exact create_main_copy call. A pass can complete the feature only if the copy covers every current child completion. Unrelated integrations are harmless. For flow_origin_invalid or flow_origin_stale, read get_task, create a fresh copy and retest. Retry an uncertain submission unchanged: a different report for the same test is flow_origin_conflict. Evidence is the steps and what you saw, 1–20000 characters; it stays out of events. Returns task, result (passed or failed) and done. After a failure fix the work and retest. Stop the preview and remove_main_copy even on failure. Humans start and record their own tests in the web app.",
             schema_for_type::<RecordFlowTestInput>(),
         ),
         Tool::new(
@@ -608,7 +669,12 @@ pub fn tools() -> Vec<Tool> {
             "Stop watching tasks that you watch with watch_tasks, or every task of your watch when tasks is left out. A watch with no task left ends without a last message.",
             schema_for_type::<UnwatchTasksInput>(),
         ),
-    ]
+    ];
+    tools.extend(goals::tools());
+    tools.push(adoption::tool());
+    tools.push(adoption::ownership_tool());
+    tools.extend(knowledge::tools());
+    tools
 }
 
 fn id<T>(text: &str) -> Result<T, FoldError>
@@ -753,9 +819,21 @@ fn detail_json(detail: &TaskDetail, all_history: bool) -> Value {
     if task.areas_conflict {
         value["areas_conflict"] = json!(true);
     }
+    if !detail.expected_paths.is_empty() {
+        value["expected_paths"] = json!(detail.expected_paths);
+    }
     if detail.feature {
         value["feature"] = json!(true);
-        value["flow_tests"] = json!(detail
+        if let Some(state) = detail.flow_test_state {
+            value["flow_test_state"] = json!(match state {
+                FlowTestState::Ready => "ready",
+                FlowTestState::Failed => "failed",
+                FlowTestState::Passed => "passed",
+            });
+        }
+    }
+    if detail.feature || !detail.flow_tests.is_empty() {
+        value["flow_tests"] = Value::Array(detail
             .flow_tests
             .iter()
             .map(|test| json!({
@@ -763,6 +841,9 @@ fn detail_json(detail: &TaskDetail, all_history: bool) -> Value {
                 "by": test.agent.clone().or_else(|| test.human.as_ref().map(|human| format!("human:{human}"))),
                 "at": test.created_at,
                 "evidence": test.evidence,
+                "origin": test.origin,
+                "revision": test.revision,
+                "current": test.current,
             }))
             .collect::<Vec<_>>());
     }
@@ -787,13 +868,22 @@ fn detail_json(detail: &TaskDetail, all_history: bool) -> Value {
     value
 }
 
-/// Runs a task or request tool as the session's worker. `None` when `tool` is neither.
+/// Runs a task, goal or request tool as the session's worker. `None` for other tools.
 pub async fn call(
     server: &FoldServer,
     tool: &str,
     arguments: &JsonObject,
 ) -> Result<Option<Value>, FoldError> {
     let actor = server.actor().await?;
+    if let Some(value) = goals::run(&server.tasks, tool, &actor, arguments).await? {
+        return Ok(Some(value));
+    }
+    if let Some(value) = goals::run_cost(&server.agents, tool, arguments).await? {
+        return Ok(Some(value));
+    }
+    if let Some(value) = knowledge::run(&server.tasks, tool, &actor, arguments).await? {
+        return Ok(Some(value));
+    }
     if let Some(value) = requests::run(server, tool, &actor, arguments).await? {
         return Ok(Some(value));
     }
@@ -811,10 +901,18 @@ async fn run(
         GET_READY_TASKS => get_ready_tasks(server, arguments).await?,
         GET_TASK => get_task(server, arguments).await?,
         LIST_DECISIONS => list_decisions(server, arguments).await?,
+        GET_CONFLICT_REPORT => get_conflict_report(server, arguments).await?,
         CREATE_TASK => create_task(server, actor, arguments).await?,
         CREATE_TASK_PLAN => create_task_plan(server, actor, arguments).await?,
         PUBLISH_TASK_PLAN => publish_task_plan(server, actor, arguments).await?,
         GET_TASK_PLAN => get_task_plan(server, actor, arguments).await?,
+        GET_PLAN_CANDIDATE => candidates::get(&server.tasks, actor, arguments).await?,
+        PROPOSE_REPLAN => candidates::propose(server, actor, arguments).await?,
+        GET_REPLAN => candidates::get_replan(&server.tasks, actor, arguments).await?,
+        adoption::GET_ADOPTION_PREVIEW => {
+            adoption::preview(&server.tasks, actor, arguments).await?
+        }
+        adoption::GET_TASK_OWNERSHIP => adoption::ownership(&server.tasks, arguments).await?,
         DISCARD_TASK_PLAN => discard_task_plan(server, actor, arguments).await?,
         UPDATE_TASK => update_task(server, actor, arguments).await?,
         DELETE_TASK => delete_task(server, actor, arguments).await?,
@@ -902,6 +1000,125 @@ async fn get_ready_tasks(server: &FoldServer, arguments: &JsonObject) -> Result<
     Ok(json!({"tasks": tasks}))
 }
 
+async fn get_conflict_report(
+    server: &FoldServer,
+    arguments: &JsonObject,
+) -> Result<Value, FoldError> {
+    let _: GetConflictReportInput = parse(arguments)?;
+    let report = server.tasks.conflict_report().await.map_err(from_task)?;
+    Ok(conflict_report_json(&report))
+}
+
+fn live_side_json(side: &LiveSide) -> Value {
+    let mut value = json!({"task": side.task});
+    if let Some(proposal) = side.proposal {
+        value["proposal"] = json!(proposal);
+    }
+    if let Some(workspace) = side.workspace {
+        value["workspace"] = json!(workspace);
+    }
+    value
+}
+
+/// The conflict report as `get_conflict_report` answers it.
+pub(crate) fn conflict_report_json(report: &ConflictReport) -> Value {
+    let paths: Vec<Value> = report
+        .paths
+        .iter()
+        .map(|path| {
+            json!({
+                "path": path.path,
+                "conflicts": path.conflicts,
+                "proposals": path.proposals,
+                "touched": path.touched,
+                "clean": path.clean,
+            })
+        })
+        .collect();
+    let live: Vec<Value> = report
+        .live
+        .iter()
+        .map(|pair| {
+            let mut value = json!({
+                "tasks": [live_side_json(&pair.first), live_side_json(&pair.second)],
+                "paths": pair.paths.iter().map(|(first, second)| json!([first, second])).collect::<Vec<_>>(),
+            });
+            if pair.path_count > pair.paths.len() {
+                value["more_paths"] = json!(pair.path_count - pair.paths.len());
+            }
+            value
+        })
+        .collect();
+    let mut value = json!({
+        "conflicts": report.conflicts,
+        "proposals": report.proposals,
+        "touched": report.touched,
+        "paths": paths,
+        "conflict_only_versions": report.conflict_only_versions,
+        "wait_ms": report.wait_ms,
+        "live": live,
+    });
+    if report.live_pair_count > report.live.len() {
+        value["more_live"] = json!(report.live_pair_count - report.live.len());
+    }
+    value
+}
+
+/// The expected paths of the input of `tool`, whose refusal hint names the tool to call again.
+fn tool_expected_paths(values: &[String], tool: &str) -> Result<Vec<ExpectedPath>, FoldError> {
+    expected_paths_again(values, &format!("call {tool} again"))
+}
+
+/// The overlap warnings of a start as `start_worker` answers them: a scheduling preference, never a refusal.
+pub(crate) fn overlap_json(warnings: &[OverlapWarning]) -> Value {
+    let warnings: Vec<Value> = warnings
+        .iter()
+        .map(|warning| {
+            let with: Vec<Value> = warning
+                .with
+                .iter()
+                .map(|overlap| {
+                    let mut value = json!({
+                        "task": overlap.task,
+                        "since": overlap.since,
+                        "paths": overlap.paths.iter().map(|shared| json!({
+                            "path": shared.expected,
+                            "theirs": shared.theirs,
+                            "touch": shared.touch.as_str(),
+                        })).collect::<Vec<_>>(),
+                    });
+                    if let Some(proposal) = overlap.proposal {
+                        value["proposal"] = json!(proposal);
+                    }
+                    if let Some(workspace) = overlap.workspace {
+                        value["workspace"] = json!(workspace);
+                    }
+                    if let Some(behind) = overlap.behind {
+                        value["behind"] = json!(behind);
+                    }
+                    if overlap.path_count > overlap.paths.len() {
+                        value["more_paths"] = json!(overlap.path_count - overlap.paths.len());
+                    }
+                    value
+                })
+                .collect();
+            json!({
+                "task": warning.task,
+                "with": with,
+                "history": {
+                    "touched": warning.history.touched,
+                    "conflicted": warning.history.conflicted,
+                    "wait_ms": warning.history.wait_ms,
+                },
+            })
+        })
+        .collect();
+    json!(warnings)
+}
+
+/// What a starter does about an overlap warning.
+pub(crate) const OVERLAP_HINT: &str = "a warning, not a refusal: the start went on. Prefer a ready task without an overlap when one is ready; else tell the owners of the overlapping tasks with send_message. history counts the earlier proposals that changed these paths (touched), those that conflicted on them (conflicted) and the median time from claim to integration (wait_ms); behind is how many revisions main moved past the overlapping workspace's base";
+
 async fn list_decisions(server: &FoldServer, arguments: &JsonObject) -> Result<Value, FoldError> {
     let input: ListDecisionsInput = parse(arguments)?;
     let filter = DecisionFilter {
@@ -987,18 +1204,55 @@ async fn create_task(
         description: TaskDescription::new(input.description.unwrap_or_default()),
         labels: label_names(&input.labels)?,
     };
-    let needs = input
-        .needs
-        .iter()
-        .map(|need| id(need))
-        .collect::<Result<Vec<TaskId>, _>>()?;
     let parent = input.parent.as_deref().map(id).transpose()?;
     let kind = match input.kind.as_deref() {
         Some(kind) => kind.parse::<TaskKind>()?,
         None => TaskKind::Proposal,
     };
+    if let Some(candidate) = input.candidate {
+        if !tasks.supervised_main(actor).await.map_err(from_task)? {
+            return Err(FoldError::new(
+                codes::MAIN_NOT_SUPERVISED,
+                "only supervised main stages a single task with create_task",
+            )
+            .with_hint("omit candidate for ordinary work; for milestone work, main uses create_task_plan with candidate.scope"));
+        }
+        let mut models = BTreeMap::new();
+        if let Some(model) = input.model {
+            check_model(&model)?;
+            models.insert("task".to_owned(), model);
+        }
+        let task = PlannedTask {
+            key: "task".to_owned(),
+            title: create.title,
+            description: create.description,
+            labels: create.labels,
+            needs: input
+                .needs
+                .iter()
+                .map(|need| id(need).map(PlanRef::Existing))
+                .collect::<Result<_, _>>()?,
+            parent: parent.map(PlanRef::Existing),
+            kind,
+            feature: input.feature,
+            human_review: None,
+            hold: None,
+            checklist: Vec::new(),
+            main_approves: false,
+            expected_paths: tool_expected_paths(&input.expected_paths, CREATE_TASK)?,
+        };
+        return candidates::prepare(
+            server,
+            actor,
+            PlanSource::Direct(vec![task], models),
+            candidate,
+        )
+        .await;
+    }
+    let needs = task_ids(&input.needs)?;
+    let paths = tool_expected_paths(&input.expected_paths, CREATE_TASK)?;
     let view = tasks
-        .create_task_of_kind(
+        .create_task_with(
             actor,
             create,
             CreatedAs {
@@ -1007,10 +1261,13 @@ async fn create_task(
             },
             &needs,
             parent,
-            input.model.as_deref(),
+            NewTaskOptions {
+                model: input.model.as_deref(),
+                expected_paths: &paths,
+            },
         )
         .await
-        .map_err(from_task)?;
+        .map_err(candidates::publication_error)?;
     Ok(json!({"id": view.id, "status": view.status.as_str()}))
 }
 
@@ -1020,8 +1277,13 @@ async fn create_task_plan(
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: CreateTaskPlanInput = parse(arguments)?;
+    if input.draft.is_some() && input.candidate.is_some() {
+        return Err(FoldError::new(codes::INVALID_REQUEST, "a draft part cannot include a candidate")
+            .with_detail("field", json!("candidate"))
+            .with_hint("add parts without candidate, then call publish_task_plan with candidate for the entire draft"));
+    }
     let models = planned_models(&input.tasks, input.draft.is_some())?;
-    let plan = planned_tasks(input.tasks)?;
+    let plan = planned_tasks(input.tasks, CREATE_TASK_PLAN)?;
     if let Some(draft) = input.draft {
         let part = server
             .tasks
@@ -1034,18 +1296,25 @@ async fn create_task_plan(
         }
         return Ok(value);
     }
-    let registry = server
-        .reviews
-        .as_ref()
-        .and_then(crate::services::reviews::ReviewService::registry);
+    if let Some(candidate) = input.candidate {
+        return candidates::prepare(server, actor, PlanSource::Direct(plan, models), candidate)
+            .await;
+    }
     let created = server
         .tasks
-        .create_task_plan(actor, plan, &models, registry)
+        .create_task_plan(actor, plan, &models, plan_registry(server))
         .await
-        .map_err(from_task)?;
+        .map_err(candidates::publication_error)?;
     Ok(
         json!({"tasks": created.into_iter().map(|(key, task)| json!({"key": key, "id": task.id, "status": task.status.as_str()})).collect::<Vec<_>>()}),
     )
+}
+
+fn plan_registry(server: &FoldServer) -> Option<&fold_store::Store> {
+    server
+        .reviews
+        .as_ref()
+        .and_then(crate::services::reviews::ReviewService::registry)
 }
 
 /// The model of each planned task that names one, by its key, each checked with `check_model`. A draft keeps no model, so a draft part with a model is refused whole.
@@ -1055,6 +1324,18 @@ fn planned_models(
 ) -> Result<BTreeMap<String, String>, FoldError> {
     let mut models = BTreeMap::new();
     for (index, task) in tasks.iter().enumerate() {
+        if draft && !task.expected_paths.is_empty() {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                "a task of a draft plan takes no expected paths",
+            )
+            .with_details([
+                ("reason", json!("expected_paths_in_draft")),
+                ("key", json!(task.key)),
+                ("position", json!(index + 1)),
+            ])
+            .with_hint("publish the draft, then call update_task with expected_paths"));
+        }
         let Some(model) = &task.model else {
             continue;
         };
@@ -1076,7 +1357,8 @@ fn planned_models(
     Ok(models)
 }
 
-fn planned_tasks(tasks: Vec<PlannedTaskInput>) -> Result<Vec<PlannedTask>, FoldError> {
+/// The planned tasks of the input of `tool`, whose name a refusal hint gives.
+fn planned_tasks(tasks: Vec<PlannedTaskInput>, tool: &str) -> Result<Vec<PlannedTask>, FoldError> {
     tasks
         .into_iter()
         .map(|task| {
@@ -1121,6 +1403,7 @@ fn planned_tasks(tasks: Vec<PlannedTaskInput>) -> Result<Vec<PlannedTask>, FoldE
                     .collect(),
                 main_approves: task.main_approves,
                 feature: task.feature,
+                expected_paths: tool_expected_paths(&task.expected_paths, tool)?,
             })
         })
         .collect()
@@ -1132,6 +1415,11 @@ async fn publish_task_plan(
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: PublishTaskPlanInput = parse(arguments)?;
+    if let Some(candidate) = input.candidate {
+        let candidate = candidate.for_draft(input.dry_run, input.summary, input.approval)?;
+        return candidates::prepare(server, actor, PlanSource::Draft(&input.draft), candidate)
+            .await;
+    }
     let mode = if input.dry_run {
         PublishMode::DryRun
     } else {
@@ -1140,27 +1428,30 @@ async fn publish_task_plan(
             approval: input.approval.as_deref().unwrap_or_default(),
         }
     };
-    let registry = server
-        .reviews
-        .as_ref()
-        .and_then(crate::services::reviews::ReviewService::registry);
     let published = server
         .tasks
-        .publish_task_plan(actor, &input.draft, mode, registry)
+        .publish_task_plan(actor, &input.draft, mode, plan_registry(server))
         .await
         .map_err(from_task)?;
     Ok(match published {
-        Published::DryRun { tasks, problems } => json!({
-            "draft": input.draft,
-            "tasks": tasks,
-            "ready": problems.is_empty(),
-            "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
-        }),
+        Published::DryRun { tasks, problems } => plan_preview(Some(&input.draft), tasks, &problems),
         Published::Created(created) => json!({
             "plan": input.draft,
             "tasks": created.into_iter().map(|(key, id, status)| json!({"key": key, "id": id, "status": status.as_str()})).collect::<Vec<_>>(),
         }),
     })
+}
+
+fn plan_preview(draft: Option<&str>, tasks: usize, problems: &[FoldError]) -> Value {
+    let mut value = json!({
+        "tasks": tasks,
+        "ready": problems.is_empty(),
+        "problems": problems.iter().map(problem_json).collect::<Vec<_>>(),
+    });
+    if let Some(name) = draft {
+        value["draft"] = json!(name);
+    }
+    value
 }
 
 async fn get_task_plan(
@@ -1271,6 +1562,11 @@ async fn update_task(
         labels: input.labels.as_deref().map(label_names).transpose()?,
         model: model_change(input.model, input.clear_model)?,
         feature: input.feature,
+        expected_paths: input
+            .expected_paths
+            .as_deref()
+            .map(|paths| tool_expected_paths(paths, UPDATE_TASK))
+            .transpose()?,
     };
     let view = tasks
         .update_task(actor, id(&input.id)?, patch)
@@ -1607,7 +1903,20 @@ async fn record_flow_test(
     let input: RecordFlowTestInput = parse(arguments)?;
     let recorded = server
         .tasks
-        .record_flow_test(actor, id(&input.task)?, input.passed, &input.evidence)
+        .record_flow_test(
+            actor,
+            id(&input.task)?,
+            FlowTestReport {
+                origin: input
+                    .origin
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                copy: input.copy.as_ref().and_then(Value::as_str),
+                passed: input.passed,
+                evidence: &input.evidence,
+            },
+        )
         .await
         .map_err(from_task)?;
     let result = if recorded.passed {

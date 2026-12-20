@@ -10,6 +10,7 @@ use fold_store::agents::{self, WorkerProcessRow};
 use fold_store::tasks::{self, claims, requests};
 use fold_store::{StoreError, messages};
 
+use super::stops::MESSAGES_WAIT;
 use super::{Supervisor, lock};
 use crate::services::agents::AgentError;
 use crate::services::agents::workers::code_of;
@@ -38,7 +39,7 @@ impl Supervisor {
         let read = self.inner.store.read();
         let mut parts = Vec::new();
         if messages::undelivered_count(read, &row.agent).await? > 0 {
-            parts.push("Messages wait for you: read them with get_inbox.".to_owned());
+            parts.push(MESSAGES_WAIT.to_owned());
         }
         let filter = requests::RequestFilter {
             state: Some(RequestState::Open),
@@ -121,7 +122,7 @@ impl Supervisor {
         }
     }
 
-    /// Runs each dormant lead that `event` sends a notice again, with the notice and the work that waits for it: a lead without a process has no session to post the notice to, so the notice becomes its turn. A pause or its resume wakes nobody; the resume of a pause runs every idle row.
+    /// Runs each dormant lead that `event` sends a notice again, with the notice and the work that waits for it: a lead without a process has no session to post the notice to, so the notice becomes its turn. A pause or its resume wakes nobody; the resume of a pause runs every idle row. A lead whose newest turn stopped at a spend limit or a full context stays without a process, and the notice waits for a person's continue or restart.
     pub(super) async fn wake_dormant_for(self, event: Arc<Event>) {
         if event.event_type == types::PROJECT_PAUSED || event.event_type == types::PROJECT_RESUMED {
             return;
@@ -170,6 +171,16 @@ impl Supervisor {
             return Ok(());
         };
         if self.is_paused().await? {
+            return Ok(());
+        }
+        // Its newest turn stopped at a spend limit or a full context, so a turn would stop again: the notices wait for a person's continue or restart.
+        if row.stop.is_some() {
+            if !notices.is_empty() {
+                lock(&self.inner.stop_turns)
+                    .entry(agent.clone())
+                    .or_default()
+                    .extend(notices.iter().map(|notice| (notice.clone(), None)));
+            }
             return Ok(());
         }
         let mut parts = Vec::new();

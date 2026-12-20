@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_review_receipts (actor, request_key, goal_id, version, action, created_at)\n         VALUES (?, ?, (SELECT id FROM goals WHERE number = ?), ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "7ace2cfb6e6fb9ced234a161fd890659668b22ab8043f284dfdf01a93c774c1b"
+}

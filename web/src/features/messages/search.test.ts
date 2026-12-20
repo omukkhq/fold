@@ -31,6 +31,15 @@ describe("normalizeSearch", () => {
     expect(normalizeSearch({ agent: "x".repeat(81) })).toEqual({});
     expect(normalizeSearch({ waiting: "yes" })).toEqual({});
   });
+  it("never opens a new main conversation over a named destination", () => {
+    expect(normalizeSearch({ main: 1, thread: "m-7" })).toEqual({
+      thread: "m-7",
+    });
+    expect(normalizeSearch({ main: "1" })).toEqual({ main: true });
+    expect(messagesHref("demo", { main: true })).toBe(
+      "/p/demo/messages?main=1",
+    );
+  });
   it("keeps the waiting filter in each form the router may hand over", () => {
     for (const waiting of ["1", 1, true]) {
       expect(normalizeSearch({ waiting })).toEqual({ waiting: true });

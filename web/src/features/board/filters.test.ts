@@ -5,6 +5,7 @@ import { areaEntry, workerList } from "@/test/workers";
 import {
   applyFilters,
   choiceTitle,
+  goalOptions,
   labelOptions,
   needsYouCount,
 } from "./filters";
@@ -115,6 +116,74 @@ describe("applyFilters", () => {
     expect(run({ label: ["ui", "data"], needs: true, q: "T-4" })).toEqual([
       "T-4",
     ]);
+  });
+});
+
+describe("published board work", () => {
+  const work = [
+    make("T-1", { goal: "G-12", goal_version: 1, milestone: "MS-14" }),
+    make("T-2", {
+      goal: "G-2",
+      goal_version: 1,
+      milestone: "MS-11",
+      status: "done",
+    }),
+    make("T-3", { goal: "G-2", goal_version: 3, milestone: "MS-11" }),
+    make("T-4", {
+      goal: "G-2",
+      goal_version: 3,
+      milestone: "MS-2",
+      blocked: true,
+      kind: "human",
+      labels: [ui],
+      attention: attention("question"),
+    }),
+    make("T-5", { worker: "main", labels: [ui] }),
+  ];
+  const matching = (filters: Parameters<typeof applyFilters>[1]) =>
+    tasks(applyFilters(work, filters, owners));
+
+  it("scopes options by goal and exact version, not other filters or unconfirmed links", () => {
+    const ownership = [
+      { goal: "G-12", goal_version: 1, milestone: "MS-14" },
+      { goal: "G-2", goal_version: 1, milestone: "MS-11" },
+      { goal: "G-2", goal_version: 3, milestone: "MS-11" },
+      { goal: "G-2", goal_version: 3, milestone: "MS-2" },
+    ];
+    expect(goalOptions(ownership)).toEqual({
+      goals: ["G-2", "G-12"],
+      versions: [3, 1],
+      milestones: ["MS-2", "MS-11", "MS-14"],
+    });
+    expect(goalOptions(ownership, "G-2", 1)).toEqual({
+      goals: ["G-2", "G-12"],
+      versions: [3, 1],
+      milestones: ["MS-11"],
+    });
+    expect(goalOptions(ownership, "G-9", 2)).toEqual({
+      goals: ["G-2", "G-12"],
+      versions: [],
+      milestones: [],
+    });
+    expect(goalOptions(undefined).goals).toEqual([]);
+  });
+
+  it("intersects local filters on published work", () => {
+    expect(
+      matching({
+        owner: ["human"],
+        label: ["ui"],
+        blocked: true,
+        needs: true,
+        q: "T-4",
+      }),
+    ).toEqual(["T-4"]);
+  });
+
+  it("searches exact goal and milestone IDs as typed, ignoring absent ownership", () => {
+    expect(matching({ q: "#g2" })).toEqual(["T-2", "T-3", "T-4"]);
+    expect(matching({ q: "MS-11" })).toEqual(["T-2", "T-3"]);
+    expect(matching({ q: "ms1" })).toEqual([]);
   });
 });
 

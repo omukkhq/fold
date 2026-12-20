@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.number AS \"workspace!: i64\", t.number AS \"task!: i64\"\n           FROM workspaces s JOIN tasks t ON t.id = s.task_id\n           WHERE s.kind = 'task' AND s.state IN ('active', 'missing')\n             AND t.number IN (SELECT value FROM json_each(?))\n           ORDER BY s.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "workspace!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "workspaces",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "task!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "c0ba4fe820653e03af8022d9336aa1c465ee89120c14d1a406afbab45e8e2d5a"
+}

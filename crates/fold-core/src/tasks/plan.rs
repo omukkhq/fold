@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::areas::{check_one_area, in_main_area};
 use super::dag::{Dag, EdgeRefusal};
+use super::overlap::ExpectedPath;
 use super::plan_keys::{key_rule, valid_key};
 use super::{ChecklistName, HoldReason, LabelName, StepText, TaskDescription, TaskKind, TaskTitle};
 use crate::reviews::human_review_reason;
@@ -64,6 +65,8 @@ pub struct PlannedTask {
     pub main_approves: bool,
     /// The task is a feature parent: its acceptance is a whole user flow, so it completes by its children only after a passed flow test.
     pub feature: bool,
+    /// The files or folders the task is expected to change, a scheduling input that a start compares with the live assignments.
+    pub expected_paths: Vec<ExpectedPath>,
 }
 
 /// Checks plan-local names and review reasons. Edges use the same DAG rules as individual task commands after references resolve.
@@ -402,6 +405,7 @@ mod tests {
             checklist: Vec::new(),
             main_approves: false,
             feature: false,
+            expected_paths: Vec::new(),
         }
     }
 

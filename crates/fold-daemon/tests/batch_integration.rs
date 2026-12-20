@@ -1589,10 +1589,16 @@ async fn a_member_with_only_a_comment_holds_the_batch_and_the_review_lead_hears_
     let sink = std::sync::Arc::clone(&heard);
     scene.fx.handle.push.register_stdin(
         &AgentName::parse("lead").unwrap(),
-        std::sync::Arc::new(move |text: &str| {
-            sink.lock().unwrap().push(text.to_owned());
-            true
-        }),
+        std::sync::Arc::new(
+            move |text: &str, receipt: Option<fold_daemon::push::Receipt>| {
+                // The turn stands for one whose answer is still to come.
+                if let Some(receipt) = receipt {
+                    receipt.forget();
+                }
+                sink.lock().unwrap().push(text.to_owned());
+                true
+            },
+        ),
     );
     let batch = scene.batch(&[1, 2]).await;
     scene
@@ -1674,12 +1680,18 @@ fn listen(scene: &Scene, text: &'static str) -> std::sync::Arc<std::sync::Mutex<
     let sink = std::sync::Arc::clone(&heard);
     scene.fx.handle.push.register_stdin(
         &AgentName::parse("lead").unwrap(),
-        std::sync::Arc::new(move |line: &str| {
-            if line.contains(text) {
-                sink.lock().unwrap().push(line.to_owned());
-            }
-            true
-        }),
+        std::sync::Arc::new(
+            move |line: &str, receipt: Option<fold_daemon::push::Receipt>| {
+                // The turn stands for one whose answer is still to come.
+                if let Some(receipt) = receipt {
+                    receipt.forget();
+                }
+                if line.contains(text) {
+                    sink.lock().unwrap().push(line.to_owned());
+                }
+                true
+            },
+        ),
     );
     heard
 }

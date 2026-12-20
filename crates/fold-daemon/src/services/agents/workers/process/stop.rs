@@ -3,20 +3,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use fold_core::config::Runtime;
 use fold_core::events::types;
 use fold_core::{
-    AgentName, EventActor, FoldError, MessageId, NewEvent, Role, TaskId, TaskStatus, WorkerState,
-    codes,
+    AgentName, EventActor, FoldError, GoalId, MessageId, NewEvent, Role, TaskId, TaskStatus,
+    WorkerState, codes,
 };
 use fold_store::agents::{self, ProcessEnd, WorkerProcessRow};
 use fold_store::messages::{self, AskScope};
+use fold_store::tasks::goal_controls;
 use fold_store::{SqliteConnection, StoreError, tasks};
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{Input, Running, Supervisor, lock};
+use super::{Control, Input, Running, Supervisor, lock};
 use crate::services::agents::AgentError;
-use crate::services::agents::claude::{ClaudeInput, OutgoingRequest};
 use crate::services::agents::workers::code_of;
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
@@ -86,6 +87,28 @@ impl Supervisor {
             .stopped)
     }
 
+    /// Stops the task worker `agent` for the pause or cancellation `control` of `goal`, the way [`Supervisor::stop`] does, and records on its row in the transaction that marks it `stopping` that this control stopped it ([`goal_controls::mark_goal_stop`]). That transaction reads the goal's latest control first, so a resume or another control that committed before it leaves the worker running; a resume that commits after it finds the mark and queues the worker. An ended worker is left as it is. Returns whether it stopped a running worker.
+    pub(super) async fn stop_for_goal(
+        &self,
+        agent: &AgentName,
+        goal: GoalId,
+        control: i64,
+    ) -> Result<bool, AgentError> {
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("worker_goal_stop_before");
+        let stop = self
+            .stop_when(
+                agent,
+                |row| row.role == Role::TaskWorker,
+                false,
+                ParkStep::Goal { goal, control },
+            )
+            .await?;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("worker_goal_stop_done");
+        Ok(stop.stopped)
+    }
+
     /// [`Supervisor::stop`] of a worker that `still` holds for, read in the transaction that marks it `stopping`; with `hold`, a supervised main is also held (see [`Supervisor::stop_plain`]); `park` parks the worker (see [`Supervisor::stop_and_park`]), ends its park (see [`Supervisor::stop_plain`]) or keeps it as it is.
     async fn stop_when(
         &self,
@@ -111,7 +134,7 @@ impl Supervisor {
                         agents::hold_worker(tx, row.id, now).await?;
                     }
                     let ended = match &park {
-                        ParkStep::Keep => false,
+                        ParkStep::Keep | ParkStep::Goal { .. } => false,
                         ParkStep::Park(park) => {
                             park_row(tx, &mut buffer, &row, park, now).await?;
                             false
@@ -133,13 +156,23 @@ impl Supervisor {
                 if !still(&row) {
                     return Ok((None, false));
                 }
+                if let ParkStep::Goal { goal, control } = &park
+                    && goal_controls::latest(tx.conn(), *goal)
+                        .await?
+                        .is_none_or(|latest| latest.id != *control)
+                {
+                    return Ok((None, false));
+                }
                 let working = row.state == WorkerState::Working;
                 agents::set_worker_state(tx, row.id, WorkerState::Stopping, now).await?;
                 if hold {
                     agents::hold_worker(tx, row.id, now).await?;
                 }
+                if let ParkStep::Goal { control, .. } = &park {
+                    goal_controls::mark_goal_stop(tx, row.id, *control).await?;
+                }
                 let ended = match &park {
-                    ParkStep::Keep => false,
+                    ParkStep::Keep | ParkStep::Goal { .. } => false,
                     ParkStep::Park(park) => {
                         park_row(tx, &mut buffer, &row, park, now).await?;
                         false
@@ -169,6 +202,10 @@ impl Supervisor {
                 park_ended,
             });
         };
+        #[cfg(feature = "failpoints")]
+        if matches!(park, ParkStep::Goal { .. }) {
+            fail::fail_point!("worker_goal_stop_marked");
+        }
         let running = lock(&self.inner.running).get(agent).cloned();
         match running {
             Some(run) => self.terminate(&run, working).await,
@@ -182,13 +219,20 @@ impl Supervisor {
 
     /// Stops `agent` in a task of its own, as a worker whose work is done, once its turn has settled (see [`Supervisor::until_turn_settled`]).
     ///
-    /// A worker that kept working meanwhile is stopped only while it is still done by the rule of [`Supervisor::stop_done_workers`] and no user turn waits in its stdin, since a requested change or a message can have given it work again. While the stop waits, the worker's `wait_for_events` returns at once.
+    /// A worker that kept working meanwhile is stopped only while it is still done by the rule of [`Supervisor::stop_done_workers`] and no user turn waits in its stdin, since a requested change or a message can have given it work again. An omp reviewer's process instead holds every turn that comes while it finishes (see [`super::omp::FinishingTurns`]) and stops: one whose proposal has its verdict can take no turn, and a version added meanwhile is owed to it after the stop. The review that the stop owes it takes the held turns; without one they are dropped, as a notice to a stopped worker is, and a message they were about is served as any message to a stopped reviewer is. A stop that leaves it running gives them to its process. While the stop waits, the worker's `wait_for_events` returns at once.
     ///
     /// The worker is marked finishing before the task runs, so a handoff that the next event of the bus gives it, such as the conflict of the integration its approval started, sees the stop and waits for it (see [`Supervisor::until_stop_settled`]).
     pub(super) fn spawn_stop(&self, agent: AgentName) {
         self.inner.finishing.send_modify(|set| {
             set.insert(agent.clone());
         });
+        let omp = lock(&self.inner.running)
+            .get(&agent)
+            .filter(|run| run.runtime == Runtime::Omp)
+            .map(|run| run.generation);
+        if let Some(generation) = omp {
+            lock(&self.inner.finishing_turns).begin(&agent, generation);
+        }
         let supervisor = self.clone();
         tokio::spawn(async move {
             // A worker that answers beyond the limits stops by the rule of its answer, whatever its owed work waits for.
@@ -204,12 +248,21 @@ impl Supervisor {
                 Settled::TurnEnded => supervisor.still_done(&agent, false).await,
                 Settled::InTurn => supervisor.still_done(&agent, true).await,
             };
-            if stop && let Err(error) = supervisor.stop(&agent).await {
+            let stopped = stop && supervisor.stop(&agent).await.unwrap_or_else(|error| {
                 tracing::warn!(%agent, code = code_of(&error), "could not stop a finished worker");
-            }
+                false
+            });
+            // The hold ends before the finishing mark, so a turn that comes after the hold reaches the process as it would without a stop.
+            let held = lock(&supervisor.inner.finishing_turns).end(&agent);
             supervisor.inner.finishing.send_modify(|set| {
                 set.remove(&agent);
             });
+            let Some(held) = held else { return };
+            if stopped {
+                supervisor.resume_owed_review_with(&agent, &held).await;
+            } else if let Some(run) = lock(&supervisor.inner.running).get(&agent) {
+                let _ = run.input.send(Input::Turn(held));
+            }
         });
     }
 
@@ -310,15 +363,26 @@ impl Supervisor {
         tokio::time::timeout(most, settled).await.unwrap_or(false)
     }
 
-    /// Whether `agent` is still a finished worker after the wait for its turn: done by the rule of [`Supervisor::stop_done_workers`], with no user turn waiting in its stdin besides the turn it is `in_turn`.
+    /// Whether `agent` is still a finished worker after the wait for its turn: done by the rule of [`Supervisor::stop_done_workers`], with no user line written to its stdin since the turn it is `in_turn` began, or since its turn ended.
     async fn still_done(&self, agent: &AgentName, in_turn: bool) -> bool {
-        let queued = lock(&self.inner.running)
-            .get(agent)
-            .is_some_and(|run| run.open_turns.load(Ordering::SeqCst) > u64::from(in_turn));
+        let queued = lock(&self.inner.running).get(agent).is_some_and(|run| {
+            if in_turn {
+                run.turns.joined() > 0
+            } else {
+                run.turns.is_open()
+            }
+        });
         if queued {
             // The waiting turn, such as fold's message about a check run's end, may leave the work done: its end looks again.
             lock(&self.inner.kept_waiting).insert(agent.clone());
             return false;
+        }
+        // An omp reviewer takes no turn while fold finishes it, and its review pin refuses every turn once its proposal has a verdict: it stops, and a version that came meanwhile waits for the owed review after the stop.
+        if lock(&self.inner.running)
+            .get(agent)
+            .is_some_and(|run| run.runtime == Runtime::Omp)
+        {
+            return true;
         }
         match self.done_among(Some(agent)).await {
             Ok(done) => done.contains(agent),
@@ -441,13 +505,8 @@ impl Supervisor {
     pub(super) async fn terminate(&self, run: &Running, working: bool) {
         let timeouts = *lock(&self.inner.timeouts);
         if working {
-            let interrupt = ClaudeInput::ControlRequest {
-                request_id: self.request_id(),
-                request: OutgoingRequest::Interrupt,
-            };
-            if let Ok(line) = interrupt.to_line() {
-                let _ = run.input.send(Input::Line(line));
-            }
+            let interrupt = Control::Interrupt(self.request_id());
+            let _ = run.input.send(Input::Control(interrupt));
         }
         let _ = run.input.send(Input::Close);
         let mut exited = run.exited.clone();
@@ -650,7 +709,7 @@ impl Supervisor {
         }
     }
 
-    /// Stops every short-lived worker that has been idle for its role's `idle_minutes` at `now`, except one whose turn waits for the network, a usage limit or a working login, and except while the project's agents are paused: a resume gives each worker a new idle time. A worker is stopped only while it is still idle since the same moment, so one that took a turn after the rows were read keeps running. A worker that cannot be stopped is logged and the sweep goes on. Returns the agents it stopped.
+    /// Stops every short-lived worker that has been idle for its role's `idle_minutes` at `now`, except one whose turn waits for the network, a usage limit or a working login, a task worker that a paused goal holds, and except while the project's agents are paused: a resume gives each worker a new idle time. A worker is stopped only while it is still idle since the same moment, so one that took a turn after the rows were read keeps running. A worker that cannot be stopped is logged and the sweep goes on. Returns the agents it stopped.
     pub async fn sweep_idle(
         &self,
         now: fold_core::Timestamp,
@@ -667,12 +726,17 @@ impl Supervisor {
             .await
             .map_err(StoreError::from)?;
         let rows = agents::list_running_worker_processes(&mut conn).await?;
+        let held = fold_store::tasks::goal_controls::held(&mut conn).await?;
         drop(conn);
         let mut stopped = Vec::new();
         for row in rows {
             let Some(minutes) = config.role(row.role).idle_minutes else {
                 continue;
             };
+            if row.role == Role::TaskWorker && row.tasks.iter().any(|task| held.contains_key(task))
+            {
+                continue;
+            }
             // A worker whose turn waits is idle only until fold runs that turn again.
             let Some(since) = row
                 .idle_since
@@ -886,6 +950,8 @@ impl Drop for KillLeft<'_> {
 enum ParkStep<'a> {
     /// Leaves the park as it is, such as fold's stop of a finished worker.
     Keep,
+    /// Stops a running task worker for the goal control row `control` of `goal`, a pause or a cancellation, while it is still the goal's latest control, and records the goal stop on the row; leaves an ended row as it is.
+    Goal { goal: GoalId, control: i64 },
     /// Parks the worker.
     Park(&'a Park),
     /// Ends the park with its waits, as the given actor: the plain stop of `stop_worker`.

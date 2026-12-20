@@ -6,6 +6,7 @@ use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::common::acceptance::{HUMAN, Harness, SLUG};
+use crate::flow_tests::copy_report;
 use crate::worker_resume::MAIN;
 use crate::workers_support::FakeClaude;
 
@@ -15,7 +16,7 @@ const WAIT: Duration = Duration::from_secs(20);
 
 fn notice(task: &str) -> String {
     format!(
-        "#{task} is ready to test. Every child is Done. Start the preview with `make up`. Seed it with `make seed`. Open it at http://localhost:8080. Run the whole user flow, then call record_flow_test with the result and the evidence."
+        "#{task} is ready to test. Every child is Done. Call create_main_copy and work only in that copy. Start the preview with `make up`. Seed it with `make seed`. Open it at http://localhost:8080. Run the whole user flow, then call record_flow_test with its copy and origin, the result and the evidence."
     )
 }
 
@@ -63,10 +64,6 @@ async fn child(h: &Harness, title: &str) -> String {
     created["id"].as_str().unwrap().to_owned()
 }
 
-fn later(h: &Harness) {
-    h.project.clock().advance(Duration::from_secs(1)).unwrap();
-}
-
 async fn parent(h: &Harness) -> Value {
     h.call(MAIN, "get_task", json!({"id": "T-1"})).await
 }
@@ -92,20 +89,19 @@ async fn acceptance_91_a_feature_parent_is_done_after_a_passed_flow_test() {
     assert_eq!(view["feature"], true, "{view}");
     assert_eq!(view["waits_for"]["kind"], "dependency", "{view}");
 
-    // The flow test is refused while a child is open.
+    // Keep the clock fixed through both rounds of testing and their ready notices.
+    let early_copy = h.call(MAIN, "create_main_copy", json!({})).await;
     let early = h
         .refused(
             MAIN,
             "record_flow_test",
-            json!({"task": "T-1", "passed": true, "evidence": "ran it"}),
+            copy_report("T-1", &early_copy, true, "Signed in"),
         )
         .await;
     assert_eq!(early["code"], "feature_children_not_done", "{early}");
 
-    later(&h);
     done_by_human(&h, "T-2").await;
     assert_eq!(notices(&h, "T-1").await, 0);
-    later(&h);
     done_by_human(&h, "T-3").await;
 
     // The last child is Done: the main agent gets one notice and the parent waits for the flow test.
@@ -118,14 +114,10 @@ async fn acceptance_91_a_feature_parent_is_done_after_a_passed_flow_test() {
     assert_eq!(view["waits_for"]["next"], MAIN, "{view}");
 
     // A failed test keeps the parent open, sends no second notice and keeps the wait.
-    later(&h);
-    let failed = h
-        .call(
-            MAIN,
-            "record_flow_test",
-            json!({"task": "T-1", "passed": false, "evidence": "Sign-out left the session open"}),
-        )
-        .await;
+    let first_copy = h.call(MAIN, "create_main_copy", json!({})).await;
+    let failure = copy_report("T-1", &first_copy, false, "Sign-out left the session open");
+    let failed = h.call(MAIN, "record_flow_test", failure.clone()).await;
+    assert_eq!(h.call(MAIN, "record_flow_test", failure).await, failed);
     assert_eq!(
         failed,
         json!({"task": "T-1", "result": "failed", "done": false})
@@ -133,25 +125,34 @@ async fn acceptance_91_a_feature_parent_is_done_after_a_passed_flow_test() {
     let view = parent(&h).await;
     assert_ne!(view["status"], "done", "{view}");
     assert_eq!(view["waits_for"]["kind"], "flow_test", "{view}");
+    assert_eq!(view["flow_tests"][0]["current"], true, "{view}");
     assert_eq!(notices(&h, "T-1").await, 1);
 
     // A fix child makes the parent wait for it; when it is Done the main agent gets a second notice.
+    let pending = h.call(MAIN, "create_main_copy", json!({})).await;
     let fix = child(&h, "Close the session on sign-out").await;
     assert_eq!(fix, "T-4");
     assert_eq!(parent(&h).await["waits_for"]["kind"], "dependency");
-    later(&h);
     done_by_human(&h, "T-4").await;
     until_notices(&h, "T-1", 2).await;
-
-    // A pass recorded after the fix completes the parent.
-    later(&h);
-    let passed = h
-        .call(
+    let stale = h
+        .refused(
             MAIN,
             "record_flow_test",
-            json!({"task": "T-1", "passed": true, "evidence": "Signed in, out and in again"}),
+            copy_report("T-1", &pending, true, "Signed out before the fix"),
         )
         .await;
+    assert_eq!(stale["code"], "flow_origin_stale", "{stale}");
+    assert_eq!(h.completions("T-1").await, 0);
+    let view = parent(&h).await;
+    assert_eq!(view["flow_tests"][0]["current"], false, "{view}");
+    assert_eq!(view["waits_for"]["kind"], "flow_test", "{view}");
+
+    // Only the fresh retest completes the parent, once even if its response was lost.
+    let retest = h.call(MAIN, "create_main_copy", json!({})).await;
+    let pass = copy_report("T-1", &retest, true, "Signed in, out and in again");
+    let passed = h.call(MAIN, "record_flow_test", pass.clone()).await;
+    assert_eq!(h.call(MAIN, "record_flow_test", pass).await, passed);
     assert_eq!(
         passed,
         json!({"task": "T-1", "result": "passed", "done": true})
@@ -170,6 +171,14 @@ async fn acceptance_91_a_feature_parent_is_done_after_a_passed_flow_test() {
         "newest first"
     );
     assert_eq!(tests[0]["by"], MAIN);
+    assert_eq!(tests[0]["origin"], retest["origin"]);
+    assert_eq!(tests[1]["origin"], first_copy["origin"]);
+    assert_eq!(tests[0]["revision"], "r1");
+    assert_eq!(tests[1]["revision"], "r1");
+    assert_eq!(tests[0]["at"], tests[1]["at"]);
+    assert_eq!(tests[0]["current"], true);
+    assert_eq!(tests[1]["current"], false);
+    assert_eq!(notices(&h, "T-1").await, 2);
 
     // The events name the result and never the evidence text.
     let recorded: Vec<_> = h

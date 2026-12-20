@@ -67,6 +67,64 @@ describe("eventLine", () => {
     expect(eventLine(event("constructor")).text).toBe("event constructor");
   });
 
+  it("distinguishes returned goals and terminal consent from typed approvals", () => {
+    expect(
+      eventLine(
+        event("goal.decided", {
+          data: { action: "return", goal: "G-2", version: 3 },
+        }),
+      ),
+    ).toMatchObject({ text: "returned G-2 v3 for changes", emphasis: false });
+    const line = (action: string) =>
+      eventLine(
+        event("plan.decided", {
+          data: { action, plan: "sync", version: 2 },
+        }),
+      );
+    expect(line("approve_and_publish")).toMatchObject({
+      text: "approved and published sync v2",
+      emphasis: true,
+    });
+    expect(line("terminal_consent")).toMatchObject({
+      text: "published sync v2 with terminal consent",
+      emphasis: false,
+    });
+    expect(line("delegated")).toMatchObject({
+      text: "published sync v2 under the goal's delegation",
+      emphasis: false,
+    });
+    expect(line("unknown").text).toBe("reviewed sync v2");
+  });
+
+  it("names the goal version whose delegation a person granted or withdrew", () => {
+    const line = (type: string) =>
+      eventLine(event(type, { data: { goal: "G-7", version: 1 } })).text;
+    expect(line("goal.delegation_granted")).toBe(
+      "granted the delegation of G-7 v1",
+    );
+    expect(line("goal.delegation_revoked")).toBe(
+      "withdrew the delegation of G-7 v1",
+    );
+  });
+
+  it("names the goal a person paused, resumed or cancelled", () => {
+    const line = (type: string) =>
+      eventLine(event(type, { data: { goal: "G-7", version: 2 } })).text;
+    expect(line("goal.paused")).toBe("paused G-7 v2");
+    expect(line("goal.resumed")).toBe("resumed G-7 v2");
+    expect(line("goal.cancelled")).toBe("cancelled G-7 v2");
+  });
+
+  it("names the task a person moved and the milestone it moved to", () => {
+    const moved = eventLine(
+      event("milestone.task_transferred", {
+        task: "T-4",
+        data: { from: "MS-1", milestone: "MS-3", goal: "G-2", version: 1 },
+      }),
+    );
+    expect(moved.text).toBe("moved T-4 to MS-3");
+  });
+
   it("reads review verdicts with the version they reviewed", () => {
     const line = (verdict: unknown) =>
       eventLine(event("review.submitted", { data: { verdict, version: 2 } }));
@@ -359,6 +417,67 @@ describe("eventLine", () => {
     );
     expect(line("area.updated")).toBe("changed the profile of an area");
     expect(line("workers.limits_changed")).toBe("changed the worker limits");
+    expect(line("workers.roles_changed")).toBe(
+      "changed the runtime, model or effort for new assignments",
+    );
+    expect(
+      line("experiment.started", {
+        experiment: "X-2",
+        role: "task_worker",
+        variable: "cache_ttl",
+      }),
+    ).toBe("started X-2 on the cache ttl of task workers");
+    expect(line("experiment.started", {})).toBe("started an experiment");
+    expect(
+      line("experiment.decided", { experiment: "X-2", decision: "adopt" }),
+    ).toBe("decided to adopt the treatment of X-2");
+    expect(
+      line("experiment.decided", { experiment: "X-2", decision: "reject" }),
+    ).toBe("decided to reject the treatment of X-2");
+    expect(line("experiment.decided", {})).toBe("decided an experiment");
+    expect(line("team_mode.changed", { mode: "compact" })).toBe(
+      "turned on the compact team: the main agent may start task workers",
+    );
+    expect(line("team_mode.changed", { mode: "standard" })).toBe(
+      "chose the standard team: area leads start task workers",
+    );
+    expect(line("team_mode.changed", {})).toBe("changed the team mode");
+    expect(line("knowledge.recorded", { entry: "K-2", kind: "rule" })).toBe(
+      "proposed the project rule K-2",
+    );
+    expect(
+      line("knowledge.recorded", { entry: "K-1", kind: "observation" }),
+    ).toBe("recorded the observation K-1");
+    expect(line("knowledge.recorded", {})).toBe("recorded an observation");
+    expect(line("knowledge.recorded", { kind: "rule" })).toBe(
+      "proposed a project rule",
+    );
+    for (const [action, wanted] of [
+      ["verify", "verified K-1"],
+      ["reject", "rejected K-1"],
+      ["retire", "retired K-1"],
+      ["supersede", "superseded K-1"],
+      ["other", "decided K-1"],
+    ]) {
+      expect(line("knowledge.decided", { entry: "K-1", action })).toBe(wanted);
+    }
+    expect(
+      line("knowledge.decided", {
+        entry: "K-1",
+        action: "supersede",
+        superseded_by: "K-3",
+      }),
+    ).toBe("superseded K-1 with K-3");
+    expect(line("knowledge.decided", {})).toBe("decided an entry");
+    expect(line("knowledge.switched", { enabled: true })).toBe(
+      "turned knowledge on for the agents",
+    );
+    expect(line("knowledge.switched", { enabled: false })).toBe(
+      "turned knowledge off for the agents",
+    );
+    expect(line("worker.route_planned", { agent: "review-1" })).toBe(
+      "pinned the current role settings to review-1 for its next start",
+    );
     expect(line("project.paused")).toBe("paused every agent of the project");
     expect(line("project.resumed")).toBe("resumed the agents of the project");
     expect(line("task.reported")).toBe(
@@ -424,11 +543,28 @@ describe("eventLine", () => {
       "web-lead cannot reach the model",
     );
     expect(line("workers.account_changed", { old: null, new: "work-a" })).toBe(
-      "gave the workers the account work-a",
+      "selected the project account work-a",
     );
     expect(line("workers.account_changed", { old: "work-a", new: null })).toBe(
-      "gave the workers the account default",
+      "selected the project account default",
     );
+    expect(
+      line("worker.route_bound", {
+        agent: "web-lead",
+        role: "area_lead",
+        runtime: "claude",
+        account: "work-b",
+        fresh_session: true,
+      }),
+    ).toBe("launched web-lead with Claude Code on work-b in a new session");
+    expect(
+      line("worker.route_bound", {
+        agent: "web-lead",
+        runtime: "claude",
+        account: "default",
+        fresh_session: false,
+      }),
+    ).toBe("launched web-lead with Claude Code on default");
     expect(
       line("worker.waiting", { agent: "web-lead", reason: "network" }),
     ).toBe(
@@ -489,6 +625,19 @@ describe("eventLine", () => {
         told: ["web-lead"],
       }),
     ).toBe("saw web-worker failed without a report and told web-lead");
+    expect(
+      line("worker.repeating", {
+        agent: "web-worker",
+        tool: "get_task",
+        code: "task_not_found",
+        count: 3,
+      }),
+    ).toBe(
+      "saw web-worker repeat a refused get_task call 3 times and told its lead",
+    );
+    expect(line("worker.repeating", {})).toBe(
+      "saw a worker repeat a refused call and told its lead",
+    );
     expect(line("worker.refreshed", { agent: "web-lead", handoff: true })).toBe(
       "gave web-lead a fresh context with its hand-off note",
     );
@@ -898,6 +1047,14 @@ describe("eventLine", () => {
     );
     expect(eventLine(event("checks.flaky")).text).toBe(
       "marked failed checks of T-12 as flaky",
+    );
+    expect(
+      eventLine(event("checks.repeated_failure", { data: { count: 2 } })).text,
+    ).toBe(
+      "saw the checks of T-12 fail the same way 2 times and refuses another run of the same files",
+    );
+    expect(eventLine(event("checks.repeated_failure")).text).toBe(
+      "saw the checks of T-12 fail the same way again and refuses another run of the same files",
     );
   });
 

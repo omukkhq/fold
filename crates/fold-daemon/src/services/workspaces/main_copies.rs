@@ -1,5 +1,6 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -9,7 +10,8 @@ use std::sync::{Arc, OnceLock};
 
 use fold_core::object::ObjectHash;
 use fold_core::{Actor, FoldError, ProjectPaths, RevisionId, Timestamp, codes, policy};
-use fold_store::{StoreError, workspaces};
+use fold_store::tasks::flow_tests;
+use fold_store::{Store, StoreError, agents};
 use fold_vcs::materialise::{MaterialiseOptions, materialise};
 use fold_vcs::paths::RepoPath;
 use fold_vcs::platform::{Capabilities, sync_dir};
@@ -17,7 +19,8 @@ use fold_vcs::shared::read_shared;
 use serde_json::json;
 
 use super::{WorkspaceError, WorkspaceService, blocking, open_objects};
-use crate::services::agents::starter_in;
+use crate::services::agents::{starter_in, starter_of};
+use crate::services::random_secret;
 
 /// The folder below the daemon's data folder that holds each project's copies of main, one subfolder per project slug, outside every project folder, so tools that search parent folders, such as Node's module lookup or Git, never find the project's own files.
 pub const MAIN_COPIES_DIR: &str = "main-copies";
@@ -58,16 +61,26 @@ impl MainCopies {
     }
 
     /// Removes the copies made longer ago than [`MAIN_COPY_LIFETIME_MS`] before `now`, and what a make that stopped part way left, when the daemon opens the project. The open starts it in its own task, because the removal of a copy that holds a stack's installed dependencies can take long and the open holds the lock of every project's open. A failure is logged by copy name.
-    pub async fn sweep(self: Arc<Self>, now: Timestamp) {
+    pub async fn sweep(self: Arc<Self>, store: Store, now: Timestamp) {
         let Ok(dir) = self.dir() else {
             return;
         };
         let held = Arc::clone(&self.lock).lock_owned().await;
-        let swept = blocking(move || {
-            let _held = held;
-            sweep(&dir, now);
-            Ok(())
-        })
+        let swept = async {
+            let files = CopyFiles::read(dir).await?;
+            // A pre-upgrade folder or marker might be the only trace of an issued name.
+            if !files.observed.is_empty() {
+                store
+                    .write(async |tx| flow_tests::remember_copies(tx, &files.observed).await)
+                    .await?;
+            }
+            blocking(move || {
+                let _held = held;
+                files.sweep(now);
+                Ok(())
+            })
+            .await
+        }
         .await;
         if let Err(error) = swept {
             tracing::warn!(code = ?error.code(), "the cleanup of the copies of main stopped");
@@ -111,6 +124,8 @@ impl FromStr for MainCopyName {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainCopy {
     pub copy: MainCopyName,
+    /// The public reference to this exact capture. A name or revision alone is not evidence.
+    pub origin: String,
     /// The absolute path of the copy's folder.
     pub path: PathBuf,
     /// One line that says what the copy holds besides the tracked files: the shared paths it got, or that it got none.
@@ -118,25 +133,66 @@ pub struct MainCopy {
 }
 
 impl WorkspaceService {
-    /// Makes a copy of main for the main agent's flow test (`policy::can_make_main_copy`): main's head is read once, and the tracked files of its tree are written into a new folder `<copy folder>/<revision>-<n>`, with the next number for that revision, together with a real copy of each of the project's shared paths as the project folder holds it then ([`copy_shared`]), so the stack never writes into the project folder. The copy belongs to no workspace, so no integration, sync, restore or gc writes into it. The files are written into a staging folder that is renamed to the copy's name only after the creation time is written beside it, so a stop part way leaves no copy without a time; the copies made longer ago than [`MAIN_COPY_LIFETIME_MS`] are removed first, and a failure of that cleanup is logged and never fails the create.
+    /// Reserve a name and snapshot main and the completion boundary together. Only the copy
+    /// lock spans materialisation: integrations are free to continue. An interrupted create
+    /// consumes the name but has no usable origin until the placed copy is registered.
     pub async fn create_main_copy(&self, actor: &Actor) -> Result<MainCopy, WorkspaceError> {
         self.check_main_copy_actor(actor).await?;
         let dir = self.main_copies.dir()?;
         let held = Arc::clone(&self.main_copies.lock).lock_owned().await;
-        let head = workspaces::head(self.store.read()).await?.ok_or_else(|| {
-            FoldError::new(codes::REVISION_NOT_FOUND, "main has no revision")
-                .with_hint("run `fld init` to create the first revision")
-        })?;
-        let now = self.clock.now();
+        let files = CopyFiles::read(dir).await?;
+        let origin = random_secret()?;
+        let (capture, now) = self
+            .store
+            .write(async |tx| {
+                let starter = starter_of(tx, actor).await?;
+                policy::can_make_main_copy(&starter).map_err(FoldError::from)?;
+                let Actor::Agent(agent) = actor else {
+                    return Err(WorkspaceError::Store(StoreError::Invalid(
+                        "a copy requires an agent",
+                    )));
+                };
+                let agent = agents::find_agent(tx.conn(), &agent.agent)
+                    .await?
+                    .ok_or(StoreError::Corrupt("agents.name"))?;
+                let now = self.clock.now();
+                let capture = flow_tests::reserve_copy(tx, agent.id, &files.observed, now)
+                    .await?
+                    .ok_or_else(|| {
+                        FoldError::new(codes::REVISION_NOT_FOUND, "main has no revision")
+                            .with_hint("run `fld init` to create the first revision")
+                    })?;
+                Ok((capture, now))
+            })
+            .await?;
         let paths = self.paths.clone();
-        let (revision, tree) = (head.number, head.tree_hash);
-        let copy = blocking(move || {
-            let _held = held;
-            sweep(&dir, now);
-            make(&paths, &dir, revision, tree, now)
+        let name = MainCopyName {
+            revision: capture.revision,
+            number: capture.number,
+        };
+        let tree = capture.tree;
+        let (held, dir, copy) = blocking(move || {
+            files.sweep(now);
+            let copy = make(&paths, &files.dir, name, tree, now, origin)?;
+            Ok((held, files.dir, copy))
         })
         .await?;
-        tracing::info!(copy = %copy.copy, "a copy of main was made");
+        if let Err(error) = self
+            .store
+            .write(async |tx| flow_tests::register_copy(tx, &capture, &copy.origin).await)
+            .await
+        {
+            let removed = blocking(move || {
+                let _held = held;
+                remove(&dir, name)
+            })
+            .await;
+            if let Err(cleanup) = removed {
+                tracing::warn!(copy = %name, code = cleanup.log_code(), "an unregistered copy of main was not removed");
+            }
+            return Err(error.into());
+        }
+        tracing::info!(copy = %name, "a copy of main was made");
         Ok(copy)
     }
 
@@ -153,6 +209,19 @@ impl WorkspaceService {
         })?;
         let dir = self.main_copies.dir()?;
         let held = Arc::clone(&self.main_copies.lock).lock_owned().await;
+        // A manual removal can win the race with the first sweep after an upgrade.
+        let (dir, present) = blocking(move || {
+            let present = entry_exists(&dir.join(name.to_string()))?
+                || entry_exists(&created_path(&dir, name))?;
+            Ok((dir, present))
+        })
+        .await?;
+        if present {
+            let observed = BTreeMap::from([(name.revision, name.number)]);
+            self.store
+                .write(async |tx| flow_tests::remember_copies(tx, &observed).await)
+                .await?;
+        }
         blocking(move || {
             let _held = held;
             remove(&dir, name)
@@ -189,21 +258,18 @@ pub(crate) async fn remove_project_copies(slug: String, dir: PathBuf) {
     }
 }
 
-/// Makes a copy of `tree` of `revision` in `dir`. Blocking; the caller holds the project's lock of the copies.
+/// Places the reserved tree and a real copy of each shared path in a private folder.
 fn make(
     paths: &ProjectPaths,
     dir: &Path,
-    revision: RevisionId,
+    name: MainCopyName,
     tree: ObjectHash,
     now: Timestamp,
+    origin: String,
 ) -> Result<MainCopy, FoldError> {
     private_dirs(dir).map_err(io_error)?;
     let caps = Capabilities::probe(dir).map_err(io_error)?;
     let objects = open_objects(paths)?;
-    let name = MainCopyName {
-        revision,
-        number: next_number(dir, revision).map_err(io_error)?,
-    };
     let staging = staging_dir(dir).map_err(io_error)?;
     let written = materialise(
         &objects,
@@ -227,16 +293,23 @@ fn make(
     };
     let path = dir.join(name.to_string());
     let record = created_path(dir, name);
-    let placed = fs::write(&record, now.as_millis().to_string())
-        .and_then(|()| fs::rename(&staging, &path))
-        .and_then(|()| sync_dir(dir));
+    let mut marker = fs::File::create_new(&record).map_err(|error| {
+        let _ = fs::remove_dir_all(&staging);
+        io_error(error)
+    })?;
+    let placed = write!(marker, "{}", now.as_millis()).and_then(|()| fs::rename(&staging, &path));
     if let Err(error) = placed {
         let _ = fs::remove_dir_all(&staging);
         let _ = fs::remove_file(&record);
         return Err(io_error(error));
     }
+    if let Err(error) = sync_dir(dir) {
+        let _ = remove_copy(dir, name);
+        return Err(io_error(error));
+    }
     Ok(MainCopy {
         copy: name,
+        origin,
         path,
         holds: holds(&copied),
     })
@@ -383,22 +456,12 @@ fn drop_staging_area(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// One more than the highest number of a copy of `revision` in `dir`, counting a creation time without its copy too, so a name never names two copies.
-fn next_number(dir: &Path, revision: RevisionId) -> io::Result<u32> {
-    let mut highest = 0;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let name = name.strip_suffix(CREATED_SUFFIX).unwrap_or(&name);
-        if let Ok(copy) = name.parse::<MainCopyName>()
-            && copy.revision == revision
-        {
-            highest = highest.max(copy.number);
-        }
+fn entry_exists(path: &Path) -> Result<bool, FoldError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(not_removed(path, &error)),
     }
-    Ok(highest.saturating_add(1))
 }
 
 fn created_path(dir: &Path, name: MainCopyName) -> PathBuf {
@@ -408,18 +471,14 @@ fn created_path(dir: &Path, name: MainCopyName) -> PathBuf {
 /// Removes the copy `name` and then its creation time. Blocking; the caller holds the project's lock of the copies.
 fn remove(dir: &Path, name: MainCopyName) -> Result<(), FoldError> {
     let path = dir.join(name.to_string());
-    match fs::symlink_metadata(&path) {
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let _ = fs::remove_file(created_path(dir, name));
-            return Err(FoldError::new(
-                codes::WORKSPACE_NOT_FOUND,
-                format!("there is no copy of main {name}"),
-            )
-            .with_details([("copy", json!(name.to_string()))])
-            .with_hint("call create_main_copy for a new copy; copies older than 24 hours are removed by themselves"));
-        }
-        Err(error) => return Err(not_removed(&path, &error)),
+    if !entry_exists(&path)? {
+        let _ = fs::remove_file(created_path(dir, name));
+        return Err(FoldError::new(
+            codes::WORKSPACE_NOT_FOUND,
+            format!("there is no copy of main {name}"),
+        )
+        .with_details([("copy", json!(name.to_string()))])
+        .with_hint("call create_main_copy for a new copy; copies older than 24 hours are removed by themselves"));
     }
     remove_copy(dir, name).map_err(|(path, error)| not_removed(&path, &error))?;
     sync_dir(dir).map_err(io_error)
@@ -441,55 +500,68 @@ fn remove_copy(dir: &Path, name: MainCopyName) -> Result<(), (PathBuf, io::Error
     }
 }
 
-/// Removes from `dir` every copy whose creation time is more than [`MAIN_COPY_LIFETIME_MS`] before `now` or cannot be read, every copy without a creation time, and the staging and probe folders of a make that stopped part way. Other entries stay. Each failure is logged by name and the sweep goes on. Blocking; the caller holds the project's lock of the copies, so no make runs meanwhile.
-fn sweep(dir: &Path, now: Timestamp) {
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-        Err(error) => {
-            tracing::warn!(kind = %error.kind(), "the folder of the copies of main could not be read");
-            return;
-        }
-    };
-    let mut copies = Vec::new();
-    let mut times = Vec::new();
-    for entry in entries.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
+/// The same scan drives allocation and cleanup. Even a lone marker or a folder due for
+/// immediate removal must raise the durable high-water mark before anything is removed.
+#[derive(Default)]
+struct CopyFiles {
+    dir: PathBuf,
+    observed: BTreeMap<RevisionId, u32>,
+    copies: BTreeSet<MainCopyName>,
+    partial: Vec<PathBuf>,
+}
+
+impl CopyFiles {
+    async fn read(dir: PathBuf) -> Result<Self, WorkspaceError> {
+        blocking(move || Self::scan(dir).map_err(io_error)).await
+    }
+
+    fn scan(dir: PathBuf) -> io::Result<Self> {
+        let mut files = Self {
+            dir,
+            ..Self::default()
         };
-        if name.starts_with(STAGING_PREFIX) || name.starts_with(PROBE_PREFIX) {
-            if let Err(error) = fs::remove_dir_all(entry.path()) {
-                tracing::warn!(folder = %name, kind = %error.kind(), "a folder that a stopped copy of main left was not removed");
+        let entries = match fs::read_dir(&files.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(files),
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let file = entry.file_name();
+            let Some(name) = file.to_str() else { continue };
+            if name.starts_with(STAGING_PREFIX) || name.starts_with(PROBE_PREFIX) {
+                files.partial.push(entry.path());
+                continue;
             }
-        } else if let Some(copy) = name.strip_suffix(CREATED_SUFFIX) {
-            if let Ok(copy) = copy.parse::<MainCopyName>() {
-                times.push(copy);
-            }
-        } else if let Ok(copy) = name.parse::<MainCopyName>() {
-            copies.push(copy);
-        }
-    }
-    let mut due: Vec<MainCopyName> = copies
-        .iter()
-        .filter(|copy| !times.contains(copy))
-        .copied()
-        .collect();
-    due.extend(
-        times
-            .into_iter()
-            .filter(|copy| expired(&created_path(dir, *copy), now)),
-    );
-    due.sort();
-    due.dedup();
-    for copy in due {
-        match remove_copy(dir, copy) {
-            Ok(()) => tracing::info!(copy = %copy, "an old copy of main was removed"),
-            Err((_, error)) => {
-                tracing::warn!(copy = %copy, kind = %error.kind(), "an old copy of main was not removed");
+            let name = name.strip_suffix(CREATED_SUFFIX).unwrap_or(name);
+            if let Ok(copy) = name.parse::<MainCopyName>() {
+                let max = files.observed.entry(copy.revision).or_default();
+                *max = (*max).max(copy.number);
+                files.copies.insert(copy);
             }
         }
+        Ok(files)
     }
-    let _ = sync_dir(dir);
+
+    fn sweep(&self, now: Timestamp) {
+        for path in &self.partial {
+            if let Err(error) = fs::remove_dir_all(path) {
+                tracing::warn!(folder = %path.display(), kind = %error.kind(), "a folder that a stopped copy of main left was not removed");
+            }
+        }
+        for &copy in &self.copies {
+            if !expired(&created_path(&self.dir, copy), now) {
+                continue;
+            }
+            match remove_copy(&self.dir, copy) {
+                Ok(()) => tracing::info!(copy = %copy, "an old copy of main was removed"),
+                Err((_, error)) => {
+                    tracing::warn!(copy = %copy, kind = %error.kind(), "an old copy of main was not removed");
+                }
+            }
+        }
+        let _ = sync_dir(&self.dir);
+    }
 }
 
 /// Whether the creation time in `record` is more than [`MAIN_COPY_LIFETIME_MS`] before `now`; a time that cannot be read counts as expired.
@@ -516,6 +588,24 @@ fn not_removed(path: &Path, error: &io::Error) -> FoldError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_names_count_before_cleanup_even_without_their_other_half() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        fs::create_dir(path.join("r812-8")).unwrap();
+        fs::write(path.join("r812-12.created"), "unreadable").unwrap();
+        fs::create_dir(path.join("r813-6")).unwrap();
+        fs::write(path.join("r812-40.created.created"), "1").unwrap();
+        let files = CopyFiles::scan(path.to_path_buf()).unwrap();
+        files.sweep(Timestamp::from_millis(1).unwrap());
+        assert_eq!(files.observed[&"r812".parse::<RevisionId>().unwrap()], 12);
+        assert_eq!(files.observed[&"r813".parse::<RevisionId>().unwrap()], 6);
+        assert!(!path.join("r812-8").exists());
+        assert!(!path.join("r812-12.created").exists());
+        assert!(!path.join("r813-6").exists());
+        assert!(path.join("r812-40.created.created").exists());
+    }
 
     #[test]
     fn a_copy_name_is_only_the_exact_form() {

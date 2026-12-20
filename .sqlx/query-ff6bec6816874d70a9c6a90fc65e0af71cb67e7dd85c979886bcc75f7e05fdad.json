@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE up (id, depth) AS (\n               SELECT c.task_id, 1 FROM checklist_items i JOIN checklists c ON c.id = i.checklist_id\n               WHERE i.linked_task_id = (SELECT id FROM tasks WHERE number = ?1)\n               UNION\n               SELECT c.task_id, up.depth + 1 FROM up\n               JOIN checklist_items i ON i.linked_task_id = up.id\n               JOIN checklists c ON c.id = i.checklist_id\n               WHERE up.depth < 1000\n           )\n           SELECT t.number AS \"number!: i64\" FROM up JOIN tasks t ON t.id = up.id\n           WHERE t.feature = 1 ORDER BY up.depth, t.number LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ff6bec6816874d70a9c6a90fc65e0af71cb67e7dd85c979886bcc75f7e05fdad"
+}

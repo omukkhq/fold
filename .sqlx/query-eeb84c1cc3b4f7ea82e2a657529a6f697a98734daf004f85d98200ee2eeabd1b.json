@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO account_selections (provider, old_account, new_account, actor, selected_at)\n         VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "eeb84c1cc3b4f7ea82e2a657529a6f697a98734daf004f85d98200ee2eeabd1b"
+}

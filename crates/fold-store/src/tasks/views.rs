@@ -37,6 +37,7 @@ pub struct WorkspaceTimes {
 pub struct BoardSnapshot {
     /// In number order.
     pub tasks: Vec<TaskRow>,
+    pub owners: BTreeMap<TaskId, super::candidates::TaskOwner>,
     pub labels: BTreeMap<TaskId, Vec<LabelRow>>,
     pub checklists: BTreeMap<TaskId, ChecklistCounts>,
     pub edges: Vec<EdgeRow>,
@@ -81,6 +82,7 @@ pub async fn status_counts(pool: &SqlitePool) -> Result<Vec<(TaskStatus, u32)>, 
 pub async fn board_snapshot(pool: &SqlitePool) -> Result<BoardSnapshot, StoreError> {
     let mut tx = pool.begin().await?;
     let tasks = list_conn(&mut tx, false).await?;
+    let owners = super::candidates::board_owners(&mut tx).await?;
 
     let labels = labels_by_task(&mut tx, false).await?;
 
@@ -217,6 +219,7 @@ pub async fn board_snapshot(pool: &SqlitePool) -> Result<BoardSnapshot, StoreErr
     tx.commit().await?;
     Ok(BoardSnapshot {
         tasks,
+        owners,
         labels,
         checklists,
         edges,

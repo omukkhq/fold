@@ -38,6 +38,7 @@ mod integration;
 mod list;
 mod logs;
 pub mod memory;
+mod repeats;
 mod runner;
 mod setup;
 
@@ -196,7 +197,7 @@ pub(super) enum GateDecision {
 }
 
 impl ReviewService {
-    /// Starts a run of the proposal checks in the actor's own task workspace of `task`, by the worker that owns it: the workspace's recorded files are snapshotted, and that tree on the workspace's base is what is checked. The call returns at once; fold runs the setup and the checks in the workspace and sends the result to the worker as a message from fold. A tree without `fold-checks.toml`, or whose change no proposal check runs for, starts nothing. An invalid file is refused with `checks_file_invalid`, and a second run while one goes in the workspace with `checks_running`.
+    /// Starts a run of the proposal checks in the actor's own task workspace of `task`, by the worker that owns it: the workspace's recorded files are snapshotted, and that tree on the workspace's base is what is checked. The call returns at once; fold runs the setup and the checks in the workspace and sends the result to the worker as a message from fold. A tree without `fold-checks.toml`, or whose change no proposal check runs for, starts nothing. An invalid file is refused with `checks_file_invalid`, a second run while one goes in the workspace with `checks_running`, and a run of files whose last runs on the same base failed the same way twice with `checks_repeated_failure`.
     pub async fn run_checks(&self, actor: &Actor, task: TaskId) -> Result<Started, ReviewError> {
         let workspace = self.checks_workspace(actor, task).await?;
         let snapshot = self.workspaces.snapshot_for_proposal(&workspace).await?;
@@ -450,7 +451,7 @@ impl ReviewService {
         Ok(checking)
     }
 
-    /// Writes the running run of `tree` in `snapped`, with `checks.started`, after the same refusals again on the writer: the task's active workspace is still `snapped` on the same base and owned by the actor's worker. `ticket` is the run's place under `[runs] max_parallel_runs`, which `checks.started` shows while the run waits for it and which is bound to the run once it is written.
+    /// Writes the running run of `tree` in `snapped`, with `checks.started`, after the same refusals again on the writer: the task's active workspace is still `snapped` on the same base and owned by the actor's worker. On the writer too, so that no run can end between the decision and the write, a run of files whose last runs on the same base failed the same way twice is refused with `checks_repeated_failure`, whichever of `run_checks`, `create_proposal` and `update_proposal` asks for it. `ticket` is the run's place under `[runs] max_parallel_runs`, which `checks.started` shows while the run waits for it and which is bound to the run once it is written.
     pub(super) async fn start_proposal_run(
         &self,
         actor: &Actor,
@@ -475,6 +476,8 @@ impl ReviewService {
                     .ok_or_else(|| no_task_workspace(task))?;
                 policy::can_run_checks(actor, live.worker.as_ref()).map_err(FoldError::from)?;
                 same_workspace(snapped, &live)?;
+                repeats::refuse_repeated_failure(tx.conn(), actor, (task, live.base, tree), now)
+                    .await?;
                 let new = NewProposalRun {
                     purpose,
                     task,
@@ -1199,6 +1202,7 @@ pub(super) async fn end_run_with_in_tx(
     }
     let event = event.data(data)?;
     buffer.append(tx, &event, now).await?;
+    repeats::tell_repeated_failure(tx, buffer, run, verdict, now).await?;
     Ok(true)
 }
 

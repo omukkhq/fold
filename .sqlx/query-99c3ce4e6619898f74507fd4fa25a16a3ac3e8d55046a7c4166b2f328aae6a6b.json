@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT p.task_number AS \"task_number!: i64\", g.number AS \"goal!: i64\",\n                  p.goal_version AS \"goal_version!: i64\", p.milestone_number AS \"milestone!: i64\"\n           FROM milestone_task_owners p\n           JOIN goals g ON g.id = p.goal_id\n           JOIN tasks t ON t.number = p.task_number\n           WHERE t.archived_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "task_number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "task_number"
+          }
+        }
+      },
+      {
+        "name": "goal!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "goal_version!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "goal_version"
+          }
+        }
+      },
+      {
+        "name": "milestone!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "milestone_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "99c3ce4e6619898f74507fd4fa25a16a3ac3e8d55046a7c4166b2f328aae6a6b"
+}

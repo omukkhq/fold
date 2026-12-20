@@ -185,7 +185,7 @@ describe("SettingsScreen", () => {
     show();
     expect(
       await screen.findByText(
-        /only a person changes the account and where notices go/,
+        /Sign in as a person to change accounts, agent settings and notices/,
       ),
     ).toBeTruthy();
     const list = await screen.findByRole("list", { name: "Targets" });

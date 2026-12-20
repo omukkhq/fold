@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "ROLLBACK TO fold_preview",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "571618d0e4b294aeab50329d6b1488368a7784e6bd1a6109bbe4e39876b47da4"
+}

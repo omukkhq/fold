@@ -1,4 +1,6 @@
+import { queryOptions } from "@tanstack/react-query";
 import { api } from "./client";
+import { keys } from "./keys";
 import { unwrap } from "./result";
 import { readPages, type Pages } from "./pages";
 import type { components } from "./schema";
@@ -11,6 +13,8 @@ export type MessageAsk = Schemas["MessageAsk"];
 export type MessageChoice = Schemas["MessageChoice"];
 export type ThreadView = Schemas["ThreadView"];
 export type MessageLines = Schemas["MessageLines"];
+export type MainStatus = Schemas["MainStatus"];
+export type MainMessageRequest = Schemas["MainMessageRequest"];
 
 /** A human reply (`reply_to`) or feedback linked to a task. The daemon picks the recipients. */
 export type NewMessage = { body: string } & (
@@ -21,9 +25,9 @@ export type NewMessage = { body: string } & (
 const PAGE_SIZE = 200;
 const MAX_PAGES = 5;
 
-/** The threads that concern the signed-in human, newest first, in at most `MAX_PAGES` pages of `PAGE_SIZE`; `more` says that older threads were left out. The daemon filters them; threads only between agents stay in Activity. */
-export async function listThreads(
+function readThreadPages(
   slug: string,
+  filter: { mine: true } | { main: true } | { proposal: string },
   signal?: AbortSignal,
 ): Promise<Pages<ThreadView>> {
   return readPages(async (before) => {
@@ -32,7 +36,7 @@ export async function listThreads(
         signal,
         params: {
           path: { slug },
-          query: { mine: true, before, limit: PAGE_SIZE },
+          query: { ...filter, before, limit: PAGE_SIZE },
         },
       }),
     );
@@ -40,24 +44,49 @@ export async function listThreads(
   }, MAX_PAGES);
 }
 
-/** The threads with a message linked to the proposal, newest first, in at most `MAX_PAGES` pages of `PAGE_SIZE`; `more` says that older threads were left out. */
-export async function listProposalThreads(
+/** Only threads concerning the signed-in human. The project shell uses this list for personal counts. */
+export function listThreads(slug: string, signal?: AbortSignal) {
+  return readThreadPages(slug, { mine: true }, signal);
+}
+
+/** Threads with a message linked to this proposal. */
+export function listProposalThreads(
   slug: string,
   proposal: string,
   signal?: AbortSignal,
-): Promise<Pages<ThreadView>> {
-  return readPages(async (before) => {
-    const page = await unwrap(
-      api.GET("/api/v1/projects/{slug}/messages", {
-        signal,
-        params: {
-          path: { slug },
-          query: { proposal, before, limit: PAGE_SIZE },
-        },
-      }),
-    );
-    return { items: page.items, next: page.next };
-  }, MAX_PAGES);
+) {
+  return readThreadPages(slug, { proposal }, signal);
+}
+
+/** Shared project conversations include threads started by another human. */
+export const mainThreadsQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.mainThreads(slug),
+    queryFn: ({ signal }) => readThreadPages(slug, { main: true }, signal),
+    staleTime: Infinity,
+  });
+
+export const mainStatusQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.mainStatus(slug),
+    queryFn: ({ signal }) =>
+      unwrap<MainStatus>(
+        api.GET("/api/v1/projects/{slug}/main/status", {
+          signal,
+          params: { path: { slug } },
+        }),
+      ),
+    staleTime: Infinity,
+  });
+
+/** A receipt confirms storage, not that main started or answered. */
+export function sendMainMessage(slug: string, body: MainMessageRequest) {
+  return unwrap<MessageView>(
+    api.POST("/api/v1/projects/{slug}/main/messages", {
+      params: { path: { slug } },
+      body,
+    }),
+  );
 }
 
 /**

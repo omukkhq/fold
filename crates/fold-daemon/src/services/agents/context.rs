@@ -2,13 +2,15 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use fold_core::assignment::{AssignmentFacts, render as render_assignment};
 use fold_core::requests::Requester;
 use fold_core::text::shorten;
-use fold_core::{AgentName, RequestId, TaskId, Timestamp, codes};
+use fold_core::{AgentName, RequestId, Role, TaskId, Timestamp, codes};
 use fold_store::agents::{self, ClaimKind};
-use fold_store::messages;
 use fold_store::tasks::requests;
+use fold_store::{StoreError, messages};
 
+use super::assignment::assignment_or_none;
 use super::main_handoff::{ChangesAfterNote, MainNote};
 use super::overview::OverviewFilter;
 use super::{AgentError, AgentService, taken_over_notice};
@@ -51,6 +53,8 @@ pub struct SessionFacts {
     pub ready: Vec<(TaskId, String)>,
     /// For the interactive main agent, its newest hand-off note; `None` for any other agent and for a main agent without a note.
     pub note: Option<MainNote>,
+    /// For a task worker and a reviewer that fold supervises, its assignment facts, which take the place of its claims. `None` for any other agent, whose summary comes in the first turn of each new session, and for the first start of a session whose first turn carried the summary already.
+    pub assignment: Option<AssignmentFacts>,
 }
 
 /// The session-start answer: the context text, and for the interactive main agent the fold changes after its newest note.
@@ -95,6 +99,7 @@ impl AgentService {
             claims: Vec::new(),
             ready,
             note: None,
+            assignment: None,
         };
         let Some(row) = agents::find_agent(self.store.read(), agent).await? else {
             return Ok(SessionStart {
@@ -105,6 +110,9 @@ impl AgentService {
         facts.registered = true;
         facts.unread = messages::unread_count(self.store.read(), row.id).await?;
         let standing = agents::standing(self.store.read(), agent).await?;
+        if matches!(standing.role, Some(Role::TaskWorker | Role::Reviewer)) {
+            facts.assignment = self.hook_assignment(agent).await;
+        }
         let mut changes_after_note = None;
         if standing.holds_main && standing.role.is_none() {
             facts.note = self.newest_note(agent).await?;
@@ -150,6 +158,31 @@ impl AgentService {
     }
 }
 
+impl AgentService {
+    /// The assignment facts the session-start hook shows the supervised worker `agent`. A session whose first turn fold built with the summary gets none at its first start, so the summary reaches it once; its later starts, such as a resume or a compaction, get it again. The summary only saves the agent reads of its own, so a read that fails is logged by its code and leaves it out rather than failing the hook.
+    async fn hook_assignment(&self, agent: &AgentName) -> Option<AssignmentFacts> {
+        let row = match self.store.read().acquire().await {
+            Ok(mut conn) => agents::find_worker_process(&mut conn, agent).await,
+            Err(error) => Err(StoreError::from(error)),
+        };
+        let row = match row {
+            Ok(row) => row?,
+            Err(error) => {
+                tracing::warn!(%agent, code = error.log_code(), "could not read the worker of an assignment summary");
+                return None;
+            }
+        };
+        if self
+            .workers
+            .as_ref()
+            .is_some_and(|workers| workers.take_summarized(agent, &row.session_id))
+        {
+            return None;
+        }
+        assignment_or_none(&self.store, &row, self.clock.now()).await
+    }
+}
+
 /// Rounded down, so a lease is never shown with more time than it has.
 fn minutes_left(renewed_at: Timestamp, now: Timestamp, lease_minutes: u64) -> u64 {
     let lease = Duration::from_secs(lease_minutes.saturating_mul(60));
@@ -157,7 +190,7 @@ fn minutes_left(renewed_at: Timestamp, now: Timestamp, lease_minutes: u64) -> u6
     lease.saturating_sub(elapsed).as_secs() / 60
 }
 
-/// The context text: the lines at most [`MAX_SESSION_CONTEXT`] characters long, then the main agent's hand-off note with its time and session, at most [`MAX_MAIN_SESSION_CONTEXT`] characters in all.
+/// The context text: the lines at most [`MAX_SESSION_CONTEXT`] characters long, with a supervised worker's assignment summary in place of its claims, then the main agent's hand-off note with its time and session, at most [`MAX_MAIN_SESSION_CONTEXT`] characters in all.
 pub fn render(facts: &SessionFacts) -> String {
     let mut text = String::new();
     let agent = &facts.agent;
@@ -202,11 +235,47 @@ pub fn render(facts: &SessionFacts) -> String {
             );
         }
     }
-    if facts.claims.is_empty() {
+    if !matches!(
+        facts.assignment,
+        Some(AssignmentFacts::TaskWorker(_) | AssignmentFacts::Reviewer(_))
+    ) {
+        claim_lines(&mut text, &facts.claims);
+    }
+    let mut tail = String::new();
+    if facts.ready.is_empty() {
+        tail.push_str("Ready tasks: none.\n");
+    } else {
+        tail.push_str("Ready tasks:\n");
+        for (task, title) in &facts.ready {
+            let _ = writeln!(tail, "- {task} {}", shorten(title, CONTEXT_TITLE));
+        }
+    }
+    if let Some(assignment) = &facts.assignment {
+        // The summary takes the room the other lines leave, so it never pushes the ready tasks out.
+        let budget = MAX_SESSION_CONTEXT
+            .saturating_sub(text.chars().count() + tail.trim_end().chars().count() + 1);
+        let summary = render_assignment(assignment, budget);
+        if !summary.is_empty() {
+            text.push_str(&summary);
+            text.push('\n');
+        }
+    }
+    text.push_str(&tail);
+    let mut context = shorten(text.trim_end(), MAX_SESSION_CONTEXT);
+    if let Some(note) = &facts.note {
+        context.push_str("\n\n");
+        context.push_str(&note.render());
+    }
+    context
+}
+
+/// The claims with the minutes left on each lease, the first [`CONTEXT_CLAIMS`] of them.
+fn claim_lines(text: &mut String, claims: &[ContextClaim]) {
+    if claims.is_empty() {
         text.push_str("Claims: none.\n");
     } else {
         text.push_str("Claims:\n");
-        for claim in facts.claims.iter().take(CONTEXT_CLAIMS) {
+        for claim in claims.iter().take(CONTEXT_CLAIMS) {
             let lease = match claim.minutes_left {
                 0 => "lease expired".to_owned(),
                 1 => "1 minute left".to_owned(),
@@ -214,25 +283,11 @@ pub fn render(facts: &SessionFacts) -> String {
             };
             let _ = writeln!(text, "- {} {}: {lease}", claim.task, claim.kind.as_str());
         }
-        let more = facts.claims.len().saturating_sub(CONTEXT_CLAIMS);
+        let more = claims.len().saturating_sub(CONTEXT_CLAIMS);
         if more > 0 {
             let _ = writeln!(text, "- and {more} more");
         }
     }
-    if facts.ready.is_empty() {
-        text.push_str("Ready tasks: none.\n");
-    } else {
-        text.push_str("Ready tasks:\n");
-        for (task, title) in &facts.ready {
-            let _ = writeln!(text, "- {task} {}", shorten(title, CONTEXT_TITLE));
-        }
-    }
-    let mut context = shorten(text.trim_end(), MAX_SESSION_CONTEXT);
-    if let Some(note) = &facts.note {
-        context.push_str("\n\n");
-        context.push_str(&note.render());
-    }
-    context
 }
 
 impl AgentService {

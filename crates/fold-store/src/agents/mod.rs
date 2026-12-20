@@ -14,20 +14,26 @@ use crate::store::WriteTx;
 use crate::workspaces::WorkspaceState;
 
 mod activity;
+pub mod experiments;
 mod handoffs;
 mod pause;
 mod previous_sessions;
 mod questions;
+pub mod routes;
+mod selections;
+mod session_files;
 mod start_queue;
+mod team_modes;
 mod tool_schemas;
 mod turns;
 mod workers;
 
 pub use activity::agent_activity;
+pub use fold_core::cost::{HelperModel, HelperUsage, TurnModel};
 pub use handoffs::{
-    HandoffRow, OpenProposalRow, OpenTaskRow, handoff_asked, insert_handoff, latest_handoff,
-    latest_handoffs, open_area_proposals, open_area_tasks, refresh_session, session_handoff,
-    set_handoff_asked,
+    AreaTaskState, HandoffRow, OpenProposalRow, OpenTaskRow, area_task_states, handoff_asked,
+    insert_handoff, latest_handoff, latest_handoffs, open_area_proposals, open_area_tasks,
+    refresh_session, session_handoff, set_handoff_asked,
 };
 pub use pause::{PauseRow, pause_state, set_paused, set_resumed};
 pub use previous_sessions::{
@@ -40,21 +46,25 @@ pub use questions::{
     last_answers_by_agent, open_ask_of_thread, open_questions, overdue_tool_questions,
     question_by_id, question_messages, questions_of_worker,
 };
+pub use selections::{AccountSelectionRow, latest_selections, proven_launches, record_selection};
+pub use session_files::{SessionFilesRow, mark_session_removed, removed_session, session_files};
 pub use start_queue::{
     DropReason, NewQueuedStart, QueueEnd, QueuedStartRow, drop_queued_start, insert_queued_start,
-    last_queued_starts_by_area, mark_queued_start_started, merge_into_queued_start, queued_start,
-    waiting_starts,
+    last_queued_starts_by_area, mark_queued_start_started, merge_into_queued_start,
+    queued_resume_holders, queued_start, waiting_starts,
 };
+pub use team_modes::{TeamModeRow, record_team_mode, team_mode};
 pub use tool_schemas::{record_tool_schema_hashes, tool_schema_hashes};
-pub use turns::{CostSlot, CostTotals, cost_groups, cost_slots, cost_totals};
+pub use turns::{CostSlot, CostTotals, cost_groups, cost_slots, cost_totals, turn_contexts};
 pub use workers::{
     AreaRow, BoundWorker, NewWorkerProcess, ProcessEnd, TurnTotals, WorkerPark, WorkerProcessRow,
     areas_of_bound_proposals, bind_proposal, bind_task, claims_held, clear_worker_pid, find_area,
     find_worker_process, hold_worker, insert_area, insert_worker_process, label_id, list_areas,
     list_worker_processes, mark_session_lost, mark_worker_working, proposals_without_verdict,
-    record_exit, record_turn, restart_worker_process, review_lead, reviewers_of_proposal,
-    running_counts, set_area_lead, set_area_profile, set_requested_model, set_worker_context,
-    set_worker_pid, set_worker_state, task_workers_of_task, tasks_awaiting_proposal, worker_held,
+    record_exit, record_interruption, record_turn, restart_worker_process, review_lead,
+    reviewers_of_proposal, running_counts, set_area_lead, set_area_profile, set_requested_model,
+    set_worker_context, set_worker_pid, set_worker_state, task_workers_of_task,
+    tasks_awaiting_proposal, worker_held,
 };
 pub use workers::{EndedWorker, ended_short_lived_workers};
 pub use workers::{
@@ -71,12 +81,12 @@ pub use workers::{
     list_worker_processes_of_role, running_worker_states, worker_agents_of_role,
 };
 pub use workers::{
-    StoredWait, clear_refused_login, clear_turn_wait, record_refused_login, record_turn_wait,
-    refused_logins,
+    StoredWait, clear_refused_login, clear_turn_wait, record_login_hold, record_refused_login,
+    record_turn_wait, refused_logins,
 };
 pub use workers::{
-    clear_turn_error, forget_made_up_model, newest_process_start, process_starts,
-    record_turn_error, set_exit_error, set_fold_fingerprint,
+    clear_turn_error, clear_turn_stop, forget_made_up_model, newest_process_start, process_starts,
+    record_turn_error, restore_turn_stop, set_exit_error, set_fold_fingerprint,
 };
 
 /// Row ids of these tables stay inside the daemon; the public handles are the names.

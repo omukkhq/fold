@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM main_session_processes WHERE pid = ? AND started = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "dd2075a70a7bde8707d48cffbe32e66bfa1dbb777e1d177ba8bd8264a9949087"
+}

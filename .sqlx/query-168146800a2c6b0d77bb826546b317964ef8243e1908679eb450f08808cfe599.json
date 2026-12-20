@@ -1,0 +1,81 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT x.id AS \"id!: i64\", x.interrupted AS \"interrupted!: bool\",\n                  x.advisor_calls AS \"advisor_calls?: i64\", x.subagent_calls AS \"subagent_calls?: i64\",\n                  r.runtime AS \"runtime?: String\", IFNULL(r.advisor_disabled, 0) AS \"advisor_off!: bool\"\n           FROM worker_turns x\n           LEFT JOIN worker_session_routes r ON r.id = x.launch_id\n           WHERE x.id IN (SELECT value FROM json_each(?1))",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turns",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "interrupted!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turns",
+            "name": "interrupted"
+          }
+        }
+      },
+      {
+        "name": "advisor_calls?: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turns",
+            "name": "advisor_calls"
+          }
+        }
+      },
+      {
+        "name": "subagent_calls?: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turns",
+            "name": "subagent_calls"
+          }
+        }
+      },
+      {
+        "name": "runtime?: String",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "runtime"
+          }
+        }
+      },
+      {
+        "name": "advisor_off!: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "168146800a2c6b0d77bb826546b317964ef8243e1908679eb450f08808cfe599"
+}

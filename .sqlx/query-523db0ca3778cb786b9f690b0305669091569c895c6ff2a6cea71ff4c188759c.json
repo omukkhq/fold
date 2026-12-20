@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO main_copy_counters (revision_number, last_number) VALUES (?, ?)\n             ON CONFLICT (revision_number) DO UPDATE SET last_number = excluded.last_number\n             WHERE last_number < excluded.last_number",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "523db0ca3778cb786b9f690b0305669091569c895c6ff2a6cea71ff4c188759c"
+}

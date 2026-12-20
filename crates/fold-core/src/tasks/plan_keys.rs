@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::TaskId;
 
-/// Whether `byte` may be part of a key: an ASCII letter or digit, `-` or `_`. It is the one character rule for plan keys and draft card keys, and it finds where a mention of a key ends.
-fn is_key_byte(byte: u8) -> bool {
+/// Plan, draft card, criterion and milestone keys share this alphabet. It also determines where a mention of a key ends.
+pub(super) fn is_key_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
 }
 

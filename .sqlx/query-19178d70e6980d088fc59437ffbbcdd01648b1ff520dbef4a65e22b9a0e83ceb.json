@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.number AS \"parent!: i64\", n.number AS \"child!: i64\"\n           FROM dependencies d JOIN tasks t ON t.id = d.task_id JOIN tasks n ON n.id = d.needs_task_id\n           WHERE d.origin = 'checklist'",
+  "describe": {
+    "columns": [
+      {
+        "name": "parent!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "child!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "19178d70e6980d088fc59437ffbbcdd01648b1ff520dbef4a65e22b9a0e83ceb"
+}

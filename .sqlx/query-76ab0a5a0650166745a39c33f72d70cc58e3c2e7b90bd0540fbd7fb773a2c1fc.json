@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT g.number AS \"goal!: i64\", a.version AS \"version!: i64\"\n           FROM areas ar\n           JOIN task_labels tl ON tl.label_id = ar.label_id\n           JOIN tasks t ON t.id = tl.task_id AND t.status <> 'done' AND t.archived_at IS NULL\n           JOIN milestone_task_owners p ON p.task_number = t.number\n           JOIN (SELECT goal_id, MAX(version) AS version FROM goal_decisions WHERE action = 'approve' GROUP BY goal_id) a\n             ON a.goal_id = p.goal_id\n           JOIN goals g ON g.id = a.goal_id\n           WHERE ar.name = ?\n             AND NOT EXISTS (SELECT 1 FROM goal_outcomes o WHERE o.goal_id = a.goal_id AND o.version = a.version)\n           ORDER BY g.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "goal!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "version!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "76ab0a5a0650166745a39c33f72d70cc58e3c2e7b90bd0540fbd7fb773a2c1fc"
+}

@@ -1,4 +1,6 @@
 export type IdKind =
+  | "goal"
+  | "milestone"
   | "task"
   | "proposal"
   | "changeset"
@@ -23,6 +25,8 @@ export interface FoundId {
 }
 
 const PREFIXES: readonly (readonly [string, IdKind])[] = [
+  ["G-", "goal"],
+  ["MS-", "milestone"],
   ["T-", "task"],
   ["P-", "proposal"],
   ["C-", "changeset"],

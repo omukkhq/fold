@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use fold_core::events::types;
@@ -8,6 +9,7 @@ use fold_core::{
     Actor, AgentName, AreaName, FoldError, NewEvent, ProjectConfig, ProjectPaths, Role, codes,
     policy,
 };
+use fold_store::tasks::goal_controls;
 use fold_store::{SqliteConnection, agents};
 use fold_vcs::atomic::{EditLock, write_atomic};
 use serde_json::{Value, json};
@@ -67,10 +69,26 @@ pub(super) async fn check_running(
     if let Turn::Owed { agent, tool } = turn
         && limits.of(role).is_some()
     {
+        // A resume fold owes a task worker of a paused goal waits for its goal, and one it owes a worker that a goal's pause or cancellation stopped waits for that worker's queued start or a person's or lead's start, so neither takes a place before other starts.
+        let (held, stopped) = if role == Role::TaskWorker {
+            (
+                crate::services::tasks::held_tasks(&mut *conn).await?,
+                goal_controls::goal_stopped_agents(&mut *conn).await?,
+            )
+        } else {
+            (BTreeMap::new(), BTreeSet::new())
+        };
         let owed: Vec<OwedResume> = agents::owed_starts(&mut *conn)
             .await?
             .into_iter()
             .filter(|owed| owed.role == role)
+            .filter(|owed| {
+                !stopped.contains(&owed.resume.agent)
+                    && !owed
+                        .resume
+                        .task
+                        .is_some_and(|task| held.contains_key(&task))
+            })
             .map(|owed| owed.resume)
             .collect();
         check_owed_first(limits, role, running, area, &owed, agent, tool)?;

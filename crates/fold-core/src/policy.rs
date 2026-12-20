@@ -8,10 +8,15 @@ use crate::reviews::{Reviewer, Verdict};
 use crate::tasks::LabelName;
 
 mod batches;
+mod delegation;
+mod experiments;
+mod goal_control;
 mod human_review;
 mod integrate;
+mod knowledge;
 mod projects;
 mod questions;
+mod repeats;
 mod requests;
 mod sessions;
 mod shared;
@@ -20,6 +25,13 @@ mod user_words;
 mod workers;
 
 pub use batches::{can_change_batch, can_change_plan, can_plan_reviews, can_review_batch};
+pub use delegation::{
+    AreaReach, MainMode, PlanRoute, RouteInput, amendment_hint, can_change_goal_work,
+    can_decide_adoption, can_grant_delegation, can_revoke_delegation, can_set_goal_model,
+    can_transfer_task, can_widen_goal_area, escalation_hint, plan_route, with_actor_hint,
+};
+pub use experiments::can_run_experiments;
+pub use goal_control::{can_control_goal, goal_hold_step};
 pub use human_review::{
     CHECKS_FILE_REASON, HUMAN_REVIEW_ALL_REASON, MAIN_AREA_REASON, MarkChange,
     can_clear_human_review, can_edit_as_human, can_human_approve, can_set_human_review,
@@ -28,6 +40,9 @@ pub use human_review::{
 pub use integrate::{
     CallerFacts, Gate, GateRefusal, GateState, GateStatus, IntegrateInput, ProposalFacts,
     can_integrate, gate_report, human_check_done, prerequisites_done,
+};
+pub use knowledge::{
+    can_decide_knowledge, can_set_knowledge, can_supersede_as_agent, can_use_knowledge,
 };
 pub use projects::{
     can_act_on_setup_preflight, can_change_exclude_patterns, can_change_notifications,
@@ -39,11 +54,16 @@ pub use projects::{
 pub use questions::{
     can_answer_ask, can_answer_worker_permission, can_close_ask, can_list_open_asks, can_reopen_ask,
 };
+pub use repeats::{
+    CHECK_FAILURE_BOUND, Escalation, REFUSAL_BOUND, RefusalStreak, RepeatFinding, RunOutcome,
+    call_key, can_run_checks_again, counts_as_refusal, failure_signature, repeat_escalation_hint,
+    repeated,
+};
 pub use requests::{
     RequesterStanding, can_claim_request, can_create_request, can_decide_on_request,
     can_read_request, is_drafter,
 };
-pub use sessions::{SessionPeer, can_bind_agent, can_name_human};
+pub use sessions::{HumanPeer, SessionPeer, can_bind_agent, can_name_human};
 pub use shared::{
     FolderFacts, SharedClass, SharedHuman, SharingSettings, SocketCommand, StoredHuman, TokenUse,
     can_act_as_human_on_owner_socket, can_open_database, can_run_shared_command, can_use_web_token,
@@ -55,12 +75,15 @@ pub use tasks::{
 };
 pub use user_words::UserWords;
 pub use workers::{
-    Starter, can_cancel_check_run, can_change_feature_mark, can_change_main_directly,
-    can_check_task, can_choose_no_proposal, can_clean_check_dir, can_clear_hold,
-    can_complete_human_task, can_define_area, can_make_main_copy, can_pause_project,
+    Starter, TeamMode, account_step, can_cancel_check_run, can_change_feature_mark,
+    can_change_main_directly, can_check_task, can_choose_no_proposal, can_claim_started_work,
+    can_clean_check_dir, can_clear_hold, can_complete_human_task, can_continue_worker,
+    can_decide_goal, can_decide_plan, can_decide_started_work, can_define_area, can_draft_goal,
+    can_link_goal_evidence, can_make_main_copy, can_pause_project, can_prepare_plan,
     can_publish_task_plan, can_record_flow_test, can_reopen_task, can_restart_worker,
-    can_return_task_to_todo, can_set_account, can_set_hold, can_set_worker_limits,
-    can_start_worker, can_stop_worker, can_update_area, can_write_handoff,
+    can_return_task_to_todo, can_set_account, can_set_hold, can_set_team_mode,
+    can_set_worker_limits, can_start_worker, can_stop_worker, can_submit_goal, can_update_area,
+    can_write_handoff,
 };
 
 /// The facts behind an agent's rights that its name and tags do not carry, which the services read inside the command's transaction. `role` is the role of the agent's worker process, fixed when fold started it, and `None` for an agent that fold does not supervise.

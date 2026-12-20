@@ -154,7 +154,7 @@ pub async fn set_handoff_asked(
     Ok(result.rows_affected() == 1)
 }
 
-/// Starts the row again in the new session `session_id` with an empty context, no ask and a session total of 0, for a fresh process of the same worker.
+/// Starts the row again in the new session `session_id` with an empty context, no ask and a session total of 0, for a fresh process of the same worker. The empty context ends a `context_exhausted` stop; a spend limit is the account's and stays.
 pub async fn refresh_session(
     tx: &mut WriteTx,
     worker_process_id: i64,
@@ -166,8 +166,9 @@ pub async fn refresh_session(
         "UPDATE worker_processes
          SET session_id = ?2, state = 'starting', started_at = ?3, stopped_at = NULL, idle_since = NULL,
              pid = NULL, exit_code = NULL, context_tokens = 0, handoff_asked_at = NULL,
-             handoff_asked_turns = NULL, failed_reason = NULL, session_cost_micro_usd = 0, held_at = NULL,
-             parked_by = NULL, parked_for = NULL, parked_at = NULL, parked_on_waits = 0
+             handoff_asked_turns = NULL, failed_reason = NULL, session_cost_micro_usd = 0, held_at = NULL, goal_stop_id = NULL,
+             parked_by = NULL, parked_for = NULL, parked_at = NULL, parked_on_waits = 0,
+             stop_reason = CASE WHEN stop_reason = 'context_exhausted' THEN NULL ELSE stop_reason END
          WHERE id = ?1",
         worker_process_id,
         session_id,
@@ -176,6 +177,51 @@ pub async fn refresh_session(
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+/// Where one open task of a lead stands for its assignment summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AreaTaskState {
+    pub id: TaskId,
+    pub status: TaskStatus,
+    /// A Todo task that no claim holds, that is not blocked or on hold and that an agent can take: what the ready order chooses from.
+    pub ready: bool,
+    pub blocked: bool,
+}
+
+/// Every task that is neither done nor archived, in number order, with its status and whether it is ready or blocked; with `label_id`, only the tasks with that label.
+pub async fn area_task_states(
+    executor: impl SqliteExecutor<'_>,
+    label_id: Option<i64>,
+) -> Result<Vec<AreaTaskState>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT t.number AS "number!: i64", t.status, t.blocked AS "blocked!: bool",
+                  (t.status = 'todo' AND NOT t.blocked AND t.kind <> 'human' AND t.hold_reason IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM claims c
+                       WHERE c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL
+                   )) AS "ready!: bool"
+           FROM tasks t
+           WHERE t.status <> 'done' AND t.archived_at IS NULL
+             AND (?1 IS NULL OR EXISTS (SELECT 1 FROM task_labels l WHERE l.task_id = t.id AND l.label_id = ?1))
+           ORDER BY t.number"#,
+        label_id
+    )
+    .fetch_all(executor)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(AreaTaskState {
+                id: TaskId::try_from_db(row.number).ok_or(StoreError::Corrupt("tasks.number"))?,
+                status: row
+                    .status
+                    .parse()
+                    .map_err(|_| StoreError::Corrupt("tasks.status"))?,
+                ready: row.ready,
+                blocked: row.blocked,
+            })
+        })
+        .collect()
 }
 
 /// The first `limit` tasks that are neither done nor archived, in number order, with how many there are in all; with `label_id`, only the tasks with that label. The count and the list are read in one transaction, so they agree.

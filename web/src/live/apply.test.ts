@@ -69,6 +69,44 @@ const refreshes = (key: readonly unknown[]) =>
     const prefix = JSON.parse(made) as unknown[];
     return prefix.every((part, i) => part === key[i]);
   });
+it.each([
+  "goal.evidence_linked",
+  "goal.regression_reported",
+  "goal.achieved",
+  "milestone.verified",
+  "milestone.plan_published",
+  "task.reopened",
+  "main.advanced",
+  "flow_test.recorded",
+])(
+  "%s refreshes proof and progress without invalidating other projects",
+  (type) => {
+    applyEvent(client, slug, ev(type, { data: { goal: "G-2", version: 3 } }));
+    expect(refreshes(keys.goalProgress(slug, "G-2", 3))).toBe(true);
+    expect(refreshes(keys.goalProgress("other", "G-2", 3))).toBe(false);
+  },
+);
+
+it.each([
+  "message.sent",
+  "worker.stopped",
+  "project.paused",
+  "project.resumed",
+])("%s refreshes main availability and keeps unsent messages", (type) => {
+  applyEvent(client, slug, ev(type));
+  expect(refreshes(keys.mainStatus(slug))).toBe(true);
+  expect(refreshes(keys.mainDraft(slug, "ana", null))).toBe(false);
+});
+
+it("refreshes proof when a feature mark changes on a completed task", () => {
+  applyEvent(
+    client,
+    slug,
+    ev("task.updated", { task: "T-1", data: { fields: ["feature"] } }),
+  );
+  expect(refreshes(keys.goalProgress(slug, "G-1", 1))).toBe(true);
+});
+
 /** A stored event is always a new row of the activity list. */
 const onlyActivity = [JSON.stringify(keys.activity(slug))];
 
@@ -141,6 +179,173 @@ describe("domainOf", () => {
 });
 
 describe("patch rules", () => {
+  it("refreshes moving draft links without changing history or the board", () => {
+    applyEvent(
+      client,
+      slug,
+      ev("goal.drafted", { data: { goal: "G-2", version: 3 } }),
+    );
+    expect(refreshes(keys.goals(slug))).toBe(true);
+    expect(refreshes(keys.goal(slug, "G-2"))).toBe(true);
+    expect(refreshes(keys.milestone(slug, "MS-1"))).toBe(true);
+    // A newer version ends the approval item of the one submitted before it.
+    expect(refreshes(keys.needsYou(slug))).toBe(true);
+    expect(refreshes(keys.goalVersion(slug, "G-2", 2))).toBe(false);
+    expect(refreshes(keys.goal(slug, "G-1"))).toBe(false);
+    expect(refreshes(keys.board(slug))).toBe(false);
+    expect(refreshes(keys.tasks(slug))).toBe(false);
+  });
+
+  it.each([
+    "goal.submitted",
+    "goal.decided",
+    "goal.delegation_granted",
+    "goal.delegation_revoked",
+    "goal.paused",
+    "goal.resumed",
+  ])(
+    "%s refreshes decision history, plan eligibility and Needs you without publishing work",
+    (type) => {
+      applyEvent(client, slug, ev(type, { data: { goal: "G-2", version: 3 } }));
+      expect(refreshes(keys.goals(slug))).toBe(true);
+      expect(refreshes(keys.needsYou(slug))).toBe(true);
+      expect(refreshes(keys.goal(slug, "G-2"))).toBe(true);
+      expect(refreshes(keys.goalVersion(slug, "G-2", 3))).toBe(true);
+      expect(refreshes(keys.goalVersion(slug, "G-2", 1))).toBe(true);
+      expect(refreshes(keys.goalVersion(slug, "G-1", 1))).toBe(false);
+      expect(refreshes(keys.milestone(slug, "MS-1"))).toBe(true);
+      expect(refreshes(keys.planCandidates(slug))).toBe(true);
+      expect(refreshes(keys.goalHistory(slug, "G-2"))).toBe(true);
+      expect(refreshes(keys.goalHistory(slug, "G-1"))).toBe(false);
+      expect(refreshes(keys.board(slug))).toBe(false);
+      expect(refreshes(keys.tasks(slug))).toBe(false);
+    },
+  );
+
+  it("goal.cancelled refreshes the goal and the board, which shows its released tasks without it", () => {
+    applyEvent(
+      client,
+      slug,
+      ev("goal.cancelled", { data: { goal: "G-2", version: 3 } }),
+    );
+    expect(refreshes(keys.goal(slug, "G-2"))).toBe(true);
+    expect(refreshes(keys.planCandidates(slug))).toBe(true);
+    expect(refreshes(keys.board(slug))).toBe(true);
+    expect(refreshes(keys.taskList(slug))).toBe(true);
+    expect(refreshes(keys.board("other"))).toBe(false);
+  });
+
+  it("milestone.task_transferred refreshes the board, the task and progress, not plan publications", () => {
+    applyEvent(
+      client,
+      slug,
+      ev("milestone.task_transferred", {
+        task: "T-4",
+        data: {
+          task: "T-4",
+          from: "MS-1",
+          milestone: "MS-3",
+          goal: "G-2",
+          version: 1,
+        },
+      }),
+    );
+    expect(refreshes(keys.board(slug))).toBe(true);
+    expect(refreshes(keys.taskList(slug))).toBe(true);
+    expect(refreshes(keys.task(slug, "T-4"))).toBe(true);
+    expect(refreshes(keys.goalProgress(slug, "G-2", 1))).toBe(true);
+    expect(refreshes(keys.taskPlans(slug))).toBe(false);
+    expect(refreshes(keys.board("other"))).toBe(false);
+  });
+
+  it.each([
+    ["plan.staged", null, false],
+    ["plan.decided", "request_changes", false],
+    ["plan.decided", "approve_and_publish", true],
+    ["milestone.plan_published", null, true],
+  ] as const)(
+    "%s (%s) refreshes candidates and refreshes published work only on publication",
+    (type, action, published) => {
+      applyEvent(
+        client,
+        slug,
+        ev(type, { data: { plan: "sync", version: 2, action } }),
+      );
+      expect(refreshes(keys.planCandidates(slug))).toBe(true);
+      expect(refreshes(keys.planCandidates("other"))).toBe(false);
+      expect(refreshes(keys.needsYou(slug))).toBe(true);
+      expect(refreshes(keys.goalHistory(slug, "G-2"))).toBe(true);
+      expect(refreshes(keys.board(slug))).toBe(published);
+      expect(refreshes(keys.taskPlans(slug))).toBe(published);
+      expect(refreshes(keys.taskList(slug))).toBe(published);
+    },
+  );
+
+  it.each([
+    ev("milestone.plan_published", { data: { goal: "G-2", version: 3 } }),
+    guarded({ kind: "snapshot", seq: 1, workspaces: [] }),
+  ])(
+    "still reads the board after $kind followed by a cached status change",
+    async (frame) => {
+      const queryKey = keys.board(slug);
+      client.setQueryData(queryKey, board());
+      applyEvent(client, slug, frame);
+      applyEvent(
+        client,
+        slug,
+        ev("task.status_changed", {
+          task: "T-1",
+          data: { from: "todo", to: "done" },
+        }),
+      );
+      const published = {
+        task: "T-3",
+        goal: "G-2",
+        goal_version: 3,
+        milestone: "MS-1",
+      };
+      const next = await client.query({
+        queryKey,
+        staleTime: Infinity,
+        queryFn: () => ({ columns: [{ status: "todo", cards: [published] }] }),
+      });
+      expect(next.columns[0]?.cards).toContainEqual(published);
+    },
+  );
+
+  it.each([
+    ev("task.status_changed", {
+      task: "T-1",
+      data: { from: "todo", to: "done" },
+    }),
+    ev("task.blocked_changed", {
+      task: "T-1",
+      data: { blocked: true, blocked_by: ["T-2"] },
+    }),
+    ev("milestone.plan_published"),
+    ev("plan.decided", { data: { action: "approve_and_publish" } }),
+    guarded({ kind: "snapshot", seq: 1, workspaces: [] }),
+  ])(
+    "refreshes every cached scope of this project on $kind $type even without a cached project board",
+    (frame) => {
+      const scope = { goal: "G-2", goal_version: 1 };
+      const mine = keys.boardScope(slug, scope);
+      const standalone = keys.boardScope(slug, { goal: "unassigned" });
+      const theirs = keys.boardScope("other", scope);
+      const old = {
+        columns: [{ status: "done", total: 25, cards: [{ task: "T-8" }] }],
+      };
+      for (const key of [mine, standalone, theirs])
+        client.setQueryData(key, old);
+      applyEvent(client, slug, frame);
+      expect(client.getQueryState(mine)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(standalone)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(theirs)?.isInvalidated).toBe(false);
+      expect(client.getQueryData(mine)).toEqual(old);
+      expect(client.getQueryData(keys.board(slug))).toBeUndefined();
+    },
+  );
+
   it("moves a card between cached columns with no refetch", () => {
     client.setQueryData(keys.board(slug), board());
     applyEvent(
@@ -702,6 +907,7 @@ describe("patch rules", () => {
         }),
       );
       expect(hit(keys.agents(slug)), step).toBe(true);
+      expect(hit(keys.mainStatus(slug)), step).toBe(true);
       expect(hit(keys.workers(slug)), step).toBe(true);
       expect(hit(keys.activity(slug)), step).toBe(false);
       expect(hit(keys.needsYou(slug)), step).toBe(step !== "init");
@@ -1314,11 +1520,50 @@ describe("invalidation rules", () => {
     expect(hit(keys.needsYou(slug))).toBe(true);
   });
 
-  it("refreshes the workers and Needs you when the project's account changes", () => {
+  it.each([
+    "workers.account_changed",
+    "workers.roles_changed",
+    "worker.route_bound",
+    "worker.route_planned",
+  ])(
+    "refreshes only this project's account and recovery choices after %s",
+    (type) => {
+      applyEvent(client, slug, ev(type));
+      expect(hit(keys.workers(slug))).toBe(true);
+      expect(hit(keys.needsYou(slug))).toBe(true);
+      expect(refreshes(keys.workers("other"))).toBe(false);
+      expect(refreshes(keys.needsYou("other"))).toBe(false);
+    },
+  );
+
+  it("refreshes the experiments when one starts or is decided", () => {
+    for (const type of ["experiment.started", "experiment.decided"]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type));
+      expect(hit(keys.experiments(slug)), type).toBe(true);
+      expect(refreshes(keys.experiments("other")), type).toBe(false);
+    }
+  });
+
+  it("refreshes the knowledge and Needs you when an entry is recorded or decided", () => {
+    for (const type of ["knowledge.recorded", "knowledge.decided"]) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type));
+      expect(hit(keys.knowledge(slug)), type).toBe(true);
+      expect(hit(keys.needsYou(slug)), type).toBe(true);
+      expect(refreshes(keys.knowledge("other")), type).toBe(false);
+      expect(hit(keys.workers(slug)), type).toBe(false);
+    }
     invalidated = [];
-    applyEvent(client, slug, ev("workers.account_changed"));
+    applyEvent(client, slug, ev("knowledge.switched"));
+    expect(hit(keys.knowledge(slug))).toBe(true);
     expect(hit(keys.workers(slug))).toBe(true);
-    expect(hit(keys.needsYou(slug))).toBe(true);
+  });
+
+  it("refreshes the workers when a person chooses the team mode", () => {
+    applyEvent(client, slug, ev("team_mode.changed"));
+    expect(hit(keys.workers(slug))).toBe(true);
+    expect(refreshes(keys.workers("other"))).toBe(false);
   });
 
   it("refreshes the workers for a new or changed area", () => {
@@ -1616,6 +1861,27 @@ describe("invalidation rules", () => {
       expect(refreshes(v3), JSON.stringify(extra)).toBe(false);
     }
   });
+
+  it("refreshes the conflict report when claims, versions, integrations, syncs or expected paths change", () => {
+    for (const [type, extra] of [
+      ["claim.acquired", { task: "T-2" }],
+      ["proposal.version_added", { proposal: "P-3" }],
+      ["integration.conflicted", { proposal: "P-3" }],
+      ["workspace.synced", { workspace: "ws-6" }],
+      ["task.updated", { task: "T-2", data: { fields: ["expected_paths"] } }],
+    ] as const) {
+      invalidated = [];
+      applyEvent(client, slug, ev(type, extra));
+      expect(hit(keys.conflicts(slug)), type).toBe(true);
+    }
+    invalidated = [];
+    applyEvent(
+      client,
+      slug,
+      ev("task.updated", { task: "T-2", data: { fields: ["title"] } }),
+    );
+    expect(hit(keys.conflicts(slug))).toBe(false);
+  });
 });
 
 describe("ended workspaces", () => {
@@ -1687,6 +1953,11 @@ describe("invalidateProject", () => {
     const offs = [
       observe(keys.board(slug)),
       observe(keys.task(slug, "T-1")),
+      observe(keys.goals(slug)),
+      observe(keys.goal(slug, "G-2")),
+      observe(keys.goalVersion(slug, "G-2", 1)),
+      observe(keys.planCandidates(slug)),
+      observe(keys.milestone(slug, "MS-1")),
       observe(keys.workspaceLive(slug, "ws-1")),
       observe(keys.workerSteps(slug)),
       observe(keys.board("other")),
@@ -1695,12 +1966,20 @@ describe("invalidateProject", () => {
     await vi.waitFor(() => {
       expect(client.isFetching()).toBe(0);
     });
-    expect(fetched).toHaveLength(6);
+    expect(fetched).toHaveLength(offs.length);
     fetched.length = 0;
     invalidateProject(client, slug);
     await vi.waitFor(() => {
       expect(fetched.sort()).toEqual(
-        [keys.board(slug), keys.task(slug, "T-1")]
+        [
+          keys.board(slug),
+          keys.task(slug, "T-1"),
+          keys.goals(slug),
+          keys.goal(slug, "G-2"),
+          keys.goalVersion(slug, "G-2", 1),
+          keys.planCandidates(slug),
+          keys.milestone(slug, "MS-1"),
+        ]
           .map((k) => JSON.stringify(k))
           .sort(),
       );

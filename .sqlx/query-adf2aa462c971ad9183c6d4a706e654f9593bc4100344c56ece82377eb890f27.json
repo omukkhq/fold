@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE experiments\n         SET state = 'decided', decision = ?, decided_by = ?, reason = ?, ended_at = ?\n         WHERE id = ? AND state = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "adf2aa462c971ad9183c6d4a706e654f9593bc4100344c56ece82377eb890f27"
+}

@@ -6,6 +6,7 @@ mod dag_props;
 mod error_codes;
 mod events;
 mod folder_props;
+mod goals;
 mod messages;
 mod policy;
 mod presence;

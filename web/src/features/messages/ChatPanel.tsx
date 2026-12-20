@@ -1,7 +1,14 @@
 import { PersonList, PersonName } from "@/people/PersonName";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Controller, useForm } from "react-hook-form";
 import {
   ArrowLeft,
@@ -12,8 +19,10 @@ import {
 } from "lucide-react";
 import { HrefLink } from "@/app/HrefLink";
 import { markThreadRead } from "@/api/messages";
+import type { PlanSummary } from "@/api/planCandidates";
 import { sessionQuery } from "@/api/queries";
 import { IdLink } from "@/components/id/IdLink";
+import { useChatPlans } from "@/features/plan-reviews/ChatPlans";
 import type { IdKind } from "@/format/ids";
 import { failureText } from "@/format/failure";
 import { cn } from "@/lib/cn";
@@ -50,6 +59,7 @@ import {
 import { answeredKeys, markResetDue, threadCanMarkAnswered } from "./answered";
 import { useMarkAnsweredBar } from "./MarkAnswered";
 import { MessageItem } from "./MessageItem";
+import { MainComposer } from "./MainComposer";
 import { chatAnchor } from "./openThread";
 import { chosenAnswers } from "./question";
 import { QuestionSetCard } from "./QuestionSetCard";
@@ -66,6 +76,7 @@ import {
 interface ChatPanelProps {
   slug: string;
   chat: AgentChat;
+  plans?: PlanSummary[];
   /** The thread or message the address names; the chat opens at it. */
   link?: string;
   now: number;
@@ -113,6 +124,7 @@ function SubjectLink({
 export function ChatPanel({
   slug,
   chat,
+  plans,
   link,
   now,
   open,
@@ -124,9 +136,14 @@ export function ChatPanel({
   const you = useQuery(sessionQuery()).data?.human ?? null;
   const messages = chatMessages(chat);
   const threadOf = threadsByMessage(chat);
+  const review = useChatPlans(slug, plans);
   const newest = messages.at(-1)?.id ?? null;
   const [anchor] = useState(() => chatAnchor(chat, link, open));
-  const sets = chatSets(chat, open);
+  const mainThread = chat.threads[0]?.main ? chat.threads[0] : null;
+  const sets = useMemo(
+    () => (mainThread && !you ? [] : chatSets(chat, open)),
+    [chat, mainThread, open, you],
+  );
   const current = sets[0] ?? null;
   const [aboutState, setAbout] = useState<string | null>(null);
   // The reply thread is fixed once shown, so a new thread or set elsewhere never redirects typed text; only the person's choice moves it.
@@ -136,7 +153,12 @@ export function ChatPanel({
   const [left, setLeft] = useState<{ sent: boolean } | null>(null);
   const target = chatReplyTarget(chat, you, current, about, open);
   const options = aboutOptions(chat);
-  const scope = markScope(current, chat.threads.find(threadCanMarkAnswered));
+  // Other humans can have outstanding asks in this same shared thread. Never
+  // fall back to closing the whole thread when our own card is absent.
+  const scope = markScope(
+    current,
+    mainThread ? undefined : chat.threads.find(threadCanMarkAnswered),
+  );
   const markableId = scope?.ask ?? scope?.thread ?? null;
   const mark = useMarkAnsweredBar(slug, scope ?? { thread: "" });
   const resetMark = mark.reset;
@@ -258,11 +280,11 @@ export function ChatPanel({
       await reply(target.replyTo, body.trim());
       reset();
     } catch (error) {
-      setError("root", { message: failureText(error) });
+      setError("root", { message: `Not sent: ${failureText(error)}` });
     }
   };
 
-  const name = chatName(chat);
+  const name = mainThread ? `Main · ${mainThread.id}` : chatName(chat);
   const contexts = headerContexts(chat);
   const chosen = new Set(chat.threads.flatMap((t) => [...chosenAnswers(t)]));
   const replyThread = target?.thread ?? chat.threads[0];
@@ -286,7 +308,11 @@ export function ChatPanel({
         )}
         <div className="flex min-w-0 flex-1 flex-col gap-4 max-lg:py-4 lg:gap-6">
           <h2 className="line-clamp-2 font-title text-16 leading-tight font-semibold text-text lg:line-clamp-none lg:max-w-measure lg:text-21">
-            {chat.agent === null ? name : <PersonName name={chat.agent} />}
+            {mainThread || chat.agent === null ? (
+              name
+            ) : (
+              <PersonName name={chat.agent} />
+            )}
           </h2>
           <p className="flex flex-wrap items-center gap-x-10 gap-y-2 text-13 lg:gap-x-14 lg:gap-y-4 lg:text-14">
             {contexts.shown.map((context) => (
@@ -357,25 +383,28 @@ export function ChatPanel({
               (q) => q.message.id === item.message.id,
             );
             return (
-              <MessageItem
-                key={item.key}
-                slug={slug}
-                thread={thread}
-                message={item.message}
-                now={now}
-                you={you}
-                chosen={chosen.has(item.message.id)}
-                context={messageContext(item.message, thread)}
-                docked={queued < 0 ? null : queued === 0 ? "shown" : "queued"}
-                onDock={() => {
-                  cardHeading.current?.focus();
-                }}
-              />
+              <Fragment key={item.key}>
+                <MessageItem
+                  slug={slug}
+                  thread={thread}
+                  message={item.message}
+                  now={now}
+                  you={you}
+                  chosen={chosen.has(item.message.id)}
+                  context={messageContext(item.message, thread)}
+                  docked={queued < 0 ? null : queued === 0 ? "shown" : "queued"}
+                  onDock={() => {
+                    cardHeading.current?.focus();
+                  }}
+                />
+                {review.cardsFor(item.message.id)}
+              </Fragment>
             );
           })}
         </ol>
       </div>
 
+      {review.dialog}
       {left === null ? null : (
         <p
           role="status"
@@ -401,57 +430,71 @@ export function ChatPanel({
         />
       )}
 
-      <Controller
-        control={control}
-        name="body"
-        render={({ field }) => (
-          <ReplyBox
-            slug={slug}
-            value={field.value}
-            onValueChange={field.onChange}
-            onBlur={field.onBlur}
-            boxRef={(element) => {
-              replyBox.current = element;
-              field.ref(element);
-            }}
-            placeholder={
-              replyThread === undefined
-                ? "Reply…"
-                : replyPlaceholder(replyThread, wide)
-            }
-            pending={isSubmitting}
-            answering={target?.answers?.sender ?? null}
-            hint={replyHint(target?.thread ?? null, open)}
-            about={
-              options.length < 2 ? null : (
-                <label className="flex min-w-0 flex-1 items-center gap-6 sm:flex-none">
-                  <span className="shrink-0">About</span>
-                  <select
-                    value={about ?? ""}
-                    disabled={isSubmitting}
-                    onChange={(event) => {
-                      setAbout(event.target.value);
-                    }}
-                    className={cn(
-                      "min-w-0 flex-1 truncate rounded-s bg-fill px-8 py-3 text-13 text-text max-sm:min-h-44 sm:flex-none",
-                      focusRing,
-                    )}
-                  >
-                    {options.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )
-            }
-            invalid={errors.body?.message ?? null}
-            failure={errors.root?.message ?? null}
-            onSubmit={(event) => void handleSubmit(send)(event)}
-          />
-        )}
-      />
+      {mainThread ? (
+        <MainComposer
+          slug={slug}
+          thread={mainThread}
+          hint={replyHint(mainThread, open)}
+          boxRef={(element) => {
+            replyBox.current = element;
+          }}
+          onSent={() => {
+            followNewest(scroller.current, following);
+          }}
+        />
+      ) : (
+        <Controller
+          control={control}
+          name="body"
+          render={({ field }) => (
+            <ReplyBox
+              slug={slug}
+              value={field.value}
+              onValueChange={field.onChange}
+              onBlur={field.onBlur}
+              boxRef={(element) => {
+                replyBox.current = element;
+                field.ref(element);
+              }}
+              placeholder={
+                replyThread === undefined
+                  ? "Reply…"
+                  : replyPlaceholder(replyThread, wide)
+              }
+              pending={isSubmitting}
+              answering={target?.answers?.sender ?? null}
+              hint={replyHint(target?.thread ?? null, open)}
+              about={
+                options.length < 2 ? null : (
+                  <label className="flex min-w-0 flex-1 items-center gap-6 sm:flex-none">
+                    <span className="shrink-0">About</span>
+                    <select
+                      value={about ?? ""}
+                      disabled={isSubmitting}
+                      onChange={(event) => {
+                        setAbout(event.target.value);
+                      }}
+                      className={cn(
+                        "min-w-0 flex-1 truncate rounded-s bg-fill px-8 py-3 text-13 text-text max-sm:min-h-44 sm:flex-none",
+                        focusRing,
+                      )}
+                    >
+                      {options.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )
+              }
+              invalid={errors.body?.message ?? null}
+              failure={errors.root?.message ?? null}
+              onSubmit={(event) => void handleSubmit(send)(event)}
+            />
+          )}
+        />
+      )}
     </section>
   );
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes SET last_error = ?2, last_error_at = ?3, stop_reason = NULL\n         WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "007906713c9f5d9bf03780dee2671e70c680b843f76395a1ef5d476ced608a66"
+}

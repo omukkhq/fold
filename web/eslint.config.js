@@ -8,6 +8,7 @@ export default defineConfig(
     ignores: [
       "dist",
       "coverage",
+      "e2e-results",
       "node_modules",
       "src/routeTree.gen.ts",
       "src/api/schema.d.ts",

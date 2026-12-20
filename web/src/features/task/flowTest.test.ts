@@ -40,16 +40,13 @@ describe("flowTestLabel", () => {
 });
 
 describe("canRecordFlowTest", () => {
-  it("allows a feature parent that is not Done", () => {
-    expect(canRecordFlowTest({ feature: true, status: "in_progress" })).toBe(
-      true,
-    );
-  });
+  const ready = taskView("T-1", { feature: true, flow_test_state: "ready" });
 
-  it("hides the form for a Done feature parent and for a task that is no feature parent", () => {
-    expect(canRecordFlowTest({ feature: true, status: "done" })).toBe(false);
-    expect(canRecordFlowTest({ feature: false, status: "todo" })).toBe(false);
-    expect(canRecordFlowTest({ status: "todo" })).toBe(false);
+  it("requires a feature with completed child work and excludes archives", () => {
+    expect(canRecordFlowTest(ready)).toBe(true);
+    expect(canRecordFlowTest({ ...ready, archived_at: 5000 })).toBe(false);
+    expect(canRecordFlowTest({ ...ready, feature: false })).toBe(false);
+    expect(canRecordFlowTest(taskView("T-1", { feature: true }))).toBe(false);
   });
 });
 
@@ -86,12 +83,23 @@ describe("flowTestRows", () => {
     const rows = flowTestRows(
       [
         {
+          current: true,
+          revision: "r120",
+          origin: "test-abc",
           result: "failed",
           evidence: "Step 3 broke",
           by: "human:tanim",
           at: 2000,
         },
-        { result: "passed", evidence: "All steps", by: "main", at: 1000 },
+        {
+          result: "passed",
+          evidence: "All steps",
+          by: "main",
+          at: 1000,
+          current: false,
+          revision: null,
+          origin: null,
+        },
       ],
       62_000,
     );
@@ -99,6 +107,12 @@ describe("flowTestRows", () => {
       ["Failed", "human:tanim", "1 min ago", "Step 3 broke"],
       ["Passed", "main", "1 min ago", "All steps"],
     ]);
+    expect(rows[0]).toMatchObject({
+      current: true,
+      origin: "test-abc",
+      revision: "r120",
+    });
+    expect(rows[1]).toMatchObject({ current: false, revision: null });
     expect(rows[0]?.label.tone).toBe("bad");
     expect(rows[1]?.label.tone).toBe("ok");
     expect(new Set(rows.map((r) => r.key)).size).toBe(2);
@@ -127,24 +141,33 @@ describe("flowTestView", () => {
     expect(view?.canRecord).toBe(true);
   });
 
-  it("shows a Done parent with its passed test and no form", () => {
+  it("allows a retest on a Done parent with a current pass", () => {
     const view = flowTestView(
       taskView("T-1", {
         feature: true,
         status: "done",
         flow_test_state: "passed",
         flow_tests: [
-          { result: "passed", evidence: "ok", by: "human:tanim", at: 1 },
+          {
+            result: "passed",
+            evidence: "ok",
+            by: "human:tanim",
+            at: 1,
+            current: true,
+            revision: "r120",
+            origin: "test-abc",
+          },
         ],
       }),
       5,
     );
     expect(view?.label?.text).toBe("Flow test passed");
-    expect(view?.canRecord).toBe(false);
+    expect(view?.canRecord).toBe(true);
+    expect(view?.retest).toBe(true);
     expect(view?.rows).toHaveLength(1);
   });
 
-  it("shows a Done parent whose state is ready with no label and no form, and nothing at all without tests", () => {
+  it("offers a retest without a warning badge on a Done parent without current proof", () => {
     expect(
       flowTestView(
         taskView("T-1", {
@@ -154,7 +177,7 @@ describe("flowTestView", () => {
         }),
         0,
       ),
-    ).toBeNull();
+    ).toMatchObject({ label: null, canRecord: true, retest: true });
   });
 });
 
@@ -171,6 +194,25 @@ describe("flowTestRefusal", () => {
     expect(refused("task_closed").text).toMatch(/closed/);
     expect(refused("task_not_found").text).toBe("No task has this id.");
     expect(refused("human_name_required").text).toMatch(/your name/);
+  });
+
+  it("requires a new test for unusable origins, but lets the person correct a note or retry an uncertain write", () => {
+    const invalid = refused("flow_origin_invalid");
+    expect(invalid.retest).toBe(true);
+    expect(invalid.text).toContain("person, project and task");
+    expect(refused("flow_origin_conflict").retest).toBe(true);
+    expect(refused("flow_origin_stale").retest).toBe(true);
+    expect(refused("flow_origin_stale", { reason: "newer_test" }).text).toMatch(
+      /newer test/,
+    );
+    expect(
+      refused("flow_origin_stale", { reason: "children_changed" }).text,
+    ).toMatch(/Child work changed/);
+    expect(refused("feature_children_not_done").retest).toBe(true);
+    expect(
+      refused("invalid_request", { reason: "evidence_empty" }).retest,
+    ).toBe(false);
+    expect(flowTestRefusal(new Error("offline")).retest).toBe(false);
   });
 
   it("tells the two evidence refusals apart by reason", () => {

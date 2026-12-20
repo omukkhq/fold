@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT pid AS \"pid!: i64\", started FROM main_session_processes ORDER BY pid",
+  "describe": {
+    "columns": [
+      {
+        "name": "pid!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "main_session_processes",
+            "name": "pid"
+          }
+        }
+      },
+      {
+        "name": "started",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "main_session_processes",
+            "name": "started"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "31a442764dfb5b670d0f06ac17d9ac585e015958498144aeacf527d3450a94ee"
+}

@@ -16,6 +16,30 @@ pub fn advisor_supported(version: Option<ClaudeVersion>) -> bool {
     version.is_some_and(|version| version >= MIN_ADVISOR_VERSION)
 }
 
+/// The oldest Claude Code that fold passes `--effort`. 2.1.352 takes it under `-p` over the `effortLevel` of every settings source, and warns and runs at its default on a value it does not know; no older version was probed, so an older one runs at its own default.
+pub const MIN_EFFORT_VERSION: ClaudeVersion = ClaudeVersion::new(2, 1, 352);
+
+/// Whether fold passes the role's effort to a Claude Code of `version`: only a version it knows, from [`MIN_EFFORT_VERSION`]. Like the advisor, an unknown version runs without one, and the launch records no effort.
+pub fn effort_supported(version: Option<ClaudeVersion>) -> bool {
+    version.is_some_and(|version| version >= MIN_EFFORT_VERSION)
+}
+
+/// The variable that turns Claude Code's advisor tool off for its process.
+pub const ADVISOR_OFF_ENV: &str = "CLAUDE_CODE_DISABLE_ADVISOR_TOOL";
+
+/// Whether the worker environment `env` turns the advisor off, whatever the role's settings say: [`ADVISOR_OFF_ENV`] set to a value Claude Code reads as true.
+pub fn advisor_off(env: &[(String, String)]) -> bool {
+    env.iter()
+        .rev()
+        .find(|(key, _)| key == ADVISOR_OFF_ENV)
+        .is_some_and(|(_, value)| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
 /// The version of the launcher's `claude`, from `claude --version` run with the environment a worker gets; `None` when it is missing, does not start, does not end in time or prints no version fold can read.
 pub async fn installed_version(launcher: &Launcher) -> Option<ClaudeVersion> {
     claude_output(launcher, &["--version"])

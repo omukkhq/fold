@@ -127,10 +127,9 @@ async fn a_change_of_the_account_resumes_each_idle_worker_in_its_own_session_wit
 
     let (status, body) = choose(&harness, Some("work-a")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(
-        body,
-        json!({"account": "work-a", "accounts": ["default", "work-a", "work-b"]})
-    );
+    assert_eq!(body["provider"], "anthropic");
+    assert_eq!(body["account"], "work-a");
+    assert_eq!(body["accounts"], json!(["default", "work-a", "work-b"]));
     let runs = until_started(&fake, LEAD, 2).await;
     assert_eq!(runs[1].flag("--resume"), Some(session.as_str()));
     assert!(
@@ -175,9 +174,9 @@ async fn a_change_of_the_account_resumes_each_idle_worker_in_its_own_session_wit
     assert_eq!(
         account_events(&events),
         [
-            json!({"old": "default", "new": "work-a"}),
-            json!({"old": "work-a", "new": "work-b"}),
-            json!({"old": "work-b", "new": "default"}),
+            json!({"provider": "anthropic", "old": "default", "new": "work-a"}),
+            json!({"provider": "anthropic", "old": "work-a", "new": "work-b"}),
+            json!({"provider": "anthropic", "old": "work-b", "new": "default"}),
         ],
         "a choice of the same account stores nothing"
     );
@@ -250,18 +249,12 @@ async fn a_notice_that_comes_while_the_process_changes_reaches_the_new_one() {
     let (_accounts, dir) = accounts_with_two(&clock);
     let mut fake = FakeClaude::new("result").stubborn();
     host_accounts(&mut fake, &dir, true);
-    let harness = lead_running(&fake, WorkerState::Idle).await;
+    let mut harness = lead_running(&fake, WorkerState::Idle).await;
     assert_eq!(choose(&harness, Some("work-a")).await.0, StatusCode::OK);
     // The stand-in ignores the closed stdin and SIGINT, so its process lives on until the project's clock reaches SIGTERM.
     let first = fake.runs_of(LEAD).remove(0);
     eventually(WAIT, async || fake.saw_eof(&first).then_some(()).ok_or(())).await;
-    harness
-        .call(
-            MAIN,
-            "send_message",
-            json!({"to": [LEAD], "body": "look at T-1"}),
-        )
-        .await;
+    let message = harness.send(MAIN, &[LEAD], "look at T-1").await;
     let project_clock = harness.project.clock().clone();
     let runs = eventually(WAIT, async || {
         let runs = fake.runs_of(LEAD);
@@ -285,6 +278,14 @@ async fn a_notice_that_comes_while_the_process_changes_reaches_the_new_one() {
         first.stdin.len(),
         "the old process never got it"
     );
+    // The held notice kept its receipt, so the new process's answer read the message and no Stop hook keeps the turn going for it.
+    harness.connect(LEAD).await;
+    eventually(WAIT, async || {
+        let inbox = harness.inbox(LEAD).await;
+        if inbox.is_empty() { Ok(()) } else { Err(inbox) }
+    })
+    .await;
+    assert!(!message.is_empty());
 }
 
 #[tokio::test]
@@ -723,7 +724,7 @@ async fn default_is_offered_only_while_claude_code_has_its_own_login() {
             refused["error"]["details"]["hint"]
                 .as_str()
                 .unwrap()
-                .contains("sign in with `claude login`, then run `fld account use default`"),
+                .contains("sign in with `claude auth login`, then run `fld account use default`"),
             "{refused}"
         );
     }

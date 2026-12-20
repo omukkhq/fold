@@ -14,7 +14,9 @@ use super::super::error::{ApiError, ApiJson, ErrorEnvelope};
 use super::super::messages::MessageChoice;
 use crate::daemon::AppState;
 use crate::live::LiveActivity;
-use crate::services::agents::{NeedsYouAction, NeedsYouItem, NeedsYouKind, Screen};
+use crate::services::agents::{
+    NeedsYouAction, NeedsYouItem, NeedsYouKind, PersonGroup, Screen, by_person,
+};
 use crate::services::reviews::BlockedReason;
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -151,7 +153,7 @@ pub enum NeedsYouItemKind {
     CleanupFailed,
     /// The worker `agent` failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. Starting it again fails the same way until the daemon runs the installed fld; `reason` says what the human does. A daemon start resumes the worker once fld is there. The item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read; `reason` says to add the account or choose another, then to message the worker, which resumes it.
     WorkerUnreachable,
-    /// The worker `agent` failed several turns in a row before any token reached the model, so it does no work until a human fixes what Claude Code needs, such as its sign-in, its model or its usage limit: `title` holds Claude Code's error and `reason` what to check. The item ends when a turn of the worker reaches the model, with or without an error, or when the worker is stopped. A worker whose process failed cannot be stopped, so it keeps the item until `resume_worker` runs it again and a turn reaches the model; a start that runs a stopped worker again shows the item again until then. The same kind with a null `agent` is the project's one item for turns that could not reach the model at all, such as while the network is down: `agents` names the workers whose turn waits, `title` holds Claude Code's newest error and `reason` says what fold does. fold runs each turn again in its session once the model answers, which ends the item.
+    /// The worker `agent` repeatedly failed before reaching the model; `title` holds its error and `reason` what to check. With a null `agent`, `agents` names the workers waiting for the same provider and account to answer.
     WorkerModelUnreachable,
     /// The worker `agent` failed because the daemon found no `claude` on the `PATH` it gives workers, which it reads from the user's login shell at its start. `reason` says what the human does; a daemon start resumes the worker, and the item ends when the worker runs again.
     ClaudeNotFound,
@@ -163,14 +165,26 @@ pub enum NeedsYouItemKind {
     SharedChanged,
     /// The worker `agent` on `task` stalled, fold told its lead, or else the main agent, and one more stall window passed without a fix, or no agent can act on it: `activity` says what fold saw and `reason` what the human does. The web's Restart worker calls `restart_worker`. The item ends when the worker works again. fold keeps it in memory, so after a daemon start it counts from that start.
     WorkerStalled,
-    /// Turns of the project's workers reached Claude Code's usage limit `limit`; one item per limit. `agents` names the workers whose turn waits, `title` holds Claude Code's newest message, `reset` its wording of the reset and `resets_at` the reset instant when the message gives one, `reason` what fold does and `actions` what the human can do. fold runs each turn again in its session after the reset, which ends the item.
+    /// The workers in `agents` reached `limit` on one provider and account. The newest message supplies the reset wording and instant, when known, and `reset_seen_at` the time fold read it; when neither is known, the reset time is unknown and fold tries one turn again with a growing wait. fold retries their turns after the reset.
     UsageLimit,
     /// The claim of the worker `agent` on `task`, or its review claim on `proposal`, went stale: it made no fold call for the lease, fold told its lead, or else the main agent, and one more stall window passed without a renewal, or no agent can act on it. `action` and `reason` say what the human does. The item ends when the worker renews the claim with any fold call, or when the claim is released or taken over.
     StaleClaim,
-    /// The API refused the login of turns of the project's workers: the token of the account `account`, or Claude Code's own login when `account` is `default`. One item for the project: `agents` names the workers whose turn waits, `title` holds Claude Code's newest message, `account` the account of that newest refusal (the one the process ran with, also after a pause or a switch), `reason` what the human does (`fld account update <account>` with a new token, or `claude login` for `default`) and `actions` a pause and a `switch_account` to each account other than the project's and other than an account whose login a turn found refused, until it gets a token newer than its newest refusal (for `default`, until a turn on it is answered); `reason` names a switch only when `actions` offers one. A new token of the account, a switch of the account or a new login of Claude Code runs each waiting turn again at once in its session, which ends the item.
+    /// The provider refused the login of `account` for the workers in `agents`. `reason` describes the fix. `actions` offers a pause and eligible switches on that provider only.
     LoginRefused,
+    /// The idle workers in `agents` on one runtime, provider and account stopped at a spend limit or cost cap, such as omp's `cost_cap` or Claude Code's monthly spend limit. It is no usage limit: fold runs no turn again by itself, and a message to such a worker waits. `title` holds the newest error, `reason` what the human does and `actions` a pause; the web's Continue calls `continue_worker` for each worker in `agents`, and its Restart worker `restart_worker`. The item ends when a turn of each worker ends another way, or a person continues or restarts it.
+    CostCap,
+    /// The context of the idle worker `agent` no longer fits its model's context window, so the same session fails again. `title` holds the error and `reason` says to restart the worker in a new session, which keeps its claims, tasks and proposals; the web's Restart worker calls `restart_worker`. The item ends when a turn of the worker ends another way.
+    ContextExhausted,
     /// The automatic integration skips the approved open `proposal` of `task` because fold's own step failed its integration run `run` of `version`: `integration_reason` `fold_failed` when fold could not run the checks, `check_dir_setup` when their setup failed the first time for the version in fold's check directory. With `batch`, the run is the review batch's own `fold_failed` run, which holds every member: `proposal`, `task`, `version` and `title` are then those of the member the run is stored on, the last one that merged. `title` is the proposal title and `reason` what to do: read the run's log, then integrate the proposal or the batch again after the fault is fixed, or clean the check directory on the user's word. Under the automatic integration, fold told the review lead and the main agent once for the run. The item ends when the proposal or the batch integrates, a member's newer version or a new integration run comes, main moves past a `fold_failed` run, or a clean of the check directory follows a `check_dir_setup` run.
     IntegrationBlocked,
+    /// A project rule an agent proposed waits for a person: `knowledge` names the entry and `title` its title. It binds no agent until a person verifies it in Requests → Knowledge; a decision on it, or its correction, ends the item.
+    KnowledgeRule,
+    /// A goal version waits for a person's approval: `goal` and `version` name the latest version of a goal that is not cancelled, submitted and not decided, `title` is its outcome and `reason` names the active version an approval replaces. An approval, a return or a newer version ends the item.
+    GoalApproval,
+    /// A person paused `goal`: new starts of its work wait until a person resumes it. `version` is the paused active version, `title` its outcome and `reason` the pause's reason; `since` is the pause. A resume or a cancellation ends the item.
+    GoalPaused,
+    /// `goal` is cancelled and its tasks still have open proposals or unreleased implementation claims for a person to dispose of: `version` is the cancelled version and `title` its outcome; `since` is the cancellation. The item ends when the last such proposal closes and the last claim is released.
+    GoalCancelled,
 }
 
 /// Why fold's own step holds an `integration_blocked` item: the same value as `details.reason` of the refusal of `integrate_proposal`.
@@ -222,7 +236,7 @@ impl From<fold_core::turn_waits::LimitKind> for UsageLimitKind {
 pub enum NeedsYouActionKind {
     /// Pause every agent of the project, as `pause_project` does.
     Pause,
-    /// Make `account` the project's account, as `PUT /api/v1/projects/{slug}/account` does; each waiting turn then runs again on it.
+    /// Select `account` for the item's provider with `PUT /api/v1/projects/{slug}/account`, using the item's `selected_account` as `expected_account`.
     SwitchAccount,
     /// Run the setup preflight of main again, as `POST /api/v1/projects/{slug}/setup-preflight/runs` does.
     RunSetupAgain,
@@ -263,7 +277,7 @@ impl From<NeedsYouAction> for NeedsYouActionEntry {
     }
 }
 
-/// The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main and `settings` the project's notice targets.
+/// The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main, `settings` the project's notice targets, `knowledge` the project's knowledge entries and `goal` the goal, at the exact version of a `goal_approval`.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum NeedsYouScreen {
@@ -274,6 +288,8 @@ pub enum NeedsYouScreen {
     Task,
     Repository,
     Settings,
+    Knowledge,
+    Goal,
 }
 
 /// One item that waits for a human. Only the ids its kind has are set.
@@ -318,10 +334,10 @@ pub struct NeedsYouEntry {
     pub header: Option<String>,
     /// How many questions a `question` asks as one set, which a human answers together in one reply; 0 for every other kind.
     pub questions: usize,
-    /// The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; the proposal title of an `integration_blocked`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
+    /// The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; the proposal title of an `integration_blocked`; the entry title of a `knowledge_rule`; the goal version's outcome of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
     #[schema(required = true, example = "Database schema for reports")]
     pub title: Option<String>,
-    /// The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`; the next steps of an `integration_blocked`; who decides a `request_draft` whose agent requester has stopped.
+    /// The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`; the next steps of an `integration_blocked`; who decides a `request_draft` whose agent requester has stopped; the active version a `goal_approval` replaces, such as `it replaces the active v2`; the person's reason of a `goal_paused`.
     #[schema(required = true, example = "Wait until the design is signed off")]
     pub reason: Option<String>,
     /// The human's Git commit of a `human_change`.
@@ -344,15 +360,30 @@ pub struct NeedsYouEntry {
     /// Claude Code's wording of the reset of a `usage_limit`, such as `1:50am (Asia/Tokyo)` or `Mon 12:00am`, a local time without a date; null when its message gives none, and for every other kind.
     #[schema(required = true, example = "1:50am (Asia/Tokyo)")]
     pub reset: Option<String>,
-    /// UTC milliseconds of the reset of a `usage_limit`, when Claude Code's message gives the instant; null otherwise.
+    /// UTC milliseconds of the reset of a `usage_limit`, when the runtime's message gives the instant or a delay; null otherwise.
     #[schema(value_type = Option<i64>, required = true)]
     pub resets_at: Option<fold_core::Timestamp>,
+    /// UTC milliseconds when fold read the message that `reset` and `resets_at` come from, the newest of the item's turns; null for every other kind.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub reset_seen_at: Option<fold_core::Timestamp>,
     /// What the human can do from the item, such as `pause` for a `usage_limit` or a `login_refused`; empty for most kinds.
     pub actions: Vec<NeedsYouActionEntry>,
     /// What the human does about the worker of a `worker_stalled` or a `stale_claim`; null for every other kind.
     #[schema(required = true)]
     pub action: Option<crate::http::tasks::PersonAction>,
-    /// The project's account of a `usage_limit` when fold lists the item, and the account whose login the API refused in the newest turn of a `login_refused`; `default` for Claude Code's own login; null for every other kind.
+    /// The provider of a worker's model failure or wait, as omp names it, such as `anthropic` or `openai-codex`. A switch never crosses providers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "anthropic")]
+    pub provider: Option<String>,
+    /// The harness of a worker's model failure or wait. A named Anthropic account can hold a Claude Code login and an omp login, so a `login_refused` names the harness whose login was refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "omp")]
+    pub runtime: Option<super::workers::WorkerRuntime>,
+    /// The current project selection for this provider, empty if none. Sent for `usage_limit` and `login_refused`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "work-b")]
+    pub selected_account: Option<String>,
+    /// The account of a waiting turn, even after a switch; `default` for Claude Code's own login. Null when not known.
     #[schema(required = true, example = "work-a")]
     pub account: Option<String>,
     /// The end of the setup's log of a `setup_preflight_failed`, or of the cleanup's log of a `cleanup_failed`, at most 30 lines; absent for every other kind.
@@ -363,11 +394,11 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "ws-12")]
     pub folder: Option<String>,
-    /// The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; absent for every other kind.
+    /// The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; of a `login_refused` that fold holds because the host disabled or drains the login: `account_disabled` or `account_draining`; absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "workspace_cleanup_failed")]
     pub code: Option<String>,
-    /// The proposal version of an `integration_blocked`; absent for every other kind.
+    /// The proposal version of an `integration_blocked`, or the goal version of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = 4)]
     pub version: Option<u32>,
@@ -379,12 +410,24 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "cr-12")]
     pub run: Option<String>,
+    /// The proposed rule of a `knowledge_rule`; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "K-3")]
+    pub knowledge: Option<String>,
+    /// The goal of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "G-2")]
+    pub goal: Option<String>,
     /// Why fold's own step holds an `integration_blocked`; absent for every other kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub integration_reason: Option<IntegrationBlockedReason>,
     /// The current version of the proposal of a `human_review` changes `fold-checks.toml` against its base, whether or not the task had a human review mark before. Always sent; false for every other kind.
     #[schema(required = false)]
     pub changes_checks_file: bool,
+    /// The later open asks of a `question`'s agent in the same thread to the same people that a human's reply in the thread ends with this one, such as `m-44`, in number order; absent when there are none. They are no items of their own, but each is still an open ask of its thread. Only asks without choices or a question set fold: an answer to this ask, or its closure, ends only it, and the next ask then shows as its own item.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub later_asks: Vec<String>,
 }
 
 impl From<NeedsYouItem> for NeedsYouEntry {
@@ -414,6 +457,12 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             NeedsYouKind::StaleClaim => NeedsYouItemKind::StaleClaim,
             NeedsYouKind::LoginRefused => NeedsYouItemKind::LoginRefused,
             NeedsYouKind::IntegrationBlocked => NeedsYouItemKind::IntegrationBlocked,
+            NeedsYouKind::CostCap => NeedsYouItemKind::CostCap,
+            NeedsYouKind::ContextExhausted => NeedsYouItemKind::ContextExhausted,
+            NeedsYouKind::KnowledgeRule => NeedsYouItemKind::KnowledgeRule,
+            NeedsYouKind::GoalApproval => NeedsYouItemKind::GoalApproval,
+            NeedsYouKind::GoalPaused => NeedsYouItemKind::GoalPaused,
+            NeedsYouKind::GoalCancelled => NeedsYouItemKind::GoalCancelled,
         };
         let screen = match item.kind.screen() {
             Screen::Messages => NeedsYouScreen::Messages,
@@ -423,6 +472,8 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             Screen::Task => NeedsYouScreen::Task,
             Screen::Repository => NeedsYouScreen::Repository,
             Screen::Settings => NeedsYouScreen::Settings,
+            Screen::Knowledge => NeedsYouScreen::Knowledge,
+            Screen::Goal => NeedsYouScreen::Goal,
         };
         Self {
             kind,
@@ -451,8 +502,19 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             limit: item.limit.map(UsageLimitKind::from),
             reset: item.reset,
             resets_at: item.resets_at,
+            reset_seen_at: item.reset_seen_at,
             actions: item.actions.into_iter().map(Into::into).collect(),
             action: item.action.map(crate::http::tasks::PersonAction::from),
+            provider: item.provider,
+            runtime: item.runtime.map(Into::into),
+            selected_account: matches!(
+                item.kind,
+                NeedsYouKind::LoginRefused | NeedsYouKind::UsageLimit
+            )
+            .then(|| {
+                item.selected_account
+                    .map_or_else(String::new, |name| name.to_string())
+            }),
             account: item.account.map(|name| name.as_str().to_owned()),
             log: item.log,
             folder: item.folder,
@@ -460,8 +522,11 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             version: item.version,
             batch: item.batch.map(|batch| batch.to_string()),
             run: item.run.map(|run| run.to_string()),
+            knowledge: item.knowledge.map(|entry| entry.to_string()),
+            goal: item.goal.map(|goal| goal.to_string()),
             integration_reason: item.blocked.map(IntegrationBlockedReason::from),
             changes_checks_file: item.changes_checks_file,
+            later_asks: item.later_asks.iter().map(ToString::to_string).collect(),
         }
     }
 }
@@ -470,6 +535,35 @@ impl From<NeedsYouItem> for NeedsYouEntry {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct NeedsYouList {
     pub items: Vec<NeedsYouEntry>,
+    /// The items by the person responsible, named people by name and then the items any human may answer; absent when there are no items.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub people: Vec<NeedsYouPerson>,
+}
+
+/// The items one person is responsible for: the human an item waits for, or each human a `question` names.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct NeedsYouPerson {
+    /// Null for the items any human may answer.
+    #[schema(required = true, example = "ana")]
+    pub human: Option<String>,
+    pub items: usize,
+    /// Of `items`, those that started to wait in the last 24 hours.
+    pub new: usize,
+    /// UTC milliseconds since the oldest item waits.
+    #[schema(value_type = i64)]
+    pub oldest: fold_core::Timestamp,
+}
+
+impl From<PersonGroup> for NeedsYouPerson {
+    fn from(group: PersonGroup) -> Self {
+        Self {
+            human: group.human.map(|human| human.to_string()),
+            items: group.items,
+            new: group.new,
+            oldest: group.oldest,
+        }
+    }
 }
 
 /// The open permission questions of the project's workers, oldest first. A worker's `AskUserQuestion` call is not among them: it is a question message.
@@ -547,7 +641,12 @@ pub async fn list_needs_you(
     project: Project,
 ) -> Result<Json<NeedsYouList>, ApiError> {
     let items = project.0.needs_you(state.projects.notify()).await?;
+    let people = by_person(&items, project.0.clock.now())
+        .into_iter()
+        .map(Into::into)
+        .collect();
     Ok(Json(NeedsYouList {
         items: items.into_iter().map(Into::into).collect(),
+        people,
     }))
 }

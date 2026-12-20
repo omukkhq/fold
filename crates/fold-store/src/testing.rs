@@ -14,6 +14,9 @@ use tempfile::TempDir;
 
 use crate::{Store, StoreError};
 
+pub mod image;
+pub mod upgrade;
+
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// A temporary project: the layout on disk with the project folder's own Git repository and Git sync on, a migrated project database and a manual clock. [`TestProject::plain`] leaves out Git. Dropping it deletes the directory.

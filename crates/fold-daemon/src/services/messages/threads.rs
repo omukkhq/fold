@@ -26,6 +26,7 @@ pub const MAX_THREAD_LIMIT: u32 = 200;
 /// A thread listing as a transport receives it. The service parses it, so every transport refuses the same input with the same code.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThreadQuery {
+    pub main: bool,
     /// An agent name.
     pub agent: Option<String>,
     pub task: Option<String>,
@@ -41,6 +42,8 @@ pub struct ThreadQuery {
 /// One thread with every message in number order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadView {
+    /// The thread started with a direct message to supervised main.
+    pub main: bool,
     /// The id of the thread's first message.
     pub id: MessageId,
     /// The first task a message of the thread is linked to.
@@ -87,7 +90,12 @@ impl MessageService {
         query: &ThreadQuery,
         reader: Option<&Actor>,
     ) -> Result<ThreadPage, MessageError> {
-        let (filter, limit) = parse_query(query)?;
+        let (mut filter, limit) = parse_query(query)?;
+        // Sharing a thread never makes a private ask wait for everyone.
+        let personal = direct_reader(filter.main, reader);
+        if filter.awaiting_human && filter.human.is_none() {
+            filter.human = personal.cloned();
+        }
         let mut tx = self.store.read().begin().await.map_err(StoreError::from)?;
         let mut heads = messages::thread_page(&mut tx, &filter, limit + 1).await?;
         let more = heads.len() > limit as usize;
@@ -95,19 +103,22 @@ impl MessageService {
         let ids: Vec<MessageId> = heads.iter().map(|head| head.thread).collect();
         let rows = messages::threads(&mut tx, &ids).await?;
         let mut statuses = by_ask(messages::ask_statuses(&mut tx, &ids).await?);
-        let awaiting = messages::threads_awaiting_human(&mut *tx, filter.human.as_ref()).await?;
+        let awaiting =
+            messages::threads_awaiting_human(&mut *tx, filter.human.as_ref().or(personal)).await?;
         let connected = self.connected(&mut tx).await?;
         tx.commit().await.map_err(StoreError::from)?;
+        let next = more.then(|| heads.last().map(|head| head.last)).flatten();
+        heads.sort_unstable_by_key(|head| head.thread);
         let mut items: Vec<ThreadView> = group(rows)
             .into_iter()
-            .map(|(thread, rows)| thread_view(thread, rows, &awaiting))
+            .zip(heads)
+            .map(|((thread, rows), head)| thread_view(thread, rows, &awaiting, head.main))
             .collect();
         for item in &mut items {
             self.mark_reach(&mut item.messages, &connected);
             mark_asks(&mut item.messages, &mut statuses, reader);
         }
         items.sort_by_key(|thread| std::cmp::Reverse(last_number(thread)));
-        let next = more.then(|| heads.last().map(|head| head.last)).flatten();
         Ok(ThreadPage {
             items,
             next,
@@ -127,10 +138,11 @@ impl MessageService {
             .ok_or_else(|| message_not_found(message))?;
         let rows = messages::thread(&mut tx, head.thread).await?;
         let mut statuses = by_ask(messages::ask_statuses(&mut tx, &[head.thread]).await?);
-        let awaiting = awaiting_set(&mut tx, head.thread).await?;
+        let main = messages::main_thread(&mut tx, head.thread).await?;
+        let awaiting = awaiting_set(&mut tx, head.thread, direct_reader(main, reader)).await?;
         let connected = self.connected(&mut tx).await?;
         tx.commit().await.map_err(StoreError::from)?;
-        let mut view = thread_view(head.thread, rows, &awaiting);
+        let mut view = thread_view(head.thread, rows, &awaiting, main);
         self.mark_reach(&mut view.messages, &connected);
         mark_asks(&mut view.messages, &mut statuses, reader);
         Ok(view)
@@ -191,10 +203,10 @@ impl MessageService {
             return Ok(None);
         };
         let rows = messages::thread(&mut tx, thread).await?;
-        let awaiting = awaiting_set(&mut tx, thread).await?;
+        let awaiting = awaiting_set(&mut tx, thread, None).await?;
         let connected = self.connected(&mut tx).await?;
         tx.commit().await.map_err(StoreError::from)?;
-        let mut view = thread_view(thread, rows, &awaiting);
+        let mut view = thread_view(thread, rows, &awaiting, false);
         self.mark_reach(&mut view.messages, &connected);
         Ok(Some(view))
     }
@@ -269,6 +281,7 @@ fn parse_query(query: &ThreadQuery) -> Result<(ThreadFilter, u32), FoldError> {
     let limit = page_limit(query.limit, MAX_THREAD_LIMIT)?.unwrap_or(DEFAULT_THREAD_LIMIT);
     Ok((
         ThreadFilter {
+            main: query.main,
             agent,
             task: query
                 .task
@@ -304,6 +317,13 @@ fn group(rows: Vec<MessageRow>) -> Vec<(MessageId, Vec<MessageRow>)> {
     groups
 }
 
+fn direct_reader(main: bool, reader: Option<&Actor>) -> Option<&HumanName> {
+    match reader {
+        Some(Actor::Human { name }) if main => Some(name),
+        _ => None,
+    }
+}
+
 fn last_number(thread: &ThreadView) -> Option<MessageId> {
     thread.messages.last().map(|message| message.id)
 }
@@ -313,8 +333,9 @@ fn last_number(thread: &ThreadView) -> Option<MessageId> {
 async fn awaiting_set(
     conn: &mut SqliteConnection,
     thread: MessageId,
+    human: Option<&HumanName>,
 ) -> Result<BTreeMap<MessageId, bool>, StoreError> {
-    Ok(messages::thread_awaits_human(&mut *conn, thread)
+    Ok(messages::thread_awaits_human(&mut *conn, thread, human)
         .await?
         .map(|closable| BTreeMap::from([(thread, closable)]))
         .unwrap_or_default())
@@ -324,6 +345,7 @@ fn thread_view(
     id: MessageId,
     rows: Vec<MessageRow>,
     awaiting: &BTreeMap<MessageId, bool>,
+    main: bool,
 ) -> ThreadView {
     let mut seen = HashSet::new();
     let mut participants = Vec::new();
@@ -342,6 +364,7 @@ fn thread_view(
     let messages: Vec<MessageView> = rows.into_iter().map(message_view).collect();
     ThreadView {
         id,
+        main,
         task: messages.iter().find_map(|message| message.task),
         proposal: messages.iter().find_map(|message| message.proposal),
         request: messages.iter().find_map(|message| message.request),

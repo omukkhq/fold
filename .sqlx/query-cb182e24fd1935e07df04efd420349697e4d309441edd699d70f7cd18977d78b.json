@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH recent AS (SELECT id, number FROM proposals ORDER BY number DESC LIMIT ?)\n           SELECT DISTINCT r.number AS \"proposal!: i64\", f.path\n           FROM recent r\n           JOIN proposal_versions v ON v.proposal_id = r.id\n           JOIN proposal_intent_files f ON f.version_id = v.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "proposal!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "path",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "proposal_intent_files",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "cb182e24fd1935e07df04efd420349697e4d309441edd699d70f7cd18977d78b"
+}

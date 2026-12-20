@@ -11,6 +11,36 @@ export const keys = {
   humans: () => ["@humans"] as const,
   project: (slug: string) => [slug, "project"] as const,
   board: (slug: string) => [slug, "board"] as const,
+  /** A board invalidation refreshes every scope; a patch of the full board does not describe the scoped Done windows. */
+  boardScopes: (slug: string) => [slug, "board", "scope"] as const,
+  boardScope: (slug: string, scope: object) =>
+    [slug, "board", "scope", scope] as const,
+  goals: (slug: string) => [slug, "goals"] as const,
+  goalProgress: (slug: string, goal: string, version?: number) =>
+    version === undefined
+      ? ([slug, "goal-progress", goal] as const)
+      : ([slug, "goal-progress", goal, version] as const),
+  goal: (slug: string, goal: string) => [slug, "goal", goal] as const,
+  /** Under the goal's progress, so every goal event refreshes it too. */
+  goalCancelPreview: (slug: string, goal: string) =>
+    [slug, "goal-progress", goal, "cancel-preview"] as const,
+  /** The draft is immutable, but its decision and the currently active version can change. */
+  goalVersions: (slug: string, goal: string) =>
+    [slug, "goal-version", goal] as const,
+  goalVersion: (slug: string, goal: string, version: number) =>
+    [slug, "goal-version", goal, version] as const,
+  /** Every goal event and every plan or milestone event read a goal's history again, since it lists publications and returns too. */
+  goalHistory: (slug: string, goal: string) =>
+    [slug, "goal-history", goal] as const,
+  milestones: (slug: string) => [slug, "milestone"] as const,
+  milestone: (slug: string, id: string) => [slug, "milestone", id] as const,
+  /** Under the adoption prefix, so a refused adoption reads every preview of the milestone again. */
+  adoptionPreview: (
+    slug: string,
+    goal: string,
+    milestone: string,
+    tasks: string,
+  ) => [slug, "adoption-preview", goal, milestone, tasks] as const,
   task: (slug: string, task: string) => [slug, "task", task] as const,
   activity: (slug: string) => [slug, "activity"] as const,
   /** A comparison without `from` is a state against its base. `from` sits at index 2 and `to` at index 3 of both diff keys, where the event stream finds the diffs a change makes stale. */
@@ -91,6 +121,8 @@ export const keys = {
   taskReaders: (slug: string, task: string) =>
     [slug, "agents", "readers", task] as const,
   labels: (slug: string) => [slug, "labels"] as const,
+  /** Candidate lists, exact-version decisions and milestone plan history. */
+  planCandidates: (slug: string) => [slug, "plan-candidates"] as const,
   /** The prefix of the published plan reads; only a task created or deleted changes them. */
   taskPlans: (slug: string) => [slug, "task-plans"] as const,
   /** Under the plans prefix: the plan one task came from. */
@@ -98,6 +130,10 @@ export const keys = {
   /** Every task that is not archived, outside the task read prefix. */
   taskList: (slug: string) => [slug, "task-list"] as const,
   messages: (slug: string) => [slug, "messages"] as const,
+  mainStatus: (slug: string) => [slug, "messages", "main-status"] as const,
+  mainThreads: (slug: string) => [slug, "messages", "main"] as const,
+  mainDraft: (slug: string, human: string, thread: string | null) =>
+    [slug, "main-draft", human, thread] as const,
   taskMessages: (slug: string, task: string) =>
     [slug, "messages", "task", task] as const,
   /** Under the messages prefix, so every message event refreshes the questions a proposal's diff marks. */
@@ -128,6 +164,7 @@ export const keys = {
     [slug, "revision-paths", revision] as const,
   git: (slug: string) => [slug, "git"] as const,
   stash: (slug: string) => [slug, "stash"] as const,
+  conflicts: (slug: string) => [slug, "conflicts"] as const,
   /** Every task read of the project, under one prefix. */
   tasks: (slug: string) => [slug, "task"] as const,
   workspaces: (slug: string) => [slug, "workspaces"] as const,
@@ -147,6 +184,7 @@ export const keys = {
     [slug, "workspace", workspace, "tree"] as const,
   workspaceLiveAll: (slug: string) => [slug, "workspace-live"] as const,
   workers: (slug: string) => [slug, "workers"] as const,
+  ompModels: (slug: string) => [slug, "omp-models"] as const,
   workerQuestions: (slug: string) => [slug, "worker-questions"] as const,
   /** Each worker's latest step, written only by the event stream. */
   workerSteps: (slug: string) => [slug, "worker-steps"] as const,
@@ -158,6 +196,14 @@ export const keys = {
     [slug, "cost", "project", range, since] as const,
   taskCost: (slug: string, task: string) =>
     [slug, "cost", "task", task] as const,
+  goalCost: (slug: string, goal: string) =>
+    [slug, "cost", "goal", goal] as const,
+  /** The usage of each host login across the daemon's projects, read for one project's Cost tab: under its cost prefix, since the end of that project's turns changes it. */
+  connectionUsage: (slug: string, range: string, since: number | null) =>
+    [slug, "cost", "connections", range, since] as const,
+  /** Under the cost prefix: the end of a worker's turn changes an arm's numbers. */
+  experiments: (slug: string) => [slug, "cost", "experiments"] as const,
+  knowledge: (slug: string) => [slug, "knowledge"] as const,
   reviewBatches: (slug: string) => [slug, "review-batches"] as const,
   /** Under the batches prefix, so every event that refreshes the batches also refreshes the open batch. */
   reviewBatch: (slug: string, batch: string) =>

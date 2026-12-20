@@ -572,6 +572,87 @@ async fn a_human_reply_joins_the_thread_and_goes_to_the_asking_worker() {
 }
 
 #[tokio::test]
+async fn direct_sends_refuse_impersonation_invalid_keys_and_ordinary_feedback_threads() {
+    let fixture = Fixture::new().await;
+    let path = format!("{BASE}/main/messages");
+    let send = async |body: Value| {
+        call(
+            fixture.http().await,
+            Method::POST,
+            &path,
+            &[("x-fold-human", "ana")],
+            Some(body),
+        )
+        .await
+    };
+    let valid = json!({"submission_id":"ask","body":"A question"});
+    let (status, unavailable) = send(valid.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(code(&unavailable), "main_unavailable");
+    assert_eq!(
+        fixture.get("/main/status").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, _) = call(
+        socket_router(fixture.state.clone()),
+        Method::POST,
+        &path,
+        &[],
+        Some(valid.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = call(
+        fixture.http().await,
+        Method::POST,
+        &format!("{BASE}/pause"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    std::fs::write(fixture.handle.paths.config(), "[main]\nsupervised = true\n").unwrap();
+    let (status, feedback) = fixture
+        .feedback(
+            true,
+            json!({"task":"T-1","body":"A task note","to":["frontend"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{feedback}");
+    let (status, changed) =
+        send(json!({"submission_id":"ask","body":"hi","expected_human":"ana"})).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&changed), "auth_required");
+    for invalid in [
+        json!({"body":"hi","submission_id":"ask","to":["design"]}),
+        json!({"body":"hi","submission_id":"ask","sender":"human:ana"}),
+        json!({"body":"hi","submission_id":"ask","reply_to":feedback["id"]}),
+        json!({"body":"hi","submission_id":"bad key"}),
+        json!({"body":"hi","submission_id":"x".repeat(129)}),
+        json!({"body":"  ","submission_id":"ask"}),
+        json!(["hi", "ask", null, null]),
+    ] {
+        let (status, body) = send(invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let (status, sent) = send(valid).await;
+    assert_eq!(status, StatusCode::CREATED, "{sent}");
+    assert_eq!(sent["sender"], "human:tanim");
+    assert_eq!(sent["id"], "m-2");
+    let (status, conflict) =
+        send(json!({"body":"A question","submission_id":"ask","reply_to":sent["id"]})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(code(&conflict), "main_message_conflict");
+    let (_, threads) = fixture.get("/messages?main=true").await;
+    assert_eq!(thread_ids(&threads), ["m-2"]);
+    assert_eq!(threads["items"][0]["main"], true);
+    assert_eq!(
+        thread_ids(&fixture.get("/messages").await.1),
+        ["m-2", "m-1"]
+    );
+}
+
+#[tokio::test]
 async fn feedback_needs_a_named_human_and_a_task_or_reply() {
     let fixture = Fixture::new().await;
     let (status, body) = fixture

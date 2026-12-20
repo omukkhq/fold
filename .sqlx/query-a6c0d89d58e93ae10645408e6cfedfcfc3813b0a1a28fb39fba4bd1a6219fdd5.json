@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO milestone_versions (goal_id, version, key, position, outcome) VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "a6c0d89d58e93ae10645408e6cfedfcfc3813b0a1a28fb39fba4bd1a6219fdd5"
+}

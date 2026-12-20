@@ -1,0 +1,182 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,\n                    advisor_disabled AS \"advisor_disabled: bool\", effort, experiment_arm_id,\n                    prompt_fingerprint, session_id, started_at, pid\n             FROM worker_session_routes WHERE id = (SELECT wait_route_id FROM worker_processes WHERE id = ?1)\n           AND worker_process_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "worker_process_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "worker_process_id"
+          }
+        }
+      },
+      {
+        "name": "runtime",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "runtime"
+          }
+        }
+      },
+      {
+        "name": "account",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "account_added_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "account_added_at"
+          }
+        }
+      },
+      {
+        "name": "native_key",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "native_key"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "advisor",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "advisor"
+          }
+        }
+      },
+      {
+        "name": "advisor_disabled: bool",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "advisor_disabled"
+          }
+        }
+      },
+      {
+        "name": "effort",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "effort"
+          }
+        }
+      },
+      {
+        "name": "experiment_arm_id",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "experiment_arm_id"
+          }
+        }
+      },
+      {
+        "name": "prompt_fingerprint",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "prompt_fingerprint"
+          }
+        }
+      },
+      {
+        "name": "session_id",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "pid",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "pid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "3cbad7c04043112439ea40d8c936be42d6de8758e7db68d8c6d7c25dd2e22ed2"
+}

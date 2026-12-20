@@ -1,18 +1,41 @@
+use crate::RevisionId;
 use crate::error::{FoldError, codes};
 use crate::time::Timestamp;
 
-/// One checklist item as the container rule sees it. A linked item counts by its child's state, not by its tick: recompute ticks it in the same pass, and Done is final, so the two never disagree once the pass is over.
+/// A linked item counts by its child's state, not by its tick. A flow test also needs the current, unreversed completion that made that child Done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemFact {
-    Step { ticked: bool },
-    Linked { child_done: bool },
+    Step {
+        ticked: bool,
+    },
+    Linked {
+        child_done: bool,
+        completion: Option<ChildCompletion>,
+    },
 }
 
-/// The newest flow test of a feature parent: whether it passed and when it was recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChildCompletion {
+    /// Position in the project's completion history, independent of the clock.
+    pub order: i64,
+    /// The revision the integration made. Human, checked and child-completed tasks have none.
+    pub revision: Option<RevisionId>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlowOriginFact {
+    /// Position among captures, including copies not yet placed.
+    pub order: i64,
+    pub revision: RevisionId,
+    /// Last completion visible at capture, or none if the project had no completions.
+    pub completion: Option<i64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FlowTestFact {
     pub passed: bool,
-    pub at: Timestamp,
+    /// A historical result without a recorded target cannot certify any work.
+    pub origin: Option<FlowOriginFact>,
 }
 
 /// The stored facts that decide whether a task completes by its children.
@@ -29,10 +52,23 @@ pub struct ContainerFacts {
     pub human_task: bool,
     /// The task is a feature parent: its acceptance is a whole user flow, so it completes by its children only after a flow test passed.
     pub feature: bool,
-    /// The newest completion of any linked child, `None` when no linked child has one.
+    /// When the wait for a test began, for display only. Capture and completion order decide freshness.
     pub newest_child_completion: Option<Timestamp>,
     /// The newest flow test of the task, `None` when it has none.
     pub newest_flow_test: Option<FlowTestFact>,
+}
+
+impl ContainerFacts {
+    /// The last child completion the ready-to-test notice answers.
+    pub fn child_boundary(&self) -> Option<i64> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                ItemFact::Linked { completion, .. } => completion.map(|c| c.order),
+                ItemFact::Step { .. } => None,
+            })
+            .max()
+    }
 }
 
 /// At least one linked item, and every linked child is Done.
@@ -40,8 +76,12 @@ fn children_done(items: &[ItemFact]) -> bool {
     let mut linked = false;
     for item in items {
         match *item {
-            ItemFact::Linked { child_done: false } => return false,
-            ItemFact::Linked { child_done: true } => linked = true,
+            ItemFact::Linked {
+                child_done: false, ..
+            } => return false,
+            ItemFact::Linked {
+                child_done: true, ..
+            } => linked = true,
             ItemFact::Step { .. } => {}
         }
     }
@@ -58,26 +98,63 @@ fn children_finished(facts: &ContainerFacts) -> bool {
         && children_done(&facts.items)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaleFlowOrigin {
+    NewerTest,
+    ChildrenChanged,
+}
+
+/// A replacement completion matters even if it names the same revision. An unrelated integration does not: revision numbers are the order of the single main line.
+fn covers_children(items: &[ItemFact], origin: FlowOriginFact) -> bool {
+    items.iter().all(|item| match item {
+        ItemFact::Step { .. } => true,
+        ItemFact::Linked {
+            completion: Some(child),
+            ..
+        } => {
+            origin.completion.is_some_and(|last| child.order <= last)
+                && child
+                    .revision
+                    .is_none_or(|revision| revision <= origin.revision)
+        }
+        ItemFact::Linked {
+            completion: None, ..
+        } => false,
+    })
+}
+
+/// Check after [`ready_for_flow_test`]. A report cannot displace a verdict from a test that started later, even if both tested the same work.
+pub fn stale_flow_origin(
+    facts: &ContainerFacts,
+    origin: FlowOriginFact,
+) -> Option<StaleFlowOrigin> {
+    if facts
+        .newest_flow_test
+        .and_then(|test| test.origin)
+        .is_some_and(|latest| latest.order > origin.order)
+    {
+        return Some(StaleFlowOrigin::NewerTest);
+    }
+    (!covers_children(&facts.items, origin)).then_some(StaleFlowOrigin::ChildrenChanged)
+}
+
 /// The state of a feature parent's flow test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlowTestState {
-    /// Every child is Done and no flow test was recorded after the newest child completion: the parent waits for a test.
+    /// Every child is Done, but the newest verdict is absent or does not cover the finished work.
     Ready,
-    /// The newest flow test, recorded strictly after the newest child completion, failed.
     Failed,
-    /// The newest flow test, recorded strictly after the newest child completion, passed.
     Passed,
 }
 
-/// The flow test state of a task. `None` for a task that is not a feature parent and for a feature parent with no linked child or a child that is not Done: a flow test of such a task is not allowed, and an earlier result no longer stands. A test counts only when it was recorded strictly after the newest child completion; a test in the same millisecond does not, because the order of the two is unknown and it may have tested a main without the child's work. So a failed test followed by a fix child that is Done gives `Ready` again.
+/// A feature with no linked child or an unfinished child takes no test. Recheck the latest verdict against every current completion, including when a fix has made a previous failure obsolete.
 pub fn flow_test_state(facts: &ContainerFacts) -> Option<FlowTestState> {
     if !facts.feature || !children_done(&facts.items) {
         return None;
     }
     let newest = facts.newest_flow_test.filter(|test| {
-        facts
-            .newest_child_completion
-            .is_none_or(|completed| test.at > completed)
+        test.origin
+            .is_some_and(|origin| covers_children(&facts.items, origin))
     });
     Some(match newest {
         None => FlowTestState::Ready,

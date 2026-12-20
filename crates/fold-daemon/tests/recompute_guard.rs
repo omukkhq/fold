@@ -35,16 +35,19 @@ fn sources() -> Vec<(String, String)> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|ext| ext == "rs" || ext == "sql")
-            {
+            } else {
                 let relative = path
                     .strip_prefix(&root)
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
-                found.push((relative, fs::read_to_string(&path).unwrap()));
+                // A `.sql` file under `src/` is a fixture of an older release's data, not a write that fold makes.
+                let source = path.extension().is_some_and(|ext| ext == "rs")
+                    || (path.extension().is_some_and(|ext| ext == "sql")
+                        && relative.contains("/migrations/"));
+                if source {
+                    found.push((relative, fs::read_to_string(&path).unwrap()));
+                }
             }
         }
     }

@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use axum::http::{Method, StatusCode};
 use fold_core::WorkerState;
 use fold_core::transcript::{ProjectFolder, claude_project_folder};
 use serde_json::json;
@@ -65,12 +66,17 @@ async fn acceptance_34_a_workers_relative_write_never_lands_in_the_project_folde
     assert!(changes.to_string().contains("notes.txt"), "{changes}");
 
     // Claude Code names the worker's transcript folder after the folder it runs in.
-    let row = until_state(&harness, TASK_WORKER, WorkerState::Idle).await;
-    let transcripts = harness
-        .handle
-        .agents()
-        .worker_transcripts(std::slice::from_ref(&row))
+    until_state(&harness, TASK_WORKER, WorkerState::Idle).await;
+    let (status, listed) = harness
+        .socket(Method::GET, "/api/v1/projects/demo/workers", None)
         .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let task_worker = listed["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == TASK_WORKER)
+        .unwrap();
     let start = start_of(&root, TASK_WORKER).canonicalize().unwrap();
     let ProjectFolder::Named(folder) = claude_project_folder(&start) else {
         panic!("the test's start folder has a short path");
@@ -80,8 +86,8 @@ async fn acceptance_34_a_workers_relative_write_never_lands_in_the_project_folde
         worker(&harness, TASK_WORKER).await.session_id
     ));
     assert_eq!(
-        transcripts,
-        vec![Some(expected.to_string_lossy().into_owned())]
+        task_worker["transcript"],
+        expected.to_string_lossy().as_ref()
     );
 }
 

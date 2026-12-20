@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.path FROM task_expected_paths e JOIN tasks t ON t.id = e.task_id\n         WHERE t.number = ? ORDER BY e.position",
+  "describe": {
+    "columns": [
+      {
+        "name": "path",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_expected_paths",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "acff1d5207043e85d8c19258ce9702ae1197a1d74c5e27163e9887de2b97f1ed"
+}

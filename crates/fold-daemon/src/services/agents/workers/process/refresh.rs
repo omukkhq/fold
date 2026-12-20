@@ -14,9 +14,10 @@ use serde_json::json;
 use super::dormant::IDLE_LEAD_HANDOFF_TOKENS;
 use super::launch::hands_off_on_update;
 use super::stop::stopped_event;
-use super::{Input, Supervisor, lock};
-use crate::services::agents::AgentError;
+use super::{HeldTurn, Input, Supervisor, lock};
+use crate::push::Receipt;
 use crate::services::agents::workers::new_session;
+use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, Told, assignment_text};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
@@ -195,6 +196,38 @@ impl Supervisor {
         }
     }
 
+    /// Sends the turns of `held` as one user turn of the agent's running process, with one receipt for their notices, and nothing when `held` is empty. Without a running process the receipt ends untaken, so its messages become owed again.
+    pub(super) fn send_held(&self, agent: &AgentName, held: Vec<HeldTurn>) {
+        if held.is_empty() {
+            return;
+        }
+        let (texts, receipts): (Vec<String>, Vec<Option<Receipt>>) = held.into_iter().unzip();
+        let text = texts.join("\n\n");
+        let turn = Input::Notice(text, Receipt::join(receipts.into_iter().flatten()));
+        let input = lock(&self.inner.running)
+            .get(agent)
+            .map(|run| run.input.clone());
+        if let Some(input) = input {
+            let _ = input.send(turn);
+        }
+    }
+
+    /// Ends `receipts`, whose turns no model answered: their messages become undelivered again. Once one did, the messages owed to stopped workers are served, as the end of a worker serves them, so a stop that was recorded first still starts the worker for them or sends them on.
+    pub(super) async fn drop_receipts(&self, receipts: impl IntoIterator<Item = Receipt>) {
+        let mut undone = false;
+        for receipt in receipts {
+            undone |= receipt.dropped().await;
+        }
+        if undone {
+            self.serve_owed_messages_soon();
+        }
+    }
+
+    /// [`Supervisor::resume_owed_messages`] on a task of its own. A plain function, so the reader of a worker's output, which the serving can start, can ask for it.
+    fn serve_owed_messages_soon(&self) {
+        tokio::spawn(self.clone().resume_owed_messages());
+    }
+
     /// Starts the lead again in a new session on a task of its own, once at a time per lead. The task never runs inside the reader of the lead's output, because the refresh waits for that reader to see the process exit.
     pub(in crate::services::agents::workers) fn refresh_soon(&self, agent: &AgentName) {
         if !lock(&self.inner.refreshing).insert(agent.clone()) {
@@ -290,12 +323,20 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The first turn of the fresh session: the note and the open tasks and proposals of the lead's area (every one for the review lead), with its unread count.
+    /// The first turn of the fresh session: the lead's assignment summary, the note, and the open proposals of the lead's area (every one for the review lead) with its unread count; the open tasks too when fold could not read the summary.
     async fn refresh_turn(
         &self,
         row: &WorkerProcessRow,
         note: Option<&str>,
     ) -> Result<String, AgentError> {
+        let summary = assignment_text(
+            &self.inner.store,
+            row,
+            self.inner.clock.now(),
+            TURN_SUMMARY_CHARS,
+            &Told::default(),
+        )
+        .await;
         let mut conn = self
             .inner
             .store
@@ -333,6 +374,7 @@ impl Supervisor {
             role: row.role,
             name: &row.agent,
             area: area.as_ref().map(|area| (&area.name, &area.label)),
+            summary: summary.as_deref(),
             note,
             tasks: &tasks,
             task_count,

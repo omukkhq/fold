@@ -6,6 +6,7 @@
 /web/dist
 /web/*.tsbuildinfo
 /web/coverage
+/web/e2e-results
 
 # AI and design tools
 .claude/

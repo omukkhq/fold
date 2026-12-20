@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS(\n               SELECT 1 FROM plan_candidates c\n               LEFT JOIN plan_decisions d ON d.name = c.name AND d.version = c.version\n               WHERE c.source_draft = ? AND d.action IS NULL\n                 AND c.version = (SELECT MAX(version) FROM plan_candidates WHERE name = c.name)\n           ) AS \"pending!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "pending!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a7575c1557498e622c4303a1db155c12464c549a4a552e87444b73afbf255561"
+}

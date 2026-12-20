@@ -27,7 +27,9 @@ use super::claims::{TAKEN_OVER, already_claimed, take_review_claim};
 use super::comments::{CommentInput, CommentLocation, MAX_BODY_CHARS, check_ranges, check_shape};
 use super::proposals::require_open;
 use super::scopes::{SuggestedScope, check_choices, choose_scope_in_tx};
-use super::verdicts::{BatchCommentLink, ReviewRecord, record_review, review_task, verdict_gate};
+use super::verdicts::{
+    BatchCommentLink, ReviewRecord, record_review, review_task, started_author, verdict_gate,
+};
 use super::{ReviewError, ReviewService};
 use crate::services::events::EventBuffer;
 use crate::services::tasks::{recompute, task_in_main_area, worker_row};
@@ -585,13 +587,16 @@ impl ReviewService {
                         require_open(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
                     super::refuse_planned(tx, proposal).await?;
                     let main_task = task_in_main_area(tx.conn(), row.task).await?;
-                    let agent = policy::can_claim_review(actor, standing, &row.author, main_task)
-                        .map_err(|denied| {
+                    let details = |denied: policy::PolicyDenied| {
                         FoldError::from(denied).with_details([
                             ("proposal", json!(proposal.to_string())),
                             ("author", json!(row.author.as_str())),
                         ])
-                    })?;
+                    };
+                    let agent = policy::can_claim_review(actor, standing, &row.author, main_task)
+                        .map_err(details)?;
+                    policy::can_claim_started_work(started_author(tx.conn(), actor, &row).await?)
+                        .map_err(details)?;
                     reviewer = Some(agent);
                     rows.push(row);
                 }
@@ -826,8 +831,16 @@ impl ReviewService {
         for verdict in &verdicts {
             if let Some(proposal) = reviews::get_proposal(&mut *conn, verdict.proposal).await? {
                 let task = review_task(&mut conn, &proposal).await?;
+                let started_it = started_author(&mut conn, actor, &proposal).await?;
                 let update = next_version_run(&mut conn, proposal.task, proposal.id).await?;
-                verdict_gate(actor, standing, verdict.verdict, &proposal, task, update)?;
+                verdict_gate(
+                    actor,
+                    standing,
+                    verdict.verdict,
+                    &proposal,
+                    (task, started_it),
+                    update,
+                )?;
             }
         }
         drop(conn);

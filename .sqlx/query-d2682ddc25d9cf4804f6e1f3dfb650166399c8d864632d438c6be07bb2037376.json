@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT turn_id AS \"turn!: i64\", kind AS \"kind!: String\", model AS \"model?: String\",\n                  calls AS \"calls!: i64\", input_tokens AS \"input?: i64\", output_tokens AS \"output?: i64\",\n                  cache_read_tokens AS \"read?: i64\", cache_write_tokens AS \"write?: i64\"\n           FROM worker_turn_helper_models\n           WHERE turn_id IN (SELECT value FROM json_each(?1))\n           ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "name": "turn!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turn_helper_models",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "kind!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_turn_helper_models",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "model?: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_turn_helper_models",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "calls!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turn_helper_models",
+            "name": "calls"
+          }
+        }
+      },
+      {
+        "name": "input?: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turn_helper_models",
+            "name": "input_tokens"
+          }
+        }
+      },
+      {
+        "name": "output?: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turn_helper_models",
+            "name": "output_tokens"
+          }
+        }
+      },
+      {
+        "name": "read?: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turn_helper_models",
+            "name": "cache_read_tokens"
+          }
+        }
+      },
+      {
+        "name": "write?: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turn_helper_models",
+            "name": "cache_write_tokens"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "d2682ddc25d9cf4804f6e1f3dfb650166399c8d864632d438c6be07bb2037376"
+}

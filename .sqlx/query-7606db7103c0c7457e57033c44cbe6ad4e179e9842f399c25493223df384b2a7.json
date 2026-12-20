@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT w.id AS \"id!: i64\" FROM worker_processes w\n           JOIN goal_controls c ON c.id = w.goal_stop_id JOIN goals g ON g.id = c.goal_id\n           WHERE g.number = ? AND c.action = 'pause'",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7606db7103c0c7457e57033c44cbe6ad4e179e9842f399c25493223df384b2a7"
+}

@@ -1,58 +1,86 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Repeat } from "lucide-react";
-import { keys } from "@/api/keys";
-import { sessionQuery } from "@/api/queries";
-import { setProjectAccount } from "@/api/workers";
+import { sessionQuery, workersQuery } from "@/api/queries";
+import type { AccountProvider } from "@/api/workers";
+import {
+  projectAccount,
+  providerName,
+} from "../features/settings/accountModel";
 import { Button } from "@/components/button/Button";
 import { Menu } from "@/components/overlay/Menu";
 import { cn } from "@/lib/cn";
-import { accountFailure } from "../features/settings/accountModel";
-import { ErrorNote } from "../features/workers/parts";
-import { PauseControl } from "./PauseControl";
+import { focusRing } from "@/lib/focus";
+import { projectPath } from "@/routes/paths";
 import {
+  useAccountRetryPending,
+  useAccountSelection,
+} from "../features/settings/useAccountSelection";
+import { ErrorNote } from "../features/workers/parts";
+import { HrefLink } from "./HrefLink";
+import { SwitchProgress } from "./SwitchProgress";
+import {
+  limitCounts,
   SWITCH_ACCOUNT,
   switchItems,
   switchPendingLabel,
+  waitText,
 } from "./limitActionsModel";
 
-/** The actions of the usage-limit line and of the refused-login line: Pause, and one Switch account control for any number of other accounts, whose list makes the chosen account the project's at once; fold then runs the waiting turns again on it. A switch stays pending until the daemon answers and Needs you is read again. */
+/** Account selection does not resume a paused project or confirm that a worker started. The daemon decides which accounts a switch may choose; the project's account choices only label them. */
 export function LimitActions({
   slug,
+  provider,
+  selected,
   accounts,
+  waiting = [],
+  wait,
+  refreshing = false,
   className,
+  onNavigate,
 }: {
   slug: string;
+  provider: AccountProvider;
+  selected: string;
   accounts: readonly string[];
+  /** The agents whose turns wait on the incident. */
+  waiting?: readonly string[];
+  /** Shown when the place has no other words for the wait: the reset, or a refused login. */
+  wait?: { reset: string | null; login: boolean };
+  refreshing?: boolean;
   className?: string;
+  /** Called when a link leaves the place, such as an Inbox that closes. */
+  onNavigate?: () => void;
 }) {
   const session = useQuery(sessionQuery());
-  const queryClient = useQueryClient();
-  const write = useMutation({
-    mutationFn: (account: string) => setProjectAccount(slug, account),
-    // A refusal such as `account_not_found` also reads the item again, so its list names the accounts as they are now.
-    onSettled: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: keys.needsYou(slug) }),
-        queryClient.invalidateQueries({ queryKey: keys.workers(slug) }),
-      ]),
-  });
-  const named = (session.data?.human ?? null) !== null;
-  const items = named ? switchItems(accounts) : null;
-  const failure = write.isError ? accountFailure(write.error) : null;
+  const workers = useQuery(workersQuery(slug));
+  const view = workers.data ? projectAccount(workers.data, provider) : null;
+  const { pending, failure, reconnecting, select } = useAccountSelection(
+    slug,
+    provider,
+    selected,
+  );
+  const named = !session.isError && (session.data?.human ?? null) !== null;
+  const items = named ? switchItems(accounts, view) : null;
+  const counts = limitCounts(workers.data, provider, waiting);
+  const retrying = useAccountRetryPending(slug, provider);
+  const busy = reconnecting || refreshing || retrying || pending !== undefined;
   return (
     <div
       className={cn("flex max-w-full flex-col items-start gap-6", className)}
     >
-      <div className="flex max-w-full flex-wrap items-center gap-6">
-        <PauseControl slug={slug} className="items-start" />
+      {counts === null ? null : (
+        <p className="text-13 wrap-anywhere text-text">{counts}</p>
+      )}
+      <div className="flex max-w-full flex-wrap items-center gap-x-12 gap-y-6">
         {items === null ? null : (
           <Menu
             minTriggerWidth
             trigger={
               <Button
                 variant="quiet"
-                pending={write.isPending}
-                pendingLabel={switchPendingLabel(write.variables ?? "")}
+                disabled={reconnecting || refreshing || retrying}
+                pending={pending !== undefined}
+                pendingLabel={switchPendingLabel(pending ?? "")}
                 icon={<Repeat aria-hidden="true" size={16} />}
                 className="w-switch-account max-w-full min-w-0 overflow-hidden"
               >
@@ -68,13 +96,47 @@ export function LimitActions({
             }
             items={items.map((item) => ({
               label: item.label,
+              hint: item.hint === "" ? undefined : item.hint,
+              disabled: item.disabled || busy,
               onSelect: () => {
-                write.mutate(item.account);
+                select(item.account);
               },
             }))}
           />
         )}
+        <HrefLink
+          href={`${projectPath(slug, "settings")}#accounts`}
+          onClick={onNavigate}
+          className={cn(
+            "rounded-s text-13 text-text-2 underline underline-offset-2 hover:text-text",
+            focusRing,
+          )}
+        >
+          Manage logins
+        </HrefLink>
       </div>
+      <SwitchProgress
+        slug={slug}
+        provider={provider}
+        view={view}
+        named={named}
+        disabled={busy}
+      />
+      {wait === undefined ? null : (
+        <p className="text-13 wrap-anywhere text-text-2">
+          {waitText(selected, wait.reset, wait.login)}
+        </p>
+      )}
+      <p className="text-13 wrap-anywhere text-text-2">
+        {providerName(provider)} · Selected: {selected || "None"}.{" "}
+        {reconnecting
+          ? "Live updates paused. Check the choices after reconnecting."
+          : !named
+            ? "Sign in as a person to choose a login."
+            : items === null
+              ? "No other login available. Check Settings → Accounts."
+              : "A switch affects only this provider’s managed agents. A new session may be needed. Check launches in Agents."}
+      </p>
       {failure === null ? null : <ErrorNote failure={failure} />}
     </div>
   );

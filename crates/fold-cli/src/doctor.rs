@@ -6,7 +6,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use clap::Args;
+use clap::{Args, Subcommand};
 use fold_core::events::types;
 use fold_core::{Clock, FoldError, HumanName, ProjectConfig, ProjectPaths, Role, Timestamp, codes};
 use fold_daemon::SystemClock;
@@ -49,6 +49,8 @@ const CLAUDE_INSTALL: &str =
 
 #[derive(Args, Debug)]
 pub struct DoctorArgs {
+    #[command(subcommand)]
+    command: Option<DoctorCommand>,
     /// Check only the project in this directory; default is every project in the registry
     #[arg(long)]
     project: Option<PathBuf>,
@@ -57,10 +59,18 @@ pub struct DoctorArgs {
     socket: Option<PathBuf>,
 }
 
+#[derive(Subcommand, Debug)]
+enum DoctorCommand {
+    /// Show what each supervised role reads at the start of a session: prompt, skill and fold tool sizes, and its model, advisor, effort and cache settings
+    Context(context::ContextArgs),
+}
+
 #[derive(Debug, Error)]
 pub enum DoctorError {
     #[error(transparent)]
     HostPaths(FoldError),
+    #[error(transparent)]
+    Project(FoldError),
     #[error("cannot start the async runtime: {0}")]
     Runtime(io::Error),
     /// `names` lists the failed checks, as the summary names them.
@@ -74,7 +84,7 @@ impl DoctorError {
     /// The stable code of the errors that have one.
     pub fn code(&self) -> Option<&'static str> {
         match self {
-            Self::HostPaths(error) => Some(error.code()),
+            Self::HostPaths(error) | Self::Project(error) => Some(error.code()),
             Self::ChecksFailed { .. } => Some(codes::DOCTOR_CHECKS_FAILED),
             Self::Runtime(_) | Self::Write(_) => None,
         }
@@ -83,7 +93,7 @@ impl DoctorError {
     /// The hint that names the next step, when a refusal carries one.
     pub fn hint(&self) -> Option<&str> {
         match self {
-            Self::HostPaths(error) => error.hint(),
+            Self::HostPaths(error) | Self::Project(error) => error.hint(),
             _ => None,
         }
     }
@@ -260,6 +270,9 @@ fn write_summary(sections: &[Section], out: &mut impl Write) -> io::Result<()> {
 
 /// Exit code 1 comes from the `ChecksFailed` error; warnings alone end with success.
 pub fn run(args: &DoctorArgs, out: &mut impl Write) -> Result<(), DoctorError> {
+    if let Some(project) = context_project(args) {
+        return context::run(project, out);
+    }
     let host = Host::from_env();
     let now = SystemClock.now();
     let runtime = serve::current_thread_runtime().map_err(DoctorError::Runtime)?;
@@ -276,6 +289,15 @@ pub fn run(args: &DoctorArgs, out: &mut impl Write) -> Result<(), DoctorError> {
             names: failed_names(&report.sections),
         }),
     }
+}
+
+/// For `fld doctor context`, the project it measures, as `--project` names it before or after `context`: `Some(None)` for the current directory, `None` for the other checks.
+fn context_project(args: &DoctorArgs) -> Option<Option<&Path>> {
+    args.command
+        .as_ref()
+        .map(|DoctorCommand::Context(context)| {
+            context.project.as_deref().or(args.project.as_deref())
+        })
 }
 
 pub(crate) fn collect(
@@ -396,8 +418,12 @@ pub(crate) fn collect(
         host.probe.inotify_max_instances(),
         watched,
     ));
-    let listed = host_paths(&host.dirs)
-        .and_then(|paths| fold_daemon::services::agents::accounts::list(&paths.accounts_dir()));
+    let available = host_paths(&host.dirs).and_then(|paths| {
+        fold_daemon::services::agents::accounts::available(&paths.accounts_dir())
+    });
+    let omp_logins = host_paths(&host.dirs).and_then(|paths| {
+        fold_daemon::services::agents::accounts::omp::list(&paths.accounts_dir())
+    });
     let mut used: Vec<fold_core::accounts::AccountName> = registered
         .iter()
         .filter_map(|(_, root)| accounts::named_account(root))
@@ -406,7 +432,7 @@ pub(crate) fn collect(
     used.dedup();
     sections[0]
         .checks
-        .push(accounts::accounts_verdict(&listed, &used, &report, now));
+        .push(accounts::accounts_verdict(&available, &used, &report, now));
     for (label, root) in projects {
         let slug = push::slug_of(&registered, &root);
         let degraded = slug
@@ -421,8 +447,9 @@ pub(crate) fn collect(
         let mut checks = project_checks(&root, host, now, runtime, &watch);
         if root.is_dir() {
             checks.push(accounts::project_account_verdict(
-                accounts::named_account(&root).as_ref(),
-                &listed,
+                accounts::project_config(&root).as_ref(),
+                &available,
+                &omp_logins,
             ));
         }
         checks.push(push::push_check(socket.as_deref(), slug.as_deref()));
@@ -1035,7 +1062,7 @@ async fn connect_read_only(path: &Path) -> Result<SqliteConnection, sqlx::Error>
     read_only_options(path).connect().await
 }
 
-fn read_only_options(path: &Path) -> SqliteConnectOptions {
+pub(crate) fn read_only_options(path: &Path) -> SqliteConnectOptions {
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
     SqliteConnectOptions::new()
@@ -1107,9 +1134,19 @@ fn project_checks(
     }
     checks.push(claude_files_check(root));
     checks.push(role_prompts_check(&paths));
-    let config = project_config(&paths);
-    checks.push(models_check(&config, &facts));
-    checks.extend(human_review_all_check(&config));
+    match project_config(&paths) {
+        Ok(config) => {
+            checks.push(models_check(&config, &facts));
+            checks.extend(environment::disabled_advisors(&config));
+            checks.extend(environment::role_efforts(&config));
+            checks.extend(human_review_all_check(&config));
+        }
+        Err(error) => checks.push(Check::fail(
+            "config",
+            output::escape_control(error.message()),
+            "fix .fold/config.toml, then run fld doctor again",
+        )),
+    }
     if let Some(stored) = &facts.preflight {
         let main_file = stored
             .main_tree
@@ -1560,17 +1597,29 @@ fn role_prompts_check(paths: &ProjectPaths) -> Check {
     )
 }
 
-/// `.fold/config.toml` as the daemon reads it. A configuration that cannot be read gives the defaults: the daemon refuses it with its own error.
-fn project_config(paths: &ProjectPaths) -> ProjectConfig {
-    std::fs::read_to_string(paths.config())
-        .ok()
-        .and_then(|text| ProjectConfig::from_toml(&text).ok())
-        .unwrap_or_default()
+/// A missing config uses the defaults; a refused role setting must not look like the default.
+fn project_config(paths: &ProjectPaths) -> Result<ProjectConfig, FoldError> {
+    match std::fs::read_to_string(paths.config()) {
+        Ok(text) => ProjectConfig::from_toml(&text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(ProjectConfig::default()),
+        Err(error) => Err(FoldError::new(
+            codes::INVALID_CONFIG,
+            format!("cannot read .fold/config.toml: {error}"),
+        )),
+    }
 }
 
-/// The models and advisors that `.fold/config.toml` gives the roles and that the area profiles name.
+/// Only Claude Code roles use Claude model names. The project config checks only the `provider/id` form of an omp model; Settings checks it against the models omp lists when a person saves the role.
 fn models_check(config: &ProjectConfig, facts: &DatabaseFacts) -> Check {
-    let roles = config.roles.iter();
+    let roles = config.roles.iter().filter(|(_, settings)| {
+        settings.runtime.unwrap_or_default() == fold_core::config::Runtime::Claude
+    });
+    let uses_area_advisor = [Role::AreaLead, Role::TaskWorker].iter().any(|role| {
+        config
+            .roles
+            .get(role.as_str())
+            .is_none_or(|settings| settings.advisor_enabled != Some(false))
+    });
     let models: Vec<(String, String)> = roles
         .clone()
         .filter_map(|(role, settings)| Some((format!("roles.{role}"), settings.model.clone()?)))
@@ -1590,6 +1639,7 @@ fn models_check(config: &ProjectConfig, facts: &DatabaseFacts) -> Check {
             facts
                 .area_advisors
                 .iter()
+                .filter(|_| uses_area_advisor)
                 .map(|(area, advisor)| (format!("advisor of area {area}"), advisor.clone())),
         )
         .collect();
@@ -1644,6 +1694,7 @@ fn shadowing_checks(root: &Path, home: Option<&Path>) -> Vec<Check> {
 }
 
 mod accounts;
+mod context;
 mod daemon;
 mod environment;
 mod git_branch;

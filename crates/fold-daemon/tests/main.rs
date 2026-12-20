@@ -6,6 +6,8 @@ pub mod common;
 #[cfg(test)]
 pub mod daemon_support;
 #[cfg(test)]
+pub mod delegation_support;
+#[cfg(test)]
 pub mod git_support;
 #[cfg(test)]
 pub mod proposal_tools_support;
@@ -16,7 +18,22 @@ pub mod workers_support;
 #[cfg(test)]
 pub mod workspaces_support;
 
+mod acceptance_100_main_conversations;
+#[cfg(target_os = "linux")]
+mod acceptance_101_native_accounts;
+mod acceptance_102_approve_goal_and_delegation;
+mod acceptance_103_a_permitted_replan_succeeds_and_an_out_of_bounds_replan_creates_no_work;
+mod acceptance_104_delegation_stops_at_its_limits;
+mod acceptance_105_corrective_work_after_a_failed_criterion;
+mod acceptance_106_adopt_existing_tasks_into_a_goal;
+mod acceptance_107_goal_cost_counts_each_charge_once;
+mod acceptance_109_an_overlapping_start_warns_and_still_starts;
 mod acceptance_10_requests;
+mod acceptance_110_a_paused_goal_starts_nothing_until_a_person_resumes_it;
+mod acceptance_111_a_compact_team_builds_a_small_task_without_a_lead;
+mod acceptance_112_knowledge_is_reusable_and_correctable;
+mod acceptance_113_a_moved_task_keeps_its_earlier_charges;
+mod acceptance_115_a_long_goal_survives_restarts_at_every_boundary;
 mod acceptance_11_main_agent;
 mod acceptance_12_main_direct_change;
 mod acceptance_13_human_edit;
@@ -106,7 +123,15 @@ mod acceptance_91_a_feature_parent_is_done_after_a_passed_flow_test;
 mod acceptance_92_a_done_code_task_reopens_with_its_reason_and_corrected_description;
 mod acceptance_93_a_copy_of_main_keeps_its_revision;
 mod acceptance_94_setup_and_cleanup_across_a_folders_life;
+mod acceptance_95_goal_drafts;
+mod acceptance_96_goal_decisions;
+mod acceptance_97_supervised_plans;
+mod acceptance_98_flow_origins;
+mod acceptance_99_goal_evidence;
 mod acceptance_9_offline;
+mod account_recovery;
+mod account_switches;
+mod account_usage;
 mod accounts;
 #[cfg(feature = "failpoints")]
 mod accounts_failpoints;
@@ -120,6 +145,7 @@ mod auto_checkpoints;
 mod auto_integrate;
 #[cfg(feature = "failpoints")]
 mod auto_integrate_failpoints;
+mod backup_restore;
 mod batch_integration;
 mod blocked_integration;
 mod bounded_lists;
@@ -130,6 +156,7 @@ mod checks;
 mod checks_failpoints;
 mod checks_gate;
 mod checks_integration;
+mod checks_repeats;
 mod claims_service;
 mod claude_probe;
 #[cfg(feature = "failpoints")]
@@ -167,6 +194,9 @@ mod delete_archive;
 mod deleted_projects;
 #[cfg(feature = "failpoints")]
 mod deleted_reinit_failpoints;
+mod delivery_interruptions;
+#[cfg(feature = "failpoints")]
+mod delivery_interruptions_failpoints;
 mod dependencies_service;
 mod diff_routes;
 mod direct_changes;
@@ -175,6 +205,8 @@ mod enable_git;
 mod event_bus;
 mod events_service;
 mod exclude_file;
+mod expected_paths;
+mod experiments;
 mod flow_tests;
 mod fold_skills;
 mod folder_reset;
@@ -186,11 +218,19 @@ mod folder_stash_drop;
 mod folder_status;
 mod gc;
 mod git_commits;
+mod goal_boundaries;
+mod goal_decisions;
+mod goal_drafts;
+mod goal_evidence;
+mod goal_needs_you;
+mod goal_wakes;
 mod handoffs;
 mod http_agents;
 mod http_assets;
 mod http_auth;
+mod http_candidates;
 mod http_events_history;
+mod http_goals;
 mod http_human_edits;
 mod http_human_review;
 mod http_messages;
@@ -210,8 +250,10 @@ mod human_tasks;
 mod inbox_probe;
 mod integration;
 mod integration_queue;
+mod knowledge;
 mod lease_sweeper;
 mod live_state;
+mod login_lifecycle;
 mod login_waits;
 mod main_area;
 mod main_change;
@@ -226,6 +268,7 @@ mod mcp_footer;
 mod mcp_handshake;
 mod mcp_identity;
 mod mcp_messages;
+mod mcp_repeats;
 mod mcp_requests;
 mod mcp_review_batches;
 mod mcp_reviews;
@@ -241,9 +284,11 @@ mod message_answer_owed_work;
 mod message_answer_owed_work_failpoints;
 #[cfg(feature = "failpoints")]
 mod message_answer_start_window_failpoints;
+mod milestone_plans;
 mod needs_you_clock;
 mod no_proposal_tasks;
 mod notifications;
+mod omp_settings_probe;
 mod one_area;
 mod openapi;
 mod owed_conflicts;
@@ -254,6 +299,8 @@ mod own_work_starts;
 #[cfg(feature = "failpoints")]
 mod own_work_starts_failpoints;
 mod pending_review_fixes;
+#[cfg(feature = "failpoints")]
+mod plan_failpoints;
 mod plan_keys;
 mod presence_events;
 mod project_folder;
@@ -287,11 +334,14 @@ mod review_plans;
 mod review_rights;
 mod review_scopes;
 mod reviews;
+mod runtime_settings;
 mod services_agents;
 mod services_inbox;
 mod services_messages;
 mod services_question_sets;
 mod session_context;
+#[cfg(target_os = "linux")]
+mod session_files;
 mod session_push;
 #[cfg(feature = "failpoints")]
 mod shared_file_failpoints;
@@ -308,8 +358,10 @@ mod task_read;
 mod task_views;
 mod task_waits;
 mod tasks_service;
+mod team_modes;
 mod tracked_ignored;
 mod turn_waits;
+mod upgrade_open;
 #[cfg(feature = "failpoints")]
 mod version_run_race;
 mod web_tokens;

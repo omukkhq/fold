@@ -11,12 +11,19 @@ pub mod invariants;
 #[path = "../benches/support/report.rs"]
 pub mod report;
 #[cfg(test)]
+#[path = "../../fold-daemon/tests/common/roles.rs"]
+pub mod roles;
+#[cfg(test)]
 #[path = "../benches/support/targets.rs"]
 pub mod targets;
 
+#[cfg(all(feature = "dev-seed", target_os = "linux"))]
+mod acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdict;
+mod acceptance_114_no_client_widens_a_persons_authority;
 mod account;
 mod adapter;
 mod agents_section;
+mod area;
 mod bench_support;
 mod binary;
 mod checks_cancel;
@@ -37,14 +44,18 @@ mod folder_status;
 mod gc;
 mod git;
 mod git_identity;
+mod goals;
 mod hook_session_start;
 mod hook_stop;
 mod init;
 mod init_folder;
 mod log;
 mod mcp_relay;
+#[cfg(all(feature = "dev-seed", target_os = "linux"))]
+mod mixed_review;
 mod news;
 mod notify;
+mod plans;
 mod remote;
 mod restart;
 #[cfg(feature = "dev-seed")]

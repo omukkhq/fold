@@ -14,15 +14,24 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { keys } from "@/api/keys";
-import { answerAsk, sendMessage, type NewMessage } from "@/api/messages";
+import {
+  answerAsk,
+  mainThreadsQuery,
+  sendMessage,
+  type NewMessage,
+  type ThreadView,
+} from "@/api/messages";
 import { olderNotListed } from "@/api/pages";
+import { pendingPlansQuery } from "@/api/planCandidates";
 import {
   messagesQuery,
   needsYouQuery,
   sessionQuery,
   threadQuery,
+  workersQuery,
 } from "@/api/queries";
 import { HrefLink } from "@/app/HrefLink";
+import { Count } from "@/components/badge/Chip";
 import { buttonClasses } from "@/components/button/buttonStyles";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
@@ -33,6 +42,7 @@ import { Tooltip } from "@/components/overlay/Tooltip";
 import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { ErrorBanner } from "@/components/states/ErrorBanner";
 import { Skeleton } from "@/components/states/Skeleton";
+import { projectPath } from "@/routes/paths";
 import { ChatList } from "./ChatList";
 import { answeredKeys } from "./answered";
 import { ChatPanel } from "./ChatPanel";
@@ -48,8 +58,10 @@ import {
   type ThreadFilter,
 } from "./filters";
 import { FeedbackDialog } from "./FeedbackDialog";
+import { MainComposer } from "./MainComposer";
 import {
   isMissingThread,
+  mainOffer,
   missingChatTitle,
   openChat,
   visibleChats,
@@ -64,15 +76,43 @@ interface MessagesScreenProps {
   search: MessagesSearch;
 }
 
+/** A human's own conversations can occur in both pages, while another person's may only be in the shared list. */
+function withShared(personal: ThreadView[], shared?: ThreadView[]) {
+  if (!shared?.length) return personal;
+  const byId = new Map(personal.map((thread) => [thread.id, thread]));
+  for (const thread of shared) {
+    const current = byId.get(thread.id);
+    // Prefer the personal projection for the same history, including its delivery receipts.
+    if (!current || thread.messages.length > current.messages.length) {
+      byId.set(thread.id, thread);
+    }
+  }
+  return [...byId.values()];
+}
+
 export function MessagesScreen({ slug, search }: MessagesScreenProps) {
   const { data: listing, dataUpdatedAt } = useSuspenseQuery(
     messagesQuery(slug),
   );
-  const data = listing.items;
   const router = useRouter();
   const queryClient = useQueryClient();
-  const you = useQuery(sessionQuery()).data?.human ?? null;
+  const session = useQuery(sessionQuery()).data;
+  const you = session?.human ?? null;
+  const shared = useQuery({
+    ...mainThreadsQuery(slug),
+    enabled: session?.authenticated === true && you !== null,
+  });
+  const data = withShared(listing.items, shared.data?.items);
+  const now = Math.max(dataUpdatedAt, shared.dataUpdatedAt);
+  const plans = useQuery(pendingPlansQuery(slug)).data;
+  const offer = mainOffer(useQuery(workersQuery(slug)));
   const [feedback, setFeedback] = useState(false);
+  const [receipt, setReceipt] = useState<{
+    slug: string;
+    human: string | null;
+    thread: string;
+    id: string;
+  } | null>(null);
   const [query, setQuery] = useState("");
   const send = useMutation({
     mutationFn: (input: NewMessage) => sendMessage(slug, input),
@@ -113,27 +153,34 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
   const all =
     missing !== null && unlisted.data ? [...data, unlisted.data] : data;
   const chats = groupChats(all);
-  const kept = filterThreads(all, filter, you);
+  const kept = filterThreads(all, filter, you, openAsks);
   const visible = visibleChats(chats, kept);
   const shown = visibleChats(visible, searchThreads(kept, query));
   // The pane keeps the chat it showed while the address and the filters stay the same, so a message in another chat does not move it.
   const scope = messagesHref(slug, search);
   const [pin, setPin] = useState<Pin | null>(null);
-  const target = openChat(all, chats, visible, search, pinnedKey(pin, scope));
+  const target = openChat(
+    all,
+    chats,
+    visible,
+    search,
+    pinnedKey(pin, scope),
+    offer === "compose",
+  );
+  // Nothing is pinned before the main setting is read, so the newest main thread can still become the default once it is.
   const pinned = pinKey(
     pin,
     scope,
-    target.kind === "listed" ? (target.chat?.key ?? null) : null,
+    target.kind === "listed" && offer !== "checking"
+      ? (target.chat?.key ?? null)
+      : null,
   );
   if (pinned !== pin) setPin(pinned);
-  const open = target.kind === "listed" ? target.chat : null;
-  const requested = search.thread ?? search.chat;
+  const composing = search.main === true;
+  const open = !composing && target.kind === "listed" ? target.chat : null;
+  const requested = composing ? "main" : (search.thread ?? search.chat);
   const paneOnScreen = paneShown(requested, useMediaQuery(WIDE_LAYOUT));
-  const listHref = messagesHref(slug, {
-    ...search,
-    chat: undefined,
-    thread: undefined,
-  });
+  const listHref = messagesHref(slug, filter);
 
   function go(next: MessagesSearch) {
     void router.navigate({ href: messagesHref(slug, next) });
@@ -186,17 +233,11 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
               shows={showOptions(you, openAsks.size)}
               options={filterOptions(data)}
               onShow={(next) => {
-                go({
-                  ...withShow(search, next),
-                  chat: undefined,
-                  thread: undefined,
-                });
+                go(withShow(filter, next));
               }}
               onNarrow={(key, value) => {
                 go({
-                  ...search,
-                  chat: undefined,
-                  thread: undefined,
+                  ...filter,
                   [key]: value,
                 });
               }}
@@ -205,8 +246,41 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
               {chatCount(shown.length)}
             </p>
           </div>
+          <div className="flex flex-wrap items-center justify-between gap-8">
+            {offer === "compose" ? (
+              <HrefLink
+                href={messagesHref(slug, { main: true })}
+                aria-current={composing ? "page" : undefined}
+                className={cn(
+                  buttonClasses("primary", "sm"),
+                  focusRing,
+                  "max-sm:min-h-44",
+                )}
+              >
+                <MessageSquarePlus aria-hidden="true" size={16} />
+                Message main
+              </HrefLink>
+            ) : null}
+            <HrefLink
+              href={projectPath(slug, "plan-reviews")}
+              className={cn(
+                "inline-flex items-center gap-6 rounded-s text-14 font-semibold text-accent hover:underline max-sm:min-h-44",
+                focusRing,
+              )}
+            >
+              Plan reviews
+              {plans?.length ? <Count value={plans.length} /> : null}
+            </HrefLink>
+          </div>
         </div>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-8 pt-4 pb-16">
+          {shared.isError ? (
+            <ErrorBanner
+              title="Shared main threads could not load."
+              message="Your own messages are still shown."
+              onRetry={() => void shared.refetch()}
+            />
+          ) : null}
           {shown.length === 0 ? (
             <div className="px-8 py-8">
               <EmptyPanel
@@ -217,7 +291,9 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
                 }
               >
                 {data.length === 0
-                  ? "Feedback you send and messages from agents appear here."
+                  ? offer === "compose"
+                    ? "Start a thread with main or send feedback on a task."
+                    : "Send feedback on a task to start a thread."
                   : "Change or clear the search and the filters to see more chats."}
               </EmptyPanel>
             </div>
@@ -225,22 +301,29 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
             <ChatList
               chats={shown}
               selected={paneOnScreen ? (open?.key ?? null) : null}
-              now={dataUpdatedAt}
+              now={now}
               you={you}
               open={openAsks}
               hrefOf={(chat) =>
                 messagesHref(
                   slug,
-                  chat.agent === null
-                    ? { ...search, chat: undefined, thread: chat.key }
-                    : { ...search, chat: chat.key, thread: undefined },
+                  chat.threads[0]?.main
+                    ? { ...filter, thread: chat.threads[0].id }
+                    : chat.agent === null
+                      ? { ...filter, thread: chat.key }
+                      : { ...filter, chat: chat.key },
                 )
               }
             />
           )}
+          {shared.data?.more ? (
+            <p className="px-12 pt-12 text-13 text-text-2">
+              {olderNotListed(shared.data.items.length, "shared main threads")}
+            </p>
+          ) : null}
           {listing.more ? (
             <p className="px-12 pt-12 text-13 text-text-2">
-              {olderNotListed(data.length, "threads")}
+              {olderNotListed(listing.items.length, "threads")}
             </p>
           ) : null}
         </div>
@@ -251,7 +334,57 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
           requested === undefined ? "hidden" : "flex",
         )}
       >
-        {target.kind === "listed" ? null : (
+        {composing ? (
+          <section
+            aria-label="Main"
+            className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-bg pb-12"
+          >
+            <header className="flex items-center gap-8 px-12 py-12 lg:px-28 lg:pt-20">
+              <HrefLink
+                href={listHref}
+                aria-label="Back to chats"
+                className={cn(
+                  buttonClasses("quiet", "md"),
+                  focusRing,
+                  "lg:hidden",
+                )}
+              >
+                <ArrowLeft aria-hidden="true" size={20} />
+              </HrefLink>
+              <h2 className="font-title text-16 font-semibold text-text lg:text-21">
+                Main
+              </h2>
+            </header>
+            {offer === "compose" ? (
+              <>
+                <p className="mb-auto max-w-measure px-16 pb-16 text-15 text-text-2 lg:px-28">
+                  Start a project conversation without a task. Anyone on this
+                  project can read and reply.
+                </p>
+                <MainComposer
+                  slug={slug}
+                  thread={null}
+                  onSent={({ id, thread }) => {
+                    setReceipt({ slug, human: you, id, thread });
+                    go({ thread });
+                  }}
+                />
+              </>
+            ) : offer === "personal" ? (
+              <p className="max-w-measure px-16 pb-16 text-15 text-text-2 lg:px-28">
+                This project uses a personal main session. Talk with main in its
+                terminal, or send feedback on a task.
+              </p>
+            ) : (
+              <p
+                role="status"
+                className="px-16 pb-16 text-15 text-text-2 lg:px-28"
+              >
+                Checking main…
+              </p>
+            )}
+          </section>
+        ) : target.kind === "listed" ? null : (
           <div className="flex min-h-0 flex-1 flex-col gap-8 p-16 lg:p-28">
             <HrefLink
               href={listHref}
@@ -265,11 +398,20 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
               Chats
             </HrefLink>
             {target.kind === "unlisted" ? (
-              <UnlistedThread
-                id={target.id}
-                error={unlisted.error}
-                onRetry={() => void unlisted.refetch()}
-              />
+              <>
+                {receipt?.slug === slug &&
+                receipt.human === you &&
+                receipt.thread === target.id ? (
+                  <p role="status" className="text-14 text-text">
+                    Saved {receipt.id}
+                  </p>
+                ) : null}
+                <UnlistedThread
+                  id={target.id}
+                  error={unlisted.error}
+                  onRetry={() => void unlisted.refetch()}
+                />
+              </>
             ) : (
               <EmptyPanel icon={SearchX} title={missingChatTitle(target.key)}>
                 No message of the project is between you and this agent.
@@ -279,11 +421,12 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
         )}
         {open ? (
           <ChatPanel
-            key={`${open.key} ${search.thread ?? ""}`}
+            key={`${slug} ${open.key} ${search.thread ?? ""}`}
+            plans={plans}
             slug={slug}
             chat={open}
             link={search.thread}
-            now={dataUpdatedAt}
+            now={now}
             backHref={listHref}
             shown={paneOnScreen}
             open={openAsks}

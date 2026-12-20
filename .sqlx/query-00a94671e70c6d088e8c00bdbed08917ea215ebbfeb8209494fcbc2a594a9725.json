@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE message_recipients SET pushed_at = NULL\n         WHERE pushed_at = ?1 AND acked_at IS NULL\n           AND message_id IN (SELECT id FROM messages WHERE number IN (SELECT value FROM json_each(?2)))\n           AND worker_id IN (SELECT w.id FROM workers w JOIN agents a ON a.id = w.agent_id\n                             WHERE a.name = ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "00a94671e70c6d088e8c00bdbed08917ea215ebbfeb8209494fcbc2a594a9725"
+}

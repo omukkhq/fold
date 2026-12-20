@@ -16,6 +16,7 @@ type LiveOnlyKind = Exclude<EventEnvelope["kind"], "event" | "snapshot">;
 export function deliveryReads(slug: string, thread?: string): QueryFilters[] {
   return [
     { queryKey: keys.messages(slug), exact: true },
+    { queryKey: keys.mainThreads(slug) },
     {
       queryKey:
         thread === undefined
@@ -38,6 +39,7 @@ const MISSED_READS: Record<LiveOnlyKind, (slug: string) => QueryFilters[]> = {
   agent_presence_changed: (slug) => [{ queryKey: keys.agents(slug) }],
   // A turn's start and end. A worker's latest step has no read: it shows only while the workers read calls the worker working, and its next frame replaces it. The host's list of projects shows costs only on the projects page, which reads it each time it opens.
   worker_output: (slug) => [
+    { queryKey: keys.mainStatus(slug) },
     { queryKey: keys.agents(slug) },
     { queryKey: keys.workers(slug) },
     { queryKey: keys.needsYou(slug) },

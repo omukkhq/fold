@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT a.name AS \"name!: String\"\n           FROM worker_processes w JOIN agents a ON a.id = w.agent_id\n           JOIN worker_tasks b ON b.worker_process_id = w.id JOIN tasks t ON t.id = b.task_id\n           WHERE w.role = 'task_worker' AND w.state NOT IN ('stopped', 'failed')\n             AND t.number IN (SELECT value FROM json_each(?))\n           ORDER BY a.name",
+  "describe": {
+    "columns": [
+      {
+        "name": "name!: String",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a05f45ac3c7efbcb36b18b20cf4c636e1e0bbea7c099b915153e5e0d562be006"
+}

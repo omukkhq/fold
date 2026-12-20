@@ -5,6 +5,7 @@
       "**",
       "!dist",
       "!coverage",
+      "!e2e-results",
       "!node_modules",
       "!bun.lock",
       "!src/routeTree.gen.ts",

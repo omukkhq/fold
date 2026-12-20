@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT v.task_number, v.milestone_number AS \"to!: i64\", v.from_milestone_number AS \"from!: i64\",\n                  g.number AS goal, v.goal_version AS \"goal_version!: i64\", v.plan_revision AS \"plan_revision!: i64\",\n                  v.actor AS \"actor!: String\", v.reason AS \"reason!: String\", v.request_key AS \"request_key!: String\",\n                  v.created_at AS \"at!: i64\"\n           FROM milestone_task_moves v JOIN milestones m ON m.number = v.milestone_number\n           JOIN goals g ON g.id = m.goal_id\n           WHERE v.kind = 'transfer' AND v.actor = ? AND v.request_key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "task_number",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "task_number"
+          }
+        }
+      },
+      {
+        "name": "to!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "milestone_number"
+          }
+        }
+      },
+      {
+        "name": "from!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "from_milestone_number"
+          }
+        }
+      },
+      {
+        "name": "goal",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "goal_version!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "goal_version"
+          }
+        }
+      },
+      {
+        "name": "plan_revision!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "plan_revision"
+          }
+        }
+      },
+      {
+        "name": "actor!: String",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "actor"
+          }
+        }
+      },
+      {
+        "name": "reason!: String",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "request_key!: String",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "request_key"
+          }
+        }
+      },
+      {
+        "name": "at!: i64",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "5f16947e0e4d14b7fa5ff4dfda9a0518fc3b1e980cd671edbd055c3ca19a94a1"
+}

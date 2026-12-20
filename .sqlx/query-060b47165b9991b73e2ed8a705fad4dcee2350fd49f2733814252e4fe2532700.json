@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT w.subject FROM goal_wakes w JOIN goals g ON g.id = w.goal_id\n         WHERE g.number = ? AND w.version = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "subject",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_wakes",
+            "name": "subject"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "060b47165b9991b73e2ed8a705fad4dcee2350fd49f2733814252e4fe2532700"
+}

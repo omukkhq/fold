@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "RELEASE fold_preview",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "139efc90696c70d4bcf98a835c8fb2a485895d4f08ee0749f40e2b2cb52adf5e"
+}

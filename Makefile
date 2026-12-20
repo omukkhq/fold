@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help setup build fmt dev dev-daemon dev-web seed-dev dev-sign-in fmt-check-rust fmt-check-web fmt-check web-install web-build check-web-sources check-inner-allow clippy clippy-targets test test-fast test-default-features test-web coverage coverage-rust coverage-web check-rust check-web check acceptance clean clean-keep-cargo gen-api check-api gen-languages release release-tools bench bench-smoke bench-large seed-spotlight
+.PHONY: help setup build fmt dev dev-daemon dev-web seed-dev dev-sign-in fmt-check-rust fmt-check-web fmt-check web-install web-build check-web-sources check-inner-allow clippy clippy-targets test test-fast test-default-features test-web coverage coverage-rust coverage-web check-rust check-web check acceptance browser-acceptance clean clean-keep-cargo gen-api check-api gen-languages release release-tools bench bench-smoke bench-large seed-spotlight
 
 help: ## List the targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "} {printf "  %-18s %s\n", $$1, $$2}'
@@ -117,6 +117,13 @@ check-rust: fmt-check-rust sqlx-check clippy test ## Run rustfmt, clippy and the
 acceptance: ## Run only the acceptance tests
 	cargo nextest run --workspace --all-features -E 'test(/^acceptance_/)'
 
+# The cases drive the built web application in Chromium against a daemon of a development fld, which has the dev commands that seed the projects through stub workers. Playwright takes its Chromium from its own cache, which `cd web && bunx playwright install chromium` fills once on a fresh machine; FOLD_BROWSER_CHROMIUM=<path> uses another Chromium instead. FOLD_BROWSER_KEEP=1 keeps the temporary folder of each daemon, with its serve.log and projects.
+browser-acceptance: web-build ## Run the browser cases in two signed-in browsers against a disposable daemon and seeded projects; by hand and at a release, not part of make check. ARGS=<options> goes to playwright test; failures leave traces and screenshots in web/e2e-results/
+	cargo build -p fold-cli --features dev-seed
+	target=$$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p') && \
+		[ -n "$$target" ] && cd web && \
+		FOLD_BROWSER_FLD="$$target/debug/fld" FOLD_BROWSER_WEB_DIR="$(CURDIR)/web/dist" bun run browser-acceptance $(ARGS)
+
 # The bench's fld has the dev commands, which build the large fixture through stub workers; a project without .fold/dev-stub runs as in any build.
 bench: ## Measure the five runtime targets against a real daemon; FOLD_BENCH_DIR=<dir> picks the disk
 	cargo bench -p fold-cli --features dev-seed --bench budgets
@@ -231,6 +238,9 @@ endif
 	scripts/release-smoke.sh $(RELEASE_DIST)
 	cd dist && $(if $(findstring -apple-darwin,$(RELEASE_TRIPLE)),shasum -a 256,sha256sum) $(RELEASE_ASSET) > SHA256SUMS
 
+# The full checks, coverage and the release build from scratch, as a clean clone and the release machine do; the build gate makes every other build incremental.
+check check-rust coverage coverage-rust release: export CARGO_INCREMENTAL := 0
+
 # The web build comes first because the binary embeds web/dist; the second make runs the rest: the checks of the web sources, without a second install or build.
 check: web-build ## Run every check, after the web build that the binary embeds
 	$(MAKE) WEB_INSTALLED=1 check-api check-rust check-web-sources
@@ -253,4 +263,4 @@ clean: clean-keep-cargo
 endif
 
 clean-keep-cargo: ## Delete build output and dev projects, but keep the cargo target directory
-	rm -rf dist .dev target/dev web/dist web/coverage target/llvm-cov-target
+	rm -rf dist .dev target/dev web/dist web/coverage web/e2e-results target/llvm-cov-target

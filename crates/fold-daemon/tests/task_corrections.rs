@@ -1,12 +1,23 @@
 #![cfg(test)]
 
+use std::borrow::Cow;
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use fold_core::{HumanName, WorkerState, codes};
+use fold_core::{
+    Actor, HumanName, ProjectConfig, ProjectPaths, TaskId, TaskStatus, WorkerState, codes,
+};
 use fold_daemon::http::host::CLIENT_HEADER;
 use fold_daemon::http::socket_router;
+use fold_daemon::services::events::EventBus;
+use fold_daemon::services::tasks::{ReopenFields, TaskError, TaskService};
+use fold_store::testing::TestProject;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sqlx::Connection;
+use sqlx::migrate::Migrator;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use tower::ServiceExt;
 
 use crate::common::acceptance::{HUMAN, Harness, SLUG, StoredEvent, assert_in_order};
@@ -1179,6 +1190,69 @@ async fn a_parent_that_its_children_completed_does_not_reopen_and_nothing_change
     let written = harness.command_events_since(before).await;
     assert!(written.is_empty(), "{written:?}");
     assert_consistent(&harness.project).await;
+}
+
+#[tokio::test]
+async fn upgrading_a_completed_feature_preserves_its_reopen_restriction_without_reusing_legacy_proof()
+ {
+    let project = TestProject::initialized(async |root, _, _| {
+        let paths = ProjectPaths::new(root);
+        tokio::fs::create_dir_all(paths.db().parent().unwrap()).await.unwrap();
+        let options = SqliteConnectOptions::new().filename(paths.db()).create_if_missing(true).foreign_keys(true);
+        let mut conn = SqliteConnection::connect_with(&options).await.unwrap();
+        let mut before: Migrator = sqlx::migrate!("../fold-store/migrations/project");
+        let added = before.migrations.iter().position(|migration| migration.description == "flow test origins").unwrap();
+        before.migrations = Cow::Owned(before.migrations[..added].to_vec());
+        before.run(&mut conn).await.unwrap();
+        sqlx::raw_sql("
+            INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, status, feature)
+            VALUES (1, 1, 'login', 'human:ana', 0, 0, 'done', 1), (2, 2, 'screen', 'human:ana', 0, 0, 'done', 0);
+            INSERT INTO checklists (id, task_id, name, position, created_at) VALUES (1, 1, 'parts', 0, 0);
+            INSERT INTO checklist_items (number, checklist_id, linked_task_id, position, created_at, done_at, done_by)
+            VALUES (1, 1, 2, 0, 0, 1, 'fold');
+            INSERT INTO dependencies (task_id, needs_task_id, origin, created_by, created_at) VALUES (1, 2, 'checklist', 'human:ana', 0);
+            INSERT INTO completions (task_id, kind, created_at) VALUES (2, 'children', 1), (1, 'children', 2);
+            INSERT INTO flow_tests (task_id, passed, evidence, recorded_by_human, created_at)
+            VALUES (1, 1, 'signed in', 'ana', 2);
+        ").execute(&mut conn).await.unwrap();
+        conn.close().await.unwrap();
+    }).await;
+    let service = TaskService::new(
+        project.store().clone(),
+        EventBus::new(),
+        Arc::new(project.clock().clone()),
+        ProjectConfig::default().lease_minutes,
+    );
+    let task = TaskId::from_number(1).unwrap();
+    let view = service.get_view(task).await.unwrap();
+    assert_eq!(view.task.status, TaskStatus::Done);
+    assert!(!view.reopen_allowed);
+    assert!(view.flow_tests[0].passed && !view.flow_tests[0].current);
+    assert_eq!(view.flow_tests[0].origin, None);
+    let actor = Actor::Human {
+        name: HumanName::parse("ana").unwrap(),
+    };
+    let fields = ReopenFields {
+        defect: Some(FULL_FIELDS[0].1.to_owned()),
+        how_found: Some(FULL_FIELDS[1].1.to_owned()),
+        evidence: Some(FULL_FIELDS[2].1.to_owned()),
+        description: Some(CODE_CORRECTED.to_owned()),
+    };
+    let err = service
+        .reopen_task(&actor, task, None, &fields)
+        .await
+        .unwrap_err();
+    let TaskError::Fold(refusal) = err else {
+        panic!("{err:?}")
+    };
+    assert_eq!(refusal.code(), codes::TASK_CLOSED);
+    assert_eq!(
+        refusal.details().unwrap()["reason"],
+        "completed_by_children"
+    );
+    let after = service.get_view(task).await.unwrap();
+    assert_eq!(after.task, view.task);
+    assert!(after.reopens.is_empty());
 }
 
 /// A reopen request with `body` and the `content_type` header when one is given, by the human [`HUMAN`].

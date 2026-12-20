@@ -18,9 +18,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { keys } from "@/api/keys";
 import type { ThreadView } from "@/api/messages";
+import { pendingPlansQuery } from "@/api/planCandidates";
 import { message, recipient, thread } from "@/test/messages";
-import { needsItem } from "@/test/workers";
-import { errorReply, stubFetch } from "@/test/stubFetch";
+import { needsItem, workerList } from "@/test/workers";
+import { errorReply, stubFetch, type StubReply } from "@/test/stubFetch";
 import { MessagesScreen } from "./MessagesScreen";
 import type { MessagesSearch } from "./search";
 
@@ -37,20 +38,27 @@ async function setup(
   search: MessagesSearch,
   threads: ThreadView[],
   more = false,
+  supervised?: boolean,
 ): Promise<QueryClient> {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  queryClient.setQueryData(pendingPlansQuery("demo").queryKey, []);
+  if (supervised !== undefined) {
+    queryClient.setQueryData(
+      keys.workers("demo"),
+      workerList({ main_supervised: supervised }),
+    );
+  }
   queryClient.setQueryData(keys.messages("demo"), {
     items: threads,
     more,
   });
-  queryClient.setQueryData(
-    keys.needsYou("demo"),
-    threads
+  queryClient.setQueryData(keys.needsYou("demo"), {
+    items: threads
       .filter((t) => t.awaiting_human)
       .map((t) => needsItem({ kind: "question", message: t.id })),
-  );
+  });
   const root = createRootRoute();
   const index = createRoute({
     getParentRoute: () => root,
@@ -578,5 +586,73 @@ describe("MessagesScreen", () => {
       await userEvent.selectOptions(about(), FIRST);
       expect(about().value).toBe(FIRST);
     });
+  });
+});
+
+describe("MessagesScreen and main", () => {
+  const SHARED = `m-${String(40)}`;
+  const shared = thread(SHARED, {
+    main: true,
+    participants: ["human:tanim", "main"],
+    last_at: 500,
+    messages: [message(SHARED, { sender: "human:tanim", sent_at: 500 })],
+  });
+
+  it("opens the newest shared main thread by default while fold supervises main", async () => {
+    stubFetch({});
+    await setup({}, [question, shared], false, true);
+    expect(
+      await screen.findByRole("region", { name: `Main · ${SHARED}` }),
+    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Message main" })).toBeTruthy();
+  });
+
+  it("still opens the main thread when the setting arrives after the chats", async () => {
+    let answer: (reply: StubReply) => void = () => undefined;
+    stubFetch({
+      "GET /api/v1/projects/demo/workers": () =>
+        new Promise<StubReply>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    await setup({}, [question, shared]);
+    expect(
+      screen.queryByRole("region", { name: `Main · ${SHARED}` }),
+    ).toBeNull();
+    answer({ body: workerList({ main_supervised: true }) });
+    expect(
+      await screen.findByRole("region", { name: `Main · ${SHARED}` }),
+    ).toBeTruthy();
+  });
+
+  it("keeps a linked chat over the main default", async () => {
+    stubFetch({});
+    await setup({ thread: FIRST }, [question, shared], false, true);
+    expect(
+      screen.queryByRole("region", { name: `Main · ${SHARED}` }),
+    ).toBeNull();
+  });
+
+  it("hides Message main under a personal main session and explains a link to it", async () => {
+    await setup({}, [], false, false);
+    expect(screen.queryByRole("link", { name: "Message main" })).toBeNull();
+    expect(
+      screen.getByText("Send feedback on a task to start a thread."),
+    ).toBeTruthy();
+    cleanup();
+    await setup({ main: true }, [], false, false);
+    expect(
+      screen.getByText(/This project uses a personal main session/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: /main/i })).toBeNull();
+  });
+
+  it("shows no Message main before the setting is read", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>(() => undefined)),
+    );
+    await setup({}, []);
+    expect(screen.queryByRole("link", { name: "Message main" })).toBeNull();
   });
 });

@@ -18,8 +18,8 @@ use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
 use super::limits::{Turn, check_running};
 use super::{
-    AgentError, AgentService, StartWorker, StartedWorker, binding_area, check_start,
-    is_limit_refusal, is_preflight_refusal,
+    AgentError, AgentService, Binding, StartWorker, StartedWorker, binding_area, check_start,
+    direct_area, is_goal_pause_refusal, is_limit_refusal, is_preflight_refusal,
 };
 use crate::services::events::{BusMessage, EventBuffer, EventBus};
 use crate::services::messages::tell_actor_in_tx;
@@ -94,6 +94,8 @@ pub enum WaitingFor {
     AreaLimit,
     /// The agents of the project are paused.
     ProjectPaused,
+    /// A person paused the goal of one of its tasks: it waits for the goal's resume, and the starts of other goals go on.
+    GoalPaused,
     /// Its work is taken or has ended, the worker it restarts runs again, or its start refuses it for a cause of its own, such as a task on hold: the next pass drops it.
     Drops,
     /// Its last try failed for a cause that passes, or fold cannot read what decides it now, such as a `config.toml` that does not parse: a later pass tries it again.
@@ -110,6 +112,7 @@ impl WaitingFor {
             Self::RoleLimit => "role_limit",
             Self::AreaLimit => "area_limit",
             Self::ProjectPaused => "project_paused",
+            Self::GoalPaused => "goal_paused",
             Self::Drops => "drops",
             Self::Retry => "retry",
         }
@@ -121,6 +124,7 @@ impl WaitingFor {
             self,
             Self::AreaLimit
                 | Self::OwedResume { area: Some(_), .. }
+                | Self::GoalPaused
                 | Self::Next
                 | Self::Drops
                 | Self::Retry
@@ -147,6 +151,7 @@ fn waiting_for(error: &AgentError) -> Option<WaitingFor> {
     let detail = |key: &str| error.details().and_then(|details| details.get(key));
     match error.code() {
         codes::PROJECT_PAUSED => Some(WaitingFor::ProjectPaused),
+        codes::GOAL_PAUSED => Some(WaitingFor::GoalPaused),
         codes::SETUP_PREFLIGHT_PENDING => Some(WaitingFor::SetupOfMain),
         codes::SETUP_PREFLIGHT_FAILED => Some(WaitingFor::SetupOfMainFailed),
         codes::WORKER_LIMIT_REACHED => Some(
@@ -248,6 +253,22 @@ pub(super) fn queued_run(
         None if agent_exists => QueuedRun::Drop(DropReason::Cancelled),
         None => QueuedRun::Start,
     }
+}
+
+/// The `details.reason` of [`worker_stopping`].
+const WORKER_STOPPING: &str = "worker_stopping";
+
+/// The refusal of a queued start that resumes the session of `agent` while the worker still stops: a later pass, after its stop ends, runs it.
+fn worker_stopping(agent: &AgentName) -> FoldError {
+    FoldError::new(
+        codes::WORKER_EXISTS,
+        format!("worker {agent} is still stopping"),
+    )
+    .with_details([
+        ("agent", json!(agent.as_str())),
+        ("reason", json!(WORKER_STOPPING)),
+    ])
+    .with_hint("wait for its stop to end; the queue starts it then")
 }
 
 /// Whether a refusal of the worker limits names a limit of 0, which no stop frees a place under.
@@ -568,12 +589,14 @@ enum Ran {
     Retries,
 }
 
-/// Whether a start failed for a cause that passes, such as a config file that does not parse for a moment or a file system error, so its queued start waits instead of dropping.
+/// Whether a start failed for a cause that passes, such as a config file that does not parse for a moment, a file system error, or a login that the host drains or disabled until an enable or another selection, so its queued start waits instead of dropping.
 fn passing(error: &FoldError) -> bool {
     [
         codes::INVALID_CONFIG,
         codes::WORKSPACE_IO,
         codes::INTERNAL_ERROR,
+        codes::ACCOUNT_DISABLED,
+        codes::ACCOUNT_DRAINING,
     ]
     .contains(&error.code())
 }
@@ -642,13 +665,17 @@ fn refusal(error: AgentError) -> Result<Refusal, AgentError> {
     if let Some(reason) = waiting_for(&error) {
         return Ok(Refusal::Waits(reason));
     }
+    let reason = |error: &FoldError, code: &str, reason: &str| {
+        error.code() == code
+            && error
+                .details()
+                .and_then(|details| details.get("reason"))
+                .is_some_and(|found| found == reason)
+    };
     match error {
         AgentError::Fold(error)
-            if error.code() == codes::INVALID_REQUEST
-                && error
-                    .details()
-                    .and_then(|details| details.get("reason"))
-                    .is_some_and(|reason| reason == "queued_start_ended") =>
+            if reason(&error, codes::INVALID_REQUEST, "queued_start_ended")
+                || reason(&error, codes::WORKER_EXISTS, WORKER_STOPPING) =>
         {
             Ok(Refusal::Ended)
         }
@@ -727,7 +754,12 @@ impl AgentService {
             {
                 Err(with_limit_hint(AgentError::Fold(error), call))
             }
-            Err(error) if queue && (is_limit_refusal(&error) || is_preflight_refusal(&error)) => {
+            Err(error)
+                if queue
+                    && (is_limit_refusal(&error)
+                        || is_preflight_refusal(&error)
+                        || is_goal_pause_refusal(&error)) =>
+            {
                 self.queue_start(actor, &request, None, priority)
                     .await
                     .map(StartOutcome::Queued)
@@ -753,7 +785,7 @@ impl AgentService {
         }
         match self.restart_worker(actor, agent, instructions).await {
             Ok(row) => Ok(RestartOutcome::Restarted(Box::new(row))),
-            Err(error) if queue && is_limit_refusal(&error) => {
+            Err(error) if queue && (is_limit_refusal(&error) || is_goal_pause_refusal(&error)) => {
                 let row = self.get_worker(agent).await?;
                 let request = StartWorker {
                     role: Some(row.role),
@@ -786,7 +818,18 @@ impl AgentService {
         let starter = self.starter(actor).await?;
         let area = match restart {
             Some(row) => row.area.clone(),
-            None => binding_area(role, &starter, request)?,
+            None => match binding_area(role, &starter, request)? {
+                Binding::Area(area) => area,
+                Binding::TaskArea => {
+                    let mut conn = self
+                        .store
+                        .read()
+                        .acquire()
+                        .await
+                        .map_err(StoreError::from)?;
+                    Some(direct_area(&mut conn, &request.tasks).await?)
+                }
+            },
         };
         let by = actor.event_actor();
         let own = match restart {
@@ -868,6 +911,7 @@ impl AgentService {
                                 model: request.model.as_deref(),
                                 instructions: request.instructions.as_deref(),
                                 priority,
+                                resumes_session: false,
                                 queued_by: by.as_str(),
                                 now,
                             },
@@ -1095,6 +1139,14 @@ impl AgentService {
                 (existing, exists)
             }
         };
+        // A goal's resume can queue a worker whose stop for the pause still ends its process; its start waits for that end instead of dropping.
+        if row.resumes_session
+            && let Some(worker) = &existing
+            && worker.role == row.role
+            && worker.state == WorkerState::Stopping
+        {
+            return Ok(Assessed::Refused(worker_stopping(&worker.agent)));
+        }
         let run = queued_run(
             row.role,
             name.as_ref(),
@@ -1112,7 +1164,16 @@ impl AgentService {
             return Ok(Assessed::Drops(reason));
         }
         if run == QueuedRun::Start {
-            match check_start(&mut conn, &actor, &queued_request(row, name.clone())).await {
+            let mode = self.main_mode(&mut conn, &actor).await?;
+            match check_start(
+                &mut conn,
+                &actor,
+                &queued_request(row, name.clone()),
+                self.clock.now(),
+                mode,
+            )
+            .await
+            {
                 Ok(_) => {}
                 Err(AgentError::Fold(error)) => return Ok(Assessed::Refused(error)),
                 Err(other) => return Err(other),
@@ -1208,6 +1269,11 @@ impl AgentService {
             return self.refused(row, error).await;
         }
         let result = match run {
+            QueuedRun::Restart(agent) if row.resumes_session => {
+                self.supervisor()?
+                    .resume_queued_start(&agent, super::GOAL_PAUSE_TURN.to_owned(), row.id)
+                    .await
+            }
             QueuedRun::Restart(agent) => {
                 let starter = self.starter(&actor).await?;
                 let started_it = existing
@@ -1272,7 +1338,7 @@ impl AgentService {
         }
     }
 
-    /// Ends the waiting `row` without a worker for `reason`, with `worker.queued_start_dropped` and a notice to its starter in the same transaction. `refusal` is the code of the start that failed, when one did. A row that has ended already changes nothing.
+    /// Ends the waiting `row` without a worker for `reason` ([`drop_in_tx`]).
     async fn drop_start(
         &self,
         row: &QueuedStartRow,
@@ -1282,53 +1348,62 @@ impl AgentService {
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         self.store
-            .write(async |tx| {
-                if !agents::drop_queued_start(tx, row.id, reason, now).await? {
-                    return Ok::<_, AgentError>(());
-                }
-                let event =
-                    NewEvent::new(types::WORKER_QUEUED_START_DROPPED, EventActor::fold())?.data(
-                        json!({
-                            "role": row.role.as_str(),
-                            "area": row.area.as_ref().map(AreaName::as_str),
-                            "name": row.name,
-                            "tasks": ids(&row.tasks),
-                            "proposals": ids(&row.proposals),
-                            "reason": reason.as_str(),
-                            "refusal": refusal,
-                        }),
-                    )?;
-                buffer.append(tx, &event, now).await?;
-                if let Ok(by) = EventActor::parse(&row.queued_by) {
-                    let who = row.name.as_deref().map_or_else(
-                        || format!("a {}", row.role.as_str().replace('_', " ")),
-                        |name| format!("@{name}"),
-                    );
-                    let why = match refusal {
-                        Some(code) => format!("its start failed with {code}"),
-                        None => drop_words(reason).to_owned(),
-                    };
-                    let text = format!(
-                        "fold dropped the worker start you queued for {who}{}: {why}. Read the work again before you start a worker for it.",
-                        work_text(&row.tasks, &row.proposals)
-                    );
-                    tell_actor_in_tx(
-                        tx,
-                        &mut buffer,
-                        &by,
-                        row.tasks.first().copied(),
-                        row.proposals.first().copied(),
-                        text,
-                        now,
-                    )
-                    .await?;
-                }
-                Ok(())
-            })
+            .write(async |tx| drop_in_tx(tx, &mut buffer, row, reason, refusal, now).await)
             .await?;
         self.bus.publish(buffer);
         Ok(())
     }
+}
+
+/// Ends the waiting `row` without a worker for `reason` inside `tx`, with `worker.queued_start_dropped` and a notice to its starter. `refusal` is the code of the start that failed or of the command that ended its work, when one did. A row that has ended already changes nothing and gives false.
+pub(crate) async fn drop_in_tx(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    row: &QueuedStartRow,
+    reason: DropReason,
+    refusal: Option<&'static str>,
+    now: Timestamp,
+) -> Result<bool, AgentError> {
+    if !agents::drop_queued_start(tx, row.id, reason, now).await? {
+        return Ok(false);
+    }
+    let event =
+        NewEvent::new(types::WORKER_QUEUED_START_DROPPED, EventActor::fold())?.data(json!({
+            "role": row.role.as_str(),
+            "area": row.area.as_ref().map(AreaName::as_str),
+            "name": row.name,
+            "tasks": ids(&row.tasks),
+            "proposals": ids(&row.proposals),
+            "reason": reason.as_str(),
+            "refusal": refusal,
+        }))?;
+    buffer.append(tx, &event, now).await?;
+    if let Ok(by) = EventActor::parse(&row.queued_by) {
+        let who = row.name.as_deref().map_or_else(
+            || format!("a {}", row.role.as_str().replace('_', " ")),
+            |name| format!("@{name}"),
+        );
+        let why = match refusal {
+            Some(codes::GOAL_CANCELLED) => "a person cancelled the goal of its work".to_owned(),
+            Some(code) => format!("its start failed with {code}"),
+            None => drop_words(reason).to_owned(),
+        };
+        let text = format!(
+            "fold dropped the worker start you queued for {who}{}: {why}. Read the work again before you start a worker for it.",
+            work_text(&row.tasks, &row.proposals)
+        );
+        tell_actor_in_tx(
+            tx,
+            buffer,
+            &by,
+            row.tasks.first().copied(),
+            row.proposals.first().copied(),
+            text,
+            now,
+        )
+        .await?;
+    }
+    Ok(true)
 }
 
 fn drop_words(reason: DropReason) -> &'static str {
@@ -1341,7 +1416,7 @@ fn drop_words(reason: DropReason) -> &'static str {
     }
 }
 
-/// The stored events after which a queued start may run or drop: a worker that started, resumed or restarted outside the queue, which can make a queued restart drop or leave a place an owed resume did not take, a worker process that ended, new limits, the end of a pause, a new queued start, a task or proposal that a start waits for that was claimed, Done, archived or ended, and a setup preflight of main that ended or that a human let pass.
+/// The stored events after which a queued start may run or drop: a worker that started, resumed or restarted outside the queue, which can make a queued restart drop or leave a place an owed resume did not take, a worker process that ended, new limits, a new team mode, the end of a pause of the project or of a goal, a goal's pause, which leaves its task workers' places to other work, a goal's cancellation, which drops its starts, a new queued start, a task or proposal that a start waits for that was claimed, Done, archived or ended, and a setup preflight of main that ended or that a human let pass.
 fn moves_the_queue(event: &fold_core::Event) -> bool {
     [
         types::WORKER_STARTED,
@@ -1350,7 +1425,11 @@ fn moves_the_queue(event: &fold_core::Event) -> bool {
         types::WORKER_STOPPED,
         types::WORKER_FAILED,
         types::WORKERS_LIMITS_CHANGED,
+        types::TEAM_MODE_CHANGED,
         types::PROJECT_RESUMED,
+        types::GOAL_PAUSED,
+        types::GOAL_RESUMED,
+        types::GOAL_CANCELLED,
         types::WORKER_START_QUEUED,
         types::CLAIM_ACQUIRED,
         types::TASK_COMPLETED,
@@ -1431,6 +1510,21 @@ mod tests {
         assert_eq!(
             shown_refusal(refused(codes::PROJECT_PAUSED)).unwrap(),
             WaitingFor::ProjectPaused
+        );
+        assert!(matches!(
+            refusal(refused(codes::GOAL_PAUSED)),
+            Ok(Refusal::Waits(WaitingFor::GoalPaused))
+        ));
+        assert_eq!(
+            shown_refusal(refused(codes::GOAL_PAUSED)).unwrap(),
+            WaitingFor::GoalPaused
+        );
+        assert!(
+            matches!(
+                refusal(refused(codes::GOAL_CANCELLED)),
+                Ok(Refusal::Drops(_))
+            ),
+            "a cancelled goal starts its work no more, so its queued start drops"
         );
         assert!(matches!(refusal(queued_start_ended()), Ok(Refusal::Ended)));
         assert_eq!(
@@ -1628,6 +1722,7 @@ mod tests {
         assert_eq!(reason(area), Some(WaitingFor::AreaLimit));
         for (code, expected) in [
             (codes::PROJECT_PAUSED, WaitingFor::ProjectPaused),
+            (codes::GOAL_PAUSED, WaitingFor::GoalPaused),
             (codes::SETUP_PREFLIGHT_PENDING, WaitingFor::SetupOfMain),
             (codes::SETUP_PREFLIGHT_FAILED, WaitingFor::SetupOfMainFailed),
         ] {
@@ -1640,6 +1735,17 @@ mod tests {
         ] {
             assert_eq!(reason(FoldError::new(code, "other")), None);
         }
+    }
+
+    #[test]
+    fn a_paused_goal_holds_only_its_own_start() {
+        let mut held = Held::default();
+        held.note(Role::TaskWorker, &WaitingFor::GoalPaused);
+        assert_eq!(
+            held.of(Role::TaskWorker, Some(&area("web")), &QueuedRun::Start),
+            None,
+            "a start of another goal in the same role and area goes on"
+        );
     }
 
     #[test]
@@ -1800,6 +1906,7 @@ mod tests {
             model: None,
             instructions: None,
             priority: false,
+            resumes_session: false,
             queued_by: "web-lead".to_owned(),
             queued_at: Timestamp::from_millis(id).unwrap(),
             end: None,
@@ -1905,5 +2012,22 @@ mod tests {
         let proposal = ProposalId::from_number(4).unwrap();
         assert_eq!(work_text(&[task], &[proposal]), " for T-3, P-4");
         assert_eq!(work_text(&[], &[]), "");
+    }
+
+    #[test]
+    fn a_queued_start_on_a_held_login_waits_for_it_instead_of_dropping() {
+        let name = fold_core::accounts::AccountName::parse("work-a").unwrap();
+        for state in [
+            fold_core::accounts::LoginState::Draining,
+            fold_core::accounts::LoginState::Disabled,
+        ] {
+            let refused = fold_core::accounts::login_refused(state, "anthropic", &name, "x");
+            assert!(
+                matches!(refusal(refused.into()), Ok(Refusal::Passing(_))),
+                "{state:?}"
+            );
+        }
+        let gone = FoldError::new(codes::ACCOUNT_NOT_FOUND, "gone");
+        assert!(matches!(refusal(gone.into()), Ok(Refusal::Drops(_))));
     }
 }

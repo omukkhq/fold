@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
+use fold_core::tasks::goals::Object;
 use fold_core::{Address, Choice, FoldError, MessageBody, MessageId, RequestId, TaskId, codes};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
@@ -12,12 +13,14 @@ use super::actor::Human;
 use super::error::{ApiError, ApiJson, ApiQuery, ErrorEnvelope};
 use super::reviews::CommentSide;
 use crate::daemon::AppState;
-use crate::services::messages::{self as service, DismissScope, Feedback, ThreadQuery};
+use crate::services::messages::{self as service, DismissScope, Feedback, MainStatus, ThreadQuery};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_messages))
         .routes(routes!(show_thread))
+        .routes(routes!(main_status))
+        .routes(routes!(send_main_message))
         .routes(routes!(send_feedback))
         .routes(routes!(mark_asks_answered))
         .routes(routes!(answer_ask))
@@ -261,6 +264,9 @@ impl From<service::MessageView> for MessageView {
 /// A thread with every message in number order.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ThreadView {
+    /// Present and true when this is a shared direct conversation with supervised main.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
     /// The id of the thread's first message.
     #[schema(example = "m-31")]
     pub id: String,
@@ -288,6 +294,7 @@ impl From<service::ThreadView> for ThreadView {
     fn from(thread: service::ThreadView) -> Self {
         Self {
             id: thread.id.to_string(),
+            main: thread.main,
             task: thread.task.map(|id| id.to_string()),
             proposal: thread.proposal.map(|id| id.to_string()),
             request: thread.request.map(|id| id.to_string()),
@@ -314,6 +321,8 @@ pub struct ThreadList {
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct ListMessagesParams {
+    /// Only shared direct conversations with supervised main. Asks and their count are personal to the signed-in human even without `mine`.
+    pub main: Option<bool>,
     /// Threads in which this agent sent or received a message.
     pub agent: Option<String>,
     /// Threads with a message linked to this task, such as `T-12`.
@@ -328,6 +337,97 @@ pub struct ListMessagesParams {
     pub before: Option<String>,
     /// The page size: 50 when left out, at most 200.
     pub limit: Option<u32>,
+}
+
+/// A direct message or follow-up. Neither text nor a reply constitutes approval.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MainMessageRequest {
+    pub body: String,
+    /// Unique per signed-in person. Retry the same message with the same key.
+    #[schema(min_length = 1, max_length = 128, pattern = "^[a-zA-Z0-9._:-]+$")]
+    pub submission_id: String,
+    /// Any message of a shared Main thread.
+    pub reply_to: Option<String>,
+    /// Reject a changed session. Never used to identify the sender.
+    pub expected_human: Option<String>,
+}
+
+/// Whether the project can receive direct messages and how many still await an answer.
+#[utoipa::path(
+    get,
+    path = "/api/v1/projects/{slug}/main/status",
+    operation_id = "main_status",
+    params(("slug" = String, Path, description = "The project slug")),
+    responses(
+        (status = 200, description = "Current supervised main status", body = MainStatus),
+        (status = 401, description = "`human_name_required`: the request names no human", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found`", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn main_status(
+    _human: Human,
+    State(state): State<AppState>,
+    Project(project): Project,
+) -> Result<Json<MainStatus>, ApiError> {
+    Ok(Json(
+        project
+            .messages(&state.registry)
+            .main_status(&project.workers)
+            .await?,
+    ))
+}
+
+/// Store a message to supervised main, even during a project pause or a human stop.
+#[utoipa::path(
+    post,
+    path = "/api/v1/projects/{slug}/main/messages",
+    operation_id = "send_main_message",
+    params(("slug" = String, Path, description = "The project slug")),
+    request_body = MainMessageRequest,
+    responses(
+        (status = 201, description = "The stored message", body = MessageView),
+        (status = 200, description = "The original message on retry", body = MessageView),
+        (status = 400, description = "`invalid_request` or `invalid_id`: invalid message, key or conversation", body = ErrorEnvelope),
+        (status = 401, description = "`human_name_required` or `auth_required`: missing or changed human", body = ErrorEnvelope),
+        (status = 404, description = "`project_not_found` or `message_not_found`", body = ErrorEnvelope),
+        (status = 409, description = "`main_unavailable` or `main_message_conflict`: unavailable main or reused submission key", body = ErrorEnvelope),
+        (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+async fn send_main_message(
+    human: Human,
+    State(state): State<AppState>,
+    Project(project): Project,
+    ApiJson(Object(request)): ApiJson<Object<MainMessageRequest>>,
+) -> Result<(StatusCode, Json<MessageView>), ApiError> {
+    super::goals::check_session(&human, request.expected_human.as_deref())?;
+    let (message, created) = project
+        .messages(&state.registry)
+        .send_main(
+            &project.workers,
+            &human.0,
+            &request.submission_id,
+            MessageBody::parse(request.body)?,
+            request
+                .reply_to
+                .as_deref()
+                .map(str::parse::<MessageId>)
+                .transpose()
+                .map_err(FoldError::from)?,
+        )
+        .await?;
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(message.into()),
+    ))
 }
 
 /// A human's feedback on a task, message in a request's clarification thread, or reply to a message.
@@ -392,6 +492,7 @@ pub async fn list_messages(
         .messages(&state.registry)
         .threads(
             &ThreadQuery {
+                main: params.main.unwrap_or(false),
                 agent: params.agent,
                 task: params.task,
                 proposal: params.proposal,

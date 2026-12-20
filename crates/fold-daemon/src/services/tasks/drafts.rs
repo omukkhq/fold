@@ -110,6 +110,7 @@ impl TaskService {
                 let (plan, created, keys) = match store::find_plan(tx.conn(), name).await? {
                     Some(row) => {
                         let draft = visible_draft(tx.conn(), &starter, &areas, &row).await?;
+                        super::candidates::require_unfrozen(tx, name).await?;
                         let keys: BTreeSet<String> =
                             draft.into_iter().map(|task| task.key).collect();
                         (row.id, false, keys)
@@ -263,6 +264,7 @@ impl TaskService {
                     .await?
                     .ok_or_else(|| plan_missing(name))?;
                 let draft = visible_draft(tx.conn(), &starter, &areas, &plan).await?;
+                super::candidates::require_unfrozen(tx, name).await?;
                 store::discard_draft(tx, plan.id).await?;
                 Ok(draft.len())
             })
@@ -277,10 +279,6 @@ impl TaskService {
         mode: PublishMode<'_>,
         registry: Option<&Store>,
     ) -> Result<Published, TaskError> {
-        if let PublishMode::Publish { summary, approval } = mode {
-            check_text(summary, "summary")?;
-            check_text(approval, "approval")?;
-        }
         let review_all = self.human_review_all().await;
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
@@ -288,12 +286,20 @@ impl TaskService {
         let outcome = self
             .store
             .write(async |tx| -> Result<Vec<(String, TaskId)>, Stop> {
+                if let PublishMode::Publish { summary, approval } = mode {
+                    self.require_direct_authority(tx, actor).await?;
+                    check_text(summary, "summary")?;
+                    check_text(approval, "approval")?;
+                }
                 let starter = starter_of(tx, actor).await?;
                 let areas = area_labels(tx.conn()).await?;
                 let plan = store::find_plan(tx.conn(), name)
                     .await?
                     .ok_or_else(|| plan_missing(name))?;
                 let draft = visible_draft(tx.conn(), &starter, &areas, &plan).await?;
+                if matches!(mode, PublishMode::Publish { .. }) {
+                    super::candidates::require_unfrozen(tx, name).await?;
+                }
                 count = draft.len();
                 let facts = draft_facts(tx.conn(), &draft, areas).await?;
                 let mut problems = check_draft_plan(&draft, &facts);
@@ -396,7 +402,7 @@ fn may_see(starter: &Starter, areas: &[(AreaName, LabelName)], draft: &[PlannedT
 }
 
 /// The tasks of `plan` when it is a draft the actor may see. A draft the actor may not publish answers `not_found`, as a missing plan does.
-async fn visible_draft(
+pub(super) async fn visible_draft(
     conn: &mut SqliteConnection,
     starter: &Starter,
     areas: &[(AreaName, LabelName)],
@@ -421,7 +427,7 @@ async fn visible_draft(
 }
 
 /// The project state the whole-draft check needs, read in the publishing transaction.
-async fn draft_facts(
+pub(super) async fn draft_facts(
     conn: &mut SqliteConnection,
     draft: &[PlannedTask],
     areas: Vec<(AreaName, LabelName)>,
@@ -508,7 +514,7 @@ pub fn problem_json(problem: &FoldError) -> Value {
     value
 }
 
-fn draft_refused(name: &str, problems: &[FoldError]) -> FoldError {
+pub(super) fn draft_refused(name: &str, problems: &[FoldError]) -> FoldError {
     FoldError::new(codes::INVALID_DRAFT, "the draft has problems, so nothing was created")
         .with_details([
             ("reason", json!("draft_problems")),

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE message_recipients SET delivered_at = NULL\n         WHERE id IN (SELECT value FROM json_each(?1)) AND delivered_at = ?2 AND acked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "bc017bb87505f822bd75f0734ffa3b7d56e421e13c430603d38340faab776b93"
+}

@@ -3,6 +3,7 @@ import { projectPath } from "@/routes/paths";
 /** What a not-found inside an open project names: an item by its id, a plan by its name, a check run by its id, or a page the project does not have. */
 export type Missing =
   | { kind: "task" | "proposal" | "request" | "batch"; id: string }
+  | { kind: "goal" | "milestone"; id: string }
   | { kind: "plan"; name: string }
   | { kind: "checkrun"; id: string }
   | { kind: "comparison" }
@@ -18,6 +19,8 @@ export interface MissingState {
 /** The noun of each kind and the screen its back link opens. A batch leads to the proposals, where its members are found. */
 const KINDS = {
   task: { title: "Task", noun: "task", list: "board" },
+  goal: { title: "Goal", noun: "goal", list: "goals" },
+  milestone: { title: "Milestone", noun: "milestone", list: "goals" },
   proposal: { title: "Proposal", noun: "proposal", list: "proposals" },
   request: { title: "Request", noun: "request", list: "requests" },
   batch: { title: "Batch", noun: "review batch", list: "proposals" },

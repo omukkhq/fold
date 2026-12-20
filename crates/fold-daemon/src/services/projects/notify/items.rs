@@ -10,6 +10,14 @@ pub fn item_key(item: &NeedsYouItem) -> String {
         NeedsYouKind::Permission => item.question.map(|id| id.to_string()),
         NeedsYouKind::HumanReview => item.proposal.map(|id| id.to_string()),
         NeedsYouKind::RequestDraft => item.request.map(|id| id.to_string()),
+        NeedsYouKind::KnowledgeRule => item.knowledge.map(|id| id.to_string()),
+        NeedsYouKind::GoalApproval => item
+            .goal
+            .map(|goal| format!("{goal}:v{}", item.version.unwrap_or_default())),
+        NeedsYouKind::GoalPaused => item
+            .goal
+            .map(|goal| format!("{goal}:{}", item.about.as_deref().unwrap_or_default())),
+        NeedsYouKind::GoalCancelled => item.goal.map(|goal| goal.to_string()),
         NeedsYouKind::HumanTask | NeedsYouKind::Hold | NeedsYouKind::WorkerStalled => {
             item.task.map(|id| id.to_string())
         }
@@ -17,9 +25,11 @@ pub fn item_key(item: &NeedsYouItem) -> String {
             .proposal
             .map(|id| id.to_string())
             .or_else(|| item.task.map(|id| id.to_string())),
+        NeedsYouKind::WorkerModelUnreachable if item.agent.is_none() => item.about.clone(),
         NeedsYouKind::WorkerUnreachable
         | NeedsYouKind::WorkerModelUnreachable
-        | NeedsYouKind::ClaudeNotFound => item.agent.as_ref().map(ToString::to_string),
+        | NeedsYouKind::ClaudeNotFound
+        | NeedsYouKind::ContextExhausted => item.agent.as_ref().map(ToString::to_string),
         NeedsYouKind::NotifyTargetOff => item.target.map(|id| id.to_string()),
         NeedsYouKind::HumanChange
         | NeedsYouKind::HeadMoved
@@ -31,6 +41,7 @@ pub fn item_key(item: &NeedsYouItem) -> String {
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
         | NeedsYouKind::LoginRefused
+        | NeedsYouKind::CostCap
         | NeedsYouKind::IntegrationBlocked => item.about.clone(),
         NeedsYouKind::FolderHeld => None,
     };
@@ -44,6 +55,10 @@ pub fn item_key(item: &NeedsYouItem) -> String {
 fn public_id(item: &NeedsYouItem) -> Option<String> {
     match item.kind {
         NeedsYouKind::IntegrationBlocked => item.proposal.map(|id| id.to_string()),
+        NeedsYouKind::GoalApproval | NeedsYouKind::GoalPaused | NeedsYouKind::GoalCancelled => {
+            item.goal.map(|id| id.to_string())
+        }
+        NeedsYouKind::WorkerModelUnreachable if item.agent.is_none() => None,
         NeedsYouKind::HumanChange
         | NeedsYouKind::HeadMoved
         | NeedsYouKind::FolderHeld
@@ -54,7 +69,8 @@ fn public_id(item: &NeedsYouItem) -> Option<String> {
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged
         | NeedsYouKind::UsageLimit
-        | NeedsYouKind::LoginRefused => None,
+        | NeedsYouKind::LoginRefused
+        | NeedsYouKind::CostCap => None,
         _ => item_key(item).split_once(':').map(|(_, id)| id.to_owned()),
     }
 }
@@ -74,6 +90,9 @@ fn title(item: &NeedsYouItem) -> String {
     let on_task = item
         .task
         .map_or_else(String::new, |task| format!(" on {task}"));
+    // omp roles name the provider of their model; Claude Code keeps its own wording.
+    let omp = (item.runtime == Some(fold_core::config::Runtime::Omp))
+        .then(|| item.provider.as_deref().unwrap_or("the provider"));
     match item.kind {
         NeedsYouKind::Question => match &item.header {
             Some(header) if !short_title(header).is_empty() => short_title(header),
@@ -90,6 +109,16 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::RequestDraft => own(&item.title, "A card draft waits for you"),
         NeedsYouKind::HumanTask => own(&item.title, "A task is ready for a person"),
         NeedsYouKind::Hold => own(&item.title, "A task is on hold"),
+        NeedsYouKind::KnowledgeRule => own(&item.title, "A proposed project rule waits for you"),
+        NeedsYouKind::GoalApproval => format!(
+            "{} v{} waits for your approval",
+            goal_name(item),
+            item.version.unwrap_or_default()
+        ),
+        NeedsYouKind::GoalPaused => format!("{} is paused", goal_name(item)),
+        NeedsYouKind::GoalCancelled => {
+            format!("{} is cancelled and has open work", goal_name(item))
+        }
         NeedsYouKind::HumanChange => "Your change conflicts with main".to_owned(),
         NeedsYouKind::HeadMoved => "The project folder's Git branch moved".to_owned(),
         NeedsYouKind::FolderHeld => "The project folder waits on your changes".to_owned(),
@@ -102,6 +131,7 @@ fn title(item: &NeedsYouItem) -> String {
         NeedsYouKind::WorkerUnreachable => format!("{agent} cannot reach fold"),
         NeedsYouKind::WorkerModelUnreachable => match &item.agent {
             Some(_) => format!("{agent} cannot reach the model"),
+            None if omp.is_some() => format!("fold cannot reach {}", omp.unwrap_or_default()),
             None => "fold cannot reach the model".to_owned(),
         },
         NeedsYouKind::ClaudeNotFound => {
@@ -119,10 +149,36 @@ fn title(item: &NeedsYouItem) -> String {
             format!("{}{on_task}", own(&item.title, &format!("{agent} stalled")))
         }
         NeedsYouKind::UsageLimit => format!(
-            "Claude Code reached its {}",
-            item.limit.map_or("usage limit", |limit| limit.words())
+            "{} reached its {}{}",
+            omp.map_or_else(
+                || "Claude Code".to_owned(),
+                |provider| format!("omp on {provider}")
+            ),
+            item.limit.map_or("usage limit", |limit| limit.words()),
+            if item.reset.is_none() && item.resets_at.is_none() {
+                format!(" · {}", fold_core::recovery::RESET_UNKNOWN)
+            } else {
+                String::new()
+            }
         ),
+        NeedsYouKind::CostCap => format!(
+            "{} stopped at a spend limit",
+            omp.map_or_else(
+                || "Claude Code".to_owned(),
+                |provider| format!("omp on {provider}")
+            )
+        ),
+        NeedsYouKind::ContextExhausted => {
+            format!("The context of {agent} no longer fits its model")
+        }
         NeedsYouKind::StaleClaim => format!("The claim of {agent}{on_task} went stale"),
+        NeedsYouKind::LoginRefused if omp.is_some() => {
+            let provider = omp.unwrap_or_default();
+            match item.account.as_ref().filter(|name| !name.is_default()) {
+                Some(name) => format!("{provider} refused the omp login of {name}"),
+                None => format!("{provider} refused omp's own login"),
+            }
+        }
         NeedsYouKind::LoginRefused => {
             fold_core::turn_waits::login_refused_title(item.account.as_ref())
         }
@@ -132,6 +188,11 @@ fn title(item: &NeedsYouItem) -> String {
             (None, None) => "fold could not run an integration".to_owned(),
         },
     }
+}
+
+fn goal_name(item: &NeedsYouItem) -> String {
+    item.goal
+        .map_or_else(|| "A goal".to_owned(), |goal| goal.to_string())
 }
 
 /// The path below the project in the web app of the screen that answers `item`, as the web app's Needs you list links it.
@@ -171,8 +232,19 @@ fn path(item: &NeedsYouItem) -> String {
         | NeedsYouKind::WorkerModelUnreachable
         | NeedsYouKind::ClaudeNotFound
         | NeedsYouKind::UsageLimit
-        | NeedsYouKind::LoginRefused => "agents".to_owned(),
+        | NeedsYouKind::LoginRefused
+        | NeedsYouKind::CostCap
+        | NeedsYouKind::ContextExhausted => "agents".to_owned(),
         NeedsYouKind::NotifyTargetOff => "settings".to_owned(),
+        NeedsYouKind::KnowledgeRule => "knowledge".to_owned(),
+        NeedsYouKind::GoalApproval => format!(
+            "goals/{}?version={}",
+            id(item.goal.map(|g| g.to_string())),
+            item.version.unwrap_or_default()
+        ),
+        NeedsYouKind::GoalPaused | NeedsYouKind::GoalCancelled => {
+            format!("goals/{}", id(item.goal.map(|g| g.to_string())))
+        }
     }
 }
 
@@ -223,6 +295,95 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_login_names_its_harness_and_its_account() {
+        use fold_core::accounts::AccountName;
+        use fold_core::config::Runtime;
+
+        let refused = |runtime, account: &str| {
+            let mut item = of(NeedsYouKind::LoginRefused);
+            item.runtime = Some(runtime);
+            item.provider = Some("anthropic".to_owned());
+            item.account = Some(AccountName::parse(account).unwrap());
+            notice_item(&item).title
+        };
+        assert_eq!(
+            refused(Runtime::Claude, "work"),
+            "The Claude Code login of work was refused"
+        );
+        assert_eq!(
+            refused(Runtime::Claude, "default"),
+            "Claude Code's login was refused"
+        );
+        assert_eq!(
+            refused(Runtime::Omp, "work"),
+            "anthropic refused the omp login of work"
+        );
+        assert_eq!(
+            refused(Runtime::Omp, "default"),
+            "anthropic refused omp's own login"
+        );
+    }
+
+    #[test]
+    fn limits_and_stops_name_their_cause_and_never_the_runtimes_text() {
+        use fold_core::accounts::AccountName;
+        use fold_core::config::Runtime;
+
+        let error = "You've hit your monthly spend limit · secret detail";
+        let mut limit = of(NeedsYouKind::UsageLimit);
+        limit.runtime = Some(Runtime::Omp);
+        limit.provider = Some("openai-codex".to_owned());
+        limit.about = Some("omp:openai-codex:".to_owned());
+        limit.title = Some(error.to_owned());
+        let shown = notice_item(&limit);
+        assert_eq!(
+            shown.title,
+            "omp on openai-codex reached its usage limit · Reset time unknown"
+        );
+        assert_eq!(shown.item, None);
+        limit.resets_at = Some(Timestamp::from_millis(90).unwrap());
+        assert_eq!(
+            notice_item(&limit).title,
+            "omp on openai-codex reached its usage limit"
+        );
+
+        let capped = |runtime, provider: &str, account: &str| {
+            let mut item = of(NeedsYouKind::CostCap);
+            item.runtime = Some(runtime);
+            item.provider = Some(provider.to_owned());
+            item.account = Some(AccountName::parse(account).unwrap());
+            item.about = Some(format!("{}:{provider}:{account}", runtime.as_str()));
+            item.title = Some(error.to_owned());
+            item
+        };
+        let claude = capped(Runtime::Claude, "anthropic", "work-a");
+        assert_eq!(item_key(&claude), "cost_cap:claude:anthropic:work-a");
+        let shown = notice_item(&claude);
+        assert_eq!(shown.title, "Claude Code stopped at a spend limit");
+        assert_eq!((shown.item, shown.path.as_str()), (None, "agents"));
+        assert_ne!(
+            item_key(&claude),
+            item_key(&capped(Runtime::Claude, "anthropic", "work-b")),
+            "each account has its own item"
+        );
+        assert_eq!(
+            notice_item(&capped(Runtime::Omp, "openai-codex", "work-a")).title,
+            "omp on openai-codex stopped at a spend limit"
+        );
+
+        let mut full = of(NeedsYouKind::ContextExhausted);
+        full.agent = Some(AgentName::parse("review").unwrap());
+        full.title = Some("Prompt is too long".to_owned());
+        assert_eq!(item_key(&full), "context_exhausted:review");
+        let shown = notice_item(&full);
+        assert_eq!(
+            shown.title,
+            "The context of @review no longer fits its model"
+        );
+        assert_eq!(shown.item.as_deref(), Some("review"));
+    }
+
+    #[test]
     fn every_kind_has_a_key_a_title_and_a_path() {
         let mut review = of(NeedsYouKind::HumanReview);
         review.proposal = ProposalId::from_number(3);
@@ -236,6 +397,57 @@ mod tests {
         assert_eq!(
             (shown.path.as_str(), shown.humans.as_slice()),
             ("proposals/P-3", ["ana".to_owned()].as_slice())
+        );
+
+        let mut rule = of(NeedsYouKind::KnowledgeRule);
+        rule.knowledge = "K-3".parse().ok();
+        rule.title = Some("Keep the cache at 80k".to_owned());
+        assert_eq!(item_key(&rule), "knowledge_rule:K-3");
+        let shown = notice_item(&rule);
+        assert_eq!(
+            (
+                shown.item.as_deref(),
+                shown.title.as_str(),
+                shown.path.as_str()
+            ),
+            (Some("K-3"), "Keep the cache at 80k", "knowledge")
+        );
+
+        let mut approval = of(NeedsYouKind::GoalApproval);
+        approval.goal = "G-2".parse().ok();
+        approval.version = Some(3);
+        approval.title = Some("Reports load in a second".to_owned());
+        assert_eq!(item_key(&approval), "goal_approval:G-2:v3");
+        let shown = notice_item(&approval);
+        assert_eq!(
+            (
+                shown.item.as_deref(),
+                shown.title.as_str(),
+                shown.path.as_str()
+            ),
+            (
+                Some("G-2"),
+                "G-2 v3 waits for your approval",
+                "goals/G-2?version=3"
+            )
+        );
+        let mut paused = of(NeedsYouKind::GoalPaused);
+        paused.goal = "G-2".parse().ok();
+        paused.version = Some(2);
+        paused.about = Some("1700".to_owned());
+        paused.reason = Some("a reason a person wrote".to_owned());
+        assert_eq!(item_key(&paused), "goal_paused:G-2:1700");
+        let shown = notice_item(&paused);
+        assert_eq!(
+            (shown.title.as_str(), shown.path.as_str()),
+            ("G-2 is paused", "goals/G-2")
+        );
+        let mut cancelled = of(NeedsYouKind::GoalCancelled);
+        cancelled.goal = "G-2".parse().ok();
+        assert_eq!(item_key(&cancelled), "goal_cancelled:G-2");
+        assert_eq!(
+            notice_item(&cancelled).title,
+            "G-2 is cancelled and has open work"
         );
 
         let mut hold = of(NeedsYouKind::Hold);

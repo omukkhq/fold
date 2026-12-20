@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO milestone_criteria (goal_id, version, milestone_key, position, criterion_key)\n                 SELECT ?, ?, ?, key + 1, value FROM json_each(?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "441857e57c4ef11ab014a716ac35361894282990714717def6cb50678b57d230"
+}

@@ -4,6 +4,57 @@
  */
 
 export interface paths {
+    "/api/v1/accounts/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Applies the host's login states to every open project at once, after `fld account drain`, `disable`, `enable` or a new sign-in changed them: each process on a disabled login ends and its agent waits for a login without a process, cancelling a turn in flight, and each agent that waited for a login that may be bound again runs again. Over the daemon's socket only, and never for an agent's process tree. */
+        post: operations["apply_logins"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/accounts/use": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The agents of every open project that run on a host login, wait for it, or would bind it at their queued start, for `fld account inspect` and `fld account remove`. Over the daemon's socket only, and never for an agent's process tree: an agent has no account management. */
+        get: operations["login_use"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connections/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The turns of each connection, a host account's login of one runtime and provider, across the projects of this daemon, with each project's share. A turn counts for the login its launch ran on, never for a project's current selection. A shared project's socket does not serve it, so a person sees only the projects the daemon serves them. */
+        get: operations["connection_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/daemon": {
         parameters: {
             query?: never;
@@ -83,6 +134,23 @@ export interface paths {
         put?: never;
         /** Whether the window with the inbox `socket` lost the main role of `agent` to a newer main session, and when. fold keeps a lost window while its process holds the socket, for at most seven days, across daemon restarts. It reads only memory and a small file of the daemon's own, so a prompt hook may ask it before each prompt. Socket only. A process under a worker names only that worker's own agent. */
         post: operations["hook_main_role"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/hooks/main-session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Records the process that sends it, `fld claude` or `fld new` just before it replaces itself with `claude`, as the Claude Code process of a personal main session. From then on, while that process runs, also across a daemon restart, a request from it or from any process it starts names a human only for a read and never decides as one, so the main agent's Bash cannot approve, delegate or sign in for the person. The pid is the kernel's peer pid, never one the request states. Socket only, and refused from the tree of a worker, a check or a main session that is already recorded. */
+        post: operations["hook_main_session"];
         delete?: never;
         options?: never;
         head?: never;
@@ -271,9 +339,43 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** A named human chooses the Claude account of the project's workers, one of the host's accounts or `default` for Claude Code's own login, which a config states by leaving the key out. The name goes into `.fold/config.toml`; each running worker continues in its own session with the new account when its current turn ends, an idle one at once. The interactive main agent of `fld claude` keeps its account until it starts again. The answer names accounts only, never a token. */
+        /** Select a login for one provider. Managed assignments on that provider switch at safe turn boundaries, with a new session if necessary. Personal terminals stay as they are. The answer confirms selection, not activation. */
         put: operations["set_project_account"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/account/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start again, each in its own session, the agents that failed after the provider's latest saved selection. The other agents keep their processes. The answer confirms the starts, not that the agents now run on the account. */
+        post: operations["retry_account_switch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/account/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Checks a login that the project can select, now, and records it as verified when the check passed: for a Claude Code login one small paid model turn, which the person confirms; for an omp login omp's status and RPC credential, which sends no prompt. The answer comes after the check, which can take up to a minute. */
+        post: operations["verify_login"];
         delete?: never;
         options?: never;
         head?: never;
@@ -325,6 +427,23 @@ export interface paths {
         put?: never;
         /** Puts the changes that supervised workers made in the project folder into a new stash entry, `stash@{0}`, and brings those paths back to the checkout record's entries, as Put aside on the web app's Needs you item asks; the human's other changes stay, and `fld unstash` brings the worker's change back. For a human, over the socket or over HTTP with the session cookie. */
         post: operations["restore_agent_changes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/agent-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save role defaults for new assignments together. Existing work keeps its current settings. */
+        put: operations["set_agent_settings"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -440,7 +559,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** The board read model. */
+        /** The board read model. All supplied filters must match. The Done limit applies after filtering. */
         get: operations["get_board"];
         put?: never;
         post?: never;
@@ -545,6 +664,23 @@ export interface paths {
         };
         /** The checks of the project that failed and later passed on the same tree, by the number of such flaky failures in the runs of the last `days` days. */
         get: operations["list_flaky_checks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/conflicts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The project's read-only conflict report. It reads only. */
+        get: operations["conflict_report"];
         put?: never;
         post?: never;
         delete?: never;
@@ -690,6 +826,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/experiments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every experiment of the project with its report. */
+        get: operations["list_experiments"];
+        put?: never;
+        /** Starts an experiment of a role; the role's workers take an arm by task at their first launch while it runs. The project's config does not change. */
+        post: operations["start_experiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/experiments/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One experiment with each arm's numbers. */
+        get: operations["get_experiment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/experiments/{id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Records the human's decision and ends the experiment. Adoption answers with the exact `[roles.<role>]` change to apply; fold never writes `.fold/config.toml`. */
+        post: operations["decide_experiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/feedback": {
         parameters: {
             query?: never;
@@ -784,7 +972,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Collects the project's garbage: prunes checkpoints, removes the closed workspace directories that are due and the folders of finished task workers and reviewers, and deletes unreferenced objects. Socket only; used by `fld gc`. */
+        /** Collects the project's garbage: prunes checkpoints, removes the closed workspace directories that are due, the folders of finished task workers and reviewers and the files of unused sessions in fold's accounts folder and of this project's workers in the person's own Claude Code folder, and deletes unreferenced objects. Socket only; used by `fld gc`. */
         post: operations["run_gc"];
         delete?: never;
         options?: never;
@@ -827,6 +1015,347 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/goals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The latest version of each goal and its review status in ascending goal number order. */
+        get: operations["list_goals"];
+        put?: never;
+        /** Save the first draft. This creates no tasks and authorizes no work. */
+        post: operations["create_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one immutable version of a goal. */
+        get: operations["get_goal"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/adoption-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview the adoption of existing tasks into a milestone of the goal's active version. Reads only. */
+        get: operations["get_adoption_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel a goal as the signed-in person, confirming the impact of the cancel preview by its digest. Its task workers stop, its queued starts drop, and no plan, amendment, version or evidence of it is written. Its open tasks become normal tasks again: a person finishes, archives or adopts them into another goal. Its proposals, claims, workspaces and history stay for a person to dispose of through their own commands. */
+        post: operations["cancel_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/cancel-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read what a cancellation of the goal would leave for a person: its tasks, open proposals, claims, queued starts, live workspaces, task workers and the work of others that needs it, with the digest a cancellation confirms. Side-effect free. */
+        get: operations["get_goal_cancel_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/cost": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the work on one goal cost, by goal version, milestone and phase, with the goal's task work that has no recorded owner. */
+        get: operations["goal_cost"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/criteria/{key}/evidence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Append evidence as the signed-in person. Corrections never rewrite history. */
+        post: operations["link_goal_evidence"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A goal's history in time order: versions, submissions, decisions, delegation grants and withdrawals, milestone revisions, achievements, regressions, and the moves of tasks into or out of its milestones. */
+        get: operations["get_goal_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/milestones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The milestones of one goal version with their stage, published plan revision and work counts. */
+        get: operations["list_goal_milestones"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause a goal as the signed-in person: fold starts, restarts and claims none of its work until a resume, and main's delegated plans of it wait for a person's decision. Its task workers stop with their claims, files and sessions kept, and their places under the worker limits go to other work. Running checks, reviews and integrations go on, and so does the work of other goals. */
+        post: operations["pause_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read current verification and the immutable achievement, if any, for one goal version. */
+        get: operations["get_goal_progress"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume a paused goal as the signed-in person: the task workers its pause stopped go back into the start queue in the order they had and run again in their own sessions as places free, its claims get a full lease and its queued starts are served. */
+        post: operations["resume_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Append a complete replacement draft without changing earlier versions. */
+        post: operations["revise_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve the exact submitted version or return it for revision. Approval does not publish a plan. A version with delegation terms is approved with or without its delegation; with it, the grant is written in the same transaction. */
+        post: operations["decide_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/delegation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Grant or withdraw the delegation of the active approved version. A version takes one grant; a retry by the same person returns it, and a withdrawal changes no task, claim or plan. */
+        post: operations["change_goal_delegation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/goals/{goal}/versions/{version}/submit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ask a human to review the latest version. This does not approve the goal or publish work. */
+        post: operations["submit_goal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/knowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The project's knowledge entries, newest first, every status unless `status` narrows them, with their origin and decisions. */
+        get: operations["list_knowledge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/knowledge-switch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** A named human turns knowledge on or off for the project's agents. The entries stay as they are either way; choosing the setting the project has already changes nothing. */
+        put: operations["set_knowledge_switch"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/knowledge/{id}/correction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A named human writes the corrected text of an entry: a new entry of the same kind, scope and sources, verified by that person, supersedes the old one. A corrected rule binds the agents at once. */
+        post: operations["correct_knowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/knowledge/{id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A named human verifies, rejects, retires or supersedes an entry. A verified rule binds the agents; an agent never decides an entry. */
+        post: operations["decide_knowledge"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/labels": {
         parameters: {
             query?: never;
@@ -845,6 +1374,91 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/main/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Store a message to supervised main, even during a project pause or a human stop. */
+        post: operations["send_main_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/main/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The latest version of each plan in ascending plan name order. */
+        get: operations["list_plan_candidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/main/plans/{name}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The complete plan as frozen, including any decision on this exact version. */
+        get: operations["get_plan_candidate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/main/plans/{name}/versions/{version}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish this exact frozen graph or return it for changes. A retry returns the prior receipt. */
+        post: operations["decide_plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/main/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether the project can receive direct messages and how many still await an answer. */
+        get: operations["main_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/messages": {
         parameters: {
             query?: never;
@@ -856,6 +1470,108 @@ export interface paths {
         get: operations["list_messages"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/milestones/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the most recent goal version containing this milestone, even if a later draft removed it. */
+        get: operations["get_milestone"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/milestones/{id}/adoptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Make existing tasks the milestone's own as the signed-in person. One write records the adoption, its approval and an adoption record for each task; statuses, completions, claims, workspaces and the receipt of a stand-alone plan stay as they are, no delegation is granted, and earlier turns keep the owner they were recorded with, often none. Any milestone of the active version takes existing work, also before its prerequisite milestones are verified, if the tasks' needs keep the milestone order. A retry with the same key returns the same adoption. */
+        post: operations["adopt_tasks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/milestones/{id}/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The published revision and latest versions of plans for this milestone. */
+        get: operations["list_milestone_plans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/milestones/{id}/replans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The published revisions of a milestone in order, each with its kind, route, reason, operations and decider. */
+        get: operations["list_milestone_replans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/milestones/{id}/replans/{revision}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One published revision of a milestone. */
+        get: operations["get_milestone_replan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/milestones/{id}/transfers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Move an open task to this milestone as the signed-in person, from the milestone that owns it now, in the same goal or another. The move is recorded with its reason; the earlier receipt or adoption stays as history, turns already recorded keep the owner they were recorded with, and later turns belong to this milestone. Statuses, claims, workspaces and proposals stay as they are. A retry with the same key returns the same move. */
+        post: operations["transfer_task"];
         delete?: never;
         options?: never;
         head?: never;
@@ -994,6 +1710,23 @@ export interface paths {
         put?: never;
         /** A named human sends a test notice that names the project through one of its targets or a host target and waits for the answer. The send goes into the target's log; one that gets through turns a target fold turned off on again. */
         post: operations["test_notify_target"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/omp-models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The chat models omp lists for its own login and for each omp login registered on the host, which an omp role can name. Read offline from omp's own catalog and kept for a few minutes. */
+        get: operations["list_omp_models"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1976,6 +2709,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/tasks/{id}/flow-test-starts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a human flow test before exercising the feature. This captures the revision and
+         *     completed work for the signed-in person without creating a checkout or running a command.
+         */
+        post: operations["start_flow_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/tasks/{id}/flow-tests": {
         parameters: {
             query?: never;
@@ -1985,7 +2738,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Records the result of a flow test of a feature parent: a run of the whole user flow on the preview stack in a separate copy of main at one fixed revision; other integrations continue during the test, and the `evidence` names that revision. A test that passed after the newest completion of the parent's children completes the parent; a failed test keeps it open. Only a task that is a feature parent with every child Done takes one. */
+        /**
+         * Record the signed-in person's result against their exact test start. A pass can complete
+         *     the parent only if the start covers every current child completion. An identical retry
+         *     leaves history unchanged.
+         */
         post: operations["record_flow_test"];
         delete?: never;
         options?: never;
@@ -2109,6 +2866,40 @@ export interface paths {
         put?: never;
         /** Sends a reported `no_proposal` task back to its task worker with a note: the task returns to In Progress and fold resumes the task worker. */
         post: operations["send_back_task"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/tasks/{task}/ownership": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read which milestone owns a task now and every milestone that owned it before, oldest first, with the reason of each move. Side-effect free. */
+        get: operations["get_task_ownership"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/team-mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** A named human chooses who starts the task workers. A running worker keeps running when the mode changes; a waiting start that the new mode refuses drops at the queue's next pass. Choosing the mode the project has already changes nothing. */
+        put: operations["set_team_mode"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2286,6 +3077,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{slug}/workers/{name}/apply-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A stopped or failed one keeps no process: the settings apply when a person resumes it. */
+        post: operations["apply_role_settings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{slug}/workers/{name}/continue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** A named human continues a worker that stopped at a spend limit in its own session, after raising the limit: its first turn tells it the messages and notices that waited. An idle worker takes the turn in its process; a stopped one starts again with `--resume` under the worker limits. */
+        post: operations["continue_worker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{slug}/workers/{name}/restart": {
         parameters: {
             query?: never;
@@ -2295,7 +3120,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** A named human starts a worker of any role again in a new Claude Code session, for example when its session is broken. A running worker's process ends first, and the worker keeps its place under the worker limits. A stopped or failed task worker or reviewer starts only within the worker limits, but a human's restart never waits for the resumes that fold owes other workers. The worker keeps its name, claims, bound tasks and proposals and the workers it started; its old session id stays in `previous_sessions`, and the new session gets the role's first turn. */
+        /** A named human restarts a worker in a new session on its assigned runtime. A running worker's process ends first. The worker keeps its name, claims, bound tasks and proposals; the prior session stays in `previous_sessions`. */
         post: operations["restart_worker"];
         delete?: never;
         options?: never;
@@ -2433,7 +3258,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Creates a one-time sign-in link for `fld web`, for the human that `x-fold-human` names. Only over the socket, where the `Human` extractor refuses a process in the tree of a worker that fold started or of a check command that fold runs. The link opens one session, within a few minutes. */
+        /** Creates a one-time sign-in link for `fld web`, for the human that `x-fold-human` names. Only over the socket, where the `Human` extractor refuses a process in the tree of a worker that fold started, of a check command that fold runs or of a personal main session. The link opens one session, within a few minutes. */
         post: operations["create_sign_in_link"];
         delete?: never;
         options?: never;
@@ -2450,7 +3275,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Creates a web token for `fld token create`. Only over the socket, and never for a process in the tree of a worker that fold started or of a check command that fold runs: a token signs in as the human it names. A human that an account owns gets none. */
+        /** Creates a web token for `fld token create`. Only over the socket, and never for a process in the tree of a worker that fold started, of a check command that fold runs or of a personal main session: a token signs in as the human it names. A human that an account owns gets none. */
         post: operations["create_token"];
         delete?: never;
         options?: never;
@@ -2479,6 +3304,35 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description One login a person can select for a provider. The host offers account names, never credentials. */
+        AccountChoiceEntry: {
+            /** @description Each login of the account, in the order of `runtimes`; empty for `default`. */
+            logins: components["schemas"]["ChoiceLoginEntry"][];
+            /** @example work-a */
+            name: string;
+            /** @description The harnesses this account holds a login of, Claude Code first: an Anthropic account can hold a Claude Code login and an omp login, an account of another provider only an omp login. Empty for `default`, which is the own login of whichever harness a role runs on. */
+            runtimes: components["schemas"]["WorkerRuntime"][];
+            /** @description Whether the account holds a login of every harness that a role whose model goes to this provider runs on, and none of them is draining or disabled. Each role uses the login of its own harness, never the other one. */
+            usable: boolean;
+        };
+        /** @description The latest selection a person saved for a provider and where each agent on the provider stands. The selection is no proof that each agent moved: only an `applied` agent's latest launch bound it, and only a running process proves the login in use. An agent that failed after a turn succeeded on the selected login, or because its fold MCP server did not connect, moved and is left out. */
+        AccountSwitchEntry: {
+            /** @description The managed agents on the provider in name order; a stopped agent, one that failed before the selection and one that failed after it moved are left out. */
+            agents: components["schemas"]["SwitchAgentEntry"][];
+            /** @description Who saved the selection, such as `human:ana`. */
+            by: string;
+            /**
+             * @description The account the selection replaced, which Switch back selects again; null when it was no account name.
+             * @example work-a
+             */
+            previous: string | null;
+            result: components["schemas"]["SwitchResultEntry"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the selection.
+             */
+            selected_at: number;
+        };
         /**
          * @description What the worker does: `working` while a call has been open for a minute or more, `silent` after `stall_minutes` with no call open and no output, `long_call` once a command has been open for twice Claude Code's ten-minute limit (or a subagent or another tool wrote nothing for that time), `stopped` once its process ended because a person, an agent or fold asked for the stop, `failed` once its process ended without anyone asking, by a crash or a failure, and without a report, `waits_for_slot` while fold owes it a resume that the worker limits hold, which fold starts once a place is free, `waits_for_network` while its last turn could not reach the model, which fold runs again once the model answers, `waits_for_usage_limit` while its last turn reached a usage limit, which fold runs again after the reset, `waits_for_login` while the API refused the login of its last turn, which fold runs again once the project's login changes or works, and `parked` while it waits for the go of the agent that stopped it with `stop_worker`'s `wait_for`. `working`, `stopped`, `waits_for_slot`, `parked` and the waits are never stalls.
          * @enum {string}
@@ -2491,6 +3345,90 @@ export interface components {
              * @description The version the human read and commented on. When the current version is another one, nothing is written and the answer is `stale_version`.
              */
             version: number;
+        };
+        AdoptTasksBody: {
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /**
+             * Format: int32
+             * @description The milestone's `revision` from the preview.
+             */
+            expected_plan_revision: number;
+            /** @description The `digest` of the preview of exactly these tasks. */
+            preview_digest: string;
+            /** @description Why these tasks serve the milestone, 1 to 2000 characters. */
+            reason: string;
+            /** @description Reuse only to retry this exact adoption. */
+            request_key: string;
+            /** @description The tasks to adopt, such as `["T-4", "T-9"]`: 1 to 1000 different tasks. */
+            tasks: string[];
+        };
+        /** @description Tasks that belong together, under one feature or root parent or joined by needs. The flags are for the person who decides; none refuses the adoption. */
+        AdoptionGroupView: {
+            /**
+             * @description The feature parent or root parent the group hangs from.
+             * @example T-2
+             */
+            anchor: string | null;
+            /** @description Its tasks are in more than one area, or some in none. */
+            mixed_areas: boolean;
+            /** @description Its tasks with an open proposal. */
+            open_proposals: string[];
+            tasks: string[];
+        };
+        /** @description What adopting existing tasks into a milestone of the goal's active version would mean now. */
+        AdoptionPreviewView: {
+            /** @description Names the facts of `tasks` at this goal version and revision. An adoption of exactly these tasks gives it as `preview_digest`, and is refused with `adoption_conflict` when they or the active goal version changed. */
+            digest: string;
+            /** @example G-1 */
+            goal: string;
+            /**
+             * Format: int32
+             * @description The active approved version, whose milestone the tasks would join.
+             */
+            goal_version: number;
+            /** @description Every task that no milestone owns and no archive closed, in groups. */
+            groups: components["schemas"]["AdoptionGroupView"][];
+            /** @example MS-1 */
+            milestone: string;
+            /**
+             * Format: int32
+             * @description The milestone's published revision; an adoption gives it as `expected_plan_revision` and publishes the next one.
+             */
+            revision: number;
+            /** @description The selected tasks, or every task of `groups` without a selection, in task order. */
+            tasks: components["schemas"]["AdoptionTaskView"][];
+        };
+        /** @description One task as an adoption preview shows it. */
+        AdoptionTaskView: {
+            archived: boolean;
+            /** @description The area its labels put it in. */
+            area: string | null;
+            feature: boolean;
+            /** @example T-4 */
+            id: string;
+            /** @description An unreleased implementation claim; an adoption keeps it. */
+            live_claim: boolean;
+            /**
+             * @description The milestone that owns it.
+             * @example MS-1
+             */
+            milestone: string | null;
+            open_proposal: boolean;
+            /** @description A milestone owns it, by its receipt or an adoption, so no milestone can adopt it. A task of a stand-alone plan is not owned. */
+            owned: boolean;
+            /**
+             * @description The task whose checklist links it.
+             * @example T-2
+             */
+            parent: string | null;
+            status: components["schemas"]["TaskStatus"];
+            title: string;
+            /**
+             * Format: int64
+             * @description The cost of the turns on it so far, in millionths of a US dollar. An adoption leaves these turns without an owner.
+             */
+            unowned_cost_micro_usd: number;
         };
         /** @description One attention item of a task the agent holds a claim on; `kind` is `stalled` or `stale_claim`. */
         AgentAttentionItem: {
@@ -2601,6 +3539,15 @@ export interface components {
             /** @description A note for the worker: the tool error it gets with `deny`, or what it reads with the answer after a restart. */
             message?: string | null;
         };
+        /** @description Explicit consent to move one assignment, not a bulk change to running work. */
+        ApplyRoleSettingsBody: {
+            expected_account: string;
+            expected_model: string | null;
+            /** @description The destination runtime, model and account the operator confirmed. */
+            expected_runtime: components["schemas"]["WorkerRuntime"];
+            /** @description The current session of the assignment. */
+            expected_session: string;
+        };
         ApproveDraftBody: {
             /**
              * Format: int32
@@ -2706,6 +3653,15 @@ export interface components {
          * @enum {string}
          */
         AttentionKind: "question" | "human_review" | "stalled" | "stale_claim";
+        /** @description The total split by owner: `owned`, `shared` and `unattributed` add up to the total's cost, tokens and turns. Their worker counts overlap. */
+        AttributionView: {
+            /** @description By goal, goal version and milestone, the owner recorded with each turn when it ended: its task's receipt, or for a task split off a published task, the receipt of the nearest published task above it. */
+            owned: components["schemas"]["OwnedCost"][];
+            /** @description Leads, the supervised main and batches: work for no single task, never split across the tasks it touched. */
+            shared: components["schemas"]["CostAmount"];
+            /** @description Task work without a recorded owner, such as turns recorded before owners were or tasks outside a goal. */
+            unattributed: components["schemas"]["CostAmount"];
+        };
         AuthoredProposal: {
             conflicted: boolean;
             /** @example P-3 */
@@ -2799,6 +3755,16 @@ export interface components {
             edits_after_version: boolean | null;
             /** @description The flow test state of a feature parent whose children are all Done; left out for any other task. */
             flow_test_state?: components["schemas"]["FlowTestState"];
+            /**
+             * @description Goal of the milestone plan that published this task. Unassigned cards omit all three ownership fields.
+             * @example G-7
+             */
+            goal?: string;
+            /**
+             * Format: int32
+             * @description The goal version at publication, even after a replacement is approved.
+             */
+            goal_version?: number;
             /** @description The held tasks this task waits on, directly or through other open tasks, as public task ids sorted by number. Calculated on each read; left out when none. */
             held_by?: string[];
             hold: components["schemas"]["HoldMark"] | null;
@@ -2810,6 +3776,8 @@ export interface components {
              * @description How many messages name the task.
              */
             messages: number;
+            /** @example MS-2 */
+            milestone?: string;
             /** @description Every direct prerequisite, as public task ids. */
             needs: string[];
             proposal: components["schemas"]["BoardProposal"] | null;
@@ -2833,7 +3801,7 @@ export interface components {
             status: components["schemas"]["TaskStatus"];
             /**
              * Format: int32
-             * @description Every task with this status. In the Done column it can exceed the number of cards.
+             * @description Every matching task with this status. In the Done column it can exceed the number of cards.
              */
             total: number;
         };
@@ -2849,6 +3817,14 @@ export interface components {
             review: number;
             /** Format: int32 */
             todo: number;
+        };
+        BoardOwnership: {
+            /** @example G-7 */
+            goal: string;
+            /** Format: int32 */
+            goal_version: number;
+            /** @example MS-2 */
+            milestone: string;
         };
         BoardProposal: {
             /** @description The integration checks of the current version failed, so the proposal is back with its author until a new version. */
@@ -2878,6 +3854,8 @@ export interface components {
         /** @description The five columns in board order: backlog, todo, in_progress, review, done. Archived tasks are left out. */
         BoardView: {
             columns: components["schemas"]["BoardColumn"][];
+            /** @description Distinct scopes on all unarchived tasks before filtering and the Done limit, sorted by goal, version and milestone. */
+            ownership?: components["schemas"]["BoardOwnership"][];
         };
         /** @description The running check runs to cancel: give exactly one of `run`, `task` and `all`. */
         CancelCheckRunsBody: {
@@ -2893,6 +3871,16 @@ export interface components {
              * @example T-12
              */
             task?: string | null;
+        };
+        CancelGoalBody: {
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description The `digest` of the cancel preview you read. */
+            preview_digest: string;
+            /** @description Why the goal ends, 1 to 1000 characters. */
+            reason: string;
+            /** @description Reuse only to retry this exact command. */
+            request_key: string;
         };
         /** @description The runs a cancel ended. */
         CancelledCheckRuns: {
@@ -3227,6 +4215,19 @@ export interface components {
             running: boolean;
             setup: boolean;
         };
+        /** @description One login of an account choice. */
+        ChoiceLoginEntry: {
+            kind: components["schemas"]["LoginKindEntry"];
+            /** @description Whether its check is one small paid model turn, which a person confirms; an omp check sends no prompt. */
+            paid_check: boolean;
+            runtime: components["schemas"]["WorkerRuntime"];
+            status: components["schemas"]["LoginStatusEntry"];
+        };
+        ClaimImpactView: {
+            /** @description The agent whose worker holds the claim. */
+            holder: string;
+            task: string;
+        };
         /** @enum {string} */
         ClaimKind: "implementation";
         /** @description The ignored files of fold's check directory to remove. */
@@ -3484,11 +4485,65 @@ export interface components {
              */
             run: string;
         };
+        /** @description What one login part of a host account ran: the account, its runtime and the model's provider, with the total across the projects and each project's share. */
+        ConnectionUsageEntry: {
+            /**
+             * @description The host account, `default` for the runtime's own login.
+             * @example work-a
+             */
+            account: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds when the host added the account; an account removed and added again under the same name is another connection. Null for `default`.
+             */
+            account_added_at: number | null;
+            /**
+             * Format: int64
+             * @description The total of `projects`; it counts only the shares whose `cost_reported` is true.
+             */
+            cost_micro_usd: number;
+            /** @description False when no project's share of the connection reported a cost: `cost_micro_usd` is then unknown, not zero. */
+            cost_reported: boolean;
+            /** @description The most expensive first. */
+            projects: components["schemas"]["ProjectConnectionUsage"][];
+            /**
+             * @description `anthropic` for Claude Code, the model's provider for omp; null for an omp model without one.
+             * @example anthropic
+             */
+            provider: string | null;
+            runtime: components["schemas"]["WorkerRuntime"];
+            tokens: components["schemas"]["TokenCounts"];
+            /** Format: int64 */
+            turns: number;
+            /** Format: int64 */
+            workers: number;
+        };
+        /** @description The usage of each connection across the projects of this daemon. */
+        ConnectionUsageList: {
+            /** @description The most expensive first. */
+            connections: components["schemas"]["ConnectionUsageEntry"][];
+            /** @description Projects in fold whose turns are not counted, because the daemon has them not open or could not read them, by slug. */
+            not_counted: string[];
+            /**
+             * Format: int64
+             * @description The `since` of the request; null for all time.
+             */
+            since: number | null;
+        };
+        /** @description The median, the 90th percentile and the largest of some context sizes in tokens, each one of the sizes by the nearest rank. */
+        ContextSpread: {
+            /** Format: int64 */
+            max: number;
+            /** Format: int64 */
+            median: number;
+            /** Format: int64 */
+            p90: number;
+        };
         /** @description A sum of turns. */
         CostAmount: {
             /**
              * Format: int64
-             * @description Millionths of a US dollar, as Claude Code reported them.
+             * @description Known equivalent in millionths of a US dollar, not an invoice. See measurements for coverage.
              */
             cost_micro_usd: number;
             tokens: components["schemas"]["TokenCounts"];
@@ -3501,10 +4556,12 @@ export interface components {
             workers: number;
         };
         /**
-         * @description Which part of a task's cost a worker's turns are: `build` for a task worker's, `review` for a reviewer's.
+         * @description Which part of a task's cost a worker's turns are: `review` for turns bound to a proposal, `build` for the others.
          * @enum {string}
          */
         CostPartKind: "build" | "review";
+        /** @enum {string} */
+        CostPhase: "build" | "rework" | "review" | "shared" | "unknown";
         /** @description The cost of one role's turns in one slot of `slot_minutes`. */
         CostSlot: {
             /** Format: int64 */
@@ -3539,6 +4596,8 @@ export interface components {
         CreateTaskBody: {
             /** @description Markdown; empty when left out. */
             description?: string | null;
+            /** @description Files or folders the task is expected to change, relative to the project root, such as `web/src/board.ts`; a folder covers what is inside it. At most 20. A task worker start warns of an overlap with live work on them; they never block work. */
+            expected_paths?: string[];
             kind?: components["schemas"]["TaskKind"] | null;
             /** @description Names of existing labels; at most one of them is the label of an area. */
             labels?: string[];
@@ -3577,6 +4636,28 @@ export interface components {
         CreatedToken: {
             token: string;
         };
+        CriterionDraftBody: {
+            /** @description The observable fact to establish. */
+            expect: string;
+            /** @description Stable goal-local key, such as C1. Start with an ASCII letter; use at most 64 ASCII letters, digits, hyphens or underscores. */
+            key: string;
+            /** @description How to establish the fact: a check, an end-to-end flow or a human decision. */
+            proof: components["schemas"]["GoalProofKind"];
+            /** @description Whether this fact is required for the goal. */
+            required: boolean;
+            /** @description Where to establish it. May be empty. */
+            target: string;
+        };
+        CriterionProgress: {
+            history: components["schemas"]["GoalEvidenceView"][];
+            key: string;
+            proof: string;
+            ready: boolean;
+            required: boolean;
+            /** @description Review precondition for this version, applicable work and latest association. */
+            scope: string;
+            state: string;
+        };
         /**
          * @description What started the daemon process.
          * @enum {string}
@@ -3584,6 +4665,8 @@ export interface components {
         DaemonStartedBy: "hand" | "systemd" | "launchd";
         /** @description What the running daemon is, for `fld` and `fld doctor` to report it. */
         DaemonView: {
+            /** @description Whether this daemon can launch the scripted workers of a disposable development project. */
+            dev_launcher: boolean;
             /** @description The address and port the HTTP listener is bound to, such as `127.0.0.1:7420`. */
             listen: string;
             /**
@@ -3609,6 +4692,28 @@ export interface components {
             started_by: components["schemas"]["DaemonStartedBy"];
             /** @description The fold version the daemon runs, such as `0.3.0`. */
             version: string;
+        };
+        DecideExperimentBody: {
+            decision: components["schemas"]["ExperimentDecision"];
+            /** @description What the report showed, kept with the decision. */
+            reason: string;
+        };
+        DecideGoalBody: {
+            action: components["schemas"]["GoalDecisionRequest"];
+            /** @description The `delegation.digest` of the version you read. Required with `approve_with_delegation` and refused with any other action. */
+            delegation_digest?: string | null;
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Required when returning a goal for revision. */
+            reason?: string | null;
+            /** @description Reuse only to retry this exact decision. */
+            request_key: string;
+        };
+        /** @description A recorded decision. Adoption changes no default by itself: the human applies `config_diff` to `.fold/config.toml`. */
+        DecidedExperiment: {
+            /** @description The exact change to the role's `[roles.<role>]` section against the config file as it is now; null for a rejection. */
+            config_diff: string | null;
+            experiment: components["schemas"]["ExperimentEntry"];
         };
         DecisionEntry: {
             by: string;
@@ -3652,6 +4757,114 @@ export interface components {
             model?: string | null;
             /** @example web */
             name: string;
+        };
+        /** @enum {string} */
+        DelegatedKindBody: "proposal" | "no_proposal" | "human";
+        /** @enum {string} */
+        DelegatedOpBody: "publish" | "split" | "order" | "add_prerequisite" | "retry";
+        /** @enum {string} */
+        DelegationAction: "grant" | "revoke";
+        /** @description Terms are sealed with the goal version and named by a digest, so a person grants exactly these. */
+        DelegationBody: {
+            /** @description Whether a delegated task may let main approve its proposal. False when left out. */
+            allow_main_approves?: boolean;
+            /** @description The areas, by name, whose tasks main may create or change. Each must be an area of the project. */
+            areas: string[];
+            /**
+             * Format: int64
+             * @description UTC milliseconds after which the delegation ends. Left out, it ends only when a person withdraws it or approves a newer goal version.
+             */
+            expires_at?: number | null;
+            /** @description The external resources, such as a hosted service, a delegated change may name. Any other goes to a person. */
+            external_resources?: string[];
+            /** @description Areas, also listed in `areas`, whose delegated tasks must carry the human review mark. */
+            human_review_areas?: string[];
+            /** @description The task kinds main may create. */
+            kinds: components["schemas"]["DelegatedKindBody"][];
+            /** @description The task, revision and retry limits of the delegation. */
+            limits: components["schemas"]["DelegationLimitsBody"];
+            /**
+             * Format: int64
+             * @description The most spending, in micro-dollars, the delegated changes of this version may declare together. Left out, a change that declares spending goes to a person.
+             */
+            max_spend_micro_usd?: number | null;
+            /** @description The models a delegated task may name. Empty or left out, no delegated task names a model. */
+            models?: string[];
+            /** @description The changes main may make under the delegation: `publish` the first plan of a milestone, `split` an unstarted task, `order` two unstarted tasks, `add_prerequisite` to an unstarted task, or `retry` a failed criterion or flow test. At least one. */
+            operations: components["schemas"]["DelegatedOpBody"][];
+            /** @description The fold accounts a delegated change may name as payer. Any other payer goes to a person. */
+            payers?: string[];
+            /** @description The providers, as omp names them, whose models a delegated change may name. A change that names any other provider, also through a task's model, goes to a person; a fallback model never stands in for one. */
+            providers?: string[];
+        };
+        DelegationLimitsBody: {
+            /**
+             * Format: int32
+             * @description The most delegated retries of one failed criterion or one feature's failed flow test, 0 to 20.
+             */
+            max_retries: number;
+            /**
+             * Format: int32
+             * @description The most revisions main publishes under the delegation of this goal version, 1 to 1000.
+             */
+            max_revisions: number;
+            /**
+             * Format: int32
+             * @description The most tasks one delegated revision creates, 1 to 100.
+             */
+            max_tasks_per_revision: number;
+        };
+        DelegationProgress: {
+            state: components["schemas"]["DelegationView"];
+            terms: components["schemas"]["DelegationBody"];
+            usage: components["schemas"]["DelegationUsageView"];
+        };
+        /**
+         * @description Where a version's delegation stands: `proposed` until a person grants it, `granted` while it holds, and `revoked`, `expired` or `superseded` once it has ended for good. Only `granted` lets main publish a plan without a person's decision on it.
+         * @enum {string}
+         */
+        DelegationStanding: "none" | "proposed" | "granted" | "revoked" | "expired" | "superseded";
+        /** @description What main has published under the delegation of this version, to compare with the limits in `terms`. */
+        DelegationUsageView: {
+            /** @description Delegated retries of each failure that has any. */
+            retries: components["schemas"]["RetryUsageView"][];
+            /**
+             * Format: int32
+             * @description Revisions main published under the delegation.
+             */
+            revisions: number;
+            /**
+             * Format: int64
+             * @description The spending the delegated revisions declared together, in micro-dollars, to compare with `max_spend_micro_usd`.
+             */
+            spend_micro_usd: number;
+        };
+        /** @description The state of the terms in `draft.delegation`: the digest a person grants, the grant and the withdrawal. `standing` is `granted` only while the version is the active approved version, the grant is not withdrawn and the terms have not expired. */
+        DelegationView: {
+            /** @description Names the exact terms; a grant gives it back, so a person grants only the terms they read. */
+            digest: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds after which the delegation ends; null when only a withdrawal or a newer approval ends it.
+             */
+            expires_at: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            granted_at: number | null;
+            /** @description The person who granted the terms. */
+            granted_by: string | null;
+            /** @description Why the grant was withdrawn. */
+            revoke_reason: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            revoked_at: number | null;
+            /** @description The person who withdrew the grant. */
+            revoked_by: string | null;
+            standing: components["schemas"]["DelegationStanding"];
         };
         DependencyBody: {
             /**
@@ -3761,6 +4974,18 @@ export interface components {
              */
             prerequisite: string;
         };
+        DraftGoalBody: {
+            draft: components["schemas"]["GoalDraftBody"];
+            /**
+             * Format: int32
+             * @description Zero for a new goal; the current version for a revision.
+             */
+            expected_goal_version: number;
+            /** @description If supplied, reject a changed session before saving. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description A unique key for this actor's write. Reuse it only to retry the identical request. */
+            request_key: string;
+        };
         DroppedChangeView: {
             /** @description The human's Git commit; null for a change `fld record` read from the project folder. */
             commit: string | null;
@@ -3803,7 +5028,7 @@ export interface components {
             workspace: string | null;
         };
         /** @enum {string} */
-        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded";
+        DurableEventType: "agent.registered" | "worker.registered" | "session.started" | "session.ended" | "agent.tag_added" | "agent.tag_removed" | "task.created" | "task.updated" | "task.deleted" | "task.archived" | "task.completed" | "task.status_changed" | "task.blocked_changed" | "task.human_review_set" | "task.human_review_cleared" | "label.created" | "dependency.added" | "dependency.removed" | "checklist.created" | "checklist.item_added" | "checklist.item_updated" | "checklist.item_done" | "checklist.item_removed" | "claim.acquired" | "claim.released" | "claim.taken_over" | "claim.stale" | "workspace.created" | "workspace.adopted" | "workspace.abandoned" | "workspace.archived" | "workspace.synced" | "workspace.missing" | "workspace.recovered" | "workspace.watch_degraded" | "workspace.watch_restored" | "checkpoint.recorded" | "checkpoint.restored" | "checkpoint.pruned" | "changeset.recorded" | "proposal.opened" | "proposal.version_added" | "proposal.closed" | "proposal.integrated" | "review.submitted" | "review.comment_added" | "review.batch_created" | "review.batch_submitted" | "review.batch_closed" | "integration.succeeded" | "integration.conflicted" | "integration.refused" | "main.advanced" | "remote.pushed" | "remote.push_failed" | "remote.pulled" | "remote.pull_conflicted" | "message.sent" | "message.acknowledged" | "request.created" | "request.claimed" | "request.released" | "request.draft_submitted" | "request.changes_requested" | "request.approved" | "request.closed" | "git.commit_failed" | "git.outside_commits" | "git.uncommitted_changes" | "git.attention_cleared" | "git.committed" | "area.defined" | "worker.started" | "worker.stopped" | "worker.failed" | "worker.refreshed" | "worker.route_bound" | "worker.resumed" | "worker.permission_asked" | "worker.permission_answered" | "workers.limits_changed" | "session.bind_refused" | "area.updated" | "task.reported" | "task.sent_back" | "proposal.author_changed" | "project.paused" | "project.resumed" | "task.hold_set" | "task.hold_cleared" | "proposal.human_edited" | "proposal.review_again_requested" | "human_change.recorded" | "human_change.conflicted" | "human_change.resolved" | "git.sync_enabled" | "git.head_moved" | "human_change.withdrawn" | "proposal.reviewer_fixed" | "stash.pushed" | "stash.applied" | "stash.conflicted" | "stash.dropped" | "checks.started" | "checks.finished" | "integration.queued" | "integration.unqueued" | "integration.held" | "review.scope_chosen" | "worker.model_unreachable" | "message.ask_closed" | "review.plan_created" | "review.plan_changed" | "review.plan_joined" | "review.plan_left" | "review.plan_wait_ended" | "review.plan_started" | "review.plan_ended" | "review.batch_integrated" | "review.batch_waiting" | "review.batch_wait_ended" | "review.batch_ready" | "notify.target_changed" | "folder.agent_changed" | "folder.agent_change_cleared" | "shared.changed" | "shared.changes_dismissed" | "shared.paths_changed" | "shared.file_changed" | "stash.discarded" | "worker.stalled" | "workers.account_changed" | "workers.roles_changed" | "worker.waiting" | "worker.wait_ended" | "claim.needs_person" | "worker.parked" | "claim.renewed" | "request.escalated" | "worker.start_queued" | "worker.queued_start_dropped" | "checks.flaky" | "setup.preflight_finished" | "setup.preflight_overridden" | "checks.dir_cleaned" | "task.reopened" | "proposal.review_fix_pending" | "proposal.review_fix_dropped" | "message.ask_reopened" | "proposal.lane_refresh_ended" | "flow_test.recorded" | "goal.drafted" | "goal.submitted" | "goal.decided" | "plan.staged" | "plan.decided" | "milestone.plan_published" | "goal.evidence_linked" | "goal.achieved" | "goal.regression_reported" | "milestone.verified" | "goal.verification_needed" | "checks.repeated_failure" | "worker.repeating" | "goal.delegation_granted" | "goal.delegation_revoked" | "experiment.started" | "experiment.decided" | "worker.route_planned" | "team_mode.changed" | "knowledge.recorded" | "knowledge.decided" | "knowledge.switched" | "goal.paused" | "goal.resumed" | "goal.cancelled" | "milestone.task_transferred";
         /**
          * @description `needs`: this task needs the other task. `needed_by`: the other task needs this one.
          * @enum {string}
@@ -3874,6 +5099,18 @@ export interface components {
         ErrorEnvelope: {
             error: components["schemas"]["ErrorBody"];
         };
+        /** @description One way a staged revision goes beyond the goal version's granted delegation, read when the plan is read. */
+        EscalationView: {
+            /**
+             * Format: int32
+             * @description The 1-based position of the operation at fault; null for the change as a whole or a new task.
+             */
+            operation: number | null;
+            /** @example area_not_permitted */
+            reason: string;
+            /** @description The key of the new task at fault; null for the change as a whole or an operation. */
+            task: string | null;
+        };
         /** @description One frame of a project's event stream, told apart by `kind`: a stored event, a live workspace change, a live presence change, a live worker step, a live message push, live check output, a live change of a direct change's queued mark, a live change of the worker start queue, a live change of Needs you, or the snapshot sent after a replay. */
         EventEnvelope: (components["schemas"]["DurableEvent"] & {
             /** @enum {string} */
@@ -3939,6 +5176,134 @@ export interface components {
              */
             patterns: string[];
         };
+        /** @enum {string} */
+        ExperimentArm: "control" | "treatment";
+        /** @description One arm's numbers from its launches. Failed and interrupted turns count in the cost; sums hold only the turns that reported them, and the unknown counts say how many did not. */
+        ExperimentArmView: {
+            arm: components["schemas"]["ExperimentArm"];
+            /** Format: int64 */
+            cache_read_tokens: number;
+            /** Format: int64 */
+            cache_write_tokens: number;
+            /** Format: int64 */
+            cost_micro_usd: number;
+            cost_per_task: components["schemas"]["SpreadView"] | null;
+            /**
+             * Format: int64
+             * @description Null while a turn's cost is unknown or no task is verified.
+             */
+            cost_per_verified_micro_usd: number | null;
+            /** Format: int64 */
+            cost_unknown_turns: number;
+            /**
+             * Format: int64
+             * @description Proposal versions after each task's first: for a reviewer, after the version it found under review.
+             */
+            extra_versions: number;
+            /** Format: int64 */
+            failed_check_runs: number;
+            /** Format: int64 */
+            failed_turns: number;
+            first_request_tokens: components["schemas"]["SpreadView"] | null;
+            /** Format: int64 */
+            input_tokens: number;
+            /** Format: int64 */
+            interrupted_turns: number;
+            /** Format: int64 */
+            output_tokens: number;
+            /**
+             * Format: int64
+             * @description The cost of those turns that reported one.
+             */
+            outside_cost_micro_usd: number;
+            /** Format: int64 */
+            outside_cost_unknown_turns: number;
+            /**
+             * Format: int64
+             * @description Turns that the arm's launches ran on another task or on no task, such as a reviewer's later proposal of another task. They ran with this arm's value but are in none of the numbers above.
+             */
+            outside_turns: number;
+            /** Format: int64 */
+            request_changes: number;
+            /** Format: int64 */
+            tasks: number;
+            time_to_integration_ms: components["schemas"]["SpreadView"] | null;
+            /** Format: int64 */
+            tokens_unknown_turns: number;
+            /** Format: int64 */
+            turns: number;
+            /**
+             * Format: int64
+             * @description Tasks completed by an integration whose merged-tree checks passed and that no reopen reversed within 14 days.
+             */
+            verified: number;
+        };
+        /** @description The treatment against the control, in thousandths: 1000 is equal. */
+        ExperimentComparison: {
+            /** Format: int64 */
+            control_verified_permille: number;
+            /**
+             * Format: int64
+             * @description Null while either arm has a turn of unknown cost or no verified task.
+             */
+            cost_per_verified_permille: number | null;
+            /** Format: int64 */
+            median_cost_per_task_permille: number | null;
+            /** Format: int64 */
+            treatment_verified_permille: number;
+        };
+        /** @enum {string} */
+        ExperimentDecision: "adopt" | "reject";
+        /** @description An experiment on one launch setting of a role, with each arm's numbers. A decided experiment stays, also with a negative result. */
+        ExperimentEntry: {
+            comparison: components["schemas"]["ExperimentComparison"] | null;
+            /** @example high */
+            control: string;
+            control_arm: components["schemas"]["ExperimentArmView"];
+            decided_by: string | null;
+            decision: components["schemas"]["ExperimentDecision"] | null;
+            /** Format: int64 */
+            ended_at: number | null;
+            /** @example X-3 */
+            id: string;
+            /**
+             * Format: int32
+             * @description The tasks each arm needs before the arms are compared.
+             */
+            min_tasks: number;
+            reason: string | null;
+            role: components["schemas"]["WorkerRole"];
+            /** Format: int64 */
+            started_at: number;
+            started_by: string;
+            state: components["schemas"]["ExperimentStatus"];
+            /** @example medium */
+            treatment: string;
+            treatment_arm: components["schemas"]["ExperimentArmView"];
+            variable: components["schemas"]["ExperimentVariable"];
+        };
+        ExperimentList: {
+            /** @description Newest first. */
+            experiments: components["schemas"]["ExperimentEntry"][];
+        };
+        /** @enum {string} */
+        ExperimentStatus: "running" | "decided";
+        /**
+         * @description The launch setting an experiment varies. Only `advisor`, `effort` and `cache_ttl` can start.
+         * @enum {string}
+         */
+        ExperimentVariable: "advisor" | "effort" | "cache_ttl" | "assignment_summary" | "prompt";
+        /** @description The providers, payers, spending and external resources a revision brings in. A provider is declared, or named by a task's model in the omp form provider/id. A delegation never covers one its terms do not list. */
+        ExposureView: {
+            external_resources: string[];
+            payers: string[];
+            providers: string[];
+            /**
+             * Format: int64
+             * @description In micro-dollars.
+             */
+            spend_micro_usd: number | null;
+        };
         /** @description A human's feedback on a task, message in a request's clarification thread, or reply to a message. */
         FeedbackRequest: {
             /** @description Plain text with some visible character. In message text `#` names a fold item and `@` names a file; the daemon parses nothing. */
@@ -3990,6 +5355,11 @@ export interface components {
         };
         /** @enum {string} */
         FileWarningReason: "unstable" | "too_large" | "special" | "unreadable" | "changed_during_snapshot";
+        /**
+         * @description The class of fix that stored rows prove: the checks failed, the version only moved a reviewed change onto a newer main, or the review asked for changes, whose class the reviewer would have to give.
+         * @enum {string}
+         */
+        FixClassKind: "failed_check" | "integration_conflict" | "review_requested";
         /** @description One check whose failures a later pass of the same check on the same tree made flaky. */
         FlakyCheck: {
             /**
@@ -4026,8 +5396,16 @@ export interface components {
          * @enum {string}
          */
         FlowTestResult: "passed" | "failed";
+        /** @description A test target for this feature and signed-in person. No files are created. */
+        FlowTestStartView: {
+            /** @description Send this exact reference with the result. */
+            origin: string;
+            /** @description The revision of main to verify. */
+            revision: string;
+        };
         /**
-         * @description Where a feature parent stands on its flow test: `ready` when every child is Done and no test was recorded after the newest child completion, `failed` or `passed` by the newest test recorded after it.
+         * @description `ready` when every child is Done and no verdict covers the current work, otherwise
+         *     `failed` or `passed` according to the latest applicable verdict.
          * @enum {string}
          */
         FlowTestState: "ready" | "failed" | "passed";
@@ -4142,6 +5520,30 @@ export interface components {
             /** @description How many ignored paths no worker sees, `unseen` and the rest. */
             unseen_count: number;
         };
+        FrozenStep: {
+            checklist: string | null;
+            text: string;
+        };
+        /** @description The exact command the human sees, including the area resolved from the task's labels. */
+        FrozenTask: {
+            area: string | null;
+            checklist: components["schemas"]["FrozenStep"][];
+            description: string;
+            /** @description Left out when there are none, so a command without them reads as it was frozen before they existed. */
+            expected_paths?: string[];
+            feature: boolean;
+            hold: string | null;
+            key: string;
+            kind: string;
+            labels: string[];
+            main_approves: boolean;
+            model: string | null;
+            needs: string[];
+            parent: string | null;
+            review_reason: string | null;
+            reviewer: string | null;
+            title: string;
+        };
         /**
          * @description The gates in the order the integration procedure checks them.
          * @enum {string}
@@ -4205,6 +5607,18 @@ export interface components {
             missing: number;
             /**
              * Format: int64
+             * @description The bytes of those files.
+             */
+            session_bytes_freed: number;
+            /** @description The session files of each agent last used longer than `session_days` ago, by agent: one entry for what goes and one for each reason to keep. */
+            sessions: components["schemas"]["GcSession"][];
+            /**
+             * Format: int64
+             * @description Sessions whose files the run removed: in fold's accounts folder, transcripts of named native Claude Code logins and omp session files; in the person's own Claude Code folder, only the transcripts of this project's workers, in the folders Claude Code names after their start folders.
+             */
+            sessions_removed: number;
+            /**
+             * Format: int64
              * @description Abandoned scratch files of the object store.
              */
             tmp_removed: number;
@@ -4232,6 +5646,28 @@ export interface components {
             /** @description Count what a run would remove and change nothing. */
             dry_run?: boolean;
         };
+        /** @description The session files of one agent that the run removed, or would remove, or kept for one reason. */
+        GcSession: {
+            action: components["schemas"]["GcAction"];
+            /** @description The agent name. */
+            agent: string;
+            /**
+             * Format: int64
+             * @description The bytes of those files.
+             */
+            bytes: number;
+            reason: components["schemas"]["GcSessionReason"];
+            /**
+             * Format: int64
+             * @description How many sessions had files.
+             */
+            sessions: number;
+        };
+        /**
+         * @description Why the run removes or keeps the files of an agent's sessions.
+         * @enum {string}
+         */
+        GcSessionReason: "unused" | "main_session" | "waiting" | "parked" | "owed_resume" | "owed_message" | "queued" | "invalid_path" | "failed";
         /** @description One folder `.fold/workers/<name>` of a task worker or reviewer that stopped longer than `closed_workspace_days` ago. */
         GcWorker: {
             action: components["schemas"]["GcAction"];
@@ -4336,6 +5772,372 @@ export interface components {
             push_on_integrate: boolean;
             pushed: components["schemas"]["GitPushed"] | null;
         };
+        GoalControlBody: {
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Why the goal pauses or resumes, 1 to 1000 characters. */
+            reason: string;
+            /** @description Reuse only to retry this exact command. */
+            request_key: string;
+        };
+        /** @description A control command's result: the goal's control after it and the impact read after the commit. */
+        GoalControlOutcome: {
+            control: components["schemas"]["GoalControlView"];
+            impact: components["schemas"]["GoalImpactView"];
+        };
+        /**
+         * @description The control a goal is under: `runs`, `paused` or `cancelled`.
+         * @enum {string}
+         */
+        GoalControlState: "runs" | "paused" | "cancelled";
+        /** @description The person's latest pause, resume or cancellation of a goal; every field but `control` is null for a goal no person controlled. */
+        GoalControlView: {
+            /** @description `pause`, `resume` or `cancel`. */
+            action: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the action.
+             */
+            at: number | null;
+            /** @description The person who took the action. */
+            by: string | null;
+            control: components["schemas"]["GoalControlState"];
+            goal: string;
+            reason: string | null;
+            /**
+             * Format: int32
+             * @description The active approved version the person saw.
+             */
+            version: number | null;
+        };
+        /** @description Reported equivalents for the work on one goal in all time: the turns whose recorded owner is the goal, and the turns of its tasks that have no recorded owner. Shared work is in no goal. */
+        GoalCostView: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the end of the goal's earliest turn; null without a turn.
+             */
+            first_turn_at: number | null;
+            /** @example G-7 */
+            goal: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the end of the goal's latest turn; null without a turn.
+             */
+            last_turn_at: number | null;
+            /** @description The same turns by worker and assignment, with report coverage. */
+            measurements: components["schemas"]["TurnMeasurement"][];
+            /** @description By goal version, milestone and phase. */
+            owned: components["schemas"]["GoalPhaseCost"][];
+            owned_total: components["schemas"]["CostAmount"];
+            /** @description The goal's task work by phase, with rework by cause; its rework cost against `total` is the rework share. */
+            rework: components["schemas"]["ReworkView"];
+            /** @description `owned` and `unattributed` added up. */
+            total: components["schemas"]["CostAmount"];
+            /** @description The most expensive first. */
+            unattributed: components["schemas"]["UnattributedTaskCost"][];
+            unattributed_total: components["schemas"]["CostAmount"];
+        };
+        /**
+         * @description A decision as it is recorded on a version. A grant of the version's delegation is its own record, shown in `delegation`.
+         * @enum {string}
+         */
+        GoalDecisionAction: "approve" | "return";
+        /**
+         * @description A person's decision on a submitted version. A version that proposes delegation terms takes `approve_with_delegation` with their `delegation_digest`, or `approve_without_delegation`; `approve` is refused for it with `delegation_choice_required`.
+         * @enum {string}
+         */
+        GoalDecisionRequest: "approve" | "approve_with_delegation" | "approve_without_delegation" | "return";
+        /** @description Grant needs `delegation_digest`; revoke needs `reason`. */
+        GoalDelegationBody: {
+            /** @description `grant` the terms of the active version that was approved plan by plan, or `revoke` (withdraw) a granted delegation. */
+            action: components["schemas"]["DelegationAction"];
+            /** @description The `delegation.digest` of the version you read. Only with `grant`. */
+            delegation_digest?: string | null;
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Why the delegation ends, 1 to 1000 characters. Only with `revoke`. */
+            reason?: string | null;
+        };
+        /** @description The complete draft, not a patch. A draft grants no authority to start work. */
+        GoalDraftBody: {
+            /** @description Boundaries the work must respect. */
+            constraints: string[];
+            /** @description Observable facts and the proof each calls for. May be empty. */
+            criteria: components["schemas"]["CriterionDraftBody"][];
+            delegation?: components["schemas"]["DelegationBody"] | null;
+            /** @description Results explicitly outside this goal. */
+            exclusions: string[];
+            /** @description Demonstrable results and their dependencies. May be empty. */
+            milestones: components["schemas"]["MilestoneDraftBody"][];
+            /** @description What the user should be able to do or observe. */
+            outcome: string;
+            /** @description Why the result matters. May be empty. */
+            rationale: string;
+        };
+        GoalEvidenceView: {
+            actor: string;
+            check: string | null;
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int32 */
+            invalidates: number | null;
+            note: string;
+            /** Format: int32 */
+            number: number;
+            origin: string | null;
+            passed: boolean;
+            regression: string | null;
+            revision: string;
+            task: string | null;
+            used_for_achievement: boolean;
+        };
+        GoalHistoryEntry: {
+            /** @description Who acted; null for what fold recorded itself, such as an achievement. */
+            actor: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at: number;
+            /** @description The criterion a regression names. */
+            criterion: string | null;
+            /** @description The digest of the terms a grant or a delegated revision names. */
+            digest: string | null;
+            kind: components["schemas"]["GoalHistoryKind"];
+            plan: components["schemas"]["GoalHistoryPlan"] | null;
+            /** @description The reason of a return or a withdrawal, or the reason a milestone revision gives for its change; the decision of the revision, with its own reason, is in its replans entry. */
+            reason: string | null;
+            /** @description The corrective request a regression links, such as RQ-3. */
+            request: string | null;
+            /** @description The revision an achievement or a regression names, such as r12. */
+            revision: string | null;
+            transfer: components["schemas"]["GoalHistoryTransfer"] | null;
+            /**
+             * Format: int32
+             * @description The goal version the entry belongs to.
+             */
+            version: number;
+        };
+        /**
+         * @description What one entry of a goal's history records.
+         * @enum {string}
+         */
+        GoalHistoryKind: "version" | "submitted" | "approved" | "returned" | "delegation_granted" | "delegation_revoked" | "plan_published" | "plan_returned" | "achieved" | "regression" | "task_transferred";
+        /** @description A milestone revision as a goal's history names it. */
+        GoalHistoryPlan: {
+            kind: components["schemas"]["PlanKindView"];
+            /** @example MS-2 */
+            milestone: string;
+            name: string;
+            /**
+             * Format: int32
+             * @description The milestone revision the publication made; null for a return.
+             */
+            revision: number | null;
+            route: components["schemas"]["PlanRouteView"] | null;
+            /** Format: int32 */
+            version: number;
+        };
+        /** @description A person's move of a task between milestones, as a goal's history names it. */
+        GoalHistoryTransfer: {
+            /**
+             * @description The milestone the task left.
+             * @example MS-1
+             */
+            from: string;
+            /** @example T-4 */
+            task: string;
+            /**
+             * @description The milestone the task joined.
+             * @example MS-3
+             */
+            to: string;
+        };
+        GoalHistoryView: {
+            /** @description In time order; entries of one time in the order of their kinds. */
+            entries: components["schemas"]["GoalHistoryEntry"][];
+            /** @example G-1 */
+            goal: string;
+            /**
+             * Format: int32
+             * @description Pass as after for the next page. Null on the last page.
+             */
+            next: number | null;
+        };
+        /** @description What a pause leaves in place and what a cancellation leaves for a person to dispose of. A cancellation names `digest`, so the person cancels only the impact they read; it drops the queued starts and releases the tasks to normal tasks, and fold deletes, releases or closes nothing else here. */
+        GoalImpactView: {
+            claims: components["schemas"]["ClaimImpactView"][];
+            control: components["schemas"]["GoalControlView"];
+            /** @description Names this impact; null for a goal that cannot be cancelled now. */
+            digest: string | null;
+            goal: string;
+            /** @description Tasks of other work that need a task of this goal, which a pause holds back too. */
+            needed_by: string[];
+            /** @description Open proposals of those tasks; a person approves, integrates or closes each through the review commands. */
+            proposals: string[];
+            /** @description Worker starts waiting in the queue for those tasks. */
+            queued_starts: components["schemas"]["QueuedImpactView"][];
+            /** @description The goal's tasks: those on its milestone receipts and their children. */
+            tasks: string[];
+            /**
+             * Format: int32
+             * @description The active approved version; null for a goal without one.
+             */
+            version: number | null;
+            /** @description Task workers of those tasks that have not ended; a pause or cancellation stops them and keeps their claims, files and sessions. */
+            workers: string[];
+            /** @description Live task workspaces; their files stay as they are. */
+            workspaces: components["schemas"]["WorkspaceImpactView"][];
+        };
+        /**
+         * @description Where a goal stands in its life (see `GoalState` in fold-core):
+         *     - `draft`, `awaiting_approval`: the version is not approved yet; `superseded`: a newer approval replaced it.
+         *     - `active`: work runs, or main owes the next plan.
+         *     - `waiting`: no work runs and a milestone plan waits for a person's decision.
+         *     - `paused`: a person paused the goal; new starts of its work wait for the resume.
+         *     - `verifying`: every milestone's work is complete and its proof is outstanding.
+         *     - `achieved`; `follow_up`: failing proof came after the achievement, which stays, and a linked request or successor carries the fix.
+         *     - `cancelled`: a person cancelled the goal; its history stays.
+         * @enum {string}
+         */
+        GoalLifecycleState: "draft" | "awaiting_approval" | "superseded" | "active" | "waiting" | "paused" | "verifying" | "achieved" | "follow_up" | "cancelled";
+        GoalLifecycleView: {
+            control: components["schemas"]["GoalControlView"];
+            next_actor: components["schemas"]["GoalNextActor"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds since the goal is in `state`, from the stored record that put it there; null when no record gives the time.
+             */
+            since: number | null;
+            state: components["schemas"]["GoalLifecycleState"];
+        };
+        GoalMilestone: {
+            /** @description The keys of the criteria this milestone serves. */
+            criteria: string[];
+            id: string;
+            key: string;
+            /** @description The required criteria of this milestone without a current pass. */
+            missing: string[];
+            /** @description The public ids of the milestones it needs. */
+            needs: string[];
+            outcome: string;
+            /**
+             * Format: int32
+             * @description The milestone's published plan revision: 0 before its first plan, one higher with each published plan or change.
+             */
+            plan_revision: number;
+            /** @description The stage, as `state` in the goal's progress. */
+            state: string;
+            tasks: string[];
+            work: components["schemas"]["WorkCountsView"];
+        };
+        /** @description The milestones of one goal version in the order of the draft. */
+        GoalMilestones: {
+            /** @description Whether this version is the active approved one; only its milestones take plans and proof. */
+            active: boolean;
+            goal: string;
+            milestones: components["schemas"]["GoalMilestone"][];
+            /** Format: int32 */
+            version: number;
+        };
+        /**
+         * @description Who acts next: a `person`, `main`, the `workers` and leads of the goal's tasks, or `nobody`.
+         * @enum {string}
+         */
+        GoalNextActor: "person" | "main" | "workers" | "nobody";
+        GoalPageView: {
+            goals: components["schemas"]["GoalSummaryView"][];
+            /** @description Pass as after to fetch the next page. Null on the last page. */
+            next: string | null;
+        };
+        /** @description One goal version's milestone in one phase. */
+        GoalPhaseCost: {
+            amount: components["schemas"]["CostAmount"];
+            /** Format: int32 */
+            goal_version: number;
+            /** @example MS-2 */
+            milestone: string;
+            phase: components["schemas"]["CostPhase"];
+        };
+        /**
+         * @description How a version is planned: `bounded` exactly when it proposes delegation terms in `draft.delegation`, `plan_by_plan` otherwise. Bounded planning holds only while `delegation.standing` is `granted`.
+         * @enum {string}
+         */
+        GoalPlanning: "plan_by_plan" | "bounded";
+        GoalProgress: {
+            /** Format: int64 */
+            achieved_at: number | null;
+            achieved_revision: string | null;
+            active: boolean;
+            criteria: components["schemas"]["CriterionProgress"][];
+            delegation: components["schemas"]["DelegationProgress"] | null;
+            goal: string;
+            head: string;
+            health: string;
+            /** @description Where the goal stands in its life, since when and who acts next, with a person's latest pause, resume or cancellation. */
+            lifecycle: components["schemas"]["GoalLifecycleView"];
+            milestones: components["schemas"]["MilestoneProgress"][];
+            next: string;
+            /** @description The verification jobs of this version in criterion key order: who establishes each criterion's proof, where, and whether evidence satisfies it now. */
+            obligations: components["schemas"]["ObligationView"][];
+            required: number;
+            verified: number;
+            /** Format: int32 */
+            version: number;
+        };
+        /** @enum {string} */
+        GoalProofKind: "check" | "flow" | "human";
+        GoalReviewView: {
+            /**
+             * Format: int32
+             * @description The currently approved version of this goal, even when viewing a replacement draft.
+             */
+            active_version: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            decided_at: number | null;
+            /** @description Authenticated human who decided this version. */
+            decided_by: string | null;
+            decision: components["schemas"]["GoalDecisionAction"] | null;
+            reason: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            submitted_at: number | null;
+            /** @description Actor who submitted this exact version for review. */
+            submitted_by: string | null;
+        };
+        GoalSummaryView: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            created_at: number;
+            /** @description The actor who wrote this version. */
+            created_by: string;
+            /** @example G-1 */
+            goal: string;
+            outcome: string;
+            /** @description The actor who created the goal. */
+            owner: string;
+            review: components["schemas"]["GoalReviewView"];
+            /** Format: int32 */
+            version: number;
+        };
+        /** @description One immutable goal version. A version proposes bounded planning exactly when `draft.delegation` holds terms; `planning` says so and `delegation` gives the digest a person grants and where the terms stand. */
+        GoalVersionView: {
+            delegation: components["schemas"]["DelegationView"] | null;
+            draft: components["schemas"]["GoalDraftBody"];
+            /** @description Maps each milestone key in this draft to its stable public id, such as MS-1. */
+            milestone_ids: {
+                [key: string]: string;
+            };
+            planning: components["schemas"]["GoalPlanning"];
+            summary: components["schemas"]["GoalSummaryView"];
+        };
         HeldClaim: {
             /**
              * Format: int64
@@ -4358,6 +6160,44 @@ export interface components {
         };
         /** @enum {string} */
         HeldClaimKind: "implementation" | "review";
+        /** @description One model's share of a helper's calls. */
+        HelperModelUsage: {
+            /** Format: int64 */
+            calls: number;
+            /**
+             * @description Null when the runtime did not name the model.
+             * @example claude-opus-5-5
+             */
+            model: string | null;
+            tokens: components["schemas"]["TokenCounts"] | null;
+        };
+        /** @description A helper's part of the turns: a subset of the turn usage, not extra tokens or a separate charge. */
+        HelperReport: {
+            /**
+             * Format: int64
+             * @description Advisor consultations or subagent requests in the reported turns.
+             */
+            calls: number;
+            /**
+             * Format: int64
+             * @description The helper's own API-price equivalent, part of the turns' cost; null when it is not separable from the turns' other models.
+             */
+            cost_micro_usd: number | null;
+            /** @description The calls by model; null when a reported turn did not name its calls by model. */
+            models: components["schemas"]["HelperModelUsage"][] | null;
+            /**
+             * Format: int64
+             * @description Turns with an attributable report, including measured zero.
+             */
+            reports: number;
+            status: components["schemas"]["HelperState"];
+            tokens: components["schemas"]["TokenCounts"] | null;
+        };
+        /**
+         * @description Whether a helper's usage is known for the turns: `not_applicable` when the runtime or the launch rules the helper out, `unavailable` when no turn reported it.
+         * @enum {string}
+         */
+        HelperState: "measured" | "unavailable" | "not_applicable";
         /** @description Why the task waits for a person. */
         HoldBody: {
             /** @description Plain text, not empty, at most 500 characters. */
@@ -4573,6 +6413,127 @@ export interface components {
              */
             name: string;
         };
+        /**
+         * @description A person's decision on an entry:
+         *     - `verify`: it holds; a verified rule becomes a project rule.
+         *     - `reject`: it never held; only for an unverified entry.
+         *     - `retire`: it held once and no longer does.
+         *     - `supersede`: the newer entry `superseded_by` replaces it.
+         * @enum {string}
+         */
+        KnowledgeActionName: "verify" | "reject" | "retire" | "supersede";
+        KnowledgeCorrectionBody: {
+            /** @description The corrected lesson or rule, in Markdown, 1 to 4000 characters. */
+            body: string;
+            /** @description The supporting test or review, in at most 2000 characters. */
+            evidence?: string | null;
+            /** @description Why the old text no longer holds, kept with the supersession, in at most 2000 characters. */
+            reason?: string | null;
+            /** @description One line that a search lists, 1 to 200 characters. */
+            title: string;
+        };
+        KnowledgeDecisionBody: {
+            action: components["schemas"]["KnowledgeActionName"];
+            /** @description Why, in at most 2000 characters. */
+            reason?: string | null;
+            /** @description The newer entry that replaces this one, such as K-7; only with `supersede`. */
+            superseded_by?: string | null;
+        };
+        KnowledgeDecisionEntry: {
+            action: components["schemas"]["KnowledgeActionName"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at: number;
+            /** @description Who decided, such as `human:ana`, or the agent whose newer observation superseded the entry. */
+            decided_by: string;
+            reason: string | null;
+            /** @example K-7 */
+            superseded_by: string | null;
+        };
+        /** @description One knowledge entry with its origin and its decisions, oldest first. */
+        KnowledgeEntry: {
+            body: string;
+            decisions: components["schemas"]["KnowledgeDecisionEntry"][];
+            evidence: string | null;
+            /** @example K-3 */
+            id: string;
+            kind: components["schemas"]["KnowledgeKindName"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            recorded_at: number;
+            recorded_by: string;
+            /**
+             * @description The revision of main the entry applies from.
+             * @example r12
+             */
+            revision: string;
+            /** @description True only for a rule a person verified, which agents follow. */
+            rule: boolean;
+            scope: components["schemas"]["KnowledgeScopeEntry"];
+            sources: components["schemas"]["KnowledgeSources"];
+            status: components["schemas"]["KnowledgeStatusName"];
+            /** @description The older entries this one superseded. */
+            supersedes: string[];
+            title: string;
+        };
+        /**
+         * @description What an entry is:
+         *     - `observation`: a reusable lesson an agent recorded from evidence.
+         *     - `rule`: a standing instruction an agent proposed; agents follow it only once a person verified it.
+         * @enum {string}
+         */
+        KnowledgeKindName: "observation" | "rule";
+        KnowledgeList: {
+            /** @description Newest first. */
+            entries: components["schemas"]["KnowledgeEntry"][];
+            /** @description How many entries matched before the limit. */
+            matched: number;
+        };
+        /** @description The scope of an entry: the whole project, or one area, goal or milestone, which `area`, `goal` or `milestone` names. */
+        KnowledgeScopeEntry: {
+            area: string | null;
+            /** @example G-2 */
+            goal: string | null;
+            /** @example area */
+            kind: string;
+            /** @example MS-4 */
+            milestone: string | null;
+        };
+        /** @description The sources of an entry's evidence; at least one is set. */
+        KnowledgeSources: {
+            /** @example cr-4 */
+            check_run: string | null;
+            /** @example rc-5 */
+            comment: string | null;
+            /** @example P-3 */
+            proposal: string | null;
+            /** @example T-12 */
+            task: string | null;
+        };
+        /**
+         * @description Where an entry stands: `unverified` until a person verifies it, `verified`, or ended as `rejected`, `retired` or `superseded`.
+         * @enum {string}
+         */
+        KnowledgeStatusName: "unverified" | "verified" | "rejected" | "retired" | "superseded";
+        KnowledgeSwitchBody: {
+            enabled: boolean;
+        };
+        /** @description Whether the project's agents search and record knowledge, and the newest choice of it. */
+        KnowledgeSwitchEntry: {
+            /** @description False for a project that never chose: knowledge is off by default. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the choice; null for a project that never chose.
+             */
+            set_at: number | null;
+            /** @description Who chose it, such as `human:ana`; null for a project that never chose. */
+            set_by: string | null;
+        };
         Label: {
             /**
              * @description One of sage, slate, teal, ink, gold, moss, plum, stone.
@@ -4605,6 +6566,42 @@ export interface components {
              * @example 4
              */
             task_worker: number;
+        };
+        /**
+         * @description Provide exactly one of task + check, task + origin, revision + passed,
+         *     revision + regression, or invalidate alone.
+         */
+        LinkGoalEvidenceBody: {
+            /** @description Integration check run id, such as cr-1. */
+            check?: string | null;
+            /**
+             * Format: int32
+             * @description The active approved version you inspected.
+             */
+            expected_goal_version: number;
+            /** @description Reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Opaque scope from this criterion in the progress report you inspected. */
+            expected_scope: string;
+            /**
+             * Format: int32
+             * @description Number of the latest association to invalidate.
+             */
+            invalidate?: number | null;
+            /** @description Explain why this evidence applies to the criterion, or why it no longer applies. */
+            note: string;
+            /** @description Exact origin of the recorded flow test. */
+            origin?: string | null;
+            /** @description Personal attestation of the verdict on a human criterion. */
+            passed?: boolean | null;
+            /** @description Corrective request id, such as RQ-1. */
+            regression?: string | null;
+            /** @description Reuse only to retry this exact write. */
+            request_key: string;
+            /** @description Current head inspected for an attestation or regression. */
+            revision?: string | null;
+            /** @description Task covered by the integration check or recorded flow. */
+            task?: string | null;
         };
         /** @description The secret of a one-time sign-in link from `fld web`, which the sign-in screen reads from the link. */
         LinkSignIn: {
@@ -4730,6 +6727,25 @@ export interface components {
              */
             started_at: number;
         };
+        /** @description Two live assignments and the paths they share, as `[first's, second's]`. */
+        LivePairView: {
+            first: components["schemas"]["LiveSideView"];
+            /**
+             * Format: int64
+             * @description Shared paths left out of `paths` past its limit.
+             */
+            more_paths: number;
+            paths: string[][];
+            second: components["schemas"]["LiveSideView"];
+        };
+        LiveSideView: {
+            /** @example P-3 */
+            proposal: string | null;
+            /** @example T-12 */
+            task: string;
+            /** @example ws-9 */
+            workspace: string | null;
+        };
         /**
          * @description The role of a place under the worker limits.
          * @enum {string}
@@ -4772,6 +6788,65 @@ export interface components {
             /** @example ws-9 */
             workspace: string;
         };
+        /**
+         * @description How fold holds a login:
+         *     - `setup_token`: a `claude setup-token` token that fold stores privately on the host and gives to workers in their environment.
+         *     - `native`: a Claude Code login in a private folder of its own, whose files stay with Claude Code.
+         *     - `omp`: a login in a private omp profile.
+         * @enum {string}
+         */
+        LoginKindEntry: "setup_token" | "native" | "omp";
+        /**
+         * @description Where a login stands for new work:
+         *     - `active`: fold uses it.
+         *     - `draining`: nothing new starts on it; an agent whose session already runs on it keeps it until its work ends.
+         *     - `disabled`: fold makes no call with it; its agents wait for a login without a process. Only an enable after a new check uses it again.
+         * @enum {string}
+         */
+        LoginStateEntry: "active" | "draining" | "disabled";
+        /** @description A login's state and whether fold verified the registration it holds now. A verification says the provider answered a check, not that the login has spending capacity. */
+        LoginStatusEntry: {
+            state: components["schemas"]["LoginStateEntry"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the latest change of `state`; null for a login that was never drained or disabled.
+             */
+            state_since: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the check that verified the login as it is registered now; null while it is Not verified, as after a new token or a new sign-in.
+             */
+            verified_at: number | null;
+        };
+        /** @description The agents of one open project that depend on a login, by name. */
+        LoginUseEntry: {
+            /** @example demo */
+            project: string;
+            /** @description Agents whose live process runs on the login. */
+            running: string[];
+            /** @description Queued worker starts that bind the login when they start, because the project selects it for their role's provider. */
+            starts: string[];
+            /** @description Agents without a process whose turn waits for the login. */
+            waiting: string[];
+        };
+        LoginUseList: {
+            /** @description One entry for each open project that depends on the login, in slug order; a project without such agents is left out. */
+            uses: components["schemas"]["LoginUseEntry"][];
+        };
+        /** @description What applying the host's login states changed in one open project. */
+        LoginsAppliedEntry: {
+            /** @description Agents whose process fold ended because their login is disabled; each waits for a login without a process. */
+            parked: string[];
+            project: string;
+            /** @description Agents that waited for a login and run again on the login their project selects. */
+            resumed: string[];
+        };
+        LoginsAppliedList: {
+            /** @description The open projects that could not apply the states, in slug order; their agents keep what they had until a later apply or the daemon's next start. */
+            failed: string[];
+            /** @description The open projects where something changed, in slug order. */
+            projects: components["schemas"]["LoginsAppliedEntry"][];
+        };
         MainHandoffHook: {
             /** @description `FOLD_AGENT` of the session. */
             agent: string;
@@ -4798,6 +6873,16 @@ export interface components {
             /** @description The newest note with its time (UTC) and session before it, as the session-start context shows it. `null` for an agent that is not the main agent and for a main agent without a note. */
             text: string | null;
         };
+        /** @description A direct message or follow-up. Neither text nor a reply constitutes approval. */
+        MainMessageRequest: {
+            body: string;
+            /** @description Reject a changed session. Never used to identify the sender. */
+            expected_human?: string | null;
+            /** @description Any message of a shared Main thread. */
+            reply_to?: string | null;
+            /** @description Unique per signed-in person. Retry the same message with the same key. */
+            submission_id: string;
+        };
         MainRole: {
             /** @description A newer main session took the main role over from the window with this inbox socket, and its process still holds the socket. `false` for a socket fold does not know. */
             lost: boolean;
@@ -4816,6 +6901,26 @@ export interface components {
             session_id?: string | null;
             /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the window's inbox socket. Claude Code names it after its process, so it tells two windows of one resumed session apart. */
             socket: string;
+        };
+        MainSessionRecorded: {
+            /**
+             * Format: int32
+             * @description The recorded pid: the kernel's peer pid of the request, which the Claude Code process that replaces the launcher keeps.
+             */
+            pid: number;
+        };
+        /** @enum {string} */
+        MainState: "unavailable" | "saved" | "running" | "queued" | "paused" | "stopped" | "failed";
+        /** @description The project's controller, not an assurance that any particular turn was answered. */
+        MainStatus: {
+            agent: string | null;
+            /**
+             * Format: int64
+             * @description Number of direct sends still without a reply to the sender from main.
+             */
+            pending: number;
+            reason: string | null;
+            state: components["schemas"]["MainState"];
         };
         /** @description The asks a human marks answered: those of one thread, or every ask linked to one task. */
         MarkAnsweredRequest: {
@@ -4959,11 +7064,48 @@ export interface components {
             /** @description The message stands for a worker's `AskUserQuestion` call: only a human's reply in its thread ends it, never Mark answered. */
             worker_question: boolean;
         };
+        MilestoneDraftBody: {
+            /** @description Criterion keys from this draft. */
+            criteria: string[];
+            /** @description Stable goal-local key, not the public milestone id. Start with an ASCII letter; use at most 64 ASCII letters, digits, hyphens or underscores. */
+            key: string;
+            /** @description Prerequisite milestone keys from this draft, not public ids. */
+            needs: string[];
+            /** @description A result that can be demonstrated independently. */
+            outcome: string;
+        };
+        MilestonePlansView: {
+            plans: components["schemas"]["PlanCandidateSummary"][];
+            /**
+             * Format: int32
+             * @description Current published revision; zero until the first publication.
+             */
+            revision: number;
+        };
+        MilestoneProgress: {
+            id: string;
+            key: string;
+            missing: string[];
+            state: string;
+            tasks: string[];
+            work: components["schemas"]["WorkCountsView"];
+        };
+        MilestoneReplansView: {
+            /** @example MS-2 */
+            milestone: string;
+            /** @description Every published revision in order. */
+            replans: components["schemas"]["ReplanView"][];
+            /**
+             * Format: int32
+             * @description The current published revision; zero until the first publication.
+             */
+            revision: number;
+        };
         ModelCost: {
             /** Format: int64 */
             cost_micro_usd: number;
             /**
-             * @description Null for turns that ended before Claude Code named a model.
+             * @description Null for turns with no model on record.
              * @example claude-sonnet-5
              */
             model: string | null;
@@ -4998,7 +7140,7 @@ export interface components {
         /** @description One item that waits for a human. Only the ids its kind has are set. */
         NeedsYouEntry: {
             /**
-             * @description The project's account of a `usage_limit` when fold lists the item, and the account whose login the API refused in the newest turn of a `login_refused`; `default` for Claude Code's own login; null for every other kind.
+             * @description The account of a waiting turn, even after a switch; `default` for Claude Code's own login. Null when not known.
              * @example work-a
              */
             account: string | null;
@@ -5028,7 +7170,7 @@ export interface components {
             /** @description The options of a `question` with choices; empty otherwise. */
             choices: components["schemas"]["MessageChoice"][];
             /**
-             * @description The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; absent for every other kind.
+             * @description The stable code of a `cleanup_failed`: `workspace_cleanup_failed` or `workspace_cleanup_timed_out`; of a `login_refused` that fold holds because the host disabled or drains the login: `account_disabled` or `account_draining`; absent for every other kind.
              * @example workspace_cleanup_failed
              */
             code?: string | null;
@@ -5042,6 +7184,11 @@ export interface components {
              * @example ws-12
              */
             folder?: string | null;
+            /**
+             * @description The goal of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; absent for every other kind.
+             * @example G-2
+             */
+            goal?: string | null;
             /**
              * @description The short header of a `question`, such as `Chart library`.
              * @example Chart library
@@ -5062,6 +7209,13 @@ export interface components {
             humans: string[];
             integration_reason?: components["schemas"]["IntegrationBlockedReason"] | null;
             kind: components["schemas"]["NeedsYouItemKind"];
+            /**
+             * @description The proposed rule of a `knowledge_rule`; absent for every other kind.
+             * @example K-3
+             */
+            knowledge?: string | null;
+            /** @description The later open asks of a `question`'s agent in the same thread to the same people that a human's reply in the thread ends with this one, such as `m-44`, in number order; absent when there are none. They are no items of their own, but each is still an open ask of its thread. Only asks without choices or a question set fold: an answer to this ask, or its closure, ends only it, and the next ask then shows as its own item. */
+            later_asks?: string[];
             limit: components["schemas"]["UsageLimitKind"] | null;
             /**
              * @description The end of the setup's log of a `setup_preflight_failed`, or of the cleanup's log of a `cleanup_failed`, at most 30 lines; absent for every other kind.
@@ -5078,6 +7232,11 @@ export interface components {
             /** @example P-3 */
             proposal: string | null;
             /**
+             * @description The provider of a worker's model failure or wait, as omp names it, such as `anthropic` or `openai-codex`. A switch never crosses providers.
+             * @example anthropic
+             */
+            provider?: string | null;
+            /**
              * @description The permission question of a `permission`.
              * @example pq-3
              */
@@ -5085,7 +7244,7 @@ export interface components {
             /** @description How many questions a `question` asks as one set, which a human answers together in one reply; 0 for every other kind. */
             questions: number;
             /**
-             * @description The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`; the next steps of an `integration_blocked`; who decides a `request_draft` whose agent requester has stopped.
+             * @description The reason of a `blocker`; the command that brings the Git branch back for `head_moved`, records the folder's changes for `folder_held`, ends the conflict for `unstash_conflicted`, or lets the worker of a `worker_unreachable` reach fold again; what to check for a `worker_model_unreachable`; what fold does about a `usage_limit`; the fix of the refused account of a `login_refused`, `fld account update <account>` with a new token or `claude login` for `default`; the next steps of an `integration_blocked`; who decides a `request_draft` whose agent requester has stopped; the active version a `goal_approval` replaces, such as `it replaces the active v2`; the person's reason of a `goal_paused`.
              * @example Wait until the design is signed off
              */
             reason: string | null;
@@ -5098,7 +7257,12 @@ export interface components {
             reset: string | null;
             /**
              * Format: int64
-             * @description UTC milliseconds of the reset of a `usage_limit`, when Claude Code's message gives the instant; null otherwise.
+             * @description UTC milliseconds when fold read the message that `reset` and `resets_at` come from, the newest of the item's turns; null for every other kind.
+             */
+            reset_seen_at: number | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the reset of a `usage_limit`, when the runtime's message gives the instant or a delay; null otherwise.
              */
             resets_at: number | null;
             /**
@@ -5106,7 +7270,13 @@ export interface components {
              * @example cr-12
              */
             run?: string | null;
+            runtime?: components["schemas"]["WorkerRuntime"] | null;
             screen: components["schemas"]["NeedsYouScreen"];
+            /**
+             * @description The current project selection for this provider, empty if none. Sent for `usage_limit` and `login_refused`.
+             * @example work-b
+             */
+            selected_account?: string | null;
             /**
              * Format: int64
              * @description UTC milliseconds since the item waits.
@@ -5125,7 +7295,7 @@ export interface components {
              */
             thread: string | null;
             /**
-             * @description The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; the proposal title of an `integration_blocked`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
+             * @description The call of a `permission`, the Bash command or else the tool's input, on one line and shortened; the second line of a `human_review` (the proposal title) and of a `request_draft` (the request title, which the claim gave it); the task title of a `human_task` or a `blocker`; the file, line and problem of a `checks_file_invalid_on_main`; the revision and exit code of a `setup_preflight_failed`; the proposal title of an `integration_blocked`; the entry title of a `knowledge_rule`; the goal version's outcome of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; Claude Code's error of a `worker_model_unreachable`, and its newest message of the waits of a `usage_limit` or a `login_refused`; what fold saw of a `worker_stalled` at the read, such as `No activity from @web-worker for 12 min`, in the words of the board's chip.
              * @example Database schema for reports
              */
             title: string | null;
@@ -5136,7 +7306,7 @@ export interface components {
             tool: string | null;
             /**
              * Format: int32
-             * @description The proposal version of an `integration_blocked`; absent for every other kind.
+             * @description The proposal version of an `integration_blocked`, or the goal version of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; absent for every other kind.
              * @example 4
              */
             version?: number | null;
@@ -5145,16 +7315,34 @@ export interface components {
          * @description Why an item waits for a human.
          * @enum {string}
          */
-        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "integration_blocked";
+        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "cost_cap" | "context_exhausted" | "integration_blocked" | "knowledge_rule" | "goal_approval" | "goal_paused" | "goal_cancelled";
         /** @description Every item that waits for a human, oldest first. */
         NeedsYouList: {
             items: components["schemas"]["NeedsYouEntry"][];
+            /** @description The items by the person responsible, named people by name and then the items any human may answer; absent when there are no items. */
+            people?: components["schemas"]["NeedsYouPerson"][];
+        };
+        /** @description The items one person is responsible for: the human an item waits for, or each human a `question` names. */
+        NeedsYouPerson: {
+            /**
+             * @description Null for the items any human may answer.
+             * @example ana
+             */
+            human: string | null;
+            items: number;
+            /** @description Of `items`, those that started to wait in the last 24 hours. */
+            new: number;
+            /**
+             * Format: int64
+             * @description UTC milliseconds since the oldest item waits.
+             */
+            oldest: number;
         };
         /**
-         * @description The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main and `settings` the project's notice targets.
+         * @description The screen that answers an item: `messages` opens the thread, `worker` the asking worker, `proposal` the proposal, `request` the request, `task` the task, `repository` the history of main, `settings` the project's notice targets, `knowledge` the project's knowledge entries and `goal` the goal, at the exact version of a `goal_approval`.
          * @enum {string}
          */
-        NeedsYouScreen: "messages" | "worker" | "proposal" | "request" | "task" | "repository" | "settings";
+        NeedsYouScreen: "messages" | "worker" | "proposal" | "request" | "task" | "repository" | "settings" | "knowledge" | "goal";
         /** @description Exactly one of `text` and `linked_task`. */
         NewChecklistItemBody: {
             /** @description The checklist name. Left out, a plain step goes to the task's only checklist, or to `Subtasks` when the task has none; with two or more checklists the request is refused with `checklist_ambiguous`. A new name creates the checklist. */
@@ -5325,6 +7513,53 @@ export interface components {
          * @enum {string}
          */
         NotifyTargetState: "on" | "off" | "gone" | "failing";
+        /** @description A durable verification job of one criterion. Only an evidence record satisfies it: its status follows the criterion's latest evidence, and no actor sets it. */
+        ObligationView: {
+            /** @description `plan_published` when a published plan of `milestone` serves the criterion; `proof_due` when its work became ready for proof. */
+            cause: string;
+            /** Format: int64 */
+            created_at: number;
+            criterion: string;
+            /**
+             * Format: int32
+             * @description The number of the criterion's latest evidence: the one that satisfies the obligation, or the latest that did not.
+             */
+            evidence: number | null;
+            /** @description The milestone whose plan opened the obligation, such as MS-2. */
+            milestone: string | null;
+            /** @description Who establishes the proof: `main` links a check run or a flow test; `human` is a person's attestation. */
+            responsible: string;
+            /** @description `open`, `satisfied` while the criterion's latest evidence passes, or `withdrawn` once a newer goal version is approved. */
+            status: string;
+            /** @description Where to establish the proof, from the criterion. */
+            target: string;
+        };
+        /** @description One chat model omp lists for a login on the host. */
+        OmpModelEntry: {
+            /** @description The efforts omp runs the model at, lowest first; an omp role's effort must be one of them. */
+            efforts: components["schemas"]["WorkerEffort"][];
+            /**
+             * @description omp's display name of the model.
+             * @example Claude Sonnet 5.5
+             */
+            name: string;
+            /** @description Whether omp knows the model's price; without one, fold keeps the cost of its turns unknown. */
+            priced: boolean;
+            /** @example anthropic */
+            provider: string;
+            /**
+             * @description The model as an omp role names it, `provider/id`.
+             * @example anthropic/claude-sonnet-5-5
+             */
+            selector: string;
+        };
+        /** @description The models an omp role can name now. */
+        OmpModelList: {
+            /** @description In selector order; empty when omp lists none or cannot be run. */
+            models: components["schemas"]["OmpModelEntry"][];
+            /** @description Why the list is empty or partial, such as omp missing from the host PATH; null when omp answered. */
+            problem: string | null;
+        };
         OpenProject: {
             /** @description The slug of a project already in the registry. */
             slug: string;
@@ -5332,6 +7567,67 @@ export interface components {
         OpenedProject: {
             name: string;
             slug: string;
+        };
+        /** @description One goal version's milestone and its cost. */
+        OwnedCost: {
+            amount: components["schemas"]["CostAmount"];
+            /** @example G-7 */
+            goal: string;
+            /** Format: int32 */
+            goal_version: number;
+            /** @example MS-2 */
+            milestone: string;
+        };
+        /** @description One record of which milestone owned a task. */
+        OwnerRecordView: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds of a transfer.
+             */
+            at: number | null;
+            /** @description The person who moved the task, for a transfer. */
+            by: string | null;
+            /** @description The milestone a transfer moved the task from. */
+            from: string | null;
+            goal: string;
+            /** Format: int32 */
+            goal_version: number;
+            /** @description `receipt` (the milestone revision that created the task), `adoption` or `transfer`. */
+            kind: string;
+            milestone: string;
+            /** @description The milestone revision that made a receipt or an adoption. */
+            plan: string | null;
+            /**
+             * Format: int32
+             * @description The milestone's published revision when the task joined it.
+             */
+            plan_revision: number;
+            reason: string | null;
+        };
+        /** @description How one file fared at integration. */
+        PathConflictsView: {
+            /**
+             * Format: int64
+             * @description Of `touched`, those that never conflicted on the file.
+             */
+            clean: number;
+            /**
+             * Format: int64
+             * @description Conflicted integrations whose report names the file.
+             */
+            conflicts: number;
+            /** @example web/src/board.ts */
+            path: string;
+            /**
+             * Format: int64
+             * @description Distinct proposals among them.
+             */
+            proposals: number;
+            /**
+             * Format: int64
+             * @description Proposals whose versions changed the file.
+             */
+            touched: number;
         };
         /** @description Whether the project's agents are paused. While paused, fold runs no worker process; a worker that was working, idle or starting keeps that state and runs again in its own session at the resume. */
         PauseEntry: {
@@ -5348,6 +7644,145 @@ export interface components {
          * @enum {string}
          */
         PersonAction: "restart_worker" | "message_worker";
+        PlanCandidatePage: {
+            /** @description Pass as after with the same project and filter. Null on the last page. */
+            next: string | null;
+            plans: components["schemas"]["PlanCandidateSummary"][];
+        };
+        PlanCandidateSummary: {
+            author: string;
+            /** @description The undecided latest version of milestone work goes beyond its goal version's granted delegation, so a person decides it; the full view's `escalations` say how. False for every other version. */
+            beyond_delegation?: boolean;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            created_at: number;
+            /** @description The keys of the goal version's criteria the revision serves. */
+            criteria: string[];
+            decision: components["schemas"]["PlanDecisionView"] | null;
+            /** @description What the revision brings in beyond the project's own work. */
+            exposure: components["schemas"]["ExposureView"];
+            kind: components["schemas"]["PlanKindView"];
+            /**
+             * Format: int32
+             * @description A newer version makes this one read-only.
+             */
+            latest_version: number;
+            name: string;
+            /** @description The named changes in the order the author gave them; empty for a plan. */
+            operations: components["schemas"]["PlanOperationView"][];
+            /** @description Why the revision changes the milestone's work; required for an amendment and an adoption. */
+            reason: string | null;
+            /** @description Whether the project required human review of all proposal tasks at preparation. */
+            review_all: boolean;
+            /** @description How the revision reached or reaches the board: an undecided or returned revision is a person's. */
+            route: components["schemas"]["PlanRouteView"];
+            scope: components["schemas"]["PlanScopeView"] | null;
+            source_draft: string | null;
+            summary: string;
+            thread: string | null;
+            /** Format: int32 */
+            version: number;
+        };
+        PlanCandidateView: {
+            /** @description For the undecided latest version of milestone work: each way it goes beyond the goal version's granted delegation, so a person decides it. Empty when the version has no granted delegation. */
+            escalations: components["schemas"]["EscalationView"][];
+            summary: components["schemas"]["PlanCandidateSummary"];
+            /** @description Frozen tasks in plan order, not the current contents of a mutable draft. */
+            tasks: components["schemas"]["FrozenTask"][];
+        };
+        /** @enum {string} */
+        PlanDecisionAction: "approve_and_publish" | "request_changes" | "terminal_consent" | "delegated";
+        PlanDecisionBody: {
+            action: components["schemas"]["PlanReviewAction"];
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Required when requesting changes; omit when approving. */
+            reason?: string | null;
+        };
+        PlanDecisionView: {
+            action: components["schemas"]["PlanDecisionAction"];
+            actor: string;
+            /**
+             * Format: int64
+             * @description UTC milliseconds.
+             */
+            at: number;
+            /** @description The digest of the granted terms a delegated decision published under; null for every other action. */
+            delegation_digest: string | null;
+            /** @description The reason of a return, the user's words of terminal consent, or why a delegated revision fits the granted terms. */
+            reason: string | null;
+            /** @description The original publication receipt; empty for a return. */
+            tasks: components["schemas"]["PublishedPlanTask"][];
+        };
+        /**
+         * @description What a milestone revision does.
+         * @enum {string}
+         */
+        PlanKindView: "plan" | "amendment" | "adoption";
+        /** @description One named change of an amendment or adoption. New tasks are named by their key in the frozen command. */
+        PlanOperationView: {
+            /** @description The keys of the new children. */
+            into: string[];
+            /** @enum {string} */
+            op: "split";
+            /** @example T-4 */
+            task: string;
+        } | {
+            /** @example T-4 */
+            after: string;
+            /** @enum {string} */
+            op: "order";
+            /** @example T-5 */
+            task: string;
+        } | {
+            /** @description An existing task such as T-3, or the key of a new task. */
+            needs: string;
+            /** @enum {string} */
+            op: "add_prerequisite";
+            /** @example T-5 */
+            task: string;
+        } | {
+            criterion: string | null;
+            /**
+             * Format: int32
+             * @description The number of the failed evidence of `criterion`.
+             */
+            evidence: number | null;
+            /**
+             * @description The feature parent whose newest flow test failed.
+             * @example T-2
+             */
+            feature: string | null;
+            /** @enum {string} */
+            op: "retry";
+            /** @description The key of the corrective task. */
+            task: string;
+        } | {
+            /** @enum {string} */
+            op: "adopt";
+            /** @example T-9 */
+            task: string;
+        };
+        /** @enum {string} */
+        PlanReviewAction: "approve_and_publish" | "request_changes";
+        /**
+         * @description How a revision reaches the board.
+         * @enum {string}
+         */
+        PlanRouteView: "delegated" | "human" | "terminal";
+        /** @description The exact goal and milestone plan revision this candidate was prepared against. */
+        PlanScopeView: {
+            /** Format: int32 */
+            expected_plan_revision: number;
+            /** @example G-1 */
+            goal: string;
+            /** Format: int32 */
+            goal_version: number;
+            /** @example MS-1 */
+            milestone: string;
+        };
         /** @description A task a published plan created, by the plan-local key it had in the draft. */
         PlanTaskLink: {
             /** @example T-12 */
@@ -5366,25 +7801,27 @@ export interface components {
          * @enum {string}
          */
         PresenceState: "active" | "idle" | "offline";
-        /** @description A Claude Code session a worker had before its current one. */
+        /** @description A session a worker had before its current one. */
         PreviousSessionEntry: {
+            /** @description The account at the last launch of this session, absent when there is no launch record. */
+            account?: string | null;
             /**
              * Format: int64
              * @description UTC milliseconds of the change to the next session.
              */
             ended_at: number;
             reason: components["schemas"]["SessionEndReason"];
-            /** @description The session id, which names the session's Claude Code transcript. */
+            runtime?: components["schemas"]["WorkerRuntime"] | null;
             session_id: string;
         };
-        /** @description The Claude account of the project's workers and the host's accounts it can choose, by name only; a token never leaves the host's data folder. */
+        /** @description The Claude account selected for future launches, not evidence that each worker has switched. The host offers account names, never credentials. */
         ProjectAccountEntry: {
             /**
              * @description The account that `.fold/config.toml` names; `default`, Claude Code's own login, when it names none, also when that login is gone from the host.
              * @example work-a
              */
             account: string;
-            /** @description The accounts a person can choose: `default` first while Claude Code has its own login on the host (`claude login`), then the host's accounts in name order, as `fld account add` added them. */
+            /** @description The accounts a person can choose: `default` first while Claude Code has its own login on the host, then the named accounts in name order. */
             accounts: string[];
         };
         ProjectAgent: {
@@ -5396,10 +7833,67 @@ export interface components {
          * @enum {string}
          */
         ProjectAttentionKind: "uncommitted_changes" | "head_moved";
+        /** @description Which proposals and workspaces touch the same paths, from stored ids and paths only. The history counts read the newest 500 proposals; `live` reads every task with an implementation claim. It never blocks, orders or locks work. */
+        ProjectConflictReport: {
+            /**
+             * Format: int64
+             * @description Versions that only moved a reviewed change onto a newer main; a reviewer reviewed each again.
+             */
+            conflict_only_versions: number;
+            /**
+             * Format: int64
+             * @description Conflicted integrations, the early test-merges of the integration queue included.
+             */
+            conflicts: number;
+            /** @description Pairs of tasks with an implementation claim that touch the same paths now, by their expected paths, their open proposal's newest version or their live workspace's conflicts. */
+            live: components["schemas"]["LivePairView"][];
+            /**
+             * Format: int64
+             * @description Pairs left out of `live` past its limit.
+             */
+            more_live: number;
+            /** @description The most conflicted files first. */
+            paths: components["schemas"]["PathConflictsView"][];
+            /**
+             * Format: int64
+             * @description Distinct proposals with a conflicted integration.
+             */
+            proposals: number;
+            /**
+             * Format: int64
+             * @description Proposals with at least one recorded changed file: the denominator of `proposals`.
+             */
+            touched: number;
+            /**
+             * Format: int64
+             * @description The median time in milliseconds from the start of a claim to integration, over every integrated proposal; null when none integrated.
+             */
+            wait_ms: number | null;
+        };
+        /** @description One project's turns on a connection. */
+        ProjectConnectionUsage: {
+            /**
+             * Format: int64
+             * @description Known equivalent in millionths of a US dollar, not an invoice.
+             */
+            cost_micro_usd: number;
+            /** @description False when the project's turns on the connection reported no cost: `cost_micro_usd` is then unknown, not zero. */
+            cost_reported: boolean;
+            name: string;
+            /** @example web */
+            slug: string;
+            tokens: components["schemas"]["TokenCounts"];
+            /** Format: int64 */
+            turns: number;
+            /** Format: int64 */
+            workers: number;
+        };
         /** @description What the project's supervised workers cost, in millionths of a US dollar, from the values Claude Code reported. The main agent is the user's own Claude Code session, which fold does not supervise, so its cost is in none of them. */
         ProjectCostTotals: {
             /** Format: int64 */
             all_time_micro_usd: number;
+            /** @description False when the project has turns and none of them reported a cost: `all_time_micro_usd` is then unknown, not zero. */
+            all_time_reported: boolean;
             /**
              * Format: int64
              * @description Every token of every turn, each turn's own from the usage Claude Code reported.
@@ -5410,25 +7904,38 @@ export interface components {
              * @description The turns that ended since the start of the day the list was asked for with `today`, else since midnight UTC.
              */
             today_micro_usd: number;
+            /** @description False when turns ended today and none of them reported a cost. */
+            today_reported: boolean;
             /**
              * Format: int64
              * @description The turns that ended since the start of the week the list was asked for with `week`, else since midnight UTC six days ago.
              */
             week_micro_usd: number;
+            /** @description False when turns ended in the last seven days and none of them reported a cost. */
+            week_reported: boolean;
         };
-        /** @description What the project's supervised workers cost since `since`, from the values Claude Code reported for each turn; fold keeps no price table. The main agent is the user's own Claude Code session, which fold does not supervise, so its cost is not here. */
+        /**
+         * @description Reported equivalents for supervised workers since `since`. No price table
+         *     or interactive sessions outside the supervisor are included.
+         */
         ProjectCostView: {
+            attribution: components["schemas"]["AttributionView"];
             /** @description The most expensive first. */
             by_area: components["schemas"]["AreaCost"][];
             /** @description The most expensive first. */
             by_model: components["schemas"]["ModelCost"][];
             /** @description Every role, a role without a turn with 0. */
             by_role: components["schemas"]["RoleCost"][];
+            /** @description Each role with a turn in the range, in role order: the context of its turns' requests and its cache writes by lifetime. */
+            context: components["schemas"]["RoleContextView"][];
             /**
              * Format: int64
              * @description UTC milliseconds of the end of the oldest turn in the range; null without a turn.
              */
             first_turn_at: number | null;
+            /** @description The same total split by launch runtime, assignment and phase, with report coverage. */
+            measurements: components["schemas"]["TurnMeasurement"][];
+            rework: components["schemas"]["ReworkView"];
             /**
              * Format: int64
              * @description The `since` of the request; null for all time.
@@ -5788,6 +8295,31 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /** @description The selection of one provider for future launches, not evidence that each worker has switched or that the provider will accept a turn. */
+        ProviderAccountsEntry: {
+            /**
+             * @description The selected account; `default` when the project selects none, which is each harness's own login.
+             * @example default
+             */
+            account: string;
+            /** @description The names of the usable `choices`, in the same order. */
+            accounts: string[];
+            /** @description The logins a person can choose, `default` first. */
+            choices: components["schemas"]["AccountChoiceEntry"][];
+            /**
+             * @description The provider id as omp names it, such as `anthropic` or `openai-codex`.
+             * @example anthropic
+             */
+            provider: string;
+            /** @description The runtimes of the roles whose model goes to this provider now. */
+            runtimes: components["schemas"]["WorkerRuntime"][];
+            switch?: components["schemas"]["AccountSwitchEntry"] | null;
+        };
+        PublishedPlanTask: {
+            /** @example T-12 */
+            id: string;
+            key: string;
+        };
         /** @description One path whose merge conflicted. */
         PullConflict: {
             /** @description `both_modified_text`, `both_modified_binary`, `modify_delete`, `add_add` or `type_change`. */
@@ -5865,11 +8397,12 @@ export interface components {
          *     - `role_limit`: the running workers fill the limit of the start's role.
          *     - `area_limit`: the running workers fill the limit of the start's area.
          *     - `project_paused`: the agents of the project are paused.
+         *     - `goal_paused`: a person paused the goal of one of its tasks; the starts of other goals go on.
          *     - `drops`: its work is taken or has ended, the worker it restarts runs again, or its start refuses it for a cause of its own, such as a task on hold; the next pass drops it.
          *     - `retry`: its last try failed for a cause that passes, or fold cannot read what decides it now, such as a `.fold/config.toml` that does not parse; a later pass tries it again.
          * @enum {string}
          */
-        QueueWaitReason: "next" | "owed_resume" | "setup_of_main" | "setup_of_main_failed" | "role_limit" | "area_limit" | "project_paused" | "drops" | "retry";
+        QueueWaitReason: "next" | "owed_resume" | "setup_of_main" | "setup_of_main_failed" | "role_limit" | "area_limit" | "project_paused" | "goal_paused" | "drops" | "retry";
         /** @description An integration that waits for its turn and has no run yet. */
         QueuedCheckRun: {
             /**
@@ -5931,6 +8464,14 @@ export interface components {
          * @enum {string}
          */
         QueuedCheckRunWait: "next" | "behind_run" | "behind_queue" | "main_checks_invalid";
+        QueuedImpactView: {
+            area: string | null;
+            /** @description The actor label of whoever queued the start. */
+            queued_by: string;
+            /** @description `task_worker` or `reviewer`. */
+            role: string;
+            tasks: string[];
+        };
         /** @description One worker start that waits for a place: a queued `start_worker`, or the queued `restart_worker` of the stopped worker `name`. */
         QueuedStartEntry: {
             area?: string | null;
@@ -6003,9 +8544,11 @@ export interface components {
         };
         /** @description The result of a flow test and its evidence. */
         RecordFlowTestBody: {
-            /** @description The revision of the copy of main that was tested, and what the human ran and saw: not empty, at most 20000 characters. */
+            /** @description What the person ran and saw: not empty, at most 20000 characters. */
             evidence: string;
-            /** @description True when the whole user flow worked on the preview stack in a separate copy of main at one fixed revision, false when a step failed. */
+            /** @description The reference returned by start_flow_test on this feature. */
+            origin: string;
+            /** @description True when the whole user flow worked on the stated revision, false when a step failed. */
             passed: boolean;
         };
         RecordResult: {
@@ -6083,6 +8626,16 @@ export interface components {
         ReopenedAsk: {
             /** @example m-31 */
             reopened: string;
+        };
+        /** @description One published revision of a milestone: the change that made it, who decided it and how it reached the board. */
+        ReplanView: {
+            /** @description The change with its kind, reason, operations, route and decision. */
+            plan: components["schemas"]["PlanCandidateSummary"];
+            /**
+             * Format: int32
+             * @description The milestone's revision this publication made, from 1.
+             */
+            revision: number;
         };
         /**
          * @description How a lead check answered a report.
@@ -6319,6 +8872,35 @@ export interface components {
         RestoreRequest: {
             /** @description The files or directories to put back, relative to the project folder, such as `src/app.rs`. */
             paths: string[];
+        };
+        /** @description The agents a person starts again after they failed on the provider's selected account. */
+        RetryAccountSwitchBody: {
+            /**
+             * @description The failed agents to start again. An agent that is no longer failed, as after a retry whose answer was lost, is left as it is.
+             * @example [
+             *       "web-worker"
+             *     ]
+             */
+            agents: string[];
+            /**
+             * @description The provider's selection the person saw; a different selection now refuses the retry with `stale_version`. An empty string stands for `default`.
+             * @example work-b
+             */
+            expected_account: string;
+            /**
+             * @description The provider id as omp names it.
+             * @example anthropic
+             */
+            provider: string;
+        };
+        /** @description Exactly one of `criterion` and `feature` names the failure. */
+        RetryUsageView: {
+            /** Format: int32 */
+            count: number;
+            /** @description The key of the failed criterion. */
+            criterion: string | null;
+            /** @description The feature parent whose flow test failed, such as T-4. */
+            feature: string | null;
         };
         /** @description The human edit the human sends for review again. */
         ReviewAgainBody: {
@@ -6649,6 +9231,18 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        /**
+         * @description Which version a review reviewed: the first, a later one, or one that only resolved an integration conflict.
+         * @enum {string}
+         */
+        ReviewKindView: "initial" | "revision" | "conflict_only";
+        /** @description Reviews by the version they reviewed: the first, a later one, or one that only resolved an integration conflict. `unknown` is a review without a recorded version. */
+        ReviewKinds: {
+            conflict_only: components["schemas"]["CostAmount"];
+            initial: components["schemas"]["CostAmount"];
+            revision: components["schemas"]["CostAmount"];
+            unknown: components["schemas"]["CostAmount"];
+        };
         /** @description The review plan an open proposal without a review waits in: the review lead gives it to one reviewer together with the plan's other proposals once the awaited tasks open theirs or the wait ends. */
         ReviewPlanWait: {
             /** @description The tasks whose proposals the plan still waits for, by task number. */
@@ -6741,6 +9335,58 @@ export interface components {
             /** @description The hash of the revision's root tree. */
             tree: string;
         };
+        /**
+         * @description Why a task worker reworked, read when its turn started.
+         * @enum {string}
+         */
+        ReworkCauseKind: "changes" | "checks" | "both";
+        /** @description Rework by its cause at turn start. `unknown` is rework recorded before causes were. */
+        ReworkCauses: {
+            both: components["schemas"]["CostAmount"];
+            /** @description The review asked for changes. */
+            changes: components["schemas"]["CostAmount"];
+            /** @description The checks failed. */
+            checks: components["schemas"]["CostAmount"];
+            unknown: components["schemas"]["CostAmount"];
+        };
+        /** @description Task work by phase. `build` equals the build phase, `rework` the rework phase and `review` the review phase. */
+        ReworkView: {
+            build: components["schemas"]["CostAmount"];
+            review: components["schemas"]["ReviewKinds"];
+            /** Format: int64 */
+            reviewer_fix_versions: number;
+            rework: components["schemas"]["ReworkCauses"];
+            /** @description The most rework first. */
+            tasks: components["schemas"]["TaskRework"][];
+        };
+        /** @description One role's context over its turns in the range. A request's context is its input, cache read and cache write tokens. */
+        RoleContextView: {
+            /**
+             * Format: int64
+             * @description The turns whose cache writes came split by lifetime.
+             */
+            cache_reports: number;
+            /**
+             * Format: int64
+             * @description The cache writes with a 1-hour lifetime of the turns in `cache_reports`.
+             */
+            cache_write_1h: number;
+            /**
+             * Format: int64
+             * @description The cache writes with a 5-minute lifetime of the turns in `cache_reports`.
+             */
+            cache_write_5m: number;
+            /**
+             * Format: int64
+             * @description The turns that reported their requests; a turn of omp, or one recorded before fold measured context, did not.
+             */
+            context_reports: number;
+            first: components["schemas"]["ContextSpread"] | null;
+            peak: components["schemas"]["ContextSpread"] | null;
+            role: components["schemas"]["WorkerRole"];
+            /** Format: int64 */
+            turns: number;
+        };
         RoleCost: {
             /** Format: int64 */
             cost_micro_usd: number;
@@ -6758,12 +9404,30 @@ export interface components {
              * @example 1h
              */
             cache_ttl: string;
+            effort: components["schemas"]["WorkerEffort"] | null;
             /**
              * @description The model of the role's workers from `[roles.<role>] model`; null when the role sets none, so fold's default for the role applies, and for the main agent Claude Code's own choice.
              * @example sonnet
              */
             model: string | null;
+            /** @description An unsupported legacy model is not disclosed or editable here. */
+            model_unavailable?: boolean;
+            /** @description A conflicting reviewer setting that must be resolved before enabling omp. */
+            omp_blocked?: string | null;
             role: components["schemas"]["WorkerRole"];
+            runtime: components["schemas"]["WorkerRuntime"];
+        };
+        RoleSettingsChange: {
+            effort?: components["schemas"]["WorkerEffort"] | null;
+            /** @description The selected account of the destination provider when the change was previewed. Required for a provider change, including `default` for Claude Code's own login. */
+            expected_account?: string | null;
+            expected_effort?: components["schemas"]["WorkerEffort"] | null;
+            expected_model: string | null;
+            expected_runtime: components["schemas"]["WorkerRuntime"];
+            /** @description Null clears the role's model rather than pinning a specific model. */
+            model: string | null;
+            role: components["schemas"]["WorkerRole"];
+            runtime: components["schemas"]["WorkerRuntime"];
         };
         /** @description The command that runs now in a running run. */
         RunningCheck: {
@@ -6786,16 +9450,29 @@ export interface components {
             position: number;
             setup: boolean;
         };
+        /** @description A runtime and, for Claude Code, the one provider its launches use. An omp role's provider is the part of its model before the first `/`. */
+        RuntimeEntry: {
+            /** @description The efforts a role on this runtime can set, lowest first. An omp model can list fewer; see the omp model list. */
+            efforts: components["schemas"]["WorkerEffort"][];
+            /**
+             * @description `anthropic` for Claude Code; null for omp, whose model names the provider.
+             * @example anthropic
+             */
+            provider: string | null;
+            /** @description A role on this runtime must name its model, because the runtime has no role default. */
+            requires_model: boolean;
+            runtime: components["schemas"]["WorkerRuntime"];
+        };
         /** @description The note a send-back gives the task worker of the task. */
         SendBackBody: {
             /** @description What to change: plain text, not empty. */
             note: string;
         };
         /**
-         * @description Why a worker left a session for a new one: `handoff` (a fresh context after its hand-off note), `lost` (Claude Code no longer had the session) or `requested` (a human or the main agent asked for a new session).
+         * @description Why a worker left a session: a hand-off, lost session, explicit restart or change of login.
          * @enum {string}
          */
-        SessionEndReason: "handoff" | "lost" | "requested";
+        SessionEndReason: "handoff" | "lost" | "requested" | "account_changed";
         /** @description A token, or the secret of a sign-in link. */
         SessionRequest: components["schemas"]["TokenSignIn"] | components["schemas"]["LinkSignIn"];
         SessionStartContext: {
@@ -6821,6 +9498,12 @@ export interface components {
             /** @description The name the request acts under; null before a sign-in gives one. */
             human: string | null;
         };
+        /** @description Only explicitly changed role rows are saved. */
+        SetAgentSettingsBody: {
+            /** @description Required for a new data destination, in either direction. */
+            confirm_provider_change: boolean;
+            roles: components["schemas"]["RoleSettingsChange"][];
+        };
         SetHostNotifyBody: {
             /** @description The address people open fold at, with its scheme; null or empty for notices without links. */
             web_url?: string | null;
@@ -6828,10 +9511,17 @@ export interface components {
         /** @description The account a person chooses for the project. */
         SetProjectAccountBody: {
             /**
-             * @description The name of one of the host's accounts, or `default` for Claude Code's own login; null and `system-default` mean `default` too.
+             * @description A named login. Null, `default` and `system-default` select the own login of whichever harness a role runs on.
              * @example work-a
              */
             account: string | null;
+            /** @description The provider's selection the person saw. While the project selects another account, a change to a third one is refused with `stale_version`; a request for the account already selected changes nothing. An empty string stands for `default`. Clients that leave it out are not checked. */
+            expected_account?: string | null;
+            /**
+             * @description The provider id as omp names it; defaults to `anthropic` for existing clients.
+             * @example openai-codex
+             */
+            provider?: string;
         };
         SetProjectNotifyBody: {
             /** @description Whether the host's targets get the project's notices too. */
@@ -7010,6 +9700,39 @@ export interface components {
             seq: number;
             workspaces: components["schemas"]["LiveWorkspace"][];
         };
+        /** @description The smallest, middle and largest value over an arm's tasks; the middle of an even count is the lower one. */
+        SpreadView: {
+            /** Format: int64 */
+            max: number;
+            /** Format: int64 */
+            median: number;
+            /** Format: int64 */
+            min: number;
+        };
+        StartExperimentBody: {
+            /**
+             * @description The value to compare with: for `effort` a level or `default`, for `advisor` `on` or `off`, for `cache_ttl` `1h` or `5m`.
+             * @example high
+             */
+            control: string;
+            /**
+             * Format: int32
+             * @description The tasks each arm needs before a comparison; 5 when left out.
+             */
+            min_tasks?: number | null;
+            /** @description `task_worker` or `reviewer`: the arms are assigned by task. */
+            role: components["schemas"]["WorkerRole"];
+            /**
+             * @description The value under test, of the same kind as `control`.
+             * @example medium
+             */
+            treatment: string;
+            variable: components["schemas"]["ExperimentVariable"];
+        };
+        StartFlowTestBody: {
+            /** @description Reject a changed session before issuing the test reference. This does not identify the caller. */
+            expected_human?: string | null;
+        };
         /** @description A human starts a lead: `area_lead` with its area, or `review_lead`. */
         StartWorkerBody: {
             /** @description The area of an area lead. */
@@ -7116,6 +9839,12 @@ export interface components {
              */
             unread: number;
         };
+        SubmitGoalBody: {
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Reuse only to retry this exact submission. */
+            request_key: string;
+        };
         SubmittedReview: {
             /** @description The new comments in order. */
             comments: string[];
@@ -7130,6 +9859,24 @@ export interface components {
              */
             version: number;
         };
+        /** @description One managed agent whose model goes to the provider. */
+        SwitchAgentEntry: {
+            /** @example web-worker */
+            name: string;
+            outcome: components["schemas"]["SwitchOutcomeEntry"];
+            /** @description Why a failed agent failed, such as `spawn`, `account_not_found` or `exited`; null otherwise. */
+            reason: string | null;
+        };
+        /**
+         * @description Where one managed agent stands in the move to the selected account.
+         * @enum {string}
+         */
+        SwitchOutcomeEntry: "pending" | "applied" | "failed";
+        /**
+         * @description What a selection achieved over every agent it concerns: `partially_applied` while some agents moved to it and some failed.
+         * @enum {string}
+         */
+        SwitchResultEntry: "pending" | "applied" | "partially_applied" | "failed";
         TaskChangeset: {
             /**
              * Format: int64
@@ -7174,10 +9921,11 @@ export interface components {
             /** Format: int64 */
             turns: number;
         };
-        /** @description What one task cost in all: its task workers' turns and the turns of the reviewers of its proposals, from the values Claude Code reported. */
+        /** @description Reported equivalents for the task workers and the reviewers of the task's proposals. */
         TaskCostView: {
             /** Format: int64 */
             build_micro_usd: number;
+            measurements: components["schemas"]["TurnMeasurement"][];
             /** Format: int64 */
             review_micro_usd: number;
             /** @example T-12 */
@@ -7223,9 +9971,15 @@ export interface components {
             at: number;
             /** @description A worker, or `human:<name>`. */
             by: string;
+            /** @description Only the latest verdict covering all current child completions is current. */
+            current: boolean;
             /** @description What the tester ran and saw. */
             evidence: string;
+            /** @description The public reference to this exact test, null for a legacy result. */
+            origin: string | null;
             result: components["schemas"]["FlowTestResult"];
+            /** @description The revision supplied at the start of the test, null for a legacy result. */
+            revision: string | null;
         };
         TaskIntegration: {
             /**
@@ -7253,6 +10007,15 @@ export interface components {
         TaskList: {
             /** @description In number order. */
             tasks: components["schemas"]["TaskSummary"][];
+        };
+        /** @description Which milestone owns a task now and which owned it before, oldest first. A cancellation of the goal of the newest record released the task, so then no milestone owns it now and the history stays. */
+        TaskOwnershipView: {
+            /** @description The goal of `milestone`. */
+            goal: string | null;
+            /** @description The milestone that owns the task now. */
+            milestone: string | null;
+            records: components["schemas"]["OwnerRecordView"][];
+            task: string;
         };
         TaskPlanOfTask: {
             plan: components["schemas"]["TaskPlanRecord"] | null;
@@ -7370,6 +10133,22 @@ export interface components {
              */
             version: number;
         };
+        /** @description One task's build, rework and review. Build turns come before the task has a version, so they belong to the task. */
+        TaskRework: {
+            build: components["schemas"]["CostAmount"];
+            /** @description The task's proposals that the turns reworked or reviewed, in number order. */
+            proposals: string[];
+            review: components["schemas"]["ReviewKinds"];
+            /**
+             * Format: int64
+             * @description Versions of those proposals that a reviewer made with a fix: a count of versions, not a cost.
+             */
+            reviewer_fix_versions: number;
+            rework: components["schemas"]["ReworkCauses"];
+            /** @example T-12 */
+            task: string;
+            title: string;
+        };
         /**
          * @description A calculated board status; it is also the board's column key.
          * @enum {string}
@@ -7384,6 +10163,34 @@ export interface components {
             /** @example T-12 */
             task: string;
             title: string;
+        };
+        /** @description A task's move to another milestone, as recorded. Turns recorded before it keep the milestone that owned the task then; later turns belong to `to`. */
+        TaskTransferView: {
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the move.
+             */
+            at: number;
+            /** @description The person who moved the task. */
+            by: string;
+            /** @description The milestone that owned the task before the move. */
+            from: string;
+            /** @description The goal of `to`. */
+            goal: string;
+            /**
+             * Format: int32
+             * @description The goal's active approved version at the move.
+             */
+            goal_version: number;
+            /**
+             * Format: int32
+             * @description The published revision of `to` when the task joined it.
+             */
+            plan_revision: number;
+            reason: string;
+            request_key: string;
+            task: string;
+            to: string;
         };
         TaskView: {
             activity: components["schemas"]["BoardActivity"] | null;
@@ -7429,11 +10236,16 @@ export interface components {
             description: string;
             /** @description Whether the files of the live workspace differ from the tree of the open proposal's newest version and, while a reviewer made that version in its review checkout, from the tree of the author's own newest version: false while every file is the same as one of them, so the holder sent its work and waits, true from the first file that differs. Null without an open proposal or before the live state compared them. */
             edits_after_version: boolean | null;
+            /** @description The files or folders the task is expected to change, in the planner's order; left out when there are none. */
+            expected_paths?: string[];
             /** @description True for a feature parent: after every child is Done it waits for a flow test that passed. Left out for any other task. */
             feature?: boolean;
             /** @description The flow test state of a feature parent whose children are all Done; left out for any other task. */
             flow_test_state?: components["schemas"]["FlowTestState"];
-            /** @description The flow tests of a feature parent, newest first; left out when there are none. */
+            /**
+             * @description Flow test history, newest first, even after the feature mark is cleared.
+             *     Left out when there are no recorded tests.
+             */
             flow_tests?: components["schemas"]["TaskFlowTest"][];
             /** @description The held tasks this task waits on, directly or through other open tasks, as public task ids sorted by number. Calculated on each read; left out when none. */
             held_by?: string[];
@@ -7543,6 +10355,27 @@ export interface components {
              */
             main: string;
         };
+        TeamModeBody: {
+            mode: components["schemas"]["TeamModeName"];
+        };
+        /** @description The project's team mode and the newest choice of it. */
+        TeamModeEntry: {
+            mode: components["schemas"]["TeamModeName"];
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the choice; null for a project that never chose.
+             */
+            set_at: number | null;
+            /** @description Who chose the mode, such as `human:ana`; null for a project that never chose. */
+            set_by: string | null;
+        };
+        /**
+         * @description Who starts the task workers of the project:
+         *     - `standard`: only an area lead starts a task worker; the mode of a project that never chose one.
+         *     - `compact`: the main agent also starts the task worker of a task whose area has no lead. Review stays with the review lead and its reviewers.
+         * @enum {string}
+         */
+        TeamModeName: "standard" | "compact";
         /** @description One page of threads, the newest message first. */
         ThreadList: {
             items: components["schemas"]["ThreadView"][];
@@ -7584,6 +10417,8 @@ export interface components {
              * @description UTC milliseconds of the newest message.
              */
             last_at: number;
+            /** @description Present and true when this is a shared direct conversation with supervised main. */
+            main?: boolean;
             messages: components["schemas"]["MessageView"][];
             /** @description Every sender and recipient in the order they first appear. */
             participants: string[];
@@ -7603,7 +10438,7 @@ export interface components {
              */
             task: string | null;
         };
-        /** @description The tokens of turns, each turn's own from the usage Claude Code reported for it, so a resumed session counts none twice. A stop's interrupt adds none. */
+        /** @description The tokens of turns, each turn's own from the reported usage. A stop's interrupt adds none. */
         TokenCounts: {
             /** Format: int64 */
             cache_read: number;
@@ -7625,6 +10460,16 @@ export interface components {
         /** @description A web token from `fld token create`. */
         TokenSignIn: {
             token: string;
+        };
+        TransferTaskBody: {
+            /** @description If supplied, reject a changed session. This does not identify the caller. */
+            expected_human?: string | null;
+            /** @description Why the task belongs to this milestone, 1 to 1000 characters. */
+            reason: string;
+            /** @description Reuse only to retry this exact move. */
+            request_key: string;
+            /** @description The open task to move, such as `T-4`, which another milestone owns now. */
+            task: string;
         };
         /** @enum {string} */
         TreeEntryKind: "directory" | "file" | "executable" | "symlink";
@@ -7652,10 +10497,89 @@ export interface components {
             path: string;
         };
         /**
+         * @description One non-overlapping part of the total. Owner and revision describe the work
+         *     at the time, not the current goal draft or the proposal's latest revision.
+         */
+        TurnMeasurement: {
+            /**
+             * @description The host account the launch ran on, `default` for the runtime's own login: the login that ran the turns, never the project's current selection. Null without a recorded binding.
+             * @example work-a
+             */
+            account: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds when the host added `account`, which tells a removed account from a later one of the same name; null for `default` and without a recorded binding.
+             */
+            account_added_at: number | null;
+            advisor: components["schemas"]["HelperReport"];
+            /** @description The area the cost view counts the turns for: null for the review lead, the reviewers and the main agent, which serve every area. */
+            area: string | null;
+            /**
+             * Format: int64
+             * @description Reported API-price equivalent subtotal; null without a report. Not billed spend.
+             */
+            cost_micro_usd: number | null;
+            /**
+             * Format: int64
+             * @description Reports out of `turns + interrupted`.
+             */
+            cost_reports: number;
+            /** @description The fix class of a `rework` with a recorded cause, or of a `review` of a `conflict_only` version; absent otherwise. */
+            fix_class?: components["schemas"]["FixClassKind"];
+            goal: string | null;
+            /** Format: int32 */
+            goal_version: number | null;
+            /**
+             * Format: int64
+             * @description Interruptions are not turns, but their reported cost still counts.
+             */
+            interrupted: number;
+            /** @description The model the launch of the turns asked for, which the runtime can resolve to another name, such as an alias; null without a recorded launch or for a launch that named none. */
+            launch_model: string | null;
+            milestone: string | null;
+            /** @description The worker's model at the end of the turn, as the runtime reported it. */
+            model: string | null;
+            /** @description The part of the task's cost, the same split as the task's build and review amounts. A shared turn is `build`. */
+            part: components["schemas"]["CostPartKind"];
+            phase: components["schemas"]["CostPhase"];
+            proposal: string | null;
+            /** Format: int32 */
+            proposal_version: number | null;
+            /**
+             * @description The provider of the login part that ran the turns: `anthropic` for Claude Code, the model's provider for omp. Null without a recorded binding or an omp model.
+             * @example anthropic
+             */
+            provider: string | null;
+            review_kind: components["schemas"]["ReviewKindView"] | null;
+            rework_cause: components["schemas"]["ReworkCauseKind"] | null;
+            role: components["schemas"]["WorkerRole"];
+            runtime: components["schemas"]["WorkerRuntime"] | null;
+            /** @description Native subagents: their requests by model, never their tokens. */
+            subagent: components["schemas"]["HelperReport"];
+            /** @description The task built or reviewed. Null for shared work. */
+            task: string | null;
+            /**
+             * Format: int64
+             * @description Usage reports out of `turns`. For historical data only nonzero usage is identifiable.
+             */
+            token_reports: number;
+            tokens: components["schemas"]["TokenCounts"];
+            /** Format: int64 */
+            turns: number;
+            worker: string;
+        };
+        /**
          * @description The cause outside a worker that its last turn waits for.
          * @enum {string}
          */
         TurnWaitReason: "network" | "usage_limit" | "login";
+        /** @description A task of the goal whose turns have no recorded owner. */
+        UnattributedTaskCost: {
+            amount: components["schemas"]["CostAmount"];
+            /** @example T-12 */
+            task: string;
+            title: string;
+        };
         /** @description A prerequisite task that is not Done. */
         UnfinishedPrerequisite: {
             status: components["schemas"]["TaskStatus"];
@@ -7752,6 +10676,8 @@ export interface components {
             /** @description True removes the task's model; not with `model`. */
             clear_model?: boolean;
             description?: string | null;
+            /** @description The whole new list of files or folders the task is expected to change, relative to the project root; an empty list removes them. A task worker start warns of an overlap with live work on them; they never block work. */
+            expected_paths?: string[] | null;
             /** @description The whole new label set, by name; at most one of them is the label of an area. */
             labels?: string[] | null;
             /** @description The new model of the task's task worker, a name without spaces; a running worker gets it at its next restart. */
@@ -7763,6 +10689,28 @@ export interface components {
          * @enum {string}
          */
         UsageLimitKind: "session" | "weekly" | "opus" | "sonnet" | "usage";
+        /** @description The status of the login after the check. */
+        VerifiedLoginEntry: {
+            status: components["schemas"]["LoginStatusEntry"];
+            /** @description Why the check could not tell, such as that Claude Code could not reach the model; null when it told. The login stays Not verified then. */
+            unchecked: string | null;
+        };
+        /** @description The login a person verifies. */
+        VerifyLoginBody: {
+            /**
+             * @description A named login; `default` has no registration to verify.
+             * @example work-a
+             */
+            account: string;
+            /** @description The person confirmed that the check of a Claude Code login runs one small paid model turn. An omp check sends no prompt and needs no confirmation. */
+            confirm_paid?: boolean;
+            /**
+             * @description The provider id as omp names it.
+             * @example anthropic
+             */
+            provider: string;
+            runtime: components["schemas"]["WorkerRuntime"];
+        };
         WaitingChangesView: {
             /** @description The live main workspace first, then the active and missing task workspaces by id. */
             workspaces: components["schemas"]["WaitingWorkspaceView"][];
@@ -7796,6 +10744,19 @@ export interface components {
         };
         /** @enum {string} */
         WatchModeView: "watching" | "degraded";
+        /** @description The milestone's own tasks by board column, from their cached status: a count of work beside the criteria, never a share of the outcome. Archived tasks are left out, and `blocked` counts the Backlog column, the unstarted tasks that wait for an unfinished prerequisite; a started task that waits for a new prerequisite stays in its own column, as on the board. */
+        WorkCountsView: {
+            /** Format: int32 */
+            blocked: number;
+            /** Format: int32 */
+            done: number;
+            /** Format: int32 */
+            in_progress: number;
+            /** Format: int32 */
+            review: number;
+            /** Format: int32 */
+            todo: number;
+        };
         /** @description One worker's turns in the range. A stopped, failed or restarted worker keeps its turns. */
         WorkerCost: {
             /** @description Null for the review lead and reviewers. */
@@ -7812,6 +10773,21 @@ export interface components {
             /** Format: int64 */
             turns: number;
         };
+        /** @description The destination omp reported for an assignment's model. */
+        WorkerDestinationEntry: {
+            /**
+             * @description The wire API omp speaks to the provider.
+             * @example openai-codex-responses
+             */
+            api: string;
+            /** @description The base URL of the provider's endpoint, as omp reported it. */
+            base_url: string;
+        };
+        /**
+         * @description A reasoning effort fold passes at launch: Claude Code's `--effort` (every level but `minimal`) or omp's `--thinking`.
+         * @enum {string}
+         */
+        WorkerEffort: "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
         WorkerEntry: {
             /** @description The last tool the worker called, followed by its task id when the call named one, such as `claim_task T-12`. */
             activity: string | null;
@@ -7855,6 +10831,7 @@ export interface components {
             account: components["schemas"]["ProjectAccountEntry"];
             /** @description In name order, without the built-in area Main, which has no lead and no profile. */
             areas: components["schemas"]["AreaEntry"][];
+            knowledge: components["schemas"]["KnowledgeSwitchEntry"];
             limits: components["schemas"]["LimitsEntry"] | null;
             /**
              * @description The label of the built-in area Main: a task with it belongs to the main agent, which builds it itself, and a human approves its proposal.
@@ -7864,10 +10841,15 @@ export interface components {
             /** @description Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on. */
             main_supervised: boolean;
             pause: components["schemas"]["PauseEntry"];
+            /** @description The selection of each provider the project or the host names, Anthropic first, with the logins a person can choose. */
+            providers: components["schemas"]["ProviderAccountsEntry"][];
             /** @description The task worker and reviewer starts that wait for a place, in the order fold runs them. */
             queue?: components["schemas"]["QueuedStartEntry"][] | null;
-            /** @description Each role with the cache time a new worker of the role gets; empty when fold cannot read `.fold/config.toml`. */
+            /** @description Settings for new assignments; empty when fold cannot read `.fold/config.toml`. */
             roles: components["schemas"]["RoleEntry"][];
+            /** @description Each runtime a role can use, and the provider its launches always use when the model does not decide it. */
+            runtimes: components["schemas"]["RuntimeEntry"][];
+            team: components["schemas"]["TeamModeEntry"];
             /** @description Every worker that is not stopped and the 5 that stopped last, in start order. */
             workers: components["schemas"]["WorkerProcessEntry"][];
         };
@@ -7913,7 +10895,7 @@ export interface components {
             wait_for: string;
         };
         /**
-         * @description One worker agent and its supervised Claude Code process. The totals add up over every process of the worker.
+         * @description One worker agent and its supervised process. The totals add up over every process of the worker.
          *
          *     The agents route has its own `WorkerEntry`, so the schema takes another name: two schemas of one name leave only one in the OpenAPI document.
          */
@@ -7926,7 +10908,7 @@ export interface components {
             /** Format: int64 */
             cache_read_tokens: number;
             /**
-             * @description The prompt cache time of the worker's role from `.fold/config.toml`, `1h` or `5m`; null when fold cannot read the file.
+             * @description Claude Code prompt cache time of the role, `1h` or `5m`; null for omp or an unreadable config.
              * @example 5m
              */
             cache_ttl: string | null;
@@ -7939,7 +10921,7 @@ export interface components {
             context_tokens: number;
             /**
              * Format: int64
-             * @description The cost Claude Code reported, in millionths of a US dollar.
+             * @description Reported cost in millionths of a US dollar. Unreported usage is not included.
              */
             cost_micro_usd: number;
             /**
@@ -7963,7 +10945,7 @@ export interface components {
              */
             hint: string | null;
             /**
-             * @description Claude Code's error text of the worker's latest failed turn, or the last stderr lines of its latest process that exited with an error, at most 1000 characters; null once a turn ends without an error.
+             * @description The runtime error of the latest failed turn, or the last stderr lines of its latest process that exited with an error, at most 1000 characters; null once a turn ends without an error.
              * @example Invalid API key · Please run /login
              */
             last_error: string | null;
@@ -7972,9 +10954,9 @@ export interface components {
              * @description UTC milliseconds of `last_error`; null without one.
              */
             last_error_at: number | null;
-            /** @description The model Claude Code reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none. */
+            /** @description The model reported at the newest turn start, or before the first turn the one fold asked for; null when fold asked for none. */
             model: string | null;
-            /** @description The worker's turns failed often enough in a row without reaching the model that it cannot work until a human fixes Claude Code; the daemon decides it, and the human's list of what waits for them holds an item for it. */
+            /** @description The worker's turns repeatedly failed before reaching the model and require human attention. */
             model_unreachable: boolean;
             /**
              * @description The worker's agent name.
@@ -7984,6 +10966,11 @@ export interface components {
             /** @description The worker is idle or working in a session that last read other skill text than the fld that runs the daemon writes for its role. Its next turn starts with a note to load its role skill again, and once fold writes that turn this is false; false for a worker that is starting or stopping or does not run. */
             older_fold: boolean;
             parked: components["schemas"]["WorkerParkEntry"] | null;
+            planned_destination?: components["schemas"]["WorkerDestinationEntry"] | null;
+            /** @description Role model pinned to this assignment, absent for the role default. */
+            planned_model?: string | null;
+            /** @description Runtime pinned to this assignment, independent of later project settings. */
+            planned_runtime: components["schemas"]["WorkerRuntime"];
             /** @description The sessions the worker had before its current one, oldest first. */
             previous_sessions: components["schemas"]["PreviousSessionEntry"][];
             /** @description The proposals a reviewer is bound to. */
@@ -7994,7 +10981,8 @@ export interface components {
              */
             requested_model?: string | null;
             role: components["schemas"]["WorkerRole"];
-            /** @description The worker's current Claude Code session, whose transcript Claude Code keeps under this id. */
+            route?: components["schemas"]["WorkerRouteEntry"] | null;
+            /** @description The worker's current session. A session is private to its runtime. */
             session_id: string;
             /**
              * Format: int64
@@ -8012,7 +11000,7 @@ export interface components {
             /** @description The tasks a task worker is bound to. */
             tasks: string[];
             /**
-             * @description The path of the current session's transcript file, which Claude Code writes from the session's first message on; fold never reads it. Null when fold cannot tell where Claude Code keeps it, such as when `CLAUDE_CODE_PROJECT_DIR_NAME` renames the project folder, or when a long project path ends in a hash and no folder holds the file yet.
+             * @description The path of the current session's transcript file; fold never reads its contents. Null when fold cannot locate it. A named native login's private path is available only to `fld transcript` through the host owner's socket, outside worker and check processes.
              * @example /home/tanim/.claude/projects/-home-tanim-ledger/0f8e2c1a-5b7d-4c3e-9a1f-2d4b6c8e0a13.jsonl
              */
             transcript: string | null;
@@ -8021,10 +11009,20 @@ export interface components {
              * @description Finished turns.
              */
             turns: number;
+            /**
+             * @description The reset of a `usage_limit` wait in the runtime's own words, such as `Mon 12:00am`; null for every other worker and when no message gave one.
+             * @example Mon 12:00am
+             */
+            wait_reset: string | null;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of the reset of a `usage_limit` wait; null for every other worker and when no message gave one. With `wait_reset` also null, the reset time is unknown.
+             */
+            wait_resets_at: number | null;
             waits_for: components["schemas"]["TurnWaitReason"] | null;
         };
         /**
-         * @description `starting` until Claude Code reports its session, `working` during a turn, `idle` between turns, `stopping` while fold ends the process, then `stopped` or `failed`.
+         * @description `starting` until the runtime reports its session, `working` during a turn, `idle` between turns, `stopping` while fold ends the process, then `stopped` or `failed`.
          * @enum {string}
          */
         WorkerProcessState: "starting" | "working" | "idle" | "stopping" | "stopped" | "failed";
@@ -8065,6 +11063,21 @@ export interface components {
          * @enum {string}
          */
         WorkerRole: "area_lead" | "review_lead" | "task_worker" | "reviewer" | "main";
+        /** @description The settings fold supplied at the latest launch of this session. They do not verify the provider's identity, the model used for a turn or the account billed. */
+        WorkerRouteEntry: {
+            /** @description The account name at launch. A worker can finish a turn on a different account from the project's selection. */
+            account: string;
+            advisor?: string | null;
+            effort?: components["schemas"]["WorkerEffort"] | null;
+            model?: string | null;
+            /** @description Whether this launch used a named native login binding. */
+            native: boolean;
+            /** @description True only while the supervisor still has this process attached. False describes a past launch, not a pending selection. */
+            running: boolean;
+            runtime: components["schemas"]["WorkerRuntime"];
+        };
+        /** @enum {string} */
+        WorkerRuntime: "claude" | "omp";
         WorkerWorkspace: {
             /**
              * @description The revision the workspace is based on.
@@ -8162,6 +11175,10 @@ export interface components {
             task_title: string | null;
             watch: components["schemas"]["WatchModeView"] | null;
         };
+        WorkspaceImpactView: {
+            task: string;
+            workspace: string;
+        };
         /** @enum {string} */
         WorkspaceKindView: "task" | "review" | "main";
         WorkspaceListView: {
@@ -8191,6 +11208,193 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    apply_logins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What changed in each project */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginsAppliedList"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused` or `main_session_peer_refused`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    login_use: {
+        parameters: {
+            query: {
+                /** @description The provider id as omp names it, such as `anthropic`. */
+                provider: string;
+                /** @description The login's account name. */
+                account: string;
+                /** @description The harness of the login: `claude` or `omp`. */
+                runtime: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The agents that depend on the login */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginUseList"];
+                };
+            };
+            /** @description `invalid_request` or `invalid_account_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused` or `main_session_peer_refused`; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    connection_usage: {
+        parameters: {
+            query?: {
+                /** @description UTC milliseconds: count only the turns that ended at or after it, such as the start of the viewer's day; every turn without it. */
+                since?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The usage of each connection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectionUsageList"];
+                };
+            };
+            /** @description `invalid_request`: `since` is not a time */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     show_daemon: {
         parameters: {
             query?: never;
@@ -8550,6 +11754,62 @@ export interface operations {
             };
             /** @description The project failed to open */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The process is recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainSessionRecorded"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: the request comes from the process tree of a personal main session; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error, or the daemon could not read the process that sent the request */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -8927,7 +12187,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -8987,7 +12247,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9050,7 +12310,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9116,7 +12376,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9184,7 +12444,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9480,7 +12740,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9534,16 +12794,16 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The project's account after the change */
+            /** @description The project's account for this provider after the change */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ProjectAccountEntry"];
+                    "application/json": components["schemas"]["ProviderAccountsEntry"];
                 };
             };
-            /** @description `invalid_account_name` */
+            /** @description `invalid_account_name` or `invalid_request` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9561,7 +12821,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9570,7 +12830,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `project_not_found`, or `account_not_found` with the name in `details.account`: the host has no such account, or the account is `default` while Claude Code has no login of its own on the host */
+            /** @description `project_not_found` or `account_not_found` */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -9579,7 +12839,187 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `invalid_config`: `.fold/config.toml` is not valid */
+            /** @description `stale_version`, `account_runtime_mismatch`, `omp_model_not_listed` or `invalid_config` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `accounts_io` or internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    retry_account_switch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryAccountSwitchBody"];
+            };
+        };
+        responses: {
+            /** @description The provider's selection and what it achieved after the starts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderAccountsEntry"];
+                };
+            };
+            /** @description `invalid_request` when no saved selection of the provider is in force, or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `stale_version` when the provider's selection changed, or the refusal of a start, such as `worker_limit_reached` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    verify_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyLoginBody"];
+            };
+        };
+        responses: {
+            /** @description The login's status after the check */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VerifiedLoginEntry"];
+                };
+            };
+            /** @description `invalid_request`, `invalid_account_name`, `account_reserved` or `paid_check_unconfirmed` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` or `account_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `account_token_rejected` when the provider refused the login, `account_disabled` when the host disabled it, or `account_runtime_mismatch` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9638,7 +13078,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9718,7 +13158,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9813,7 +13253,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9850,6 +13290,96 @@ export interface operations {
                 };
             };
             /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_agent_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAgentSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description All roles after saving the changed rows */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleEntry"][];
+                };
+            };
+            /** @description `invalid_request`, including unconfirmed provider changes */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` or `account_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `stale_version`, `invalid_config`, `main_not_supervised`, `account_runtime_mismatch` when a role's selected account has no login of its harness, or `omp_model_not_listed` when omp lists no such model for an omp role's login, or `omp_effort_not_listed` when that model does not list the role's effort */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `accounts_io` or internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -9992,7 +13522,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10084,7 +13614,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `main_area`: the area main has no profile; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `main_area`: the area main has no profile; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10165,7 +13695,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10248,7 +13778,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10336,7 +13866,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10385,7 +13915,14 @@ export interface operations {
     };
     get_board: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description A goal id such as G-7, or `unassigned` for tasks without an owner. */
+                goal?: string;
+                /** @description The approved goal version that published the task. */
+                goal_version?: number;
+                /** @description A milestone id such as MS-2. */
+                milestone?: string;
+            };
             header?: never;
             path: {
                 /** @description The project slug */
@@ -10402,6 +13939,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BoardView"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
             /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
@@ -10494,7 +14040,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10684,7 +14230,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10858,7 +14404,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10950,7 +14496,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11067,6 +14613,74 @@ export interface operations {
                 };
             };
             /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    conflict_report: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The conflict report */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectConflictReport"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11686,7 +15300,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11767,7 +15381,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -11795,6 +15409,335 @@ export interface operations {
                 };
             };
             /** @description The project failed to open */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_experiments: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The experiments, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentList"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_experiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartExperimentBody"];
+            };
+        };
+        responses: {
+            /** @description The running experiment */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentEntry"];
+                };
+            };
+            /** @description `invalid_request`: a role without tasks, a variable fold cannot apply, or a value the role's runtime does not take */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found`, or `account_not_found` when omp cannot list the models of the omp role's login */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `experiment_running` while another experiment of the role runs, `omp_model_not_listed` when omp lists no such model for an omp role's login, `omp_effort_not_listed` when that model does not list an arm's effort, or `invalid_config` when the omp role names no usable model */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_experiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The experiment id, such as X-3 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The experiment */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentEntry"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `experiment_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    decide_experiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The experiment id, such as X-3 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideExperimentBody"];
+            };
+        };
+        responses: {
+            /** @description The decided experiment and, for adoption, the config change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecidedExperiment"];
+                };
+            };
+            /** @description `invalid_id`, or `invalid_request` without a reason */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `experiment_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `experiment_decided` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -11848,7 +15791,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12005,7 +15948,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12082,7 +16025,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `human_required`: only a human resets the project folder; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `human_required`: only a human resets the project folder; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12181,7 +16124,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `human_required`: only a human resets the project folder; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `human_required`: only a human resets the project folder; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12438,7 +16381,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12528,7 +16471,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `human_required`: only a human renames the branch; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `human_required`: only a human renames the branch; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12574,6 +16517,1854 @@ export interface operations {
                 };
             };
             /** @description The project failed to open, or git is not on PATH */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_goals: {
+        parameters: {
+            query?: {
+                /** @description Return goals strictly after this goal id, such as G-1. */
+                after?: string;
+                /** @description Page size. Defaults to 25; values over 100 are capped at 100. */
+                limit?: number;
+                /** @description Which goals the page holds, `all` when omitted: `approved`, a person approved a version, whatever happened since, which makes the project goal-led; `active`, the active version is not achieved and the goal is not cancelled, paused or not; `awaiting`, the latest version was submitted, no person decided it and the goal is not cancelled; `achieved`, the active version has an achievement record. A goal can match two filters: its active version still runs while a newer version waits for a decision. */
+                filter?: "all" | "approved" | "active" | "awaiting" | "achieved";
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of goal summaries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalPageView"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftGoalBody"];
+            };
+        };
+        responses: {
+            /** @description The first draft, including on an identical retry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_request` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_request_conflict`: this actor already used the key for a different request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_goal: {
+        parameters: {
+            query?: {
+                /** @description A positive draft version. Omit for the latest. */
+                version?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The requested draft */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such goal or version; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_adoption_preview: {
+        parameters: {
+            query: {
+                /** @description The milestone the tasks would join, such as MS-2. */
+                milestone: string;
+                /** @description The tasks to adopt, comma separated, such as `T-4,T-9`: `tasks` and `digest` then name exactly these. Omit to list every task that could join. */
+                tasks?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The groups, the listed tasks and their digest */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdoptionPreviewView"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: the milestone is not the goal's; `task_not_found`: a selected task does not exist; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_not_approved` or `milestone_blocked`: the milestone is outside the active version */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    cancel_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelGoalBody"];
+            };
+        };
+        responses: {
+            /** @description The goal's control and the impact left after the cancellation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalControlOutcome"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `achieved`) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_version_stale` (`details.reason` `impact_changed`: read the preview again), `goal_not_approved`, `goal_cancelled` or `goal_request_conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_goal_cancel_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The goal's control and impact */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalImpactView"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    goal_cost: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-7 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The goal's cost */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalCostView"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such goal; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    link_goal_evidence: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+                /** @description The criterion key in this goal version */
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LinkGoalEvidenceBody"];
+            };
+        };
+        responses: {
+            /** @description Progress including the recorded evidence */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalProgress"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request`, `invalid_name` or `goal_evidence_invalid` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_evidence_stale`, `goal_evidence_blocked`, `goal_version_stale`, `goal_not_approved` or `goal_request_conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_goal_history: {
+        parameters: {
+            query?: {
+                /** @description Continue after this many entries: the next of the previous page. */
+                after?: number;
+                /** @description Page size. Defaults to 100; values over 500 are capped at 500. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of the goal's history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalHistoryView"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such goal; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_goal_milestones: {
+        parameters: {
+            query?: {
+                /** @description A positive draft version. Omit for the latest. */
+                version?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The version's milestones in draft order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalMilestones"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such goal or version; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    pause_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoalControlBody"];
+            };
+        };
+        responses: {
+            /** @description The goal's control and impact after the pause */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalControlOutcome"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `already_paused` or `achieved`) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_not_approved`, `goal_cancelled` or `goal_request_conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_goal_progress: {
+        parameters: {
+            query?: {
+                /** @description A positive draft version. Omit for the latest. */
+                version?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Progress, evidence history and next action */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalProgress"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    resume_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoalControlBody"];
+            };
+        };
+        responses: {
+            /** @description The goal's control and impact after the resume */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalControlOutcome"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `not_paused`) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_not_approved`, `goal_cancelled` or `goal_request_conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    revise_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftGoalBody"];
+            };
+        };
+        responses: {
+            /** @description The saved version, including on an identical retry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such goal; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_version_stale`: the base version is out of date; `goal_request_conflict`: this actor already used the key for a different request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    decide_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+                /** @description The exact submitted version to decide */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideGoalBody"];
+            };
+        };
+        responses: {
+            /** @description The reviewed version and recorded decision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `delegation_choice_required`: the version proposes a delegation, so choose `approve_with_delegation` or `approve_without_delegation`; `no_delegation`: it proposes none) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_version_stale` (`details.reason` `delegation_changed`: the digest names other terms), `goal_not_pending`, `goal_request_conflict` or `delegation_inactive`: the terms have expired */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    change_goal_delegation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+                /** @description The active approved version */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoalDelegationBody"];
+            };
+        };
+        responses: {
+            /** @description The version with its delegation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `no_delegation`: the version proposes none; `not_granted`: nothing to withdraw; `unknown_area`: the terms name an area the project no longer has) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_version_stale` (`details.reason` `delegation_changed`), `goal_not_approved`, `goal_request_conflict` or `delegation_inactive`: the delegation was withdrawn, expired or ended with a newer approval (`details.standing`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    submit_goal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The goal id, such as G-1 */
+                goal: string;
+                /** @description The exact draft version to submit */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitGoalBody"];
+            };
+        };
+        responses: {
+            /** @description The submitted version and review status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `goal_version_stale`, `goal_not_pending` or `goal_request_conflict` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_knowledge: {
+        parameters: {
+            query?: {
+                /** @description Words that each occur, in any case, in an entry's title or body. */
+                query?: string;
+                /** @description Only the entries of this status; every status when it is left out. */
+                status?: components["schemas"]["KnowledgeStatusName"];
+                /** @description The most entries to return, newest first: 1 to 100, 100 when left out. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The entries, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeList"];
+                };
+            };
+            /** @description `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_knowledge_switch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KnowledgeSwitchBody"];
+            };
+        };
+        responses: {
+            /** @description The setting after the choice */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeSwitchEntry"];
+                };
+            };
+            /** @description `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    correct_knowledge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The entry to correct, such as K-3 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KnowledgeCorrectionBody"];
+            };
+        };
+        responses: {
+            /** @description The new entry, which supersedes the old one */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeEntry"];
+                };
+            };
+            /** @description `invalid_request` or `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `knowledge_closed`: the entry has ended */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    decide_knowledge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The entry, such as K-3 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KnowledgeDecisionBody"];
+            };
+        };
+        responses: {
+            /** @description The entry after the decision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeEntry"];
+                };
+            };
+            /** @description `invalid_request` or `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `knowledge_closed`: the entry, or the one that would replace it, has ended */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -12695,7 +18486,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12742,9 +18533,437 @@ export interface operations {
             };
         };
     };
+    send_main_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description The original message on retry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageView"];
+                };
+            };
+            /** @description The stored message */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MessageView"];
+                };
+            };
+            /** @description `invalid_request` or `invalid_id`: invalid message, key or conversation */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`: missing or changed human; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` or `message_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `main_unavailable` or `main_message_conflict`: unavailable main or reused submission key */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_plan_candidates: {
+        parameters: {
+            query?: {
+                /** @description Only plans awaiting a decision. Defaults to false. */
+                pending_only?: boolean;
+                /** @description Continue strictly after this plan name. */
+                after?: string;
+                /** @description Page size. Defaults to 25; values over 100 are capped at 100. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of plans */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCandidatePage"];
+                };
+            };
+            /** @description `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_plan_candidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The plan name */
+                name: string;
+                /** @description The plan version */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The frozen plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCandidateView"];
+                };
+            };
+            /** @description `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such plan version; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    decide_plan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The plan name */
+                name: string;
+                /** @description The version reviewed */
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanDecisionBody"];
+            };
+        };
+        responses: {
+            /** @description The decided version and its publication receipt */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCandidateView"];
+                };
+            };
+            /** @description `invalid_request`, `invalid_name` or `invalid_draft` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`, `task_not_found`, `label_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `plan_version_stale`, `plan_decision_conflict`, `milestone_blocked`, `dependency_cycle`, `dependency_exists`, `goal_not_approved`, `goal_evidence_stale`, `task_closed`, `amendment_target_started` or `adoption_conflict`: a task of an adoption belongs to a milestone now */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    main_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current supervised main status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainStatus"];
+                };
+            };
+            /** @description `human_name_required`: the request names no human; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     list_messages: {
         parameters: {
             query?: {
+                /** @description Only shared direct conversations with supervised main. Asks and their count are personal to the signed-in human even without `mine`. */
+                main?: boolean;
                 /** @description Threads in which this agent sent or received a message. */
                 agent?: string;
                 /** @description Threads with a message linked to this task, such as `T-12`. */
@@ -12807,6 +19026,508 @@ export interface operations {
             };
             /** @description `project_not_found` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_milestone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The milestone id, such as MS-1 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The containing draft */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalVersionView"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such milestone; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    adopt_tasks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The milestone id, such as MS-1 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdoptTasksBody"];
+            };
+        };
+        responses: {
+            /** @description The adoption and the tasks it adopted, including on an identical retry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanCandidateView"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`, `task_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `adoption_conflict`: a task belongs to a milestone, or changed after the preview (`details.reason` `preview_changed`); `plan_version_stale`: the milestone's revision changed; `dependency_cycle`: a task's needs would reverse the milestone order; `milestone_blocked`: the milestone is outside the active version, or the goal version is achieved; `plan_request_conflict`, `goal_not_approved` or `task_closed` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_milestone_plans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The milestone id, such as MS-1 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The milestone's plans */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MilestonePlansView"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such milestone; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_milestone_replans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The milestone id, such as MS-1 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The milestone's published revisions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MilestoneReplansView"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such milestone; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_milestone_replan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The milestone id, such as MS-1 */
+                id: string;
+                /** @description The published revision, from 1 */
+                revision: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The revision */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplanView"];
+                };
+            };
+            /** @description `invalid_id` or `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`: no such milestone or revision; `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    transfer_task: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The target milestone id, such as MS-3 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferTaskBody"];
+            };
+        };
+        responses: {
+            /** @description The move, including on an identical retry */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskTransferView"];
+                };
+            };
+            /** @description `invalid_id`, `invalid_request` (`details.reason` `not_owned` or `same_milestone`) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `not_found`, `task_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `task_closed`: the task is done or archived; `goal_cancelled`; `goal_not_approved`; `milestone_blocked`: the milestone is outside its goal's active version (`details.reason` `outside_version`) or the version is achieved (`goal_achieved`); `dependency_cycle`: the task's needs would reverse the milestone order; `goal_request_conflict` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13013,7 +19734,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13092,7 +19813,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13182,7 +19903,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13265,7 +19986,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13342,7 +20063,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13421,7 +20142,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13579,7 +20300,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13608,6 +20329,65 @@ export interface operations {
             };
             /** @description `notify_send_failed`: the message says how the receiver answered */
             502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_omp_models: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The models omp lists */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OmpModelList"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -13656,7 +20436,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13824,7 +20604,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13998,7 +20778,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14185,7 +20965,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `human_edit_denied`: the task has no human review mark, or the mark names another human (`details.reviewer`); `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `human_edit_denied`: the task has no human review mark, or the mark names another human (`details.reviewer`); `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14370,7 +21150,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `author_cannot_integrate`: the caller's agent wrote the proposal; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `author_cannot_integrate`: the caller's agent wrote the proposal; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14462,7 +21242,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14554,7 +21334,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `human_edit_denied`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `human_edit_denied`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14646,7 +21426,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14744,7 +21524,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14842,7 +21622,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14940,7 +21720,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15290,7 +22070,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15378,7 +22158,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15549,7 +22329,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15722,7 +22502,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15814,7 +22594,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15906,7 +22686,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `requester_required`: the human is not the requester, or the requester is an agent that has not stopped; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -15992,7 +22772,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `human_required`: only a human resets the project; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `human_required`: only a human resets the project; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -16092,7 +22872,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -16160,7 +22940,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -16641,7 +23421,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17201,7 +23981,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17278,7 +24058,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `human_required`; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17368,7 +24148,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17572,7 +24352,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17640,7 +24420,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17785,7 +24565,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17885,7 +24665,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `human_required`: only a human drops entries of the stash; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `human_required`: only a human drops entries of the stash; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -17976,7 +24756,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `human_required`: only a human drops entries of the stash; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `human_required`: only a human drops entries of the stash; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18184,7 +24964,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskView"];
                 };
             };
-            /** @description `invalid_request` (also with `details.reason` `two_areas`), `invalid_id`, `invalid_name`, `invalid_task_title` or `invalid_label_name` */
+            /** @description `invalid_request` (also with `details.reason` `two_areas`, or `details.field` `expected_paths` for more than 20), `invalid_id`, `invalid_name`, `invalid_task_title`, `invalid_label_name` or `invalid_path` (`details.reason` `expected_path`: an expected path that is not relative) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18202,7 +24982,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18376,7 +25156,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18441,7 +25221,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskView"];
                 };
             };
-            /** @description `invalid_request` (also with `details.reason` `two_areas`), `invalid_id`, `invalid_name`, `invalid_task_title` or `invalid_label_name` */
+            /** @description `invalid_request` (also with `details.reason` `two_areas`, or `details.field` `expected_paths` for more than 20), `invalid_id`, `invalid_name`, `invalid_task_title`, `invalid_label_name` or `invalid_path` (`details.reason` `expected_path`: an expected path that is not relative) */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -18459,7 +25239,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18545,7 +25325,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18633,7 +25413,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18725,7 +25505,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18813,7 +25593,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18903,7 +25683,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -18991,7 +25771,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19002,6 +25782,99 @@ export interface operations {
             };
             /** @description `dependency_not_found` or `project_not_found` */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    start_flow_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The feature parent, such as T-12 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The person shown before starting the test */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["StartFlowTestBody"] | null;
+            };
+        };
+        responses: {
+            /** @description The test reference and target revision */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FlowTestStartView"];
+                };
+            };
+            /** @description `invalid_request`, `invalid_id` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required` or `auth_required` (the signed-in person changed); `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `task_not_found`, `revision_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -19056,7 +25929,7 @@ export interface operations {
                     "application/json": components["schemas"]["TaskView"];
                 };
             };
-            /** @description `invalid_request` (the evidence is empty, `details.reason` `evidence_empty`, or too long, `evidence_too_long`), `invalid_id` or `invalid_name` */
+            /** @description `flow_origin_invalid`, `invalid_request` (the evidence is empty, `details.reason` `evidence_empty`, or too long, `evidence_too_long`), `invalid_id` or `invalid_name` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -19074,7 +25947,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19092,7 +25965,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived) */
+            /** @description `flow_origin_stale` (children changed or a newer test was recorded), `flow_origin_conflict` (different report already stored), `task_not_feature_parent`, `feature_children_not_done` or `task_closed` (archived) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -19166,7 +26039,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `task_hold_denied` with the detail reason `started`: the task has a claim, a task workspace or an open proposal, or is past Todo; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `task_hold_denied` with the detail reason `started`: the task has a claim, a task workspace or an open proposal, or is past Todo; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19254,7 +26127,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19346,7 +26219,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19434,7 +26307,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19524,7 +26397,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19614,7 +26487,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19865,7 +26738,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19957,7 +26830,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -19977,6 +26850,166 @@ export interface operations {
             };
             /** @description `task_closed`, `task_kind_mismatch` or `task_not_reported` */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_task_ownership: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The task id, such as T-4 */
+                task: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The task's current milestone and its ownership history */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskOwnershipView"];
+                };
+            };
+            /** @description `invalid_id` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `task_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    set_team_mode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TeamModeBody"];
+            };
+        };
+        responses: {
+            /** @description The team mode after the choice */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamModeEntry"];
+                };
+            };
+            /** @description `invalid_request` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found` */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -20124,7 +27157,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20205,7 +27238,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20282,7 +27315,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20381,7 +27414,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20467,7 +27500,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20548,7 +27581,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20708,7 +27741,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20866,7 +27899,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `worker_start_denied`: a human starts only leads; `main_area`: the area main has no lead; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `worker_start_denied`: a human starts only leads; `main_area`: the area main has no lead; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -20884,7 +27917,185 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `area_has_lead`, `worker_exists`, `worker_limit_reached`, `project_paused` or `invalid_config` */
+            /** @description `area_has_lead`, `worker_exists`, `worker_limit_reached`, `project_paused`, `account_runtime_mismatch` when the project's Anthropic account has no Claude Code login, or `invalid_config` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    apply_role_settings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The worker's agent name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApplyRoleSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description The assignment accepted the settings */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `invalid_request` or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_not_found`, `worker_process_not_found` or `account_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_busy` when the assignment, selection or pause changed or the worker is neither idle, stopped nor failed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `accounts_io` or internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `project_unavailable` */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    continue_worker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The project slug */
+                slug: string;
+                /** @description The worker's agent name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The worker, continuing in its own session */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkerProcessEntry"];
+                };
+            };
+            /** @description `invalid_request` (the worker did not stop at a spend limit; the hint names its step) or `invalid_name` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `human_name_required`; `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_process_not_found` or `project_not_found` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_busy` (its turn runs, or it changed meanwhile), `worker_limit_reached`, `project_paused` or `goal_paused` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -20958,7 +28169,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21046,7 +28257,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21629,7 +28840,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
+            /** @description `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on; `worker_peer_refused`: over the socket, the request names a human from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: over a socket, the request names a human from the process tree of a personal main session, which names a human only for a read; `linked_human_refused`: on the daemon's socket, `x-fold-human` names a human of another account that a shared project socket linked */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -21698,7 +28909,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: the human belongs to an account that a shared project socket linked; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            /** @description `worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: the request comes from the process tree of a personal main session; `linked_human_refused`: the human belongs to an account that a shared project socket linked; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
             403: {
                 headers: {
                     [name: string]: unknown;

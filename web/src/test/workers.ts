@@ -7,9 +7,11 @@ import type { ProposalSummary } from "@/api/proposals";
 import type {
   AreaEntry,
   NeedsYouItem,
+  ProviderAccount,
   WorkerList,
   WorkerProcess,
   WorkerQuestion,
+  WorkerRuntime,
 } from "@/api/workers";
 
 export function workerProcess(
@@ -21,6 +23,7 @@ export function workerProcess(
     role: "area_lead",
     area: "web",
     state: "working",
+    planned_runtime: "claude",
     model: "opus",
     tasks: [],
     proposals: [],
@@ -39,6 +42,8 @@ export function workerProcess(
     failed_turns: 0,
     model_unreachable: false,
     waits_for: null,
+    wait_reset: null,
+    wait_resets_at: null,
     hint: null,
     cache_ttl: "1h",
     older_fold: false,
@@ -69,16 +74,61 @@ export function areaEntry(
   };
 }
 
+/** One provider's selection as the daemon lists it: `default` is each harness's own login, and every other name holds a login of `runtime`. */
+export function providerAccount(
+  provider: string,
+  account: string,
+  accounts: string[],
+  runtime: WorkerRuntime = provider === "anthropic" ? "claude" : "omp",
+): ProviderAccount {
+  return {
+    provider,
+    account,
+    accounts,
+    choices: accounts.map((name) => ({
+      name,
+      runtimes: name === "default" ? [] : [runtime],
+      usable: true,
+      logins: [],
+    })),
+    runtimes: [runtime],
+  };
+}
+
+/** The Anthropic selection follows `account` unless the test names the providers. */
 export function workerList(fields: Partial<WorkerList> = {}): WorkerList {
+  const account = fields.account ?? {
+    account: "default",
+    accounts: ["default"],
+  };
   return {
     areas: [],
     main_label: "main",
     workers: [],
     roles: [],
-    limits: null,
+    limits: { reviewer: 3, task_worker: 4, max_per_area: null },
     pause: { paused_since: null, paused_by: null },
+    team: { mode: "standard", set_by: null, set_at: null },
+    knowledge: { enabled: false, set_by: null, set_at: null },
     main_supervised: false,
-    account: { account: "default", accounts: ["default"] },
+    account,
+    providers: [
+      providerAccount("anthropic", account.account, account.accounts),
+    ],
+    runtimes: [
+      {
+        runtime: "claude",
+        provider: "anthropic",
+        requires_model: false,
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+      },
+      {
+        runtime: "omp",
+        provider: null,
+        requires_model: true,
+        efforts: ["minimal", "low", "medium", "high", "xhigh", "max"],
+      },
+    ],
     ...fields,
   };
 }
@@ -126,6 +176,7 @@ export function needsItem(fields: Partial<NeedsYouItem> = {}): NeedsYouItem {
     account: null,
     reset: null,
     resets_at: null,
+    reset_seen_at: null,
     actions: [],
     action: null,
     ...fields,

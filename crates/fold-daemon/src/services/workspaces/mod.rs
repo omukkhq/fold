@@ -85,6 +85,7 @@ pub(crate) use review_fix::ReviewFixTree;
 pub use shared::{LISTED_UNSEEN, SharedFileKind, SharedFileState, SharedState};
 pub use shared_file::{SharedFileChange, SharedFileChanged, TextEdit};
 pub use stalls::{check_stalls, follow_stall_turns};
+pub(crate) use stalls::{stall_receivers_in, told_recipients};
 pub use sync::Synced;
 pub use sync_task::{SyncTaskCreated, SyncWorkspace, short_commit};
 pub use waiting::{DirectIntegration, WaitingWorkspace};

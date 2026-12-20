@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO experiments (number, role, variable, control, treatment, min_tasks, state, started_by, started_at)\n         VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "4ad1b94642e46f573d001e7403a92adf1ad89abf9d95fb3347170bbaaadbb010"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO flow_tests (task_id, origin, passed, evidence, recorded_by_agent_id, recorded_by_human, created_at)\n         SELECT id, ?2, ?3, ?4, ?5, ?6, ?7 FROM tasks WHERE number = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "97506b75bd1acc949d410cb57025850e3211a0fc8323e43f51cf656a8b64f4b1"
+}

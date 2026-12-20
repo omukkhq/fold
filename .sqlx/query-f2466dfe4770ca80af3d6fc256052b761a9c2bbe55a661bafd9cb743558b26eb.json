@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes SET planned_api = ?, planned_base_url = ?\n         WHERE id = ? AND planned_runtime = 'omp' AND planned_api IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "f2466dfe4770ca80af3d6fc256052b761a9c2bbe55a661bafd9cb743558b26eb"
+}

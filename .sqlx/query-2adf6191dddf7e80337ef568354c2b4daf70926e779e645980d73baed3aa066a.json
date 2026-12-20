@@ -1,0 +1,162 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.seq AS \"seq!: i64\", r.source AS \"source!: String\", r.name AS \"name?: String\",\n                  r.version AS \"version?: i64\",\n                  r.milestone_number AS \"milestone!: i64\", r.plan_revision AS \"plan_revision!: i64\",\n                  g.number AS \"goal!: i64\", r.goal_version AS \"goal_version!: i64\",\n                  v.kind AS \"move_kind?: String\", v.from_milestone_number AS \"from?: i64\",\n                  v.actor AS \"actor?: String\", v.reason AS \"reason?: String\", v.created_at AS \"at?: i64\",\n                  EXISTS (SELECT 1 FROM milestone_task_owners o WHERE o.task_number = r.task_number AND o.seq = r.seq)\n                      AS \"current!: bool\"\n           FROM milestone_task_records r JOIN goals g ON g.id = r.goal_id\n           LEFT JOIN milestone_task_moves v ON v.id = r.move_id\n           WHERE r.task_number = ?\n           ORDER BY r.seq",
+  "describe": {
+    "columns": [
+      {
+        "name": "seq!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "source!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "name?: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "version?: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "milestone!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "milestone_number"
+          }
+        }
+      },
+      {
+        "name": "plan_revision!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "plan_revision"
+          }
+        }
+      },
+      {
+        "name": "goal!: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "goal_version!: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "goal_version"
+          }
+        }
+      },
+      {
+        "name": "move_kind?: String",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "from?: i64",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "from_milestone_number"
+          }
+        }
+      },
+      {
+        "name": "actor?: String",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "actor"
+          }
+        }
+      },
+      {
+        "name": "reason?: String",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "at?: i64",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "current!: bool",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "2adf6191dddf7e80337ef568354c2b4daf70926e779e645980d73baed3aa066a"
+}

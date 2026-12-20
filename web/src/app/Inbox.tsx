@@ -3,7 +3,11 @@ import * as RadixTabs from "@radix-ui/react-tabs";
 import { useQuery } from "@tanstack/react-query";
 import {
   BellOff,
+  BookOpen,
   Bot,
+  CircleDollarSign,
+  CirclePause,
+  CircleSlash,
   Link2,
   ChevronRight,
   CloudOff,
@@ -18,10 +22,12 @@ import {
   Hand,
   Inbox as InboxIcon,
   KeyRound,
+  Layers,
   MessagesSquare,
   OctagonAlert,
   SearchX,
   ShieldAlert,
+  Target,
   Unplug,
   UserRound,
   Wrench,
@@ -29,9 +35,15 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { needsYouQuery, sessionQuery } from "@/api/queries";
+import { pendingPlansQuery } from "@/api/planCandidates";
+import {
+  needsYouPeopleQuery,
+  needsYouQuery,
+  sessionQuery,
+} from "@/api/queries";
 import type { NeedsYouKind } from "@/api/workers";
 import { Count } from "@/components/badge/Chip";
+import { PlanRows } from "@/features/plan-reviews/PlanRows";
 import { ChecksFileChip } from "@/features/proposals/ChecksFileChip";
 import { Mono } from "@/components/mono/Mono";
 import { buttonClasses } from "@/components/button/buttonStyles";
@@ -66,15 +78,18 @@ import { CleanupFailed } from "./CleanupFailed";
 import { HrefLink } from "./HrefLink";
 import { SetupPreflight } from "./SetupPreflight";
 import { SharedChangeDismiss, SharedFilesDialog } from "./SharedChangeDismiss";
+import { ContinueCapped } from "@/features/workers/ContinueCapped";
 import { RestartStalled } from "@/features/workers/RestartStalled";
 import { listNote, listState } from "./listNote";
 import { LimitActions } from "./LimitActions";
+import { PauseControl } from "./PauseControl";
 import { PanelNote } from "./PanelNote";
 import {
   fullTitle,
   wrapsWhole,
   itemsFor,
   needsYouGroups,
+  peopleText,
   type FilesSummary,
   type NeedsYouLine,
 } from "./needsYouModel";
@@ -86,6 +101,10 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   human_review: GitPullRequest,
   request_draft: InboxIcon,
   human_task: UserRound,
+  knowledge_rule: BookOpen,
+  goal_approval: Target,
+  goal_paused: CirclePause,
+  goal_cancelled: CircleSlash,
   blocker: Hand,
   integration_blocked: OctagonAlert,
   human_change: GitMerge,
@@ -105,6 +124,8 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   usage_limit: Gauge,
   stale_claim: Hand,
   login_refused: KeyRound,
+  cost_cap: CircleDollarSign,
+  context_exhausted: Layers,
 };
 
 const MINUTE_MS = 60_000;
@@ -357,6 +378,7 @@ function tabClasses(current: boolean): string {
 /** The top bar's one place for what waits for the human (Needs you) and the card moves since they last looked (Updates). Its gold count holds only what waits. */
 export function Inbox({ slug }: { slug: string }) {
   const needs = useQuery(needsYouQuery(slug));
+  const plans = useQuery(pendingPlansQuery(slug));
   const session = useQuery(sessionQuery());
   const feed = useFeed(slug);
   const status = useLiveStatus();
@@ -371,6 +393,12 @@ export function Inbox({ slug }: { slug: string }) {
   const agentChange = useAgentChangeChoices(slug);
   const items = itemsFor(needs.data ?? [], session.data?.human ?? null);
   const groups = needsYouGroups(slug, items, now);
+  const people = peopleText(
+    useQuery(needsYouPeopleQuery(slug)).data ?? [],
+    now,
+  );
+  const pending = plans.data?.length ?? 0;
+  const count = items.length + pending;
   const note = listNote(listState(needs), groups.length, {
     loading: "Loading what waits for you",
     failed: "Needs you could not load.",
@@ -408,16 +436,23 @@ export function Inbox({ slug }: { slug: string }) {
   };
   const changeTab = (next: InboxTab) => {
     setTab(next);
-    if (next === "updates") showUpdates();
+    if (next === "updates") {
+      showUpdates();
+    } else if (
+      items.some(
+        (item) => item.kind === "usage_limit" || item.kind === "login_refused",
+      )
+    ) {
+      // Host sign-ins can add or remove a choice without a project event.
+      void needs.refetch();
+    }
   };
   return (
     <RadixPopover.Root
       open={shown}
       onOpenChange={(next) => {
         if (next) {
-          const first = inboxTab(items.length);
-          setTab(first);
-          if (first === "updates") showUpdates();
+          changeTab(inboxTab(count));
         } else if (tab === "updates") {
           notificationStore.markRead(slug);
         }
@@ -427,7 +462,7 @@ export function Inbox({ slug }: { slug: string }) {
       <RadixPopover.Trigger asChild>
         <button
           type="button"
-          aria-label={inboxLabel(items.length, unread)}
+          aria-label={inboxLabel(count, unread)}
           className={cn(
             buttonClasses("quiet", "md"),
             "shrink-0 max-wide:min-h-44 max-wide:px-10",
@@ -436,7 +471,7 @@ export function Inbox({ slug }: { slug: string }) {
         >
           <InboxIcon aria-hidden="true" size={16} className="wide:hidden" />
           <span className="max-wide:sr-only">Inbox</span>
-          {items.length > 0 ? <Count value={items.length} /> : null}
+          {count > 0 ? <Count value={count} /> : null}
         </button>
       </RadixPopover.Trigger>
       <RadixPopover.Portal>
@@ -466,7 +501,7 @@ export function Inbox({ slug }: { slug: string }) {
                 className={tabClasses(tab === "needs")}
               >
                 Needs you
-                {items.length > 0 ? <Count value={items.length} /> : null}
+                {count > 0 ? <Count value={count} /> : null}
               </RadixTabs.Trigger>
               <RadixTabs.Trigger
                 value="updates"
@@ -487,7 +522,24 @@ export function Inbox({ slug }: { slug: string }) {
                 insetFocusRing,
               )}
             >
-              {note !== null ? (
+              {plans.isError ? (
+                <PanelNote
+                  note={{ failed: true, text: "Plan reviews could not load." }}
+                  onRetry={() => void plans.refetch()}
+                  className="px-10 py-12"
+                />
+              ) : null}
+              {plans.data && plans.data.length > 0 ? (
+                <section aria-label="Plan reviews">
+                  <h3 className="px-10 pt-12 pb-4 font-title text-13 font-semibold text-text-2">
+                    Plan reviews
+                  </h3>
+                  <PlanRows slug={slug} plans={plans.data} onOpen={close} />
+                </section>
+              ) : null}
+              {note &&
+              (note.failed ||
+                (!pending && !plans.isError && !plans.isPending)) ? (
                 <PanelNote
                   note={note}
                   onRetry={() => void needs.refetch()}
@@ -538,10 +590,48 @@ export function Inbox({ slug }: { slug: string }) {
                                 slug={slug}
                                 cleanup={line.cleanup}
                               />
+                            ) : line.selection ? (
+                              <div className="flex flex-col items-start gap-12">
+                                <LimitActions
+                                  slug={slug}
+                                  provider={line.selection.provider}
+                                  selected={line.selection.selected}
+                                  accounts={line.switchTo}
+                                  waiting={line.waiting}
+                                  onNavigate={close}
+                                  refreshing={
+                                    needs.isFetching ||
+                                    needs.isStale ||
+                                    needs.isError
+                                  }
+                                />
+                                {line.actions.includes("pause") ? (
+                                  <PauseControl
+                                    slug={slug}
+                                    className="items-start"
+                                  />
+                                ) : null}
+                              </div>
+                            ) : line.proceed.length > 0 ? (
+                              <div className="flex flex-col items-start gap-12">
+                                {line.proceed.map((name) => (
+                                  <ContinueCapped
+                                    key={name}
+                                    slug={slug}
+                                    name={name}
+                                  />
+                                ))}
+                                {line.actions.includes("pause") ? (
+                                  <PauseControl
+                                    slug={slug}
+                                    className="items-start"
+                                  />
+                                ) : null}
+                              </div>
                             ) : line.actions.includes("pause") ? (
-                              <LimitActions
+                              <PauseControl
                                 slug={slug}
-                                accounts={line.switchTo}
+                                className="items-start"
                               />
                             ) : line.dismiss === null ? undefined : (
                               <SharedChangeDismiss
@@ -555,6 +645,11 @@ export function Inbox({ slug }: { slug: string }) {
                     </ul>
                   </section>
                 ))
+              )}
+              {people === null || groups.length === 0 ? null : (
+                <p className="px-10 pt-12 text-13 text-text-2">
+                  Waiting by person: {people}
+                </p>
               )}
             </RadixTabs.Content>
             <RadixTabs.Content

@@ -189,7 +189,17 @@ async fn list_agents_shows_each_agent_with_its_tags_and_workers_in_registration_
 async fn any_other_tool_before_registration_names_register_agent() {
     let project = TestProject::new().await;
     let client = connect(&project).await;
-    for tool in ["claim_task", "send_message"] {
+    for tool in [
+        "claim_task",
+        "send_message",
+        "draft_goal",
+        "submit_goal",
+        "get_goal",
+        "get_goal_progress",
+        "link_goal_evidence",
+        "list_goals",
+        "get_milestone",
+    ] {
         let error = call_err(&client, tool, json!({"name": "ui"})).await;
         assert_eq!(error["code"], "agent_not_registered", "{tool}");
         assert_eq!(error["hint"], "call register_agent", "{tool}");
@@ -208,6 +218,29 @@ async fn any_other_tool_before_registration_names_register_agent() {
         error.data,
         Some(json!({"hint": "call tools/list to see the tools of this server"}))
     );
+}
+
+#[tokio::test]
+async fn goal_proof_cannot_impersonate_a_human_or_combine_sources() {
+    let project = TestProject::new().await;
+    let client = connect(&project).await;
+    call(&client, "register_agent", json!({"name":"frontend"})).await;
+    for mut args in [
+        json!({"revision":"r0", "passed":true}),
+        json!({"expected_human":"ana", "invalidate":1}),
+        json!({"task":"T-1", "check":"cr-1", "origin":"other"}),
+        json!({"revision":"r0", "regression":"RQ-1", "invalidate":1}),
+        json!({"revision":"r0"}),
+    ] {
+        args["goal"] = json!("G-1");
+        args["key"] = json!("C1");
+        args["expected_goal_version"] = json!("v1");
+        args["expected_scope"] = json!("snapshot");
+        args["request_key"] = json!("attempt");
+        args["note"] = json!("Checked restart");
+        let denied = call_err(&client, "link_goal_evidence", args).await;
+        assert_eq!(denied["code"], "invalid_request", "{denied}");
+    }
 }
 
 #[tokio::test]
@@ -324,10 +357,14 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "get_ready_tasks",
             "get_task",
             "list_decisions",
+            "get_conflict_report",
             "create_task",
             "create_task_plan",
             "publish_task_plan",
             "get_task_plan",
+            "get_plan_candidate",
+            "propose_replan",
+            "get_replan",
             "discard_task_plan",
             "update_task",
             "delete_task",
@@ -352,6 +389,19 @@ async fn the_server_lists_described_tools_and_sends_the_workflow() {
             "clear_hold",
             "watch_tasks",
             "unwatch_tasks",
+            "draft_goal",
+            "submit_goal",
+            "get_goal",
+            "get_goal_progress",
+            "link_goal_evidence",
+            "list_goals",
+            "get_milestone",
+            "get_goal_cost",
+            "get_adoption_preview",
+            "get_task_ownership",
+            "search_knowledge",
+            "record_observation",
+            "propose_project_rule",
             "create_request",
             "list_requests",
             "get_request",

@@ -1,0 +1,131 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.id, t.number, t.title, t.status, t.archived_at IS NOT NULL AS \"archived!: bool\",\n                  t.feature AS \"feature!: bool\",\n                  (SELECT pt.number FROM checklist_items i JOIN checklists c ON c.id = i.checklist_id\n                   JOIN tasks pt ON pt.id = c.task_id\n                   WHERE i.linked_task_id = t.id ORDER BY pt.number LIMIT 1) AS \"parent?: i64\",\n                  (SELECT a.name FROM task_labels l JOIN areas a ON a.label_id = l.label_id\n                   WHERE l.task_id = t.id ORDER BY a.name LIMIT 1) AS \"area?: String\",\n                  (SELECT o.milestone_number FROM milestone_task_owners o\n                   WHERE o.task_number = t.number) AS \"milestone?: i64\",\n                  EXISTS (SELECT 1 FROM proposals p WHERE p.task_id = t.id AND p.state = 'open') AS \"open_proposal!: bool\",\n                  EXISTS (SELECT 1 FROM claims c\n                          WHERE c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL) AS \"live_claim!: bool\"\n           FROM tasks t ORDER BY t.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "number",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "status",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "archived!: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "feature!: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "feature"
+          }
+        }
+      },
+      {
+        "name": "parent?: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "area?: String",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "areas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "milestone?: i64",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "milestone_number"
+          }
+        }
+      },
+      {
+        "name": "open_proposal!: bool",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "live_claim!: bool",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "71e627f2e9842a4a55517bc1985546ef5c70936ebf619c28fac034154a635e50"
+}

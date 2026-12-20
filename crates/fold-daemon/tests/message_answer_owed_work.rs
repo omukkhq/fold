@@ -127,8 +127,12 @@ async fn requested_changes_during_an_answer_beyond_the_limits_wait_in_the_queue_
     fake.release(1, None);
     fake.release(2, None);
     harness.connect(TASK_WORKER).await;
-    // The later message's notice carried both messages whole, so the inbox has nothing more.
-    assert!(harness.inbox(TASK_WORKER).await.is_empty());
+    // The later message's notice carried both messages whole, so once the model answered its turn the inbox has nothing more.
+    eventually(WAIT, async || {
+        let inbox = harness.inbox(TASK_WORKER).await;
+        if inbox.is_empty() { Ok(()) } else { Err(inbox) }
+    })
+    .await;
     harness
         .send_with(
             TASK_WORKER,

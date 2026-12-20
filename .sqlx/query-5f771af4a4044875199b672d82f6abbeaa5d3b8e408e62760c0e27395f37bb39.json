@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes SET removed_session = ?2\n         WHERE id = ?1 AND session_id = ?2 AND state IN ('stopped', 'failed') AND stopped_at = ?3\n           AND parked_at IS NULL AND wait_reason IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5f771af4a4044875199b672d82f6abbeaa5d3b8e408e62760c0e27395f37bb39"
+}

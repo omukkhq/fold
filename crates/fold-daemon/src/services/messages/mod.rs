@@ -18,18 +18,21 @@ use serde_json::json;
 use thiserror::Error;
 
 use crate::push::PushTargets;
+use crate::services::agents::reviewer::ReviewGuard;
 use crate::services::agents::{actor_worker, worker_actor, worker_not_found};
 use crate::services::events::{EventBuffer, EventBus};
 #[cfg(feature = "failpoints")]
 use crate::services::fired;
 
 mod asks;
+mod direct;
 mod forward;
 mod inbox;
 mod threads;
 
 pub use asks::{ASK_NOTICE_WAIT, AskStatus, DismissScope, OpenAskView};
 pub(crate) use asks::{asked_proposals, not_open as ask_not_open};
+pub use direct::{MainState, MainStatus};
 pub(crate) use forward::{
     forward_in_tx, tell_actor_in_tx, tell_deputy_and_main_about_request_in_tx, tell_lead_in_tx,
     tell_main_in_tx, tell_review_decider_in_tx, tell_review_lead_and_main_in_tx,
@@ -284,6 +287,18 @@ impl MessageService {
         request: Option<RequestId>,
         marks: SendMarks,
     ) -> Result<MessageView, MessageError> {
+        self.send_authorized(actor, input, request, marks, None)
+            .await
+    }
+
+    pub(crate) async fn send_authorized(
+        &self,
+        actor: &Actor,
+        input: SendMessage,
+        request: Option<RequestId>,
+        marks: SendMarks,
+        review: Option<&ReviewGuard>,
+    ) -> Result<MessageView, MessageError> {
         if marks.no_reply
             && (marks.asks_human || marks.choices.is_some() || marks.questions.is_some())
         {
@@ -291,6 +306,7 @@ impl MessageService {
         }
         // A question set asks by itself; its sender's mark adds nothing to it.
         let send = SendOptions {
+            review,
             asks_human: marks.asks_human && marks.questions.is_none(),
             questions: marks.questions,
             no_reply: marks.no_reply,
@@ -362,7 +378,7 @@ impl MessageService {
         input: SendMessage,
         request: Option<RequestId>,
         choices: Option<MessageChoices>,
-        send: SendOptions,
+        send: SendOptions<'_>,
     ) -> Result<MessageView, MessageError> {
         policy::can_send_message(actor).map_err(FoldError::from)?;
         let humans = projects::list_humans(self.registry.read()).await?;
@@ -372,6 +388,9 @@ impl MessageService {
         let view = self
             .store
             .write(async |tx| {
+                if let Some(review) = send.review {
+                    review.check_actor(tx.conn(), actor).await?;
+                }
                 let sender_worker = require_sender(tx, actor).await?;
                 let parent = match input.reply_to {
                     Some(parent) => Some(
@@ -381,6 +400,22 @@ impl MessageService {
                     ),
                     None => None,
                 };
+                if let Some(review) = send.review
+                    && (input.proposal != Some(review.proposal())
+                        || input.task.is_some()
+                        || request.is_some()
+                        || parent.is_some_and(|parent| {
+                            parent.proposal.is_some_and(|id| id != review.proposal())
+                                || parent.request.is_some()
+                        }))
+                {
+                    return Err(FoldError::new(
+                        codes::INVALID_REQUEST,
+                        "a pinned message must concern its assigned proposal",
+                    )
+                    .with_hint("send a message linked only to the assigned proposal")
+                    .into());
+                }
                 if let (Some(request), Some(parent)) = (request, parent)
                     && parent.request != Some(request)
                 {
@@ -450,23 +485,14 @@ impl MessageService {
                             .unwrap_or_default();
                     inbox::append_acknowledged(tx, &mut buffer, actor, &changed, now).await?;
                 }
-                // A human who writes in a thread has read what came before in it.
-                if let Actor::Human { name } = actor {
-                    let changed = fold_store::messages::acknowledge_human(
-                        tx,
-                        name,
-                        view.thread,
-                        Some(view.id),
-                        now,
-                    )
-                    .await?;
-                    inbox::append_acknowledged(tx, &mut buffer, actor, &changed, now).await?;
-                }
                 #[cfg(feature = "failpoints")]
                 fail::fail_point!("send_message_in_transaction", |_| Err(fired(
                     "send_message_in_transaction"
                 )
                 .into()));
+                if let Some(review) = send.review {
+                    review.check_live()?;
+                }
                 Ok::<_, MessageError>(view)
             })
             .await?;
@@ -564,8 +590,9 @@ struct Draft<'a> {
 }
 
 /// How [`MessageService::send_inner`] sends beyond its input.
-#[derive(Debug, Clone, Default)]
-pub(super) struct SendOptions {
+#[derive(Clone, Default)]
+pub(super) struct SendOptions<'a> {
+    pub review: Option<&'a ReviewGuard>,
     /// The message goes to the drafter of its request instead of to its `to`.
     pub to_drafter: bool,
     /// The sender marks the message as asking a human for an answer.
@@ -623,6 +650,15 @@ async fn write_message(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
     draft: Draft<'_>,
+) -> Result<MessageView, MessageError> {
+    write_with_receipt(tx, buffer, draft, None).await
+}
+
+async fn write_with_receipt(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    draft: Draft<'_>,
+    main_submission: Option<(&HumanName, &str)>,
 ) -> Result<MessageView, MessageError> {
     let by_human = matches!(draft.sender, Sender::Human(_));
     let joined = draft.parent.map(|parent| parent.thread).or(draft.join);
@@ -705,6 +741,10 @@ async fn write_message(
         "reply_to": reply_to.map(|parent| parent.to_string()),
         "recipients": names,
     });
+    if let Some((human, submission_id)) = main_submission {
+        messages::record_main_receipt(tx, human, submission_id, id).await?;
+        data["main_conversation"] = json!(true);
+    }
     if let Some(request) = draft.request {
         data["request"] = json!(request.to_string());
     }
@@ -736,6 +776,13 @@ async fn write_message(
         event = event.proposal(proposal);
     }
     buffer.append(tx, &event, draft.now).await?;
+    // A human who writes in a thread has read what came before in it.
+    if joined.is_some()
+        && let Actor::Human { name } = draft.actor
+    {
+        let changed = messages::acknowledge_human(tx, name, thread, Some(id), draft.now).await?;
+        inbox::append_acknowledged(tx, buffer, draft.actor, &changed, draft.now).await?;
+    }
     Ok(MessageView {
         id,
         thread,
@@ -783,7 +830,16 @@ pub(crate) async fn send_from_fold_in_tx(
     body: &MessageBody,
     now: Timestamp,
 ) -> Result<MessageView, MessageError> {
-    write_from_fold(tx, buffer, recipients, links, body, false, now).await
+    write_notice(
+        tx,
+        buffer,
+        (&Actor::System, recipients),
+        links,
+        body,
+        (false, None),
+        now,
+    )
+    .await
 }
 
 /// [`send_from_fold_in_tx`] for a message marked `no_reply`, which reaches a main agent in its digest of notices that need no action and any other recipient as any message.
@@ -795,25 +851,58 @@ pub(crate) async fn send_no_reply_from_fold_in_tx(
     body: &MessageBody,
     now: Timestamp,
 ) -> Result<MessageView, MessageError> {
-    write_from_fold(tx, buffer, recipients, links, body, true, now).await
+    write_notice(
+        tx,
+        buffer,
+        (&Actor::System, recipients),
+        links,
+        body,
+        (true, None),
+        now,
+    )
+    .await
 }
 
-async fn write_from_fold(
+/// Main stages the plan so human replies reach its author. Fold reports the decision.
+pub(crate) async fn plan_notice_in_tx(
     tx: &mut WriteTx,
     buffer: &mut EventBuffer,
+    author: Option<&WorkerName>,
     recipients: Vec<Recipient>,
+    thread: Option<MessageId>,
+    body: &MessageBody,
+    now: Timestamp,
+) -> Result<MessageId, MessageError> {
+    let actor = author.map_or(Actor::System, worker_actor);
+    let notice = write_notice(
+        tx,
+        buffer,
+        (&actor, recipients),
+        (None, None),
+        body,
+        (false, thread),
+        now,
+    )
+    .await?;
+    Ok(notice.thread)
+}
+
+async fn write_notice(
+    tx: &mut WriteTx,
+    buffer: &mut EventBuffer,
+    (actor, recipients): (&Actor, Vec<Recipient>),
     links: (impl Into<Option<TaskId>>, Option<ProposalId>),
     body: &MessageBody,
-    no_reply: bool,
+    (no_reply, join): (bool, Option<MessageId>),
     now: Timestamp,
 ) -> Result<MessageView, MessageError> {
     let draft = Draft {
-        actor: &Actor::System,
-        sender: &Sender::Fold,
+        actor,
+        sender: &Sender::of(actor),
         task: links.0.into(),
         proposal: links.1,
         request: None,
-        join: None,
+        join,
         parent: None,
         body,
         choices: None,

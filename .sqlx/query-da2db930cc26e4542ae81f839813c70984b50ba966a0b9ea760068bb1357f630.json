@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(c.created_at) AS \"at?: i64\" FROM completions c JOIN tasks t ON t.id = c.task_id\n           WHERE t.number IN (SELECT value FROM json_each(?))",
+  "describe": {
+    "columns": [
+      {
+        "name": "at?: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "da2db930cc26e4542ae81f839813c70984b50ba966a0b9ea760068bb1357f630"
+}

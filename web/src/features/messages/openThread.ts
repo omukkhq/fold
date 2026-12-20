@@ -27,9 +27,9 @@ export function visibleChats(
 }
 
 /**
- * A linked thread or message opens the chat that holds it; a chat key opens that chat; with neither, the newest visible chat opens.
+ * A linked thread or message opens the chat that holds it; a chat key opens that chat; with neither, the newest visible chat opens, or under supervised main (`preferMain`) the newest visible shared main thread, which is where the project's decisions are talked through.
  * A requested thread that no listed thread holds is read directly, and a requested chat that no listed chat has is missing: opening another chat instead would show another conversation under the requested address.
- * A chat that the filters hide, or an address with no chat, falls back to `held`, the chat the pane showed before, while it is visible, else to the newest visible chat. A message in another chat so never moves the pane.
+ * A chat that the filters hide, or an address with no chat, falls back to `held`, the chat the pane showed before, while it is visible, else to that default. A message in another chat so never moves the pane.
  */
 export function openChat(
   all: ThreadView[],
@@ -37,6 +37,7 @@ export function openChat(
   visible: readonly AgentChat[],
   requested: { chat?: string; thread?: string },
   held: string | null = null,
+  preferMain = false,
 ): OpenChat {
   const { chat, thread } = requested;
   if (thread !== undefined && findThread(all, thread) === null) {
@@ -49,8 +50,25 @@ export function openChat(
   }
   const shown =
     visible.find((c) => c.key === wanted?.key) ??
-    visible.find((c) => c.key === held);
+    visible.find((c) => c.key === held) ??
+    (preferMain ? visible.find(isMainChat) : undefined);
   return { kind: "listed", chat: shown ?? visible[0] ?? null };
+}
+
+/** A shared main thread, which opens as a chat of its own. */
+export function isMainChat(chat: AgentChat): boolean {
+  return chat.threads[0]?.main === true;
+}
+
+/** What Messages offers for a conversation with main: a composer while fold supervises main; under a personal main session, which the person talks with in their terminal, nothing to write to; while the setting is not read yet, nothing, so no control shows only to go away. A failed read leaves the choice to the composer, which reads main's own status. */
+export type MainOffer = "compose" | "personal" | "checking";
+
+export function mainOffer(read: {
+  data?: { main_supervised: boolean };
+  isError: boolean;
+}): MainOffer {
+  if (read.data) return read.data.main_supervised ? "compose" : "personal";
+  return read.isError ? "compose" : "checking";
 }
 
 /**

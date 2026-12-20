@@ -116,8 +116,6 @@ pub struct ApiMessage {
     #[serde(default)]
     pub content: Vec<ContentBlock>,
     #[serde(default)]
-    pub stop_reason: Option<String>,
-    #[serde(default)]
     pub usage: Option<Usage>,
 }
 
@@ -229,7 +227,7 @@ pub struct ResultMessage {
     pub num_turns: u32,
     pub session_id: String,
     #[serde(default)]
-    pub total_cost_usd: f64,
+    pub total_cost_usd: Option<f64>,
     #[serde(default)]
     pub duration_ms: u64,
     #[serde(default)]
@@ -247,16 +245,62 @@ pub struct ResultMessage {
     /// The type of that API error, such as `authentication_error`.
     #[serde(default)]
     pub api_error_type: Option<String>,
-    /// Each model the process used, by name, with its context window.
+    /// Each model the session used, by name, with its context window and its counts for the whole session, also across `--resume`.
     #[serde(default, rename = "modelUsage")]
     pub model_usage: std::collections::BTreeMap<String, ModelUsage>,
+    /// Each model's counts since the process's previous result, so the first result after `--resume` counts that turn alone. Unlike `usage`, it includes the advisor's and the subagents' requests, also those of a background subagent that ended after an earlier result. Claude Code 2.1.352 sends it; 2.1.301 did not.
+    #[serde(default)]
+    pub model_usage_since_last_result: Option<std::collections::BTreeMap<String, ModelUsage>>,
+    /// The subagent counters. The probe on 2.1.352 found them cumulative for the session: `spawned` stayed 1 over three turns while `completed` went from 0 to 1.
+    #[serde(default)]
+    pub subagent_stats: Option<SubagentStats>,
 }
 
-/// What a result reports for one model. The probe saw `contextWindow` 1000000 for Haiku.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+/// What a result reports for one model. The probe saw `contextWindow` 1000000 for Haiku. When the advisor is the caller's own model, its requests are merged into the caller's entry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 pub struct ModelUsage {
     #[serde(default, rename = "contextWindow")]
     pub context_window: u64,
+    #[serde(default, rename = "inputTokens")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, rename = "outputTokens")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, rename = "cacheReadInputTokens")]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default, rename = "cacheCreationInputTokens")]
+    pub cache_creation_input_tokens: Option<u64>,
+    #[serde(default, rename = "thinkingTokens")]
+    pub thinking_tokens: Option<u64>,
+    /// The model's equivalent in dollars; the entries add up to `total_cost_usd`.
+    #[serde(default, rename = "costUSD")]
+    pub cost_usd: Option<f64>,
+}
+
+/// The subagent counters of a result, for the session so far. Not stored: they only tell whether a subagent was still running when a turn ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct SubagentStats {
+    #[serde(default)]
+    pub spawned: u64,
+    #[serde(default)]
+    pub completed: u64,
+    #[serde(default)]
+    pub failed: u64,
+    /// By who stopped it: `parent`, `system` or `user`.
+    #[serde(default)]
+    pub killed: std::collections::BTreeMap<String, u64>,
+}
+
+impl SubagentStats {
+    /// A subagent the session spawned has not ended yet, such as one that runs in the background past its turn's result.
+    pub fn running(&self) -> bool {
+        let ended = self
+            .killed
+            .values()
+            .fold(self.completed.saturating_add(self.failed), |sum, killed| {
+                sum.saturating_add(*killed)
+            });
+        self.spawned > ended
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -278,18 +322,57 @@ pub struct PermissionDenial {
 }
 
 /// Token counts of a request or a turn. `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` puts the written cache in `cache_creation.ephemeral_1h_input_tokens` and `5m` in `ephemeral_5m_input_tokens`; the probe saw both on Haiku.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(from = "UsageFields")]
 pub struct Usage {
-    #[serde(default)]
     pub input_tokens: u64,
-    #[serde(default)]
     pub output_tokens: u64,
-    #[serde(default)]
     pub cache_creation_input_tokens: u64,
-    #[serde(default)]
     pub cache_read_input_tokens: u64,
-    #[serde(default)]
     pub cache_creation: Option<CacheCreation>,
+    /// Partial usage still contributes to context but is not a measured total.
+    pub reported: bool,
+    /// The part of `output_tokens` the model spent thinking.
+    pub thinking_tokens: Option<u64>,
+    pub(super) iterations: Option<super::measurement::Iterations>,
+}
+
+#[derive(Deserialize)]
+struct UsageFields {
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    cache_creation_input_tokens: Option<u64>,
+    cache_read_input_tokens: Option<u64>,
+    cache_creation: Option<CacheCreation>,
+    // Optional telemetry must not make an otherwise valid result unreadable.
+    iterations: Option<Value>,
+    output_tokens_details: Option<Value>,
+}
+
+impl From<UsageFields> for Usage {
+    fn from(fields: UsageFields) -> Self {
+        let mut usage = Self {
+            input_tokens: fields.input_tokens.unwrap_or_default(),
+            output_tokens: fields.output_tokens.unwrap_or_default(),
+            cache_creation_input_tokens: fields.cache_creation_input_tokens.unwrap_or_default(),
+            cache_read_input_tokens: fields.cache_read_input_tokens.unwrap_or_default(),
+            cache_creation: fields.cache_creation,
+            reported: fields.input_tokens.is_some()
+                && fields.output_tokens.is_some()
+                && fields.cache_creation_input_tokens.is_some()
+                && fields.cache_read_input_tokens.is_some(),
+            thinking_tokens: fields
+                .output_tokens_details
+                .as_ref()
+                .and_then(|details| details.get("thinking_tokens"))
+                .and_then(Value::as_u64),
+            iterations: None,
+        };
+        if let Some(rows) = fields.iterations {
+            usage.iterations = super::measurement::Iterations::read(&rows, &usage);
+        }
+        usage
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

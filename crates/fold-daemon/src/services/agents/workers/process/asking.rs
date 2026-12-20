@@ -173,7 +173,7 @@ impl Supervisor {
         }
         let turn = notice_turn(&notices);
         let watch = match self
-            .resume_as(agent, turn.clone(), "resume_worker", false)
+            .resume_as(agent, turn.clone(), "resume_worker", super::Asker::Fold)
             .await
         {
             Ok(watch) => watch,
@@ -232,7 +232,7 @@ impl Supervisor {
     fn has_open_turn(&self, agent: &AgentName) -> bool {
         lock(&self.inner.running)
             .get(agent)
-            .is_some_and(|run| run.open_turns.load(Ordering::SeqCst) > 0)
+            .is_some_and(|run| run.turns.is_open())
     }
 }
 

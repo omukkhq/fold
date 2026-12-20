@@ -1,0 +1,70 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT\n             (?1 IS NULL OR EXISTS (SELECT 1 FROM areas WHERE name = ?1)) AS \"area!: bool\",\n             (?2 IS NULL OR EXISTS (SELECT 1 FROM goals WHERE number = ?2)) AS \"goal!: bool\",\n             (?3 IS NULL OR EXISTS (SELECT 1 FROM milestones WHERE number = ?3)) AS \"milestone!: bool\",\n             EXISTS (SELECT 1 FROM revisions WHERE number = ?4) AS \"revision!: bool\",\n             (?5 IS NULL OR EXISTS (SELECT 1 FROM tasks WHERE number = ?5)) AS \"task!: bool\",\n             (?6 IS NULL OR EXISTS (SELECT 1 FROM proposals WHERE number = ?6)) AS \"proposal!: bool\",\n             (?7 IS NULL OR EXISTS (SELECT 1 FROM review_comments WHERE number = ?7)) AS \"comment!: bool\",\n             (?8 IS NULL OR EXISTS (SELECT 1 FROM check_runs WHERE number = ?8)) AS \"check_run!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "area!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "goal!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "milestone!: bool",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "revision!: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "task!: bool",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "proposal!: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "comment!: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "check_run!: bool",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "07458b58700c112f470540e7e6ac158dc2005c4811a4d2d252d6f02964a252ab"
+}

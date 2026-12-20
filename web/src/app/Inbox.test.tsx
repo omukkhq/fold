@@ -8,7 +8,14 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TaskStatus } from "@/api/board";
@@ -68,6 +75,9 @@ async function renderInbox(
   const calls = stubFetch({
     "GET /api/v1/session": { body: { human, authenticated: true } },
     [`GET /api/v1/projects/${slug}/needs-you`]: { body: { items } },
+    [`GET /api/v1/projects/${slug}/main/plans`]: {
+      body: { plans: [], next: null },
+    },
     ...routes,
   });
   const client = new QueryClient({
@@ -130,7 +140,9 @@ describe("Inbox, Needs you", () => {
   it("shows no gold count while nothing waits, and opens on the card moves", async () => {
     const { client } = await renderInbox([], "tanim", "quiet");
     await vi.waitFor(() => {
-      expect(client.getQueryData(keys.needsYou("quiet"))).toEqual([]);
+      expect(client.getQueryData(keys.needsYou("quiet"))).toEqual({
+        items: [],
+      });
     });
     const button = screen.getByRole("button", { name: "Inbox" });
     expect(button.textContent).toBe("Inbox");
@@ -144,6 +156,52 @@ describe("Inbox, Needs you", () => {
       within(inbox).getByRole("tab", { name: "Needs you" }),
     );
     expect(within(inbox).getByText("Nothing waits for you.")).toBeTruthy();
+  });
+
+  it("lists a goal version that waits for approval from the daemon's items, counts it and opens that exact version", async () => {
+    const { router } = await renderInbox(
+      [
+        needsItem({
+          kind: "goal_approval",
+          screen: "goal",
+          goal: "G-2",
+          version: 2,
+          since: Date.now() - 60_000,
+          title: "Outcome of G-2",
+          reason: "it replaces the active v1",
+        }),
+      ],
+      "tanim",
+      "demo",
+    );
+    const inbox = await openInbox(/^Inbox, 1 waits/);
+    const link = within(inbox).getByRole("link", {
+      name: /v2 waits for your approval; it replaces the active v1/,
+    });
+    expect(link.getAttribute("href")).toBe("/p/demo/goals/G-2?version=2");
+    expect(link.textContent).toContain("Outcome of G-2");
+    await userEvent.click(link);
+    expect(router.state.location.href).toBe("/p/demo/goals/G-2?version=2");
+  });
+
+  it("names who answers what waits under the items", async () => {
+    const since = Date.now() - 2 * 60 * 60_000;
+    await renderInbox([], "tanim", "demo", {
+      "GET /api/v1/projects/demo/needs-you": {
+        body: {
+          items: [{ ...permission, since }],
+          people: [{ human: null, items: 1, new: 1, oldest: since }],
+        },
+      },
+    });
+    await screen.findByRole("button", { name: "Inbox, 1 waits for you" });
+    const inbox = await openInbox();
+    await userEvent.click(
+      within(inbox).getByRole("tab", { name: /Needs you/ }),
+    );
+    expect(
+      within(inbox).getByText("Waiting by person: anyone 1, 1 new, oldest 2 h"),
+    ).toBeTruthy();
   });
 
   it("counts the items for this human and opens each item's screen", async () => {
@@ -337,9 +395,11 @@ describe("Inbox, Needs you", () => {
       "fold started the setup of main r1 again",
     );
     act(() => {
-      client.setQueryData(keys.needsYou("demo"), [
-        { ...failed, since: failed.since + 1, log: "error: no database" },
-      ]);
+      client.setQueryData(keys.needsYou("demo"), {
+        items: [
+          { ...failed, since: failed.since + 1, log: "error: no database" },
+        ],
+      });
     });
     await vi.waitFor(() => {
       expect(project.textContent).toContain("error: no database");
@@ -569,6 +629,7 @@ describe("Inbox, Needs you", () => {
       [
         needsItem({
           kind: "usage_limit",
+          provider: "anthropic",
           screen: "worker",
           agents: ["web-lead"],
           limit: "weekly",
@@ -599,17 +660,90 @@ describe("Inbox, Needs you", () => {
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
   });
 
+  it("switches the incident provider and guards its current selection, not the failed launch", async () => {
+    const { calls } = await renderInbox(
+      [
+        needsItem({
+          kind: "login_refused",
+          provider: "openai",
+          account: "old",
+          selected_account: "gpt-1",
+          agents: ["reviewer"],
+          actions: [
+            { action: "pause" },
+            { action: "switch_account", account: "gpt-2" },
+          ],
+        }),
+      ],
+      "tanim",
+      "demo",
+      {
+        "PUT /api/v1/projects/demo/account": {
+          body: { account: "gpt-2", accounts: ["gpt-1", "gpt-2"] },
+        },
+      },
+    );
+    const inbox = await openInbox();
+    expect(within(inbox).getByText(/OpenAI · Selected: gpt-1/)).toBeTruthy();
+    await userEvent.click(
+      await within(inbox).findByRole("button", { name: "Switch account" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "gpt-2" }),
+    );
+    await waitFor(() => {
+      expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
+        provider: "openai",
+        account: "gpt-2",
+        expected_account: "gpt-1",
+      });
+    });
+  });
+
+  it("refreshes host sign-ins on opening a limit with no previous alternatives", async () => {
+    const limit = needsItem({
+      kind: "usage_limit",
+      provider: "anthropic",
+      screen: "worker",
+      agents: ["web-lead"],
+      account: "work-a",
+      actions: [{ action: "pause" }],
+    });
+    let current = limit;
+    const { calls } = await renderInbox([], "tanim", "demo", {
+      "GET /api/v1/projects/demo/needs-you": () => ({
+        body: { items: [current] },
+      }),
+    });
+    await screen.findByRole("button", { name: /Inbox, 1 waits for you/ });
+    current = {
+      ...limit,
+      actions: [
+        ...limit.actions,
+        { action: "switch_account", account: "work-new" },
+      ],
+    };
+    const inbox = await openInbox();
+    await userEvent.click(
+      await within(inbox).findByRole("button", { name: "Switch account" }),
+    );
+    expect(
+      await screen.findByRole("menuitem", { name: "work-new" }),
+    ).toBeTruthy();
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+  });
+
   it("shows a refused login with the account, its whole fix, and one Switch account control outside its link", async () => {
     const { calls } = await renderInbox(
       [
         needsItem({
           kind: "login_refused",
+          provider: "anthropic",
           screen: "worker",
           agents: ["web-lead", "api-worker"],
           account: "work-a",
           title: "Invalid API key · Please run /login",
-          reason:
-            "run `claude setup-token` for a new token and `fld account update work-a` with it on stdin, or switch the account; fold then runs each waiting turn again at once",
+          reason: "check `fld account list` on the host, or switch the account",
           actions: [
             { action: "pause" },
             { action: "switch_account", account: "work-b" },
@@ -620,10 +754,10 @@ describe("Inbox, Needs you", () => {
     );
     const inbox = await openInbox();
     const project = within(inbox).getByRole("region", { name: "Project" });
-    expect(within(project).getByText(/The token of/).textContent).toContain(
-      "work-a",
-    );
-    const command = within(project).getByText("fld account update work-a");
+    expect(
+      within(project).getByText(/The Claude Code login of/).textContent,
+    ).toContain("work-a");
+    const command = within(project).getByText("fld account list");
     const title = command.closest(".basis-full");
     expect(title?.className).toContain("wrap-anywhere");
     expect(title?.className).not.toContain("truncate");
@@ -631,7 +765,11 @@ describe("Inbox, Needs you", () => {
       name: "Switch account",
     });
     expect(opener.closest("a")).toBeNull();
-    expect(within(project).getByRole("link").contains(command)).toBe(true);
+    const [line, manage] = within(project).getAllByRole("link");
+    expect(line?.contains(command)).toBe(true);
+    expect(manage?.textContent).toBe("Manage logins");
+    expect(manage?.getAttribute("href")).toBe("/p/demo/settings#accounts");
+    expect(line?.contains(manage ?? null)).toBe(false);
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
   });
 

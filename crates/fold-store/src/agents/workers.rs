@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
 use fold_core::accounts::AccountName;
+use fold_core::config::Runtime;
+use fold_core::recovery::TurnStop;
 use fold_core::roles::AreaProfile;
 use fold_core::turn_waits::{LimitKind, TurnWait, WaitGroup, WaitReason};
 use fold_core::{
@@ -38,6 +40,13 @@ pub struct WorkerProcessRow {
     pub model: Option<String>,
     /// The model that the latest `start_worker` call asked for, written only by [`set_requested_model`]. `None` follows the task, area, role and default model.
     pub requested_model: Option<String>,
+    /// The role selection pinned for this assignment, independent of the last launch.
+    pub planned_runtime: Runtime,
+    pub planned_model: Option<String>,
+    /// The wire API and base URL that omp reported the first time this assignment ran its model; `None` before that and for Claude Code.
+    pub planned_destination: Option<(String, String)>,
+    /// The session an omp process of this assignment last opened and registered; a start of another session has nothing to resume.
+    pub omp_registered_session: Option<String>,
     pub session_id: String,
     pub pid: Option<i64>,
     pub state: WorkerState,
@@ -62,6 +71,8 @@ pub struct WorkerProcessRow {
     pub fold_fingerprint: Option<String>,
     /// The cause outside the worker that its last turn ended for, which fold owes a re-run; `None` when its last turn ended for any other reason.
     pub wait: Option<StoredWait>,
+    /// Why the newest failed turn stopped when no timed retry passes the cause, such as a spend limit; it ends with `last_error`.
+    pub stop: Option<TurnStop>,
     /// The agent that stopped the worker to wait for its go, with what it waits for; `None` for every other worker. Every start of the row clears it.
     pub park: Option<WorkerPark>,
     pub tasks: Vec<TaskId>,
@@ -121,14 +132,33 @@ pub struct NewWorkerProcess<'a> {
     pub now: Timestamp,
 }
 
-/// The totals one stdout line of a worker adds. `reported_micro_usd` is the running total of the row's session that Claude Code reported; the token counts are the turn's own.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// A runtime's cumulative session equivalent and the turn's own token counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TurnTotals {
     pub reported_micro_usd: u64,
+    /// An authenticated session total immediately before this turn. It can include
+    /// unmeasured earlier work that must not be charged to this assignment.
+    pub baseline_micro_usd: Option<u64>,
+    /// Presence of the runtime's equivalent and complete usage counters, including explicit zero.
+    pub cost_reported: bool,
+    pub tokens_reported: bool,
+    pub advisor: Option<super::HelperUsage>,
+    pub subagent: Option<super::HelperUsage>,
+    /// The advisor's calls by model; stored only when they add up to `advisor`.
+    pub advisor_models: Vec<super::HelperModel>,
+    /// The subagents' calls by model; rows with tokens are stored only when they add up to `subagent`.
+    pub subagent_models: Vec<super::HelperModel>,
+    /// The runtime's per-model counts since its previous result; stored only when their dollars reconcile with the turn's cost.
+    pub models: Vec<super::TurnModel>,
+    pub thinking_tokens: Option<u64>,
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
+    /// The context of the turn's caller requests; `None` when the runtime reported no caller request.
+    pub context: Option<fold_core::context_size::TurnContext>,
+    /// The turn's cache writes by lifetime; `None` when the runtime gave no split that adds up to `cache_write_tokens`.
+    pub cache_writes: Option<fold_core::context_size::CacheWrites>,
     /// The turn ended in Claude Code's error.
     pub failed: bool,
     /// The turn ended for a cause outside the worker, the network, a usage limit or a working login, and fold runs it again: it is no turn of the worker's own count, so a wait never uses up the turns a lead has for its hand-off note.
@@ -437,6 +467,11 @@ struct RawProcess {
     area: Option<String>,
     model: Option<String>,
     requested_model: Option<String>,
+    planned_runtime: String,
+    planned_model: Option<String>,
+    planned_api: Option<String>,
+    planned_base_url: Option<String>,
+    omp_registered_session: Option<String>,
     session_id: String,
     pid: Option<i64>,
     state: String,
@@ -463,6 +498,7 @@ struct RawProcess {
     wait_reset: Option<String>,
     wait_resets_at: Option<i64>,
     wait_account: Option<String>,
+    stop_reason: Option<String>,
     parked_by: Option<String>,
     parked_for: Option<String>,
     parked_at: Option<i64>,
@@ -519,6 +555,13 @@ impl RawProcess {
                 .transpose()?,
             model: self.model,
             requested_model: self.requested_model,
+            planned_runtime: self
+                .planned_runtime
+                .parse()
+                .map_err(|_| StoreError::Corrupt("worker_processes.planned_runtime"))?,
+            planned_model: self.planned_model,
+            planned_destination: self.planned_api.zip(self.planned_base_url),
+            omp_registered_session: self.omp_registered_session,
             session_id: self.session_id,
             pid: self.pid,
             state: WorkerState::parse(&self.state)
@@ -542,6 +585,13 @@ impl RawProcess {
             failed_turns: count(self.failed_turns, "worker_processes.failed_turns")?,
             fold_fingerprint: self.fold_fingerprint,
             wait,
+            stop: self
+                .stop_reason
+                .as_deref()
+                .map(|stop| {
+                    TurnStop::parse(stop).ok_or(StoreError::Corrupt("worker_processes.stop_reason"))
+                })
+                .transpose()?,
             park: match (self.parked_by, self.parked_for, self.parked_at) {
                 (Some(by), Some(wait_for), Some(at)) => Some(WorkerPark {
                     by: AgentName::parse(&by).map_err(|_| StoreError::Corrupt("agents.name"))?,
@@ -564,12 +614,13 @@ macro_rules! select_processes {
         sqlx::query_as!(
             RawProcess,
             r#"SELECT w.id AS "id!: i64", w.agent_id, g.name AS agent, w.role, w.area_id, a.name AS "area?: String",
-                      w.model, w.requested_model, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,
+                      w.model, w.requested_model, w.planned_runtime, w.planned_model,
+                      w.planned_api, w.planned_base_url, w.omp_registered_session, w.session_id, w.pid, w.state, w.started_by, w.started_at, w.stopped_at,
                       w.idle_since, w.turns, w.cost_micro_usd, w.cache_read_tokens, w.cache_write_tokens,
                       w.context_tokens, w.exit_code, w.failed_reason, w.last_error, w.last_error_at,
                       w.failed_turns, w.fold_fingerprint, w.wait_reason, w.wait_limit, w.wait_since,
                       w.wait_tried_at, w.wait_tries, w.wait_reset, w.wait_resets_at, w.wait_account,
-                      pa.name AS "parked_by?: String",
+                      w.stop_reason, pa.name AS "parked_by?: String",
                       w.parked_for, w.parked_at
                FROM worker_processes w JOIN agents g ON g.id = w.agent_id LEFT JOIN areas a ON a.id = w.area_id
                LEFT JOIN agents pa ON pa.id = w.parked_by
@@ -865,7 +916,7 @@ pub async fn running_counts(
     ))
 }
 
-/// Moves the row to `state`. `idle_since` follows an idle state and `stopped_at` a final one, as the table's checks require, and a running state ends the park.
+/// Moves the row to `state`. `idle_since` follows an idle state and `stopped_at` a final one, as the table's checks require, and a running state ends the park and the goal stop.
 pub async fn set_worker_state(
     tx: &mut WriteTx,
     id: i64,
@@ -883,7 +934,8 @@ pub async fn set_worker_state(
              parked_by = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_by ELSE NULL END,
              parked_for = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_for ELSE NULL END,
              parked_at = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_at ELSE NULL END,
-             parked_on_waits = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_on_waits ELSE 0 END
+             parked_on_waits = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN parked_on_waits ELSE 0 END,
+             goal_stop_id = CASE WHEN ?2 IN ('stopping', 'stopped', 'failed') THEN goal_stop_id ELSE NULL END
          WHERE id = ?1",
         id,
         state,
@@ -1229,6 +1281,28 @@ pub async fn record_turn(
     totals: TurnTotals,
     now: Timestamp,
 ) -> Result<(), StoreError> {
+    settle_turn(tx, id, totals, now, false).await
+}
+
+/// A detached process can settle a paid request after a pause. Its caller
+/// verifies the launch in this transaction. Keep the receipt and advance the
+/// session baseline without touching the worker's state, waits or turn counts.
+pub async fn record_interruption(
+    tx: &mut WriteTx,
+    id: i64,
+    totals: TurnTotals,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    settle_turn(tx, id, totals, now, true).await
+}
+
+async fn settle_turn(
+    tx: &mut WriteTx,
+    id: i64,
+    totals: TurnTotals,
+    now: Timestamp,
+    interrupted: bool,
+) -> Result<(), StoreError> {
     let before = sqlx::query!(
         r#"SELECT cost_micro_usd AS "cost!: i64", session_cost_micro_usd AS "session!: i64"
            FROM worker_processes WHERE id = ?"#,
@@ -1239,15 +1313,33 @@ pub async fn record_turn(
     let Some(before) = before else {
         return Ok(());
     };
-    let (added, session) = fold_core::cost::session_turn(
-        totals.reported_micro_usd,
-        count(before.session, "worker_processes.session_cost_micro_usd")?,
-    );
-    super::turns::insert_turn(tx, id, added, &totals, now).await?;
+    let previous = count::<u64>(before.session, "worker_processes.session_cost_micro_usd")?;
+    let (added, session) = match totals.baseline_micro_usd {
+        // Native totals are monotonic within the authenticated session. Neither
+        // a missed report nor a late settlement can belong to the next turn.
+        Some(observed) => {
+            let baseline = observed.max(previous);
+            let session = totals.reported_micro_usd.max(baseline);
+            (session - baseline, session)
+        }
+        None => fold_core::cost::session_turn(totals.reported_micro_usd, previous),
+    };
+    super::turns::insert_turn(tx, id, added, &totals, now, interrupted).await?;
     let cost = db_count(
         count::<u64>(before.cost, "worker_processes.cost_micro_usd")?.saturating_add(added),
     );
     let session = db_count(session);
+    if interrupted {
+        sqlx::query!(
+            "UPDATE worker_processes SET cost_micro_usd = ?, session_cost_micro_usd = ? WHERE id = ?",
+            cost,
+            session,
+            id
+        )
+        .execute(tx.conn())
+        .await?;
+        return Ok(());
+    }
     let read = db_count(totals.cache_read_tokens);
     let write = db_count(totals.cache_write_tokens);
     let counted = i64::from(!totals.waited);
@@ -1272,25 +1364,28 @@ pub async fn record_turn(
     Ok(())
 }
 
-/// Records a turn that ended in Claude Code's `error`: it becomes the row's last error, and the count of failed turns in a row grows by one, or starts again at 0 for a turn that `reached_model`. A row that is stopping or has ended is left as it is, because the interrupt of a stop ends its turn in an error too. Returns the new count, or `None` for a row left as it was.
+/// Records a turn that ended in Claude Code's `error`: it becomes the row's last error, and the count of failed turns in a row grows by one, or starts again at 0 for a turn that `reached_model`. A turn that `stop` names, such as one at a spend limit, keeps its stop on the row and is no turn that cannot reach the model, so the count starts again at 0. A row that is stopping or has ended is left as it is, because the interrupt of a stop ends its turn in an error too. Returns the new count, or `None` for a row left as it was.
 pub async fn record_turn_error(
     tx: &mut WriteTx,
     id: i64,
     error: &str,
     reached_model: bool,
+    stop: Option<TurnStop>,
     now: Timestamp,
 ) -> Result<Option<u64>, StoreError> {
     let now = now.as_millis();
+    let stop = stop.map(TurnStop::as_str);
     let turns = sqlx::query_scalar!(
         r#"UPDATE worker_processes
-           SET last_error = ?2, last_error_at = ?3,
-               failed_turns = CASE WHEN ?4 THEN 0 ELSE failed_turns + 1 END
+           SET last_error = ?2, last_error_at = ?3, stop_reason = ?5,
+               failed_turns = CASE WHEN ?4 OR ?5 IS NOT NULL THEN 0 ELSE failed_turns + 1 END
            WHERE id = ?1 AND state IN ('starting', 'working', 'idle')
            RETURNING failed_turns AS "failed_turns!: i64""#,
         id,
         error,
         now,
-        reached_model
+        reached_model,
+        stop
     )
     .fetch_optional(tx.conn())
     .await?;
@@ -1321,11 +1416,15 @@ pub async fn record_turn_wait(
     let account = matches!(wait, TurnWait::Login).then(|| account.as_str());
     let tries = sqlx::query_scalar!(
         r#"UPDATE worker_processes
-           SET last_error = ?2, last_error_at = ?3, failed_turns = 0,
+           SET last_error = ?2, last_error_at = ?3, failed_turns = 0, stop_reason = NULL,
                wait_tries = CASE WHEN wait_reason IS ?4 AND wait_limit IS ?5 THEN wait_tries + 1 ELSE 0 END,
                wait_since = CASE WHEN wait_reason IS ?4 AND wait_limit IS ?5 THEN wait_since ELSE ?3 END,
                wait_reason = ?4, wait_limit = ?5, wait_tried_at = ?3, wait_reset = ?6, wait_resets_at = ?7,
-               wait_account = ?8
+               wait_account = ?8,
+               wait_route_id = CASE WHEN ?4 IN ('login', 'usage_limit') THEN (
+                   SELECT max(r.id) FROM worker_session_routes r
+                   WHERE r.worker_process_id = ?1 AND r.session_id = worker_processes.session_id
+               ) END
            WHERE id = ?1 AND state IN ('starting', 'working', 'idle')
            RETURNING wait_tries AS "wait_tries!: i64""#,
         id,
@@ -1335,6 +1434,35 @@ pub async fn record_turn_wait(
         limit,
         reset,
         resets_at,
+        account
+    )
+    .fetch_optional(tx.conn())
+    .await?;
+    Ok(tries.map(|tries| tries == 0))
+}
+
+/// Puts the row in a login wait for `account` that no launch met: fold kept the row from a login that the host drains or disabled, so no route is the launch that failed, and a later launch's own refusal takes the wait over. Returns whether the wait is new, `None` for a row that is not starting, working or idle.
+pub async fn record_login_hold(
+    tx: &mut WriteTx,
+    id: i64,
+    error: &str,
+    account: &AccountName,
+    now: Timestamp,
+) -> Result<Option<bool>, StoreError> {
+    let now = now.as_millis();
+    let account = account.as_str();
+    let tries = sqlx::query_scalar!(
+        r#"UPDATE worker_processes
+           SET last_error = ?2, last_error_at = ?3, failed_turns = 0,
+               wait_tries = CASE WHEN wait_reason IS 'login' THEN wait_tries + 1 ELSE 0 END,
+               wait_since = CASE WHEN wait_reason IS 'login' THEN wait_since ELSE ?3 END,
+               wait_reason = 'login', wait_limit = NULL, wait_tried_at = ?3, wait_reset = NULL,
+               wait_resets_at = NULL, wait_account = ?4, wait_route_id = NULL
+           WHERE id = ?1 AND state IN ('starting', 'working', 'idle')
+           RETURNING wait_tries AS "wait_tries!: i64""#,
+        id,
+        error,
+        now,
         account
     )
     .fetch_optional(tx.conn())
@@ -1419,7 +1547,7 @@ pub async fn clear_turn_wait(tx: &mut WriteTx, id: i64) -> Result<Option<WaitGro
     sqlx::query!(
         "UPDATE worker_processes
          SET wait_reason = NULL, wait_limit = NULL, wait_since = NULL, wait_tried_at = NULL, wait_tries = 0,
-             wait_reset = NULL, wait_resets_at = NULL, wait_account = NULL
+             wait_reset = NULL, wait_resets_at = NULL, wait_account = NULL, wait_route_id = NULL
          WHERE id = ?",
         id
     )
@@ -1431,13 +1559,46 @@ pub async fn clear_turn_wait(tx: &mut WriteTx, id: i64) -> Result<Option<WaitGro
 /// A turn ended without an error, so the worker reaches the model: the last error goes and the count of failed turns starts again.
 pub async fn clear_turn_error(tx: &mut WriteTx, id: i64) -> Result<(), StoreError> {
     sqlx::query!(
-        "UPDATE worker_processes SET last_error = NULL, last_error_at = NULL, failed_turns = 0
+        "UPDATE worker_processes SET last_error = NULL, last_error_at = NULL, failed_turns = 0,
+             stop_reason = NULL
          WHERE id = ?",
         id
     )
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+/// Ends the row's stop at a spend limit or a full context, for a restart a person or a lead asked for: the new session's first turn runs, and the notices that waited for the stop reach it. A turn that stops again records its stop again.
+pub async fn clear_turn_stop(tx: &mut WriteTx, id: i64) -> Result<(), StoreError> {
+    sqlx::query!(
+        "UPDATE worker_processes SET stop_reason = NULL WHERE id = ?",
+        id
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(())
+}
+
+/// Puts `stop` back on the row `id` in its session `session`, after a person's continue ended the stop and then could not run the worker's turn, so the stop, its Needs you item and the messages that wait for it stay until the person tries again. A row that left the session, starts or runs a turn, or holds a stop again is left as it is. Returns whether it put the stop back.
+pub async fn restore_turn_stop(
+    tx: &mut WriteTx,
+    id: i64,
+    session: &str,
+    stop: TurnStop,
+) -> Result<bool, StoreError> {
+    let stop = stop.as_str();
+    let restored = sqlx::query!(
+        "UPDATE worker_processes SET stop_reason = ?3
+         WHERE id = ?1 AND session_id = ?2 AND stop_reason IS NULL
+           AND state IN ('idle', 'stopped', 'failed')",
+        id,
+        session,
+        stop
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(restored.rows_affected() == 1)
 }
 
 /// Makes `error`, the stderr of a process that exited with an error, the row's last error.
@@ -1449,7 +1610,8 @@ pub async fn set_exit_error(
 ) -> Result<(), StoreError> {
     let now = now.as_millis();
     sqlx::query!(
-        "UPDATE worker_processes SET last_error = ?2, last_error_at = ?3 WHERE id = ?1",
+        "UPDATE worker_processes SET last_error = ?2, last_error_at = ?3, stop_reason = NULL
+         WHERE id = ?1",
         id,
         error,
         now
@@ -1504,7 +1666,7 @@ pub async fn restart_worker_process(
     sqlx::query!(
         "UPDATE worker_processes
          SET state = 'starting', started_at = ?2, stopped_at = NULL, idle_since = NULL, pid = NULL, exit_code = NULL,
-             failed_reason = NULL, held_at = NULL, parked_by = NULL, parked_for = NULL, parked_at = NULL,
+             failed_reason = NULL, held_at = NULL, goal_stop_id = NULL, parked_by = NULL, parked_for = NULL, parked_at = NULL,
              parked_on_waits = 0
          WHERE id = ?1",
         id,

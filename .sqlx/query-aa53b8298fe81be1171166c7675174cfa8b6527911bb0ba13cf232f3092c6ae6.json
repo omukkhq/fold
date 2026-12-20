@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO criterion_evidence (goal_id, version, criterion_key, number, actor, created_at, passed,\n              revision_number, check_number, task_id, origin, note, scope, request_key, regression, invalidates, source_cutoff)\n         SELECT g.id, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, t.id, ?11, ?12, ?13, ?14, ?15, ?16,\n                CASE WHEN ?15 IS NOT NULL THEN (SELECT source_cutoff FROM goal_regression_boundaries\n                     WHERE goal_id = g.id AND version = ?2 AND key = ?3) END\n         FROM goals g LEFT JOIN tasks t ON t.number = ?10\n         WHERE g.number = ?1 AND (?10 IS NULL OR t.id IS NOT NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 16
+    },
+    "nullable": []
+  },
+  "hash": "aa53b8298fe81be1171166c7675174cfa8b6527911bb0ba13cf232f3092c6ae6"
+}

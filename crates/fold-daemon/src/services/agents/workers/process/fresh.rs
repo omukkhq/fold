@@ -4,16 +4,19 @@ use std::sync::atomic::Ordering;
 use fold_core::events::types;
 use fold_core::roles::{Role, StartFacts, first_turn};
 use fold_core::{AgentName, AreaName, EventActor, FoldError, NewEvent, WorkerState, codes};
-use fold_store::StoreError;
 use fold_store::agents::{self, ProcessEnd, SessionEnd, WorkerProcessRow};
+use fold_store::{StoreError, messages};
 use serde_json::json;
 
+use super::message::owed_list;
 use super::own_work::OwnWork;
 use super::stop::stopped_event;
-use super::{Supervisor, lock, resume, reviewer_batch};
-use crate::services::agents::AgentError;
+use super::{Supervisor, knowledge_on, lock, resume, reviewer_batch, turn_area};
 use crate::services::agents::workers::limits::{Turn, check_running};
-use crate::services::agents::workers::{new_session, not_supervised, refuse_while_paused};
+use crate::services::agents::workers::{
+    new_session, not_supervised, refuse_while_goal_holds, refuse_while_paused,
+};
+use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, Told, assignment_text};
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
@@ -21,14 +24,23 @@ use crate::services::tasks::notify_ended_requester_in_tx;
 /// What every worker that a human or the main agent started again in a new session is told first.
 const FRESH_START: &str = "A human, the main agent or your lead asked fold to start you again in a new session, so you do not remember your earlier session. You keep your name, your claims and your workers.";
 
-/// What a task worker is told after [`FRESH_START`].
-const FRESH_TASK_WORKER: &str = "Check your claims, your task workspaces and the proposals you already sent before you go on. Send a new version of an open proposal with update_proposal; do not open a second one.";
+/// What a task worker is told after [`FRESH_START`], before its assignment summary.
+const FRESH_TASK_WORKER: &str = "Your claims, task workspaces and proposals from fold records are below. Send a new version of an open proposal with update_proposal; do not open a second one.";
 
-/// What a reviewer is told after [`FRESH_START`].
-const FRESH_REVIEWER: &str = "Read each of your proposals with get_proposal and give a verdict only to those that have none from you.";
+/// What a reviewer is told after [`FRESH_START`], before its assignment summary.
+const FRESH_REVIEWER: &str = "Your proposals from fold records are below; give a verdict only to those that have none from you.";
 
-/// What a lead is told after [`FRESH_START`], before its latest hand-off note.
-const FRESH_LEAD: &str =
+/// What a lead is told after [`FRESH_START`], before its assignment summary and its latest hand-off note.
+const FRESH_LEAD: &str = "Your work from fold records is below; read more with get_task_graph and list_workers when you need it.";
+
+/// What a task worker is told after [`FRESH_START`] when fold could not read its assignment summary.
+const LOOK_TASK_WORKER: &str = "Check your claims, your task workspaces and the proposals you already sent before you go on. Send a new version of an open proposal with update_proposal; do not open a second one.";
+
+/// What a reviewer is told after [`FRESH_START`] when fold could not read its assignment summary.
+const LOOK_REVIEWER: &str = "Read each of your proposals with get_proposal and give a verdict only to those that have none from you.";
+
+/// What a lead is told after [`FRESH_START`] when fold could not read its assignment summary.
+const LOOK_LEAD: &str =
     "Read your area with get_task_graph and your workers with list_workers before you go on.";
 
 /// The tool a caller retries a restart with.
@@ -140,6 +152,12 @@ impl Supervisor {
                 .unwrap_or_default(),
             ..OwnWork::default()
         };
+        // The messages that waited while a stop held a stopped worker; a worker without a stop was started for each of them already.
+        let waited = if !kept && row.stop.is_some() {
+            messages::owed_to_stopped(self.inner.store.read(), Some(agent)).await?
+        } else {
+            Vec::new()
+        };
         #[cfg(feature = "failpoints")]
         fail::fail_point!("worker_restart_owed_read");
         let config = load_config(&self.inner.paths).await?;
@@ -172,11 +190,13 @@ impl Supervisor {
                         return Err(changed(agent));
                     }
                     refuse_while_paused(tx).await?;
+                    refuse_while_goal_holds(tx.conn(), &fold_core::Actor::System, &current).await?;
                 } else {
                     if current.state.is_running() {
                         return Err(changed(agent));
                     }
                     refuse_while_paused(tx).await?;
+                    refuse_while_goal_holds(tx.conn(), &fold_core::Actor::System, &current).await?;
                     let queue = if by.is_human() && queued.is_none() {
                         Turn::Limits
                     } else {
@@ -207,6 +227,7 @@ impl Supervisor {
                 agents::close_open_questions(tx, current.id, now).await?;
                 agents::record_previous_session(tx, current.id, SessionEnd::Requested, now).await?;
                 agents::refresh_session(tx, current.id, &session, now).await?;
+                agents::clear_turn_stop(tx, current.id).await?;
                 // The first turn tells this work, so its tasks hold the worker as its claims do.
                 for task in since.tasks(tx).await? {
                     agents::bind_task(tx, current.id, task).await?;
@@ -258,71 +279,139 @@ impl Supervisor {
         self.inner.push.clear(agent);
         lock(&self.inner.replays).remove(agent);
         lock(&self.inner.held_lost).remove(agent);
-        let mut text = self.fresh_instructions(&fresh, instructions).await?;
+        // The new session also never read the turn of a lost `--resume` start.
+        let since = self.take_resumed_own_work(agent).without(&told).join(since);
+        // The row already runs, so a read that fails leaves the rest untold rather than the process unlaunched.
+        let more = match self.own_work_turn(agent, &since).await {
+            Ok(more) => more,
+            Err(error) => {
+                tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not read the own work a start marks served");
+                None
+            }
+        };
+        let said = match &more {
+            Some(_) => told.clone().join(since).told(),
+            None => told.told(),
+        };
+        let mut text = self
+            .fresh_instructions(&fresh, &fresh.session_id, FRESH_START, instructions, &said)
+            .await?;
         if !owed.is_empty() {
             let _ = write!(text, "\n\n{}", resume::notice_turn(&owed));
         }
         if let Some((part, _)) = sent_back {
             let _ = write!(text, "\n\n{part}");
         }
-        // The new session also never read the turn of a lost `--resume` start.
-        let since = self.take_resumed_own_work(agent).without(&told).join(since);
-        // The row already runs, so a read that fails leaves the rest untold rather than the process unlaunched.
-        match self.own_work_turn(agent, &since).await {
-            Ok(Some(more)) => {
-                let _ = write!(text, "\n\n{more}");
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not read the own work a start marks served");
-            }
+        if let Some(more) = more {
+            let _ = write!(text, "\n\n{more}");
         }
-        let label = match &fresh.area {
-            Some(area) => agents::find_area(self.inner.store.read(), area)
-                .await?
-                .map(|area| area.label),
-            None => None,
-        };
-        let turn = first_turn(&StartFacts {
-            role: fresh.role,
-            name: agent,
-            area: fresh.area.as_ref().zip(label.as_ref()),
-            tasks: &fresh.tasks,
-            proposals: &fresh.proposals,
-            batch: reviewer_batch(&self.inner.store, &fresh).await?,
-            instructions: Some(&text),
-        });
+        if !waited.is_empty() {
+            let _ = write!(
+                text,
+                "\n\n{}\n\nRead them with get_inbox and answer them.",
+                owed_list(&waited)
+            );
+        }
+        if let Some(line) = self.stopped_messages(&row, &waited, &text).await? {
+            let _ = write!(text, "\n\n{line}");
+        }
+        let turn = self.role_turn(&fresh, &text).await?;
+        // The notices held for the stop follow as a turn of their own with their receipts, so the model's answer to it marks their messages read.
+        let held = self.take_stop_turns(agent);
         self.launch(&fresh, false, Some(turn)).await?;
+        self.send_held(agent, held);
+        for owed in &waited {
+            self.record_told(agent, owed).await;
+        }
         self.tell_owed_since_start(agent).await;
         Ok(fresh)
     }
 
-    /// What the new session is told after its role's start line: that it starts again, what to check for its role, a lead's latest hand-off note, then the instructions of whoever asked for the new session.
-    async fn fresh_instructions(
+    pub(super) async fn role_turn(
+        &self,
+        fresh: &WorkerProcessRow,
+        text: &str,
+    ) -> Result<String, AgentError> {
+        let (label, coordinator) = turn_area(&self.inner.store, fresh).await?;
+        Ok(first_turn(&StartFacts {
+            role: fresh.role,
+            name: &fresh.agent,
+            area: fresh.area.as_ref().zip(label.as_ref()),
+            tasks: &fresh.tasks,
+            proposals: &fresh.proposals,
+            batch: reviewer_batch(&self.inner.store, fresh).await?,
+            coordinator: coordinator.as_ref(),
+            knowledge: knowledge_on(&self.inner.store).await?,
+            instructions: Some(text),
+        }))
+    }
+
+    /// What the new session `session` is told after its role's start line: that it starts again, the one rule its role needs, the assignment summary from fold records without what the rest of the turn tells in full (`told`), a lead's latest hand-off note, then the instructions of whoever asked for the new session. A session whose turn carries the summary is marked, so its first session-start hook leaves it out.
+    pub(super) async fn fresh_instructions(
         &self,
         row: &WorkerProcessRow,
+        session: &str,
+        reason: &str,
         instructions: Option<&str>,
+        told: &Told,
     ) -> Result<String, AgentError> {
-        let mut text = FRESH_START.to_owned();
-        match row.role {
-            Role::TaskWorker => {
-                let _ = write!(text, " {FRESH_TASK_WORKER}");
+        let summary = assignment_text(
+            &self.inner.store,
+            row,
+            self.inner.clock.now(),
+            TURN_SUMMARY_CHARS,
+            told,
+        )
+        .await;
+        {
+            let mut summarized = lock(&self.inner.summarized);
+            if summary.is_some() {
+                summarized.insert(row.agent.clone(), session.to_owned());
+            } else {
+                summarized.remove(&row.agent);
             }
-            Role::Reviewer => {
-                let _ = write!(text, " {FRESH_REVIEWER}");
-            }
-            Role::AreaLead | Role::ReviewLead | Role::Main => {
-                let _ = write!(text, " {FRESH_LEAD}");
-                if let Some(note) =
-                    agents::latest_handoff(self.inner.store.read(), row.agent_id).await?
-                {
-                    let _ = write!(text, " Your latest hand-off note:\n\n{}", note.body.trim());
-                }
-            }
+        }
+        let rule = match (row.role, summary.is_some()) {
+            (Role::TaskWorker, true) => FRESH_TASK_WORKER,
+            (Role::TaskWorker, false) => LOOK_TASK_WORKER,
+            (Role::Reviewer, true) => FRESH_REVIEWER,
+            (Role::Reviewer, false) => LOOK_REVIEWER,
+            (Role::AreaLead | Role::ReviewLead | Role::Main, true) => FRESH_LEAD,
+            (Role::AreaLead | Role::ReviewLead | Role::Main, false) => LOOK_LEAD,
+        };
+        let mut text = format!("{reason} {rule}");
+        if let Some(summary) = summary {
+            let _ = write!(text, "\n\n{summary}");
+        }
+        if row.role.is_long_lived()
+            && let Some(note) =
+                agents::latest_handoff(self.inner.store.read(), row.agent_id).await?
+        {
+            let _ = write!(
+                text,
+                "\n\nYour latest hand-off note:\n\n{}",
+                note.body.trim()
+            );
         }
         if let Some(extra) = instructions.map(str::trim).filter(|text| !text.is_empty()) {
             let _ = write!(text, "\n\n{extra}");
         }
         Ok(text)
+    }
+}
+
+impl Supervisor {
+    /// Whether the first turn of `session` of `agent` carried its assignment summary and no session-start hook of that session ran yet; the answer is true once.
+    pub(crate) fn take_summarized(&self, agent: &AgentName, session: &str) -> bool {
+        let mut summarized = lock(&self.inner.summarized);
+        if summarized
+            .get(agent)
+            .is_some_and(|marked| marked == session)
+        {
+            summarized.remove(agent);
+            true
+        } else {
+            false
+        }
     }
 }

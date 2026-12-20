@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::accounts::AccountName;
+use crate::agents::effort::Effort;
 use crate::agents::roles::{
     CacheTtl, HandoffAt, Role, WorkerLimits, is_command_word as plain_word,
 };
@@ -23,6 +24,8 @@ pub struct ProjectConfig {
     pub max_file_bytes: u64,
     pub stall_minutes: u64,
     pub closed_workspace_days: u64,
+    /// The days after an agent's last use of a session past which `fld gc` removes the session's files from the folders fold owns.
+    pub session_days: u64,
     /// The minutes a new request in an area waits for a claim before fold tells the main agent and every area lead of it.
     pub request_escalate_minutes: u64,
     /// The minutes a worker's permission question waits for a person before fold denies the call and tells the worker's lead.
@@ -38,13 +41,16 @@ pub struct ProjectConfig {
     /// The settings of each worker role by role name, as `[roles.<role>]` sections; a role without one takes its defaults.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub roles: BTreeMap<String, RoleConfig>,
-    /// The host account whose Claude subscription every worker of the project and the main agent's `fld claude` run with; `None` for `default`, Claude Code's own login, which the key left out and `account = "default"` both mean, as does `account = "system-default"`.
+    /// The Claude subscription for Claude Code workers and `fld claude`; a missing key, `default` and `system-default` all select Claude Code's own login.
     #[serde(
         skip_serializing_if = "Option::is_none",
         deserialize_with = "stored_account"
     )]
     pub account: Option<AccountName>,
-    /// The Claude Code rules every worker of the project gets as `permissions.deny`, before the lists of its areas; each passes [`crate::roles::check_deny_rules`].
+    /// The login of each other provider an omp role reaches, by omp's provider id, as the `[accounts]` section. A provider without an entry, or with `default`, uses omp's own login for that provider. Anthropic is always `account`, which both Claude Code and omp use.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, AccountName>,
+    /// The rules every Claude Code worker gets as `permissions.deny`, before the lists of its areas; each passes [`crate::roles::check_deny_rules`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deny_commands: Vec<String>,
 }
@@ -79,18 +85,212 @@ impl WorkersConfig {
     }
 }
 
-/// One `[roles.<role>]` section. Every key is optional.
+/// The provider of every Claude Code model and of the project's `account`. omp names it the same way.
+pub const ANTHROPIC: &str = "anthropic";
+
+/// Whether `text` can be a provider id as omp names one, such as `anthropic` or `openai-codex`. fold keeps no list of providers: which ones a role can reach is what omp lists for a login on the host.
+pub fn is_provider(text: &str) -> bool {
+    (1..=64).contains(&text.len())
+        && text.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && text.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'-' | b'_')
+        })
+}
+
+/// The provider of an omp model `provider/id`, the part before the first `/`; `None` when the model has another form.
+pub fn omp_provider(model: &str) -> Option<&str> {
+    omp_model(model)
+        .then(|| model.split_once('/').map(|(provider, _)| provider))
+        .flatten()
+}
+
+crate::tasks::define_names!(
+    #[derive(
+        Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+    )]
+    #[serde(rename_all = "lowercase")]
+    pub enum Runtime {
+        #[default]
+        Claude = "claude",
+        Omp = "omp",
+    }
+);
+
+impl std::str::FromStr for Runtime {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Self::parse(text).ok_or("runtime must be \"claude\" or \"omp\"")
+    }
+}
+
+impl Runtime {
+    /// The harness's name for people.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Omp => "omp",
+        }
+    }
+
+    /// The provider whose account a launch of `model` on this runtime uses: Anthropic for every Claude Code model, the selector's provider for omp. `None` for an omp role without a model of the `provider/id` form.
+    pub fn provider_of(self, model: Option<&str>) -> Option<&str> {
+        match self {
+            Self::Claude => Some(ANTHROPIC),
+            Self::Omp => model.and_then(omp_provider),
+        }
+    }
+
+    /// The model's form, not proof of access. The daemon requires its development launcher for the seed model.
+    pub fn accepts_model(self, model: &str) -> bool {
+        match self {
+            Self::Omp => omp_model(model),
+            Self::Claude => claude_model(model),
+        }
+    }
+
+    /// Whether a launch may run `model`. A Claude Code worker keeps the custom gateway aliases that a legacy role, a task or a request can name, but never a model that names another provider.
+    pub fn admits_model(self, model: &str) -> bool {
+        match self {
+            Self::Omp => omp_model(model),
+            Self::Claude => {
+                claude_model(model)
+                    || (plain_word(model)
+                        && !model.contains('/')
+                        && !model.eq_ignore_ascii_case("astra")
+                        && !model.eq_ignore_ascii_case("gpt-6.3-astra"))
+            }
+        }
+    }
+
+    /// Check every pin before applying model precedence. A compatible request must not hide a task or area pinned to another provider.
+    pub fn check_models<'a>(
+        self,
+        role: Role,
+        model: Option<&str>,
+        overrides: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> Result<(), FoldError> {
+        self.check_with(role, model, overrides, Self::accepts_model)
+    }
+
+    /// [`Self::check_models`] for a start or launch, by [`Self::admits_model`]: a stored selection that the project could name before stays usable, while a model of another provider is still refused.
+    pub fn check_launch_models<'a>(
+        self,
+        role: Role,
+        model: Option<&str>,
+        overrides: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> Result<(), FoldError> {
+        self.check_with(role, model, overrides, Self::admits_model)
+    }
+
+    fn check_with<'a>(
+        self,
+        role: Role,
+        model: Option<&str>,
+        overrides: impl IntoIterator<Item = Option<&'a str>>,
+        allowed: fn(Self, &str) -> bool,
+    ) -> Result<(), FoldError> {
+        if self == Self::Omp && role != Role::Reviewer {
+            return Err(refused(
+                &format!("roles.{role}.runtime"),
+                "must be \"claude\"; only a reviewer can run with omp",
+            ));
+        }
+        let problem = match self {
+            Self::Claude => "must be a Claude Code model name or alias such as sonnet",
+            Self::Omp => {
+                "must be a model that omp lists, as provider/id such as \"anthropic/claude-sonnet-5-5\""
+            }
+        };
+        if !model.map_or(self == Self::Claude, |name| allowed(self, name)) {
+            return Err(refused(&format!("roles.{role}.model"), problem));
+        }
+        if overrides
+            .into_iter()
+            .flatten()
+            .any(|name| !allowed(self, name))
+        {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                format!("a model override for {role} {problem}"),
+            )
+            .with_hint("remove or change the incompatible model on the request, task or area before starting the worker"));
+        }
+        Ok(())
+    }
+}
+
+/// A `provider/id` model as omp selects one. The id may hold further `/`, as in `together/meta-llama/Llama-4`, and the characters omp's catalog uses in ids. Whether omp lists the model is checked against omp itself, not here.
+fn omp_model(model: &str) -> bool {
+    plain_word(model)
+        && model.split_once('/').is_some_and(|(provider, id)| {
+            is_provider(provider)
+                && id.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '~')
+                && id.bytes().all(|c| {
+                    c.is_ascii_alphanumeric()
+                        || matches!(
+                            c,
+                            b'.' | b'-' | b'_' | b':' | b'/' | b'@' | b'~' | b'+' | b'(' | b')'
+                        )
+                })
+        })
+}
+
+fn claude_model(model: &str) -> bool {
+    if !plain_word(model) {
+        return false;
+    }
+    if model == "fold-dev-stub" {
+        return true;
+    }
+    let name = model.strip_suffix("[1m]").unwrap_or(model);
+    if !name.contains('/') && (name == "fable" || crate::profiles::safe_model_label(name)) {
+        return true;
+    }
+    cloud_claude_id(name).is_some_and(crate::profiles::safe_model_label)
+}
+
+/// The `claude-…` model id inside a Bedrock or Vertex name of a Claude model, such as `claude-opus-5-5` in `us.anthropic.claude-opus-5-5-v1:0` or `claude-opus-5-5@20261101`.
+pub(crate) fn cloud_claude_id(name: &str) -> Option<&str> {
+    // Bedrock can name the inference profile by ARN. Vertex appends a date to the model id.
+    static CLOUD_ID: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"(?x)\A(?:
+                    (?:arn:aws(?:-us-gov|-cn)?:bedrock:[a-z0-9-]+:[0-9]*:(?:inference-profile|foundation-model)/)?
+                    (?:(?:us|eu|apac|global|au|jp)\.)?anthropic\.(claude-[a-z0-9-]+)(?:-v[0-9]+:[0-9]+)?
+                    |(claude-[a-z0-9-]+)@[0-9]{8}
+                )\z",
+            )
+        });
+    CLOUD_ID
+        .as_ref()
+        .ok()
+        .and_then(|pattern| pattern.captures(name))
+        .and_then(|groups| groups.get(1).or_else(|| groups.get(2)))
+        .map(|id| id.as_str())
+}
+
+/// One `[roles.<role>]` section. Without a runtime, the role uses Claude Code.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleConfig {
-    /// The Claude Code model name or alias, passed as `--model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<Runtime>,
+    /// The Claude Code model name or alias, or for omp a model `provider/id` that omp lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// The advisor model, a model name like `model`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advisor: Option<String>,
+    /// False disables the advisor for this role, even when the area or Claude Code sets one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisor_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<CacheTtl>,
+    /// The reasoning effort fold passes at each launch of the role's workers. Without it fold passes none, so the runtime's own default applies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
     /// Only for the short-lived roles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_minutes: Option<u64>,
@@ -104,6 +304,33 @@ pub struct RoleConfig {
         with = "handoff_value"
     )]
     pub handoff_at: Option<HandoffAt>,
+}
+
+impl RoleConfig {
+    /// Settings other than the runtime and model that a person must change before selecting omp.
+    pub fn omp_blocked(&self) -> Option<&'static str> {
+        self.omp_conflict().map(|(_, reason)| reason)
+    }
+
+    fn omp_conflict(&self) -> Option<(&'static str, &'static str)> {
+        if self.advisor.is_some() {
+            return Some(("advisor", "remove the advisor model before selecting omp"));
+        }
+        if self.advisor_enabled == Some(true) {
+            return Some((
+                "advisor_enabled",
+                "disable the advisor before selecting omp",
+            ));
+        }
+        if self
+            .mcp
+            .as_ref()
+            .is_some_and(|servers| servers.iter().any(|server| server != "fold"))
+        {
+            return Some(("mcp", "remove external MCP servers before selecting omp"));
+        }
+        None
+    }
 }
 
 /// `handoff_at` as the file writes it: an integer is a percent, a string a token count of [`HandoffAt::parse_tokens`]. [`HandoffAt::Default`] is the absence of the key, never a value.
@@ -155,9 +382,13 @@ mod handoff_value {
 /// A role's settings with the defaults filled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleSettings {
+    pub runtime: Runtime,
     pub model: Option<String>,
     pub advisor: Option<String>,
+    pub advisor_enabled: bool,
     pub cache_ttl: CacheTtl,
+    /// `None` leaves the effort to the runtime.
+    pub effort: Option<Effort>,
     /// `None` for a long-lived role, which never stops for being idle.
     pub idle_minutes: Option<u64>,
     pub mcp: Option<Vec<String>>,
@@ -224,8 +455,10 @@ fn stored_account<'de, D: serde::Deserializer<'de>>(
     Ok(Option::<AccountName>::deserialize(deserializer)?.and_then(AccountName::stored))
 }
 
-/// The top-level key that names the project's account.
+/// The top-level key that names the project's Anthropic account.
 pub const ACCOUNT_KEY: &str = "account";
+/// The section that names the account of each other provider.
+pub const ACCOUNTS_SECTION: &str = "accounts";
 
 /// The top-level key of the project's denied commands.
 pub const DENY_COMMANDS_KEY: &str = "deny_commands";
@@ -271,6 +504,7 @@ impl Default for ProjectConfig {
             max_file_bytes: 52_428_800,
             stall_minutes: 5,
             closed_workspace_days: 14,
+            session_days: 3,
             request_escalate_minutes: 10,
             permission_wait_minutes: 2,
             git: GitConfig::default(),
@@ -281,18 +515,50 @@ impl Default for ProjectConfig {
             main: MainConfig::default(),
             roles: BTreeMap::new(),
             account: None,
+            accounts: BTreeMap::new(),
             deny_commands: Vec::new(),
         }
     }
 }
 
 impl ProjectConfig {
+    /// The account the project selects for `provider`, `None` for the harness's own login: Claude Code's own login for a Claude Code role, omp's own login of that provider for an omp role.
+    pub fn account_for(&self, provider: &str) -> Option<&AccountName> {
+        if provider == ANTHROPIC {
+            self.account.as_ref()
+        } else {
+            self.accounts.get(provider)
+        }
+        .filter(|name| !name.is_default())
+    }
+
+    /// The runtimes of the roles whose model goes to `provider`, each once, in role order. The personal main session counts only while fold supervises it.
+    pub fn provider_runtimes(&self, provider: &str) -> Vec<Runtime> {
+        let mut runtimes = Vec::new();
+        for role in Role::ALL {
+            if role == Role::Main && !self.main.supervised {
+                continue;
+            }
+            let settings = self.role(role);
+            if settings.runtime.provider_of(settings.model.as_deref()) == Some(provider)
+                && !runtimes.contains(&settings.runtime)
+            {
+                runtimes.push(settings.runtime);
+            }
+        }
+        runtimes
+    }
+
     pub fn role(&self, role: Role) -> RoleSettings {
         let section = self.roles.get(role.as_str()).cloned().unwrap_or_default();
+        let runtime = section.runtime.unwrap_or_default();
         RoleSettings {
+            runtime,
             model: section.model,
             advisor: section.advisor,
+            advisor_enabled: runtime == Runtime::Claude && section.advisor_enabled.unwrap_or(true),
             cache_ttl: section.cache_ttl.unwrap_or(role.default_cache_ttl()),
+            effort: section.effort,
             idle_minutes: (!role.is_long_lived())
                 .then(|| section.idle_minutes.unwrap_or(DEFAULT_IDLE_MINUTES)),
             mcp: section.mcp,
@@ -344,15 +610,29 @@ impl ProjectConfig {
                 continue;
             }
             if key == ACCOUNT_KEY {
-                let name = value.as_str().ok_or_else(|| {
-                    refused(ACCOUNT_KEY, "must be the name of an account in quotes")
-                })?;
-                AccountName::parse(name).map_err(|_| {
-                    refused(
-                        ACCOUNT_KEY,
-                        "must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or digit",
-                    )
-                })?;
+                check_account_value(key, value)?;
+                continue;
+            }
+            if key == ACCOUNTS_SECTION {
+                let table = value
+                    .as_table()
+                    .ok_or_else(|| refused(key, "must be a table of provider = account"))?;
+                for (provider, value) in table {
+                    let name = format!("{ACCOUNTS_SECTION}.{provider}");
+                    if provider == ANTHROPIC {
+                        return Err(refused(
+                            &name,
+                            "is the top-level key account, which Claude Code and omp share",
+                        ));
+                    }
+                    if !is_provider(provider) {
+                        return Err(refused(
+                            &name,
+                            "must be a provider id as omp names it, such as openai-codex",
+                        ));
+                    }
+                    check_account_value(&name, value)?;
+                }
                 continue;
             }
             if key == DENY_COMMANDS_KEY {
@@ -370,10 +650,36 @@ impl ProjectConfig {
         if let Some(rules) = checked_denies {
             table.insert(DENY_COMMANDS_KEY.to_owned(), rules);
         }
-        table
-            .try_into()
-            .map_err(|error: toml::de::Error| invalid("config.toml is not valid", error.message()))
+        let config: Self = table.try_into().map_err(|error: toml::de::Error| {
+            invalid("config.toml is not valid", error.message())
+        })?;
+        if let Some(reviewer) = config.roles.get(Role::Reviewer.as_str())
+            && reviewer.runtime == Some(Runtime::Omp)
+            && let Some((key, reason)) = reviewer.omp_conflict()
+        {
+            return Err(refused(
+                &format!("roles.reviewer.{key}"),
+                &format!("conflicts with omp: {reason}"),
+            ));
+        }
+        Ok(config)
     }
+}
+
+fn check_account_value(key: &str, value: &toml::Value) -> Result<(), FoldError> {
+    let name = value
+        .as_str()
+        .ok_or_else(|| refused(key, "must be the name of an account in quotes"))?;
+    AccountName::parse(name).map_err(|_| {
+        refused(
+            key,
+            "must be 1 to 32 characters of a-z, 0-9, - and _, starting with a letter or digit",
+        )
+    })?;
+    if key != ACCOUNT_KEY && crate::profiles::looks_like_credential(name) {
+        return Err(refused(key, "must name an account, never a credential"));
+    }
+    Ok(())
 }
 
 /// The top-level keys outside a section come from the serialised defaults, so they cannot drift from the struct.
@@ -609,16 +915,74 @@ fn check_roles_section(value: &toml::Value) -> Result<(), FoldError> {
         let fields = value
             .as_table()
             .ok_or_else(|| refused(&section, "must be a table"))?;
+        let runtime = fields
+            .get("runtime")
+            .map(|value| {
+                value.as_str().and_then(Runtime::parse).ok_or_else(|| {
+                    refused(
+                        &format!("{section}.runtime"),
+                        "must be \"claude\" or \"omp\"",
+                    )
+                })
+            })
+            .transpose()?;
+        if let Some(runtime) = runtime {
+            runtime.check_models(role, fields.get("model").and_then(toml::Value::as_str), [])?;
+        }
         for (key, value) in fields {
             let name = format!("{section}.{key}");
             match key.as_str() {
+                "runtime" => {}
                 "model" | "advisor" => match value.as_str() {
-                    Some(model) if plain_word(model) => {}
+                    Some(model) if plain_word(model) => {
+                        // Legacy projects can name custom gateway aliases. Never treat a provider-qualified model or Astra as a Claude alias.
+                        if (key == "advisor" || runtime.is_none())
+                            && (runtime.is_some()
+                                || model.contains('/')
+                                || model.eq_ignore_ascii_case("astra")
+                                || model.eq_ignore_ascii_case("gpt-6.3-astra"))
+                            && !Runtime::Claude.accepts_model(model)
+                        {
+                            return Err(refused(
+                                &name,
+                                "must be a Claude Code model name or alias such as sonnet",
+                            ));
+                        }
+                    }
                     _ => return Err(refused(&name, "must be a model name such as sonnet")),
+                },
+                "advisor_enabled" => match value.as_bool() {
+                    None => return Err(refused(&name, "must be true or false")),
+                    Some(false) if fields.contains_key("advisor") => {
+                        return Err(refused(
+                            &name,
+                            &format!(
+                                "cannot be false with {section}.advisor; remove {section}.advisor or set advisor_enabled = true"
+                            ),
+                        ));
+                    }
+                    Some(_) => {}
                 },
                 "cache_ttl" => {
                     if value.as_str().and_then(CacheTtl::parse).is_none() {
                         return Err(refused(&name, "must be \"1h\" or \"5m\""));
+                    }
+                }
+                "effort" => {
+                    let runtime = runtime.unwrap_or_default();
+                    if !value
+                        .as_str()
+                        .and_then(Effort::parse)
+                        .is_some_and(|effort| effort.accepted(runtime))
+                    {
+                        return Err(refused(
+                            &name,
+                            &format!(
+                                "must be one of {} for {}",
+                                Effort::choices(runtime),
+                                runtime.label()
+                            ),
+                        ));
                     }
                 }
                 "idle_minutes" if role.is_long_lived() => {
@@ -763,6 +1127,9 @@ fn invalid(message: &str, reason: &str) -> FoldError {
 mod tests {
     use super::*;
 
+    /// An omp model of a provider other than Anthropic, as an example only.
+    const ASTRA: &str = "openai-codex/gpt-6.3-astra";
+
     fn uncommented_template() -> String {
         CONFIG_TEMPLATE
             .lines()
@@ -796,8 +1163,8 @@ mod tests {
         // No remote exists by default, so the template names the section in a comment only.
         assert!(CONFIG_TEMPLATE.contains("`[remotes.<name>]`"));
         assert_eq!(named, fields);
-        assert_eq!(fields.len(), 16);
-        assert_eq!(known_keys().len(), 10);
+        assert_eq!(fields.len(), 17);
+        assert_eq!(known_keys().len(), 11);
         // Only comments: the file as written changes nothing.
         let as_written = ProjectConfig::from_toml(CONFIG_TEMPLATE).unwrap();
         assert_eq!(as_written, ProjectConfig::default());
@@ -865,6 +1232,288 @@ mod tests {
     }
 
     #[test]
+    fn each_other_provider_has_its_own_account_and_defaults_to_omps_own_login() {
+        let config = ProjectConfig::from_toml(
+            "account = 'work-b'\n[accounts]\nopenai-codex = 'team-a'\nzai = 'default'\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.account_for("openai-codex").map(AccountName::as_str),
+            Some("team-a")
+        );
+        assert_eq!(
+            config.account_for(ANTHROPIC).map(AccountName::as_str),
+            Some("work-b")
+        );
+        assert_eq!(
+            config.account_for("zai"),
+            None,
+            "default is omp's own login"
+        );
+        assert_eq!(config.account_for("groq"), None);
+        assert_eq!(config.role(Role::Reviewer).runtime, Runtime::Claude);
+        assert_eq!(
+            ProjectConfig::from_toml(&toml::to_string(&config).unwrap()).unwrap(),
+            config
+        );
+        for (text, key) in [
+            ("[accounts]\nopenai-codex = ''", "accounts.openai-codex"),
+            (
+                "[accounts]\nopenai-codex = 'Work A'",
+                "accounts.openai-codex",
+            ),
+            (
+                "[accounts]\nopenai-codex = 'sk-token'",
+                "accounts.openai-codex",
+            ),
+            ("[accounts]\nopenai-codex = 5", "accounts.openai-codex"),
+            ("[accounts]\nanthropic = 'work-a'", "accounts.anthropic"),
+            ("[accounts]\n'Open AI' = 'work-a'", "accounts.Open AI"),
+            ("accounts = 'work-a'", "accounts"),
+        ] {
+            let error = ProjectConfig::from_toml(text).unwrap_err();
+            assert_eq!(error.details().unwrap()["key"], key, "{text}");
+            assert!(!error.message().contains("sk-token"));
+        }
+    }
+
+    #[test]
+    fn the_provider_follows_the_model_and_never_the_runtime() {
+        assert_eq!(Runtime::Claude.provider_of(Some("sonnet")), Some(ANTHROPIC));
+        assert_eq!(Runtime::Claude.provider_of(None), Some(ANTHROPIC));
+        assert_eq!(
+            Runtime::Omp.provider_of(Some("anthropic/claude-sonnet-5-5")),
+            Some(ANTHROPIC)
+        );
+        assert_eq!(Runtime::Omp.provider_of(Some(ASTRA)), Some("openai-codex"));
+        assert_eq!(
+            Runtime::Omp.provider_of(Some("together/meta-llama/Llama-4")),
+            Some("together")
+        );
+        assert_eq!(Runtime::Omp.provider_of(Some("sonnet")), None);
+        assert_eq!(Runtime::Omp.provider_of(None), None);
+    }
+
+    #[test]
+    fn an_omp_reviewer_never_inherits_a_claude_advisor_or_changes_the_author() {
+        let config = ProjectConfig::from_toml(&format!(
+            "[roles.task_worker]\nmodel = 'sonnet'\n[roles.reviewer]\nruntime = 'omp'\nmodel = '{ASTRA}'\nmcp = ['fold']"
+        )).unwrap();
+        let reviewer = config.role(Role::Reviewer);
+        assert_eq!(reviewer.runtime, Runtime::Omp);
+        assert_eq!(reviewer.model.as_deref(), Some(ASTRA));
+        assert_eq!(
+            crate::roles::resolve_advisor(Role::Reviewer, None, &reviewer),
+            None
+        );
+        assert!(config.accounts.is_empty());
+        let author = config.role(Role::TaskWorker);
+        assert_eq!(author.runtime, Runtime::Claude);
+        assert_eq!(author.model.as_deref(), Some("sonnet"));
+        assert!(author.advisor_enabled);
+        assert_eq!(
+            ProjectConfig::from_toml(&toml::to_string(&config).unwrap()).unwrap(),
+            config
+        );
+    }
+
+    #[test]
+    fn omp_rejects_every_other_role_even_with_the_right_model() {
+        for role in Role::ALL {
+            if role == Role::Reviewer {
+                continue;
+            }
+            let error = ProjectConfig::from_toml(&format!(
+                "[roles.{role}]\nruntime = 'omp'\nmodel = '{ASTRA}'"
+            ))
+            .unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_CONFIG);
+            assert_eq!(
+                error.details().unwrap()["key"],
+                format!("roles.{role}.runtime")
+            );
+        }
+    }
+
+    #[test]
+    fn incompatible_reviewer_options_name_the_key_to_change() {
+        let omp = format!("runtime = 'omp'\nmodel = '{ASTRA}'");
+        for (settings, key) in [
+            ("runtime = 'unknown'", "runtime"),
+            ("runtime = 1", "runtime"),
+            ("runtime = 'omp'", "model"),
+            ("runtime = 'omp'\nmodel = 'sonnet'", "model"),
+            (
+                "runtime = 'omp'\nmodel = 'Anthropic/claude-sonnet-5-5'",
+                "model",
+            ),
+            ("runtime = 'omp'\nmodel = 'gpt-6.3-astra'", "model"),
+            (&format!("runtime = 'claude'\nmodel = '{ASTRA}'"), "model"),
+            (&format!("model = '{ASTRA}'"), "model"),
+            (&format!("advisor = '{ASTRA}'"), "advisor"),
+            (&format!("{omp}\nadvisor = 'opus'"), "advisor"),
+            (&format!("{omp}\nadvisor_enabled = true"), "advisor_enabled"),
+            (&format!("{omp}\nmcp = ['fold', 'other']"), "mcp"),
+        ] {
+            let error =
+                ProjectConfig::from_toml(&format!("[roles.reviewer]\n{settings}")).unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_CONFIG, "{settings}");
+            assert_eq!(
+                error.details().unwrap()["key"],
+                format!("roles.reviewer.{key}"),
+                "{settings}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_compatible_override_cannot_hide_a_pin_for_another_provider() {
+        for (runtime, model, wrong) in [
+            (Runtime::Omp, ASTRA, "opus"),
+            (Runtime::Claude, "sonnet", ASTRA),
+        ] {
+            for pins in [
+                [Some(model), None, Some(wrong)],
+                [Some(wrong), Some(model), None],
+            ] {
+                let error = runtime
+                    .check_models(Role::Reviewer, Some(model), pins)
+                    .unwrap_err();
+                assert_eq!(error.code(), codes::INVALID_REQUEST);
+            }
+            runtime
+                .check_models(Role::Reviewer, Some(model), [None, Some(model)])
+                .unwrap();
+        }
+        assert!(
+            Runtime::Omp
+                .check_models(Role::Reviewer, None, [Some(ASTRA)])
+                .is_err()
+        );
+        assert!(
+            Runtime::Claude
+                .check_models(
+                    Role::TaskWorker,
+                    Some("opus"),
+                    [Some("sonnet"), Some("haiku")]
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_launch_keeps_claude_gateway_aliases_but_never_another_provider() {
+        for alias in [
+            "corp-gateway-sonnet",
+            "my_alias",
+            "sonnet",
+            "claude-opus-5-5",
+        ] {
+            assert!(Runtime::Claude.admits_model(alias), "{alias}");
+            Runtime::Claude
+                .check_launch_models(Role::TaskWorker, Some(alias), [Some(alias)])
+                .unwrap();
+        }
+        assert!(!Runtime::Claude.accepts_model("corp-gateway-sonnet"));
+        for foreign in [ASTRA, "openai/gpt-6.4", "gpt-6.3-astra", "Astra", "a b", ""] {
+            assert!(!Runtime::Claude.admits_model(foreign), "{foreign}");
+            assert!(
+                Runtime::Claude
+                    .check_launch_models(Role::TaskWorker, None, [Some(foreign)])
+                    .is_err()
+            );
+        }
+        assert!(Runtime::Claude.admits_model(
+            "arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-sonnet-5-5"
+        ));
+        for model in ["corp-gateway-sonnet", "claude-sonnet-5-5"] {
+            assert!(!Runtime::Omp.admits_model(model));
+            assert!(
+                Runtime::Omp
+                    .check_launch_models(Role::Reviewer, Some(ASTRA), [Some(model)])
+                    .is_err()
+            );
+        }
+        assert!(
+            Runtime::Omp
+                .check_launch_models(Role::TaskWorker, Some(ASTRA), [])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn omp_accepts_a_model_of_any_provider_in_omps_selector_form() {
+        for model in [
+            ASTRA,
+            "anthropic/claude-sonnet-5-5",
+            "openai/gpt-6.3-astra",
+            "together/meta-llama/Llama-4-Maverick",
+            "cloudflare-ai-gateway/workers-ai/@cf/daily-co/phonellm-mini-alpha-2",
+            "kilo/~anthropic/claude-fable-latest",
+            "nanogpt/Llama-3.3+(3.1v3.3)-70B",
+        ] {
+            assert!(Runtime::Omp.accepts_model(model), "{model}");
+            ProjectConfig::from_toml(&format!(
+                "[roles.reviewer]\nruntime = 'omp'\nmodel = '{model}'\nmcp = ['fold']"
+            ))
+            .unwrap();
+        }
+        for model in [
+            "claude-sonnet-5-5",
+            "sonnet",
+            "gpt-6.3-astra",
+            "openai-codex/",
+            "openai-codex/-x",
+            "openai-codex/gpt 6",
+            "openai-codex/gpt$6",
+            "Anthropic/claude-sonnet-5-5",
+            "/gpt-6",
+            "-anthropic/claude",
+        ] {
+            assert!(!Runtime::Omp.accepts_model(model), "{model}");
+        }
+        assert!(!Runtime::Claude.accepts_model("openai-codex/gpt-6.4"));
+    }
+
+    #[test]
+    fn only_supported_models_can_be_pinned_or_set_with_an_explicit_runtime() {
+        for name in [
+            "fable",
+            "opus[1m]",
+            "haiku",
+            "sonnet",
+            "opusplan",
+            "default",
+            "best",
+            "claude-fable-5-2",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "arn:aws:bedrock:us-east-1:1:inference-profile/us.anthropic.claude-sonnet-5-5",
+            "claude-opus-4-5@20251101",
+        ] {
+            let settings = format!("[roles.main]\nruntime = 'claude'\nmodel = '{name}'");
+            ProjectConfig::from_toml(&settings).unwrap();
+        }
+        for name in [
+            ASTRA,
+            "astra",
+            "gpt-6.3-astra",
+            "openai/claude-opus-5-5",
+            "sk-ant-hidden",
+            "claude-sk-ant-hidden",
+            "-x",
+            "opus haiku",
+            "",
+        ] {
+            assert!(!Runtime::Claude.accepts_model(name));
+            let settings = format!("[roles.main]\nruntime = 'claude'\nmodel = '{name}'");
+            let error = ProjectConfig::from_toml(&settings).unwrap_err();
+            assert_eq!(error.details().unwrap()["key"], "roles.main.model");
+            assert!(!error.message().contains("hidden"));
+        }
+    }
+
+    #[test]
     fn the_workers_and_roles_sections_set_limits_and_role_settings() {
         let config = ProjectConfig::from_toml(
             "[workers]\ntask_worker = 5\nreviewer = 2\nmax_per_area = 1\n[roles.task_worker]\nmodel = \"sonnet\"\nadvisor = \"opus\"\ncache_ttl = \"1h\"\nidle_minutes = 3\nmcp = [\"fold\", \"pencil\"]\n[roles.area_lead]\ncache_ttl = \"5m\"\n",
@@ -921,6 +1570,88 @@ mod tests {
             defaults.role(Role::TaskWorker).cache_ttl,
             CacheTtl::FiveMinutes
         );
+    }
+
+    #[test]
+    fn advisor_enabled_is_optional_per_role_and_round_trips_without_changing_legacy_settings() {
+        let config = ProjectConfig::from_toml(
+            "[roles.reviewer]\nadvisor_enabled = false\nmodel = \"opus\"\n\
+              [roles.task_worker]\nadvisor_enabled = true\nadvisor = \"fable\"\n\
+              [roles.area_lead]\nadvisor = \"opus\"\n",
+        )
+        .unwrap();
+        let reviewer = config.role(Role::Reviewer);
+        assert!(!reviewer.advisor_enabled);
+        assert_eq!(reviewer.model.as_deref(), Some("opus"));
+        assert!(config.role(Role::TaskWorker).advisor_enabled);
+        assert!(config.role(Role::AreaLead).advisor_enabled);
+        assert!(config.role(Role::ReviewLead).advisor_enabled);
+        let written = toml::to_string(&config).unwrap();
+        assert_eq!(ProjectConfig::from_toml(&written).unwrap(), config);
+        assert_eq!(config.roles["area_lead"].advisor_enabled, None);
+    }
+
+    #[test]
+    fn effort_is_optional_per_role_and_round_trips() {
+        let config = ProjectConfig::from_toml(
+            "[roles.task_worker]\neffort = \"medium\"\n\
+              [roles.reviewer]\nruntime = \"omp\"\nmodel = \"anthropic/claude-sonnet-5-5\"\neffort = \"minimal\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.role(Role::TaskWorker).effort, Some(Effort::Medium));
+        assert_eq!(config.role(Role::Reviewer).effort, Some(Effort::Minimal));
+        assert_eq!(config.role(Role::AreaLead).effort, None);
+        let written = toml::to_string(&config).unwrap();
+        assert!(written.contains("effort = \"medium\""), "{written}");
+        assert_eq!(ProjectConfig::from_toml(&written).unwrap(), config);
+        let legacy = ProjectConfig::from_toml("[roles.task_worker]\nmodel = \"opus\"\n").unwrap();
+        assert!(!toml::to_string(&legacy).unwrap().contains("effort"));
+        assert_eq!(legacy.role(Role::TaskWorker).effort, None);
+    }
+
+    #[test]
+    fn an_effort_the_role_runtime_does_not_take_names_the_key_and_the_choices() {
+        for (text, key, choices) in [
+            (
+                "[roles.task_worker]\neffort = \"minimal\"",
+                "roles.task_worker.effort",
+                "low, medium, high, xhigh, max for Claude Code",
+            ),
+            (
+                "[roles.main]\neffort = \"auto\"",
+                "roles.main.effort",
+                "low, medium, high, xhigh, max for Claude Code",
+            ),
+            (
+                "[roles.reviewer]\nruntime = \"omp\"\nmodel = \"openai-codex/gpt-6.3-astra\"\neffort = \"off\"",
+                "roles.reviewer.effort",
+                "minimal, low, medium, high, xhigh, max for omp",
+            ),
+            (
+                "[roles.area_lead]\neffort = 3",
+                "roles.area_lead.effort",
+                "low, medium, high, xhigh, max for Claude Code",
+            ),
+        ] {
+            let error = ProjectConfig::from_toml(text).unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_CONFIG, "{text}");
+            assert_eq!(error.details().unwrap()["key"], key, "{text}");
+            assert!(error.message().contains(choices), "{}", error.message());
+        }
+    }
+
+    #[test]
+    fn a_disabled_advisor_cannot_name_an_advisor_in_the_same_role() {
+        let error = ProjectConfig::from_toml(
+            "[roles.reviewer]\nadvisor_enabled = false\nadvisor = \"opus\"\n",
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), codes::INVALID_CONFIG);
+        assert_eq!(
+            error.details().unwrap()["key"],
+            "roles.reviewer.advisor_enabled"
+        );
+        assert!(error.message().contains("remove roles.reviewer.advisor"));
     }
 
     #[test]
@@ -1043,6 +1774,14 @@ mod tests {
             (
                 "[roles.task_worker]\nadvisor = 3",
                 "roles.task_worker.advisor",
+            ),
+            (
+                "[roles.reviewer]\nadvisor_enabled = \"false\"",
+                "roles.reviewer.advisor_enabled",
+            ),
+            (
+                "[roles.main]\nadvisor_enabled = 0",
+                "roles.main.advisor_enabled",
             ),
             (
                 "[roles.task_worker]\ncache_ttl = \"2h\"",

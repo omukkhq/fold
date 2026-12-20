@@ -2,9 +2,12 @@ pub mod actor;
 pub mod agents;
 pub mod assets;
 pub mod auth;
+pub mod candidates;
 pub mod diff;
 pub mod error;
 pub mod events;
+mod goal_controls;
+pub mod goals;
 pub mod hooks;
 pub mod host;
 pub mod messages;
@@ -40,8 +43,11 @@ fn guarded_routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .merge(agents::routes())
         .merge(auth::sign_in_routes())
+        .merge(candidates::routes())
         .merge(diff::routes())
         .merge(events::routes())
+        .merge(goal_controls::routes())
+        .merge(goals::routes())
         .merge(hooks::routes())
         .merge(messages::routes())
         .merge(projects::routes())

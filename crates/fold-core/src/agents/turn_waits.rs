@@ -387,19 +387,31 @@ pub const NETWORK_WAIT_HINT: &str = "fold runs each waiting turn again once the 
 /// What a human knows and can do of turns that wait for a usage limit.
 pub const LIMIT_WAIT_HINT: &str = "fold runs each waiting turn again after the reset; pause the agents to start no new turns until then";
 
-/// The words of the project's one item for turns whose login the API refused, when the project runs on `account`, `None` for Claude Code's own login: `The token of work-a was refused` or `Claude Code's login was refused`.
+/// The same when no message gave the reset, such as omp's errors, which carry no reset field. It leaves [`crate::recovery::RESET_UNKNOWN`] out: each surface says it from the item's empty reset fields, so a line that shows both the limit and this hint says it once.
+pub const LIMIT_UNKNOWN_RESET_HINT: &str = "fold tries one waiting turn again with a growing wait, and its success runs the others; pause the agents to start no new turns until then";
+
+/// The hint of a usage limit wait, by whether its reset is known.
+pub fn limit_wait_hint(reset_known: bool) -> &'static str {
+    if reset_known {
+        LIMIT_WAIT_HINT
+    } else {
+        LIMIT_UNKNOWN_RESET_HINT
+    }
+}
+
+/// The title of a refused Claude Code login. A named account can hold a login of each harness, so the title names the harness; its Claude Code login is a native login or a setup token.
 pub fn login_refused_title(account: Option<&AccountName>) -> String {
     match account.filter(|name| !name.is_default()) {
-        Some(name) => format!("The token of {name} was refused"),
+        Some(name) => format!("The Claude Code login of {name} was refused"),
         None => "Claude Code's login was refused".to_owned(),
     }
 }
 
-/// What a human does about turns whose login the API refused, when the refused login is `account`'s, `None` for Claude Code's own login: a new token for an account, a new login for Claude Code, or, when `can_switch` says that another account can be chosen, a switch to it. Each of these runs the waiting turns again at once.
+/// A switch is actionable only if the host offers another eligible account.
 pub fn login_wait_hint(account: Option<&AccountName>, can_switch: bool) -> String {
     let fix = match account.filter(|name| !name.is_default()) {
         Some(name) => format!(
-            "run `claude setup-token` for a new token and `fld account update {name}` with it on stdin"
+            "for a native login on Linux, run `fld account login NEW` with a new name, then `fld account use NEW` in this project; for a setup token, use `fld account update {name}` with a new token on stdin"
         ),
         None => "run `claude login` on the daemon's host".to_owned(),
     };
@@ -408,7 +420,7 @@ pub fn login_wait_hint(account: Option<&AccountName>, can_switch: bool) -> Strin
     } else {
         ""
     };
-    format!("{fix}{switch}; fold then runs each waiting turn again at once")
+    format!("{fix}{switch}; fold retries affected turns when their workers can continue")
 }
 
 #[cfg(test)]
@@ -549,7 +561,7 @@ mod tests {
         );
         assert_eq!(
             login_refused_title(Some(&named)),
-            "The token of work-a was refused"
+            "The Claude Code login of work-a was refused"
         );
         assert_eq!(login_refused_title(None), "Claude Code's login was refused");
         assert_eq!(
@@ -578,6 +590,16 @@ mod tests {
         assert_eq!(
             limit(LimitKind::Weekly, None).unwrap().group(),
             WaitGroup::limit(LimitKind::Weekly)
+        );
+    }
+
+    #[test]
+    fn an_unknown_reset_has_its_own_hint() {
+        assert_eq!(limit_wait_hint(true), LIMIT_WAIT_HINT);
+        assert_eq!(limit_wait_hint(false), LIMIT_UNKNOWN_RESET_HINT);
+        assert!(
+            !LIMIT_UNKNOWN_RESET_HINT.contains(crate::recovery::RESET_UNKNOWN),
+            "the surfaces say it from the fields"
         );
     }
 

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO task_expected_paths (task_id, position, path) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "0d5afb11a70b2ddebf5b628b0559943a2a5d8b496b727396cef8c4f5baa7dc71"
+}

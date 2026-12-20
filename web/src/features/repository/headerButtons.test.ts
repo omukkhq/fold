@@ -36,6 +36,7 @@ const input = (fields: Partial<HeaderInput> = {}): HeaderInput => ({
   git: undefined,
   needsYou: [],
   stash: false,
+  conflicts: false,
   ...fields,
 });
 
@@ -82,10 +83,10 @@ describe("folderNeedsPerson", () => {
 describe("headerButtons", () => {
   it("shows each button that has something to show, in a fixed order", () => {
     expect(
-      headerButtons(input({ shared: true, git: git(), stash: true })).map(
-        (b) => b.panel,
-      ),
-    ).toEqual(["folder", "shared", "git", "stash"]);
+      headerButtons(
+        input({ shared: true, git: git(), stash: true, conflicts: true }),
+      ).map((b) => b.panel),
+    ).toEqual(["folder", "shared", "git", "stash", "conflicts"]);
   });
 
   it("leaves out a button whose panel would be empty", () => {

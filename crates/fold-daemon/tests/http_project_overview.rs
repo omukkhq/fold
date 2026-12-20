@@ -350,6 +350,7 @@ async fn the_socket_names_the_daemons_version_port_process_and_shell_read() {
         body,
         json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "dev_launcher": cfg!(feature = "dev-launcher"),
             "listen": "127.0.0.1:47123",
             "pid": 4242,
             "started_at": 1_790_000_000_000_i64,

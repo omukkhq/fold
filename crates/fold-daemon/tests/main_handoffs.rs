@@ -228,6 +228,80 @@ async fn the_text_route_answers_null_for_a_main_without_a_note_and_for_another_a
 }
 
 #[tokio::test]
+async fn main_handoff_names_exact_human_decisions_but_not_terminal_consent() {
+    let harness = main_harness().await;
+    harness
+        .call(MAIN, "write_handoff", json!({"text": "Await review"}))
+        .await;
+    tick(&harness);
+    append(
+        &harness,
+        types::GOAL_DECIDED,
+        "human:ana",
+        json!({"goal":"G-2","version":4,"action":"approve"}),
+        1,
+    )
+    .await;
+    append(
+        &harness,
+        types::GOAL_DELEGATION_GRANTED,
+        "human:ana",
+        json!({"goal":"G-2","version":4}),
+        1,
+    )
+    .await;
+    append(
+        &harness,
+        types::GOAL_DELEGATION_REVOKED,
+        "human:bea",
+        json!({"goal":"G-2","version":4}),
+        1,
+    )
+    .await;
+    append(
+        &harness,
+        types::PLAN_DECIDED,
+        MAIN,
+        json!({"plan":"personal","version":1,"action":"terminal_consent"}),
+        1,
+    )
+    .await;
+    append(
+        &harness,
+        types::PLAN_DECIDED,
+        "human:bea",
+        json!({"plan":"sync","version":2,"action":"request_changes"}),
+        1,
+    )
+    .await;
+    assert_eq!(
+        listed(&session_start(&harness, MAIN).await),
+        [
+            (
+                "goal.decided".to_owned(),
+                "G-2 version 4: approve".to_owned(),
+                Value::Null
+            ),
+            (
+                "goal.delegation_granted".to_owned(),
+                "G-2 version 4: delegation granted".to_owned(),
+                Value::Null
+            ),
+            (
+                "goal.delegation_revoked".to_owned(),
+                "G-2 version 4: delegation withdrawn".to_owned(),
+                Value::Null
+            ),
+            (
+                "plan.decided".to_owned(),
+                "sync version 2: request_changes".to_owned(),
+                Value::Null
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn main_session_start_lists_the_changes_of_main_and_humans_after_its_newest_note() {
     let harness = main_harness().await;
     give_role(&harness.handle.store, "lead", Role::AreaLead, None).await;

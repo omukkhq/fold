@@ -20,17 +20,23 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentView } from "@/api/agents";
 import { keys } from "@/api/keys";
 import type { Session } from "@/api/session";
-import type { QueuedStartEntry, WorkerList } from "@/api/workers";
+import type {
+  QueuedStartEntry,
+  WorkerList,
+  WorkerProcess,
+} from "@/api/workers";
 import type { AgentsSearch } from "@/features/workers/search";
 import { applyEvent } from "@/live/apply";
+import { liveStatusStore } from "@/live/status";
 import { agent } from "@/test/agents";
 import { byContent } from "@/test/content";
-import { projectCost, tokens } from "@/test/cost";
+import { helper, projectCost, tokens } from "@/test/cost";
 import { localDayStart } from "@/format/days";
 import { errorReply, stubFetch, type StubReply } from "@/test/stubFetch";
 import {
   areaEntry,
   permissionQuestion,
+  providerAccount,
   workerList,
   workerProcess,
 } from "@/test/workers";
@@ -38,10 +44,23 @@ import { AgentsScreen } from "./AgentsScreen";
 
 afterEach(() => {
   cleanup();
+  liveStatusStore.reset();
   vi.unstubAllGlobals();
 });
 
 const BASE = "/api/v1/projects/demo";
+
+const launched = {
+  account: "work-a",
+  runtime: "claude",
+  native: true,
+  running: true,
+  model: "sonnet",
+  advisor: "opus",
+  effort: "medium",
+} satisfies NonNullable<WorkerProcess["route"]>;
+
+const selection = { account: "work-b", accounts: ["work-a", "work-b"] };
 
 const team = workerList({
   areas: [areaEntry("web", "frontend", { lead: "web-lead" })],
@@ -57,8 +76,20 @@ const team = workerList({
     workerProcess("review", { role: "review_lead", area: null, state: "idle" }),
   ],
   roles: [
-    { role: "area_lead", cache_ttl: "1h", model: null },
-    { role: "review_lead", cache_ttl: "1h", model: null },
+    {
+      role: "area_lead",
+      runtime: "claude",
+      cache_ttl: "1h",
+      effort: null,
+      model: null,
+    },
+    {
+      role: "review_lead",
+      runtime: "claude",
+      cache_ttl: "1h",
+      effort: null,
+      model: null,
+    },
   ],
 });
 
@@ -219,6 +250,408 @@ describe("AgentsScreen", () => {
     ).toContain("Stopping…");
     expect(
       within(row("review")).getByText("waiting for its next turn"),
+    ).toBeTruthy();
+  });
+
+  it("keeps the selection, launch, requested override and latest model distinct", async () => {
+    stubFetch(routes());
+    await setup(
+      [agent("main")],
+      workerList({
+        account: selection,
+        workers: [
+          workerProcess("web-lead", {
+            route: launched,
+            requested_model: "haiku",
+            model: "claude-sonnet-4-6",
+            previous_sessions: [
+              {
+                session_id: "abcd1234-ended",
+                reason: "account_changed",
+                ended_at: 1,
+                account: "work-old",
+              },
+            ],
+          }),
+        ],
+      }),
+    );
+    expect(row("main").textContent).not.toContain("work-b");
+    const lead = within(row("web-lead"));
+    for (const fact of [
+      "Selected work-b",
+      "Running on work-a (Claude Code)",
+      "Runtime Claude Code",
+      "Launch model sonnet",
+      "Advisor opus",
+      "Effort medium (set by fold)",
+      "Model override haiku",
+      "Sign-in Separate profile",
+    ]) {
+      expect(lead.getByText(byContent(fact))).toBeTruthy();
+    }
+    const detail = within(await openRow("web-lead"));
+    expect(detail.getByText("Selected").nextElementSibling?.textContent).toBe(
+      "work-b",
+    );
+    expect(detail.getByText("Running on").nextElementSibling?.textContent).toBe(
+      "work-a (Claude Code)",
+    );
+    expect(detail.getByText("Runtime").nextElementSibling?.textContent).toBe(
+      "Claude Code",
+    );
+    expect(
+      detail.getByText("Latest model").nextElementSibling?.textContent,
+    ).toBe("claude-sonnet-4-6");
+    expect(
+      detail.getByText(/abcd1234 · work-old · binding changed/),
+    ).toBeTruthy();
+  });
+
+  it("shows an omp reviewer's own login and launch without presenting unknown cost as zero", async () => {
+    const run = workerProcess("review-1", {
+      role: "reviewer",
+      area: null,
+      state: "idle",
+      proposals: ["P-1"],
+      route: {
+        runtime: "omp",
+        account: "gpt-1",
+        running: true,
+        native: false,
+        model: "openai-codex/gpt-6.3-astra",
+      },
+      waits_for: "login",
+      cost_micro_usd: 0,
+      transcript: null,
+    });
+    const list = workerList({
+      workers: [run],
+      account: selection,
+      providers: [
+        providerAccount("anthropic", selection.account, selection.accounts),
+        providerAccount("openai-codex", "gpt-2", ["gpt-1", "gpt-2", "gpt-3"]),
+      ],
+    });
+    const calls = stubFetch(
+      routes({
+        [`GET ${BASE}/workers`]: { body: list },
+        [`PUT ${BASE}/account`]: errorReply(409, "stale_version"),
+      }),
+    );
+    await setup([], list);
+    const line = row("review-1").textContent;
+    expect(line).toContain("Running on gpt-1");
+    expect(line).toContain("Selected gpt-2");
+    // A launch that passed no effort ran at the runtime's default, which no runtime reports.
+    expect(line).not.toContain("Effort");
+    expect(line).not.toContain("work-b");
+    expect(line).toContain("Runtime omp");
+    expect(line).toContain("Unavailable");
+    expect(
+      within(await openRow("review-1")).queryByText("Transcript"),
+    ).toBeNull();
+    expect(screen.getByText("1 reviewer waits.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "To wait, do nothing. fold tries the waiting turns again when the gpt-2 login works.",
+      ),
+    ).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Switch account" }),
+    );
+    expect(screen.queryByRole("menuitem", { name: /^work-a/ })).toBeNull();
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /^gpt-3/ }),
+    );
+    await screen.findByText(/The selection changed/);
+    expect(calls.find((call) => call.method === "PUT")?.body).toEqual({
+      provider: "openai-codex",
+      expected_account: "gpt-2",
+      account: "gpt-3",
+    });
+  });
+
+  it("requires a fresh handoff decision if the selected destination changes while the dialog is open", async () => {
+    const astra = "openai-codex/gpt-6.3-astra";
+    const run = workerProcess("review-1", {
+      role: "reviewer",
+      area: null,
+      state: "idle",
+      proposals: ["P-1"],
+      route: launched,
+      planned_runtime: "claude",
+      planned_model: "sonnet",
+    });
+    const list = workerList({
+      workers: [run],
+      roles: [
+        {
+          role: "reviewer",
+          runtime: "omp",
+          model: astra,
+          cache_ttl: "1h",
+          effort: null,
+        },
+      ],
+      account: selection,
+      providers: [
+        providerAccount("anthropic", selection.account, selection.accounts),
+        providerAccount("openai-codex", "gpt-1", ["gpt-1", "gpt-2"]),
+      ],
+    });
+    const updated = {
+      ...list,
+      providers: [
+        providerAccount("anthropic", selection.account, selection.accounts),
+        providerAccount("openai-codex", "gpt-2", ["gpt-2"]),
+      ],
+    };
+    const calls = stubFetch(
+      routes({
+        [`GET ${BASE}/workers`]: { body: updated },
+        [`GET ${BASE}/agents`]: { body: { agents: [] } },
+        [`POST ${BASE}/workers/review-1/apply-settings`]: { status: 204 },
+      }),
+    );
+    const client = await setup([], list);
+    const handoff = { name: "Continue with current role settings" };
+    await userEvent.click(await screen.findByRole("button", handoff));
+    expect((await screen.findByRole("dialog")).textContent).toContain(
+      "OpenAI Codex · gpt-1",
+    );
+    act(() => {
+      client.setQueryData(keys.workers("demo"), updated);
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
+    await userEvent.click(await screen.findByRole("button", handoff));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("P-1");
+    expect(dialog.textContent).toContain("OpenAI Codex · gpt-2");
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Confirm handoff" }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(
+      calls.filter((call) => call.method === "POST").map((call) => call.body),
+    ).toEqual([
+      {
+        expected_session: run.session_id,
+        expected_runtime: "omp",
+        expected_model: astra,
+        expected_account: "gpt-2",
+      },
+    ]);
+  });
+
+  it("does not offer to replace a busy or overridden assignment, or one waiting for permission", async () => {
+    const worker = workerProcess("web-lead", {
+      state: "idle",
+      route: launched,
+      planned_runtime: "claude",
+      planned_model: "sonnet",
+    });
+    stubFetch(
+      routes({
+        [`GET ${BASE}/worker-questions`]: {
+          body: { items: [permissionQuestion({ worker: "web-lead" })] },
+        },
+      }),
+    );
+    await setup(
+      [],
+      workerList({
+        roles: [
+          {
+            role: "area_lead",
+            runtime: "claude",
+            model: "opus",
+            cache_ttl: "1h",
+            effort: null,
+          },
+        ],
+        workers: [
+          worker,
+          { ...worker, name: "busy", state: "working" },
+          { ...worker, name: "pinned", requested_model: "sonnet" },
+        ],
+      }),
+    );
+    await screen.findByText("Answer the permission request first.");
+    expect(row("busy").textContent).toContain("Wait until the worker is idle.");
+    expect(row("pinned").textContent).toContain(
+      "A model override takes precedence.",
+    );
+    expect(
+      screen.queryByRole("button", {
+        name: "Continue with current role settings",
+      }),
+    ).toBeNull();
+  });
+
+  it("shows a known running account but no fallback selection when config is unavailable", async () => {
+    stubFetch(routes());
+    await setup(
+      [],
+      workerList({
+        limits: null,
+        workers: [workerProcess("web-lead", { route: launched })],
+      }),
+    );
+    expect(
+      screen.getByText("Selection unknown · Check .fold/config.toml"),
+    ).toBeTruthy();
+    expect(screen.queryByText("default")).toBeNull();
+    expect(row("web-lead").textContent).toContain("Running on work-a");
+    const detail = within(await openRow("web-lead"));
+    expect(detail.getByText("Selection").nextElementSibling?.textContent).toBe(
+      "Unknown",
+    );
+    expect(detail.getByText("Running on").nextElementSibling?.textContent).toBe(
+      "work-a (Claude Code)",
+    );
+    expect(detail.queryByText("default")).toBeNull();
+  });
+
+  it("distinguishes a paused worker's last launch from an unrecorded or failed launch", async () => {
+    stubFetch(routes());
+    await setup(
+      [],
+      workerList({
+        account: { account: "removed", accounts: ["work-a"] },
+        pause: { paused_since: 1, paused_by: "human:ana" },
+        workers: [
+          workerProcess("web-lead", {
+            state: "idle",
+            route: { ...launched, running: false },
+          }),
+          workerProcess("review", {
+            role: "review_lead",
+            area: null,
+            state: "failed",
+            failed_reason: "account_not_found",
+          }),
+        ],
+      }),
+    );
+    expect(
+      screen.getByText(/Not available on this host/).textContent,
+    ).toContain("Project paused");
+    expect(within(row("web-lead")).getByText("paused")).toBeTruthy();
+    expect(
+      within(row("web-lead")).getByText(
+        byContent("Last launch work-a (Claude Code)"),
+      ),
+    ).toBeTruthy();
+    expect(row("web-lead").textContent).toContain("Binding Inactive");
+    expect(row("web-lead").textContent).not.toContain("Running on");
+    expect(row("review").textContent).toContain("No binding recorded");
+    expect(row("review").textContent).not.toContain("Runtime");
+    expect(row("review").textContent).toContain("account not found");
+    expect((await openRow("review")).textContent).toContain(
+      "Check the selected account in Settings.",
+    );
+  });
+
+  it.each([
+    "workers.account_changed",
+    "worker.route_bound",
+    "snapshot",
+  ] as const)(
+    "re-reads the selected and attached accounts after %s instead of trusting event data",
+    async (type) => {
+      const bound = type !== "workers.account_changed";
+      const before = workerList({
+        account: bound ? selection : { ...selection, account: "work-a" },
+        workers: [
+          workerProcess("web-lead", { state: "idle", route: launched }),
+        ],
+      });
+      stubFetch(
+        routes({
+          [`GET ${BASE}/agents`]: { body: { agents: [] } },
+          [`GET ${BASE}/workers`]: {
+            body: workerList({
+              account: selection,
+              workers: [
+                workerProcess("web-lead", {
+                  state: "idle",
+                  route: bound ? { ...launched, account: "work-b" } : launched,
+                }),
+              ],
+            }),
+          },
+        }),
+      );
+      const client = await setup([], before);
+      expect(row("web-lead").textContent).toContain("Running on work-a");
+      act(() => {
+        applyEvent(
+          client,
+          "demo",
+          type === "snapshot"
+            ? { kind: "snapshot", seq: 10, workspaces: [] }
+            : {
+                kind: "event",
+                seq: 10,
+                type,
+                actor: "fold",
+                task: null,
+                workspace: null,
+                proposal: null,
+                revision: null,
+                created_at: 10,
+                data: { agent: "web-lead", account: "older", new: "older" },
+              },
+        );
+      });
+      await waitFor(() => {
+        const text = row("web-lead").textContent;
+        expect(text).toContain("Selected work-b");
+        expect(text).toContain(
+          bound ? "Running on work-b" : "Running on work-a (Claude Code)",
+        );
+      });
+    },
+  );
+
+  it("marks the last known binding during a disconnect and a failed refresh, then recovers", async () => {
+    let unavailable = true;
+    const workers = workerList({
+      account: selection,
+      workers: [workerProcess("web-lead", { route: launched })],
+    });
+    stubFetch(
+      routes({
+        [`GET ${BASE}/workers`]: () =>
+          unavailable
+            ? errorReply(503, "project_unavailable")
+            : { body: workers },
+      }),
+    );
+    const client = await setup([], workers);
+    act(() => {
+      liveStatusStore.set({ state: "reconnecting" });
+    });
+    expect(await screen.findByText(/Live updates paused/)).toBeTruthy();
+    expect(row("web-lead").textContent).toContain("Last seen on work-a");
+    await act(async () => {
+      liveStatusStore.set({ state: "live" });
+      await client.invalidateQueries({ queryKey: keys.workers("demo") });
+    });
+    expect(await screen.findByText("Could not refresh workers.")).toBeTruthy();
+    expect(row("web-lead").textContent).not.toContain("Running on");
+    unavailable = false;
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      await within(row("web-lead")).findByText(
+        byContent("Running on work-a (Claude Code)"),
+      ),
     ).toBeTruthy();
   });
 
@@ -659,6 +1092,54 @@ describe("AgentsScreen", () => {
     expect(searches.at(-1)).toEqual({});
   });
 
+  it("shows runtime coverage and links review and rework to the recorded versions", async () => {
+    const view = projectCost(localDayStart(Date.now()));
+    stubFetch(
+      routes({
+        [`GET ${BASE}/cost`]: {
+          body: {
+            ...view,
+            measurements: view.measurements.map((entry) =>
+              entry.runtime === "omp"
+                ? { ...entry, cost_reports: 2, token_reports: 5 }
+                : entry,
+            ),
+          },
+        },
+      }),
+    );
+    await setup([], team, { tab: "cost" });
+    const panel = within(
+      await screen.findByRole("region", { name: "Usage breakdown" }),
+    );
+    expect(
+      panel.getByText("Cost reports: 36 of 40 · Token reports: 39 of 40"),
+    ).toBeTruthy();
+    expect(
+      panel.getByText(
+        /Advisor: Breakdown unavailable · Native subagent: Breakdown unavailable/,
+      ),
+    ).toBeTruthy();
+    const runtimes = panel.getByRole("list", { name: "Usage by runtime" });
+    expect(within(runtimes).getByText("Unknown runtime")).toBeTruthy();
+    expect(
+      within(runtimes).getByText("omp").closest("li")?.textContent,
+    ).toContain("Tokens: 300.0k (partial) · Cost: $1.50 (partial)");
+    await userEvent.click(panel.getByRole("button", { name: "Milestone" }));
+    expect(
+      panel.getByRole("link", { name: /G-2 v3 · MS-5/ }).getAttribute("href"),
+    ).toBe("/p/demo/goals/G-2?version=3&milestone=MS-5");
+    expect(panel.getByText("Shared")).toBeTruthy();
+    expect(panel.getByText("Unattributed")).toBeTruthy();
+    await userEvent.click(panel.getByRole("button", { name: "Proposal" }));
+    expect(
+      panel.getByRole("link", { name: /P-3 v2 · Review/ }).getAttribute("href"),
+    ).toBe("/p/demo/proposals/P-3?version=2");
+    expect(
+      panel.getByRole("link", { name: /P-7 v1 · Rework/ }).getAttribute("href"),
+    ).toBe("/p/demo/proposals/P-7?version=1");
+  });
+
   it("leaves out the main agent's note when fold runs the main agent and counts its cost", async () => {
     stubFetch(
       routes({
@@ -670,12 +1151,53 @@ describe("AgentsScreen", () => {
     expect(screen.queryByText(/does not supervise/)).toBeNull();
   });
 
+  it("keeps measured zeros visible when no turn reports a cost", async () => {
+    const view = projectCost(localDayStart(Date.now()));
+    const zero = tokens(0);
+    stubFetch(
+      routes({
+        [`GET ${BASE}/cost`]: {
+          body: {
+            ...view,
+            total: { ...view.total, tokens: zero, cost_micro_usd: 0 },
+            measurements: view.measurements.map((entry) => ({
+              ...entry,
+              cost_micro_usd: null,
+              cost_reports: 0,
+              tokens: zero,
+              advisor: helper("measured", { reports: entry.turns }),
+            })),
+          },
+        },
+      }),
+    );
+    await setup([], team, { tab: "cost" });
+    expect(await screen.findByText("Cost reports unavailable.")).toBeTruthy();
+    const totals = screen.getByRole("list", { name: "Totals" });
+    expect(within(totals).queryByText("$0.00")).toBeNull();
+    const panel = screen.getByRole("region", { name: "Tokens" });
+    expect(within(panel).getByText("Cache read")).toBeTruthy();
+    expect(within(panel).queryByText(/No turn/)).toBeNull();
+    const runtimes = screen.getByRole("list", { name: "Usage by runtime" });
+    expect(
+      within(runtimes).getByText("omp").closest("li")?.textContent,
+    ).toContain("Advisor: 0 calls · 0 tokens · 6 of 6 reports");
+  });
+
   it("shows the Tokens panel's empty state while no turn reported its tokens", async () => {
     const view = projectCost(localDayStart(Date.now()));
     stubFetch(
       routes({
         [`GET ${BASE}/cost`]: {
-          body: { ...view, total: { ...view.total, tokens: tokens(0) } },
+          body: {
+            ...view,
+            total: { ...view.total, tokens: tokens(0) },
+            measurements: view.measurements.map((entry) => ({
+              ...entry,
+              token_reports: 0,
+              tokens: tokens(0),
+            })),
+          },
         },
       }),
     );
@@ -692,6 +1214,7 @@ describe("AgentsScreen", () => {
       routes({
         [`GET ${BASE}/cost`]: {
           body: projectCost(0, {
+            measurements: [],
             total: {
               cost_micro_usd: 0,
               tokens: tokens(0),
@@ -711,5 +1234,255 @@ describe("AgentsScreen", () => {
     await setup([], team, { tab: "cost" });
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("project_unavailable");
+  });
+  it("shows the account of each launch and filters the team by account and by waiting, through the URL", async () => {
+    stubFetch(routes());
+    const route = (account: string) => ({
+      account,
+      runtime: "claude" as const,
+      native: false,
+      running: true,
+    });
+    const list = workerList({
+      ...team,
+      providers: [providerAccount("anthropic", "work-b", ["work-a", "work-b"])],
+      workers: [
+        workerProcess("web-lead", { route: route("work-b") }),
+        workerProcess("web-worker", {
+          role: "task_worker",
+          started_by: "web-lead",
+          tasks: ["T-12"],
+          state: "idle",
+          waits_for: "usage_limit",
+          route: route("work-a"),
+        }),
+        workerProcess("review", {
+          role: "review_lead",
+          area: null,
+          state: "idle",
+        }),
+      ],
+    });
+    const searches: AgentsSearch[] = [];
+    await setup([], list, {}, (next) => {
+      searches.push(next);
+    });
+    expect(row("web-worker").textContent).toContain("selected work-b");
+    const filters = screen.getByRole("group", { name: "Team filters" });
+    await userEvent.selectOptions(
+      within(filters).getByLabelText("Account"),
+      "work-a",
+    );
+    await userEvent.click(
+      within(filters).getByRole("button", { name: "Waiting only" }),
+    );
+    expect(searches).toEqual([{ account: "work-a" }, { waiting: true }]);
+    cleanup();
+    stubFetch(routes());
+    searches.length = 0;
+    await setup([], list, { waiting: true }, (next) => {
+      searches.push(next);
+    });
+    expect(screen.getByText("@web-worker")).toBeTruthy();
+    expect(screen.queryByText("@review")).toBeNull();
+    cleanup();
+    stubFetch(routes());
+    await setup([], list, { account: "nobody" }, (next) => {
+      searches.push(next);
+    });
+    const empty = screen.getByRole("region", {
+      name: "No agents match the filters",
+    });
+    await userEvent.click(
+      within(empty).getByRole("button", { name: "Clear filters" }),
+    );
+    expect(searches.at(-1)).toEqual({});
+  });
+
+  it("filters the Cost tab through the URL, with its charges, context, login usage and links to the team", async () => {
+    const view = projectCost(localDayStart(Date.now()), {
+      context: [
+        {
+          role: "task_worker",
+          turns: 20,
+          context_reports: 20,
+          cache_reports: 20,
+          cache_write_1h: 40_000,
+          cache_write_5m: 0,
+          first: { median: 20_000, p90: 30_000, max: 40_000 },
+          peak: { median: 90_000, p90: 120_000, max: 150_000 },
+        },
+        {
+          role: "reviewer",
+          turns: 6,
+          context_reports: 0,
+          cache_reports: 0,
+          cache_write_1h: 0,
+          cache_write_5m: 0,
+          first: null,
+          peak: null,
+        },
+      ],
+    });
+    stubFetch(
+      routes({
+        [`GET ${BASE}/cost`]: { body: view },
+        "GET /api/v1/connections/usage": {
+          body: {
+            since: null,
+            not_counted: ["old"],
+            connections: [
+              {
+                account: "default",
+                account_added_at: null,
+                runtime: "claude",
+                provider: "anthropic",
+                cost_micro_usd: 0,
+                cost_reported: false,
+                tokens: tokens(100),
+                turns: 3,
+                workers: 1,
+                projects: [],
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const searches: AgentsSearch[] = [];
+    await setup([], team, { tab: "cost", role: "task_worker" }, (next) => {
+      searches.push(next);
+    });
+    expect(
+      (await screen.findByRole("status", { name: "" })).textContent,
+    ).toContain("Filtered by Role: Task workers.");
+    const charges = screen.getByRole("list", { name: "Charges and coverage" });
+    expect(within(charges).getByText("Not reported")).toBeTruthy();
+    expect(within(charges).getByText("$6.00")).toBeTruthy();
+    const workers = screen.getByRole("region", { name: "Workers" });
+    expect(within(workers).queryByText("@reviewer-1")).toBeNull();
+    expect(
+      within(workers)
+        .getByRole("link", { name: "@web-worker" })
+        .getAttribute("href"),
+    ).toBe("/p/demo/agents?agent=web-worker");
+    const context = screen.getByRole("region", { name: "Context by role" });
+    expect(within(context).getByText("20.0k · 30.0k · 40.0k")).toBeTruthy();
+    expect(within(context).queryByText("Reviewers")).toBeNull();
+    const logins = screen.getByRole("region", { name: "Usage by login" });
+    expect(
+      await within(logins).findByText("default · Claude Code"),
+    ).toBeTruthy();
+    expect(within(logins).getAllByText("Unknown").length).toBeGreaterThan(0);
+    expect(within(logins).getByText(/Not counted.*: old\./)).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Show only claude-sonnet-5" }),
+    );
+    await userEvent.selectOptions(screen.getByLabelText("Goal"), "G-2");
+    await userEvent.selectOptions(screen.getByLabelText("Task"), "T-12");
+    await userEvent.click(screen.getByRole("button", { name: "Today" }));
+    expect(searches).toEqual([
+      { tab: "cost", role: "task_worker", model: "claude-sonnet-5" },
+      { tab: "cost", role: "task_worker", goal: "G-2" },
+      { tab: "cost", role: "task_worker", task: "T-12" },
+      { tab: "cost", role: "task_worker", range: "today" },
+    ]);
+  });
+
+  it("keeps the Cost tab working when the login usage cannot load, and says no cost matches a filter without turns", async () => {
+    stubFetch(
+      routes({
+        [`GET ${BASE}/cost`]: {
+          body: projectCost(localDayStart(Date.now())),
+        },
+        "GET /api/v1/connections/usage": errorReply(500, "internal_error"),
+      }),
+    );
+    const searches: AgentsSearch[] = [];
+    await setup([], team, { tab: "cost", account: "work-z" }, (next) => {
+      searches.push(next);
+    });
+    const empty = await screen.findByRole("region", {
+      name: "No cost matches the filters",
+    });
+    expect(
+      await screen.findByText("Could not load the usage by login."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Workers" })).toBeNull();
+    await userEvent.click(
+      within(empty).getByRole("button", { name: "Clear filters" }),
+    );
+    expect(searches.at(-1)).toEqual({ tab: "cost" });
+  });
+  it("keeps a partial switch and its Retry failed in Agents after the waits end, retrying only the failed agents", async () => {
+    let answer: () => void = () => {};
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const view = {
+      ...providerAccount("anthropic", "work-b", ["work-a", "work-b"]),
+      switch: {
+        previous: "work-a",
+        by: "human:ana",
+        selected_at: 1_760_000_000_000,
+        result: "partially_applied" as const,
+        agents: [
+          { name: "web-lead", outcome: "applied" as const, reason: null },
+          { name: "web-worker", outcome: "failed" as const, reason: "spawn" },
+        ],
+      },
+    };
+    const list = workerList({
+      ...team,
+      providers: [view],
+      workers: [
+        workerProcess("web-lead"),
+        workerProcess("web-worker", {
+          role: "task_worker",
+          state: "failed",
+          failed_reason: "spawn",
+        }),
+      ],
+    });
+    const calls = stubFetch({
+      ...routes({ [`GET ${BASE}/workers`]: { body: list } }),
+      [`POST ${BASE}/account/retry`]: async () => {
+        await answered;
+        return { body: view };
+      },
+    });
+    await setup([], list);
+    expect(
+      screen.getByText("Partially applied · 1 of 2 moved to work-b · 1 failed"),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Switch account" })).toBeNull();
+    act(() => {
+      liveStatusStore.set({ state: "reconnecting" });
+    });
+    expect(
+      screen
+        .getByRole("button", { name: "Retry failed" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    act(() => {
+      liveStatusStore.set({ state: "live" });
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Retry failed" }));
+    expect(
+      await screen.findByRole("button", {
+        name: "Retrying the failed agents…",
+      }),
+    ).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        calls.find((call) => call.path.endsWith("/account/retry"))?.body,
+      ).toEqual({
+        provider: "anthropic",
+        expected_account: "work-b",
+        agents: ["web-worker"],
+      });
+    });
+    answer();
+    await screen.findByRole("button", { name: "Retry failed" });
   });
 });

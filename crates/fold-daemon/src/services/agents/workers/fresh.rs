@@ -33,9 +33,33 @@ impl AgentService {
             Actor::Human { .. } | Actor::System => false,
         };
         policy::can_restart_worker(&starter, started_it).map_err(FoldError::from)?;
+        {
+            let mut conn = self
+                .store
+                .read()
+                .acquire()
+                .await
+                .map_err(StoreError::from)?;
+            if let Some(row) = agents::find_worker_process(&mut conn, agent).await? {
+                super::refuse_while_goal_holds(&mut conn, actor, &row).await?;
+            }
+        }
         supervisor
             .restart_fresh(agent, &actor.event_actor(), instructions, None)
             .await?;
+        self.get_worker(agent).await
+    }
+
+    /// Continues a worker whose newest turn stopped at a spend limit in its own session, once a person has raised the limit; `Supervisor::continue_capped` names the steps. Only a named human asks for it, since only a person knows that the limit changed.
+    pub async fn continue_worker(
+        &self,
+        actor: &Actor,
+        agent: &AgentName,
+    ) -> Result<WorkerProcessRow, AgentError> {
+        let supervisor = self.supervisor()?.clone();
+        let starter = self.starter(actor).await?;
+        policy::can_continue_worker(&starter).map_err(FoldError::from)?;
+        supervisor.continue_capped(agent).await?;
         self.get_worker(agent).await
     }
 

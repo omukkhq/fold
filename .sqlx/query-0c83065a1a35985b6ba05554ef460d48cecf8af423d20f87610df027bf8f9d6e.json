@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT l.task_number AS \"task_number!: i64\", g.number AS \"goal!: i64\"\n           FROM milestone_task_latest l JOIN goals g ON g.id = l.goal_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "task_number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "task_number"
+          }
+        }
+      },
+      {
+        "name": "goal!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0c83065a1a35985b6ba05554ef460d48cecf8af423d20f87610df027bf8f9d6e"
+}

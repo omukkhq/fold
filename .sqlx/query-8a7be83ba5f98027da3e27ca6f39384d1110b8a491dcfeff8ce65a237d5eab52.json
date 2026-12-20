@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MAX(NOT EXISTS (SELECT 1 FROM worker_question_messages w WHERE w.message_id = q.id))\n                      AS \"closable: bool\"\n           FROM open_human_questions q WHERE q.thread_id = ?1\n             AND (?2 IS NULL OR EXISTS (\n                 SELECT 1 FROM message_recipients r WHERE r.message_id = q.id\n                   AND (r.human = ?2 OR r.addressed_as = 'humans')))",
+  "describe": {
+    "columns": [
+      {
+        "name": "closable: bool",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "8a7be83ba5f98027da3e27ca6f39384d1110b8a491dcfeff8ce65a237d5eab52"
+}

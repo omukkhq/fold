@@ -20,7 +20,7 @@ pub struct ReadyTask {
 }
 
 impl TaskService {
-    /// The Todo tasks that are not archived and that no one holds an implementation claim on, the one that frees the most tasks first, then the oldest, then the lowest number.
+    /// The Todo tasks that are not archived, that no one holds an implementation claim on and that no paused goal holds, the one that frees the most tasks first, then the oldest, then the lowest number.
     pub async fn ready(&self) -> Result<Vec<ReadyTask>, TaskError> {
         self.ready_in(None).await
     }
@@ -36,14 +36,24 @@ impl TaskService {
             None => None,
         };
         let snapshot = tasks::ready_snapshot(self.store.read()).await?;
+        let held = {
+            let mut conn = self
+                .store
+                .read()
+                .acquire()
+                .await
+                .map_err(fold_store::StoreError::from)?;
+            super::held_tasks(&mut conn).await?
+        };
         let dag = Dag::from_edges(snapshot.edges);
         let mut rows: Vec<(usize, tasks::ReadyRow)> = snapshot
             .candidates
             .into_iter()
             .filter(|row| {
-                label
-                    .as_ref()
-                    .is_none_or(|label| row.labels.iter().any(|own| own.name == *label))
+                !held.contains_key(&row.id)
+                    && label
+                        .as_ref()
+                        .is_none_or(|label| row.labels.iter().any(|own| own.name == *label))
             })
             .map(|row| (unblock_count(row.id, &dag, &snapshot.statuses), row))
             .collect();

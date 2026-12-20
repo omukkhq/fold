@@ -15,6 +15,39 @@ export interface EventRow {
   emphasis: boolean;
   /** The Git commit of the revision an integration line names, once `git.committed` has reported it; null otherwise. */
   commit: string | null;
+  subject:
+    | { goal: string; version: number }
+    | { plan: string; version: number }
+    | null;
+}
+
+function subjectOf(event: AnyEvent): EventRow["subject"] {
+  const { goal, plan, version } = event.data;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1)
+    return null;
+  switch (event.type) {
+    case "goal.drafted":
+    case "goal.submitted":
+    case "goal.decided":
+    case "goal.delegation_granted":
+    case "goal.delegation_revoked":
+    case "goal.paused":
+    case "goal.resumed":
+    case "goal.cancelled":
+    case "goal.evidence_linked":
+    case "goal.verification_needed":
+    case "goal.achieved":
+    case "goal.regression_reported":
+    case "milestone.verified":
+    case "milestone.task_transferred":
+      return typeof goal === "string" ? { goal, version } : null;
+    case "plan.staged":
+    case "plan.decided":
+    case "milestone.plan_published":
+      return typeof plan === "string" ? { plan, version } : null;
+    default:
+      return null;
+  }
 }
 
 /** The integration lines that show the commit of their revision. */
@@ -58,6 +91,7 @@ export function eventRows(
         icon: line.icon,
         text: line.text,
         emphasis: line.emphasis,
+        subject: subjectOf(event),
         commit:
           COMMIT_LINES.has(event.type) && event.revision !== null
             ? (commits.get(event.revision) ?? null)

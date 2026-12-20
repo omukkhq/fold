@@ -1220,6 +1220,78 @@ async fn signing_out_ends_an_open_event_stream() {
 }
 
 #[tokio::test]
+async fn revoked_main_sender_loses_writes_stream_and_reconnect_not_the_other_browser() {
+    let fixture = Fixture::new().await;
+    let alice = fixture.sign_in("alice").await;
+    let bob = fixture.sign_in("bob").await;
+    let mut stream = open_stream(&fixture, &alice).await;
+    let token = list_web_tokens(fixture.project.registry())
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.human.as_str() == "alice")
+        .unwrap();
+    revoke_web_token(
+        fixture.project.registry(),
+        token.id,
+        fixture.project.clock().now(),
+    )
+    .await
+    .unwrap();
+    let path = "/api/v1/projects/demo/main/messages";
+    let message = json!({"submission_id":"first","body":"Show me the plan."});
+    let lost = send(
+        fixture.http(),
+        Method::POST,
+        path,
+        Some(&alice),
+        Some(message.clone()),
+    )
+    .await;
+    assert_eq!(
+        (lost.status, lost.code()),
+        (StatusCode::UNAUTHORIZED, "auth_required")
+    );
+    tokio::time::pause();
+    assert!(stream_ends(&mut stream).await);
+    tokio::time::resume();
+    let reconnect = send(
+        fixture.http(),
+        Method::GET,
+        "/api/v1/projects/demo/events",
+        Some(&alice),
+        None,
+    )
+    .await;
+    assert_eq!(reconnect.status, StatusCode::UNAUTHORIZED);
+    let pause = send(
+        fixture.http(),
+        Method::POST,
+        "/api/v1/projects/demo/pause",
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(pause.status, StatusCode::OK);
+    std::fs::write(
+        fixture.project.paths().config(),
+        "[main]\nsupervised = true\n",
+    )
+    .unwrap();
+    let kept = send(
+        fixture.http(),
+        Method::POST,
+        path,
+        Some(&bob),
+        Some(message),
+    )
+    .await;
+    assert_eq!(kept.status, StatusCode::CREATED, "{}", kept.body);
+    assert_eq!(kept.body["sender"], "human:bob");
+    assert_eq!(kept.body["id"], "m-1");
+}
+
+#[tokio::test]
 async fn an_expired_or_revoked_session_ends_its_event_stream() {
     let fixture = Fixture::new().await;
     let cookie = fixture.sign_in("ana").await;

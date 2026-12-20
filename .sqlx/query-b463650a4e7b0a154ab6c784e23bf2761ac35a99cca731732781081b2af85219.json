@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id AS \"id!: i64\", g.number AS goal, c.action, c.version, c.actor, c.reason, c.request_key, c.preview_digest, c.created_at\n           FROM goal_controls c JOIN goals g ON g.id = c.goal_id\n           WHERE c.actor = ? AND c.request_key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "goal",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "action",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "action"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "actor",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "actor"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "request_key",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "request_key"
+          }
+        }
+      },
+      {
+        "name": "preview_digest",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "preview_digest"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "b463650a4e7b0a154ab6c784e23bf2761ac35a99cca731732781081b2af85219"
+}

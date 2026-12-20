@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.number AS \"number!: i64\", v.version AS \"version!: i64\", 'draft' AS \"command!: String\"\n           FROM goal_versions v JOIN goals g ON g.id = v.goal_id\n           WHERE v.created_by = ?1 AND v.request_key = ?2\n           UNION ALL\n           SELECT g.number, r.version, COALESCE(r.action, 'submit')\n           FROM goal_review_receipts r JOIN goals g ON g.id = r.goal_id\n           WHERE r.actor = ?1 AND r.request_key = ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "version!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "command!: String",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "baeaecf4145c2c16e39121e3982e91af8b4bb968be8d460a3b968438438e97ec"
+}

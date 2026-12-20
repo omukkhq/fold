@@ -12,9 +12,9 @@ const router = createAppRouter(queryClient);
 // Every route answers `auth_required` once the session ends; whichever screen asked is sent to sign in.
 api.use(
   authRequiredMiddleware(() => {
-    redirectToSignIn(queryClient, router.state.location, (href) => {
-      void router.navigate({ href, replace: true });
-    });
+    void redirectToSignIn(queryClient, router.state.location, (href) =>
+      router.navigate({ href, replace: true }),
+    );
   }),
 );
 

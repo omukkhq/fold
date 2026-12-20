@@ -5,6 +5,7 @@ use fold_core::events::types;
 use fold_core::reviews::Verdict;
 use fold_core::reviews::checks::{RunReason, RunState, Stage};
 use fold_core::roles::{StartFacts, first_turn};
+use fold_core::tasks::goal_control;
 use fold_core::{
     AgentName, AreaName, Event, EventActor, FoldError, NewEvent, ProposalId, Role, TaskId,
     WorkerState, WorkspaceId, codes,
@@ -12,18 +13,20 @@ use fold_core::{
 use fold_store::agents;
 use fold_store::reviews::checks;
 use fold_store::reviews::{self, CommentRow, ProposalState, ReviewRow};
+use fold_store::tasks::goal_controls;
 use fold_store::{StoreError, workspaces};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use super::own_work::{ENDED, OwnWork, items_of};
-use super::{Input, Supervisor, lock, reviewer_batch};
-use crate::services::agents::AgentError;
+use super::{Input, Supervisor, knowledge_on, lock, reviewer_batch, turn_area};
 use crate::services::agents::claude::{ClaudeMessage, SystemMessage};
 use crate::services::agents::workers::limits::{Turn, check_running};
 use crate::services::agents::workers::{
-    is_limit_refusal, is_paused_refusal, new_session, not_supervised, refuse_while_paused,
+    is_limit_refusal, is_paused_refusal, new_session, not_supervised, refuse_while_goal_holds,
+    refuse_while_paused,
 };
+use crate::services::agents::{AgentError, Told};
 use crate::services::events::EventBuffer;
 use crate::services::messages::tell_lead_in_tx;
 use crate::services::projects::load_config;
@@ -232,6 +235,39 @@ enum Section {
     Checks(Option<String>),
 }
 
+/// Who asks [`Supervisor::resume_as`] for a start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::services::agents::workers) enum Asker {
+    /// A person's own command.
+    Person,
+    /// An agent's own command, such as a lead's `resume_worker`.
+    Agent,
+    /// fold, for work it owes the worker.
+    Fold,
+}
+
+impl Asker {
+    /// The asker of `actor`'s own command.
+    pub(in crate::services::agents::workers) fn of(actor: &fold_core::Actor) -> Self {
+        if actor.is_human() {
+            Self::Person
+        } else {
+            Self::Agent
+        }
+    }
+}
+
+/// What runs a start of [`Supervisor::resume_in`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Via {
+    /// fold, for work it owes the worker.
+    Fold,
+    /// A person's or an agent's command.
+    Command,
+    /// The waiting start of this queue row id.
+    Queued(i64),
+}
+
 impl Supervisor {
     /// Starts a stopped or failed worker again in the same agent and session with `--resume`, binds it to `bind` as well, and sends it `turn`, which tells `told` of the worker's own owed work. The start marks all of that work served, so the own work that `turn` does not tell, read inside the start, follows it in the same turn (see [`OwnWork`]). The worker counts against the limits again, and the resumes fold owes other workers of its role that became owed before its own, or all of them for a worker that fold owes nothing, take the free places first. A running worker is refused with `worker_exists`, and any start while the project's agents are paused with `project_paused`. A last process that fold let go of is waited for first.
     pub(super) async fn resume(
@@ -245,20 +281,20 @@ impl Supervisor {
             agent: Some(agent),
             tool: "resume_worker",
         };
-        self.resume_in(agent, turn, bind, queue, Tells::Work(told))
+        self.resume_in(agent, turn, bind, queue, Tells::Work(told), Via::Fold)
             .await
             .map(Resumed::watch)
     }
 
-    /// [`Supervisor::resume`] for a caller whose turn tells none of the worker's own work: `tool` is the call a refusal names, and `person` is true for a person's own resume, which only the limits refuse.
+    /// [`Supervisor::resume`] for a caller whose turn tells none of the worker's own work: `tool` is the call a refusal names, and `asker` who asks: a person's own resume obeys only the limits, and a person's or an agent's command also starts a worker that a goal's pause or cancellation stopped.
     pub(in crate::services::agents::workers) async fn resume_as(
         &self,
         agent: &AgentName,
         turn: String,
         tool: &'static str,
-        person: bool,
+        asker: Asker,
     ) -> Result<Option<StartWatch>, AgentError> {
-        let queue = if person {
+        let queue = if asker == Asker::Person {
             Turn::Limits
         } else {
             Turn::Owed {
@@ -266,9 +302,48 @@ impl Supervisor {
                 tool,
             }
         };
-        self.resume_in(agent, turn, &[], queue, Tells::Work(&OwnWork::default()))
-            .await
-            .map(Resumed::watch)
+        self.resume_in(
+            agent,
+            turn,
+            &[],
+            queue,
+            Tells::Work(&OwnWork::default()),
+            if asker == Asker::Fold {
+                Via::Fold
+            } else {
+                Via::Command
+            },
+        )
+        .await
+        .map(Resumed::watch)
+    }
+
+    /// Runs the waiting start `queued` that resumes the stopped worker `agent` in its own session with `turn`, as [`Supervisor::resume`] does: the owed resumes go first, and the start ends `started` in the resume's transaction. A worker whose session is gone starts again in a new one.
+    pub(in crate::services::agents::workers) async fn resume_queued_start(
+        &self,
+        agent: &AgentName,
+        turn: String,
+        queued: i64,
+    ) -> Result<(), AgentError> {
+        let queue = Turn::Owed {
+            agent: Some(agent),
+            tool: "restart_worker",
+        };
+        let watch = self
+            .resume_in(
+                agent,
+                turn,
+                &[],
+                queue,
+                Tells::Work(&OwnWork::default()),
+                Via::Queued(queued),
+            )
+            .await?
+            .watch();
+        if let Some(watch) = watch {
+            tokio::spawn(self.clone().restart_lost(agent.clone(), watch, None));
+        }
+        Ok(())
     }
 
     /// Starts a stopped or failed worker for a turn that answers its messages. `beyond_limits` starts it with no worker limit, for the answer turn of a task worker that [`fold_core::roles::message_start`] lets start beyond the limits; it binds nothing, and the worker counts as running while it answers. When the start, inside its transaction, finds own work owed to the worker, it starts nothing and gives [`Resumed::Owed`], so the owed resume serves that work and the messages.
@@ -286,10 +361,11 @@ impl Supervisor {
                 tool: "resume_worker",
             }
         };
-        self.resume_in(agent, turn, &[], queue, Tells::Answer).await
+        self.resume_in(agent, turn, &[], queue, Tells::Answer, Via::Fold)
+            .await
     }
 
-    /// The steps of [`Supervisor::resume`], [`Supervisor::resume_as`] and [`Supervisor::resume_to_answer`]: `queue` is the gate of the limits. The own work is read on the writer, before the start moves `started_at`, so work that commits after an earlier read is never marked served untold. After the launch, the work that committed between the start and the moment the process's stdin took notices is told too.
+    /// The steps of [`Supervisor::resume`], [`Supervisor::resume_as`], [`Supervisor::resume_queued_start`] and [`Supervisor::resume_to_answer`]: `queue` is the gate of the limits, and `via` what runs the start: a waiting start that the resume ends `started` in its transaction, a person's or an agent's command, or fold for work it owes the worker. Only a command starts a worker that a goal's cancellation stopped, and only its queued start or a command one that a goal's pause stopped (see [`goal_control::stopped_by_goal`]); fold's own starts leave such a worker's work owed for that start. The own work is read on the writer, before the start moves `started_at`, so work that commits after an earlier read is never marked served untold. After the launch, the work that committed between the start and the moment the process's stdin took notices is told too.
     async fn resume_in(
         &self,
         agent: &AgentName,
@@ -297,7 +373,12 @@ impl Supervisor {
         bind: &[TaskId],
         queue: Turn<'_>,
         tells: Tells<'_>,
+        via: Via,
     ) -> Result<Resumed, AgentError> {
+        let queued = match via {
+            Via::Queued(queued) => Some(queued),
+            Via::Fold | Via::Command => None,
+        };
         let beyond_limits = matches!(queue, Turn::BeyondLimits);
         self.until_let_go_exited(agent, "resume_worker").await?;
         let config = load_config(&self.inner.paths).await?;
@@ -335,6 +416,20 @@ impl Supervisor {
                     .into());
                 }
                 refuse_while_paused(tx).await?;
+                refuse_while_goal_holds(tx.conn(), &fold_core::Actor::System, &row).await?;
+                if via == Via::Fold
+                    && let Some(stop) = goal_controls::goal_stop(tx.conn(), row.id).await?
+                {
+                    return Err(goal_control::stopped_by_goal(stop.goal, stop.action).into());
+                }
+                if row.role == Role::Main
+                    && !matches!(queue, Turn::Limits)
+                    && agents::worker_held(tx.conn(), row.id).await?
+                {
+                    return Err(FoldError::new(codes::WORKER_BUSY, "a human stopped main")
+                        .with_hint("a human must start main again from Agents")
+                        .into());
+                }
                 let owed = OwnWork::read(tx.conn(), &row, &ENDED).await?;
                 let rest = match tells {
                     Tells::Answer if !owed.is_empty() => return Ok(None),
@@ -350,6 +445,10 @@ impl Supervisor {
                 )
                 .await?;
                 let now = crate::services::start_ordered_now(tx, clock).await?;
+                if let Some(queued) = queued {
+                    crate::services::agents::workers::queue::mark_started(tx, queued, row.id, now)
+                        .await?;
+                }
                 agents::restart_worker_process(tx, row.id, now).await?;
                 for task in bind {
                     agents::bind_task(tx, row.id, *task).await?;
@@ -358,13 +457,16 @@ impl Supervisor {
                 for task in rest.tasks(tx).await? {
                     agents::bind_task(tx, row.id, task).await?;
                 }
-                let event =
-                    NewEvent::new(types::WORKER_STARTED, EventActor::fold())?.data(json!({
-                        "agent": agent.as_str(),
-                        "role": row.role.as_str(),
-                        "area": row.area.as_ref().map(AreaName::as_str),
-                        "resumed": true,
-                    }))?;
+                let mut data = json!({
+                    "agent": agent.as_str(),
+                    "role": row.role.as_str(),
+                    "area": row.area.as_ref().map(AreaName::as_str),
+                    "resumed": true,
+                });
+                if queued.is_some() {
+                    data["queued"] = json!(true);
+                }
+                let event = NewEvent::new(types::WORKER_STARTED, EventActor::fold())?.data(data)?;
                 buffer.append(tx, &event, now).await?;
                 let row = agents::find_worker_process(tx.conn(), agent)
                     .await?
@@ -472,9 +574,36 @@ impl Supervisor {
                 .push((review.proposal, review.version));
         }
         for (agent, versions) in by_reviewer {
-            if let Err(error) = self.resume_reviewer(&agent, &versions).await {
+            if let Err(error) = self.resume_reviewer(&agent, &versions, None).await {
                 tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not resume a reviewer for a new version");
             }
+        }
+    }
+
+    /// Resumes the omp reviewer `agent`, which fold stopped after its verdict, for the review owed to it now, with `held`, the turns that reached its process while fold finished it (see [`Supervisor::spawn_stop`]), after the review's turn. A process of the reviewer that a start ran first, such as the owed review of the stop's own event, takes `held` as its next turn. Otherwise `held` is dropped, when no review is owed or the start is refused: the review stays owed, and a message its notices were about is served as any message to a stopped reviewer is.
+    pub(super) async fn resume_owed_review_with(&self, agent: &AgentName, held: &str) {
+        let owed = match agents::reviews_owed_to_reviewers(self.inner.store.read(), &ENDED, None)
+            .await
+        {
+            Ok(owed) => owed,
+            Err(error) => {
+                tracing::warn!(%agent, code = error.log_code(), "could not read the reviews owed to a stopped reviewer");
+                return;
+            }
+        };
+        let versions: Vec<(ProposalId, u32)> = owed
+            .into_iter()
+            .filter(|review| review.agent == *agent)
+            .map(|review| (review.proposal, review.version))
+            .collect();
+        if versions.is_empty() {
+            if let Some(run) = lock(&self.inner.running).get(agent) {
+                let _ = run.input.send(Input::Turn(held.to_owned()));
+            }
+            return;
+        }
+        if let Err(error) = self.resume_reviewer(agent, &versions, Some(held)).await {
+            tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not resume a reviewer for a new version");
         }
     }
 
@@ -482,6 +611,7 @@ impl Supervisor {
         &self,
         agent: &AgentName,
         versions: &[(ProposalId, u32)],
+        held: Option<&str>,
     ) -> Result<(), AgentError> {
         if !self.start_ticket().await {
             return Ok(());
@@ -498,32 +628,41 @@ impl Supervisor {
         let Some(worker) = agents::find_worker_process(&mut conn, agent).await? else {
             return Ok(());
         };
+        if worker.state.is_running()
+            && let Some(held) = held
+            && let Some(run) = lock(&self.inner.running).get(agent)
+        {
+            let _ = run.input.send(Input::Turn(held.to_owned()));
+        }
         if worker.role != Role::Reviewer
             || worker.state.is_running()
             || self.held_by_park(&worker).await?
         {
             return Ok(());
         }
-        let mut held = Vec::with_capacity(versions.len());
+        let mut current = Vec::with_capacity(versions.len());
         for (proposal, version) in versions {
             let holds = reviews::unreleased_review_claim(&mut *conn, *proposal)
                 .await?
                 .is_some_and(|claim| claim.worker.agent() == *agent);
-            let current = reviews::get_proposal(&mut *conn, *proposal)
+            let open = reviews::get_proposal(&mut *conn, *proposal)
                 .await?
                 .is_some_and(|row| {
                     row.state == ProposalState::Open && row.current_version == *version
                 });
-            if holds && current {
-                held.push((*proposal, *version));
+            if holds && open {
+                current.push((*proposal, *version));
             }
         }
         drop(conn);
-        if held.is_empty() {
+        if current.is_empty() {
             return Ok(());
         }
-        let versions = held.as_slice();
-        let turn = reviewer_turn(versions);
+        let versions = current.as_slice();
+        let turn = match held {
+            Some(held) => format!("{}\n\n{held}", reviewer_turn(versions)),
+            None => reviewer_turn(versions),
+        };
         let told = OwnWork {
             reviews: versions.to_vec(),
             ..OwnWork::default()
@@ -610,7 +749,7 @@ impl Supervisor {
             crate::services::reviews::dropped_notice(proposal, version, reason)
         );
         match self
-            .resume_as(&agent, turn.clone(), "submit_review_fix", false)
+            .resume_as(&agent, turn.clone(), "submit_review_fix", Asker::Fold)
             .await
         {
             Ok(_) => {}
@@ -836,7 +975,10 @@ impl Supervisor {
                     .iter()
                     .map(|found| resumed_event(agent, found, false))
                     .collect::<Result<Vec<_>, _>>()?;
-                match self.start_fresh(agent, &resumed, &instructions).await {
+                match self
+                    .start_fresh(agent, &resumed, FreshTurn::Written(&instructions))
+                    .await
+                {
                     Err(error) if is_limit_refusal(&error) => {
                         self.tell_lead_of_refused_start(agent).await;
                         Ok(())
@@ -877,13 +1019,9 @@ impl Supervisor {
         instructions: Option<String>,
         resumed: Vec<NewEvent>,
     ) {
-        let fresh = match self
-            .lost_instructions(&agent, instructions.as_deref())
-            .await
-        {
-            Ok(text) => self.start_fresh(&agent, &resumed, &text).await,
-            Err(error) => Err(error),
-        };
+        let fresh = self
+            .start_fresh(&agent, &resumed, FreshTurn::Lost(instructions.as_deref()))
+            .await;
         match fresh {
             Ok(()) => {}
             Err(error) if is_paused_refusal(&error) => {
@@ -971,39 +1109,19 @@ impl Supervisor {
         Ok(())
     }
 
-    /// What a worker whose session is gone is told in its new session: a task worker to check its claims and proposals, a reviewer to check its verdicts, a lead to read its latest hand-off note, then the starter's instructions.
+    /// What the worker of `row`, whose session is gone, is told in its new session: that it is gone, then what [`Supervisor::fresh_instructions`] tells a new session of its role without what the rest of the turn tells (`told`), with the starter's instructions.
     async fn lost_instructions(
         &self,
-        agent: &AgentName,
+        row: &agents::WorkerProcessRow,
         instructions: Option<&str>,
+        told: &Told,
     ) -> Result<String, AgentError> {
-        let mut conn = self
-            .inner
-            .store
-            .read()
-            .acquire()
-            .await
-            .map_err(StoreError::from)?;
-        let row = agents::find_worker_process(&mut conn, agent)
-            .await?
-            .ok_or_else(|| not_supervised(agent))?;
-        let mut text = match row.role {
-            Role::TaskWorker => RESTART_LOST.to_owned(),
-            Role::Reviewer => REVIEWER_LOST.to_owned(),
-            Role::AreaLead | Role::ReviewLead | Role::Main => {
-                match agents::latest_handoff(&mut *conn, row.agent_id).await? {
-                    Some(note) => format!(
-                        "{LEAD_LOST} Your latest hand-off note:\n\n{}",
-                        note.body.trim()
-                    ),
-                    None => LEAD_LOST.to_owned(),
-                }
-            }
+        let reason = match row.role {
+            Role::TaskWorker => RESTART_LOST,
+            Role::Reviewer | Role::AreaLead | Role::ReviewLead | Role::Main => SESSION_LOST,
         };
-        if let Some(extra) = instructions.map(str::trim).filter(|text| !text.is_empty()) {
-            let _ = write!(text, "\n\n{extra}");
-        }
-        Ok(text)
+        self.fresh_instructions(row, &row.session_id, reason, instructions, told)
+            .await
     }
 
     pub(super) async fn load(&self, item: ResumeItem) -> Result<Found, AgentError> {
@@ -1081,12 +1199,12 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The worker's session is gone: the same row, so the same author, reviewer or lead, starts again with a new session, its binding and `instructions`, which name the work that `resumed`, its `worker.resumed` events, records. Without them it records one `worker.resumed` of reason `session_lost`. A row that did not end `failed` was stopped on purpose and stays stopped. The new session never read the turn of the lost one, so its first turn also tells the own work that the lost start added to that turn, and the own work that came since the lost start, read inside this start, which marks it served (see [`OwnWork`]).
+    /// The worker's session is gone: the same row, so the same author, reviewer or lead, starts again with a new session, its binding and the text of `turn`, which names the work that `resumed`, its `worker.resumed` events, records. Without them it records one `worker.resumed` of reason `session_lost`. A row that did not end `failed` was stopped on purpose and stays stopped. The new session never read the turn of the lost one, so its first turn also tells the own work that the lost start added to that turn, and the own work that came since the lost start, read inside this start, which marks it served (see [`OwnWork`]).
     async fn start_fresh(
         &self,
         agent: &AgentName,
         resumed: &[NewEvent],
-        instructions: &str,
+        turn: FreshTurn<'_>,
     ) -> Result<(), AgentError> {
         let config = load_config(&self.inner.paths).await?;
         let limits = config.workers.limits();
@@ -1105,6 +1223,7 @@ impl Supervisor {
                     return Ok(None);
                 }
                 refuse_while_paused(tx).await?;
+                refuse_while_goal_holds(tx.conn(), &fold_core::Actor::System, &row).await?;
                 // The resume this session continues was served already, so only the limits apply.
                 check_running(
                     tx.conn(),
@@ -1148,20 +1267,28 @@ impl Supervisor {
         };
         let own = self.take_resumed_own_work(agent).join(since);
         // The row already runs, so a read that fails leaves the own work untold rather than the process unlaunched.
-        let instructions = match self.own_work_turn(agent, &own).await {
-            Ok(Some(more)) => format!("{instructions}\n\n{more}"),
-            Ok(None) => instructions.to_owned(),
+        let more = match self.own_work_turn(agent, &own).await {
+            Ok(more) => more,
             Err(error) => {
                 tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not read the own work of a lost session");
-                instructions.to_owned()
+                None
             }
         };
-        let label = match &row.area {
-            Some(area) => agents::find_area(self.inner.store.read(), area)
-                .await?
-                .map(|area| area.label),
-            None => None,
+        let instructions = match turn {
+            FreshTurn::Written(text) => text.to_owned(),
+            FreshTurn::Lost(starter) => {
+                let told = match &more {
+                    Some(_) => own.told(),
+                    None => Told::default(),
+                };
+                self.lost_instructions(&row, starter, &told).await?
+            }
         };
+        let instructions = match more {
+            Some(more) => format!("{instructions}\n\n{more}"),
+            None => instructions,
+        };
+        let (label, coordinator) = turn_area(&self.inner.store, &row).await?;
         let turn = first_turn(&StartFacts {
             role: row.role,
             name: agent,
@@ -1169,12 +1296,22 @@ impl Supervisor {
             tasks: &row.tasks,
             proposals: &row.proposals,
             batch: reviewer_batch(&self.inner.store, &row).await?,
+            coordinator: coordinator.as_ref(),
+            knowledge: knowledge_on(&self.inner.store).await?,
             instructions: Some(&instructions),
         });
         self.launch(&row, false, Some(turn)).await?;
         self.tell_owed_since_start(agent).await;
         Ok(())
     }
+}
+
+/// What the first turn of a new session from [`Supervisor::start_fresh`] says before the own work it tells.
+enum FreshTurn<'a> {
+    /// A text its caller wrote.
+    Written(&'a str),
+    /// [`Supervisor::lost_instructions`] with the starter's instructions, built once the start knows the own work its turn tells.
+    Lost(Option<&'a str>),
 }
 
 fn resumed_event(
@@ -1244,14 +1381,12 @@ fn fresh_instructions(parts: &str) -> String {
 
 const STOP_LINE: &str = "fold stops you once each of these proposals has its new version.";
 
-/// What a task worker whose session a daemon start could not resume is told.
-const RESTART_LOST: &str = "fold restarted and your earlier session is gone, so fold started you in a new one. Check your claims, your task workspaces and the proposals you already sent before you go on. Send a new version of an open proposal with update_proposal; do not open a second one.";
+/// What a task worker whose session a daemon start could not resume is told first.
+const RESTART_LOST: &str =
+    "fold restarted and your earlier session is gone, so fold started you in a new one.";
 
-/// What a lead whose session could not be resumed is told before its note.
-const LEAD_LOST: &str = "Your earlier session is gone, so fold started you in a new one. Read your area with get_task_graph and your workers with list_workers before you go on.";
-
-/// What a reviewer whose session could not be resumed is told.
-const REVIEWER_LOST: &str = "Your earlier session is gone, so fold started you in a new one. Read each of your proposals with get_proposal and give a verdict only to those that have none from you.";
+/// What a reviewer or a lead whose session could not be resumed is told first.
+const SESSION_LOST: &str = "Your earlier session is gone, so fold started you in a new one.";
 
 fn section_text(found: &Found) -> String {
     let ResumeItem {

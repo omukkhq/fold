@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "WITH RECURSIVE impacted(number) AS (\n               SELECT value FROM json_each(?) WHERE EXISTS (SELECT 1 FROM milestone_task_owners)\n               UNION\n               SELECT t.number FROM impacted x JOIN tasks n ON n.number = x.number\n               JOIN dependencies d ON d.needs_task_id = n.id JOIN tasks t ON t.id = d.task_id\n           )\n           SELECT DISTINCT g.number, m.goal_version AS \"version!: i64\"\n           FROM milestone_task_owners m JOIN goals g ON g.id = m.goal_id\n           WHERE m.task_number IN (SELECT number FROM impacted)\n             AND m.goal_version = (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve')\n           ORDER BY g.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "number",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "version!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestone_task_moves",
+            "name": "goal_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "ffad31117d4e87349f457fd8c1a1e861bb399fd63a701fd072f8148fc537edf3"
+}

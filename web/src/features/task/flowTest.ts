@@ -38,11 +38,15 @@ export function flowTestLabel(
   return LABELS[state];
 }
 
-/** The human records a result only on a feature parent that is not Done. */
+/** The daemon supplies a state when every linked child is Done. A retest need not reopen the parent. */
 export function canRecordFlowTest(
-  task: Pick<TaskDetail, "feature" | "status">,
+  task: Pick<TaskDetail, "feature" | "archived_at" | "flow_test_state">,
 ): boolean {
-  return task.feature === true && task.status !== "done";
+  return (
+    task.feature === true &&
+    task.archived_at === null &&
+    task.flow_test_state !== undefined
+  );
 }
 
 export interface EvidenceCheck {
@@ -71,14 +75,11 @@ export function trimmedEvidence(evidence: string): string {
   return evidence.trim();
 }
 
-export interface FlowTestRow {
+export type FlowTestRow = Schemas["TaskFlowTest"] & {
   key: string;
-  result: FlowTestResult;
   label: FlowTestLabel;
-  by: string;
   since: string;
-  evidence: string;
-}
+};
 
 const RESULT_LABELS: Record<FlowTestResult, FlowTestLabel> = {
   passed: { tone: "ok", text: "Passed" },
@@ -91,12 +92,10 @@ export function flowTestRows(
   now: number,
 ): FlowTestRow[] {
   return (tests ?? []).map((test, index) => ({
-    key: `${String(test.at)}-${String(index)}`,
-    result: test.result,
+    ...test,
+    key: test.origin ?? `${String(test.at)}-${String(index)}`,
     label: RESULT_LABELS[test.result],
-    by: test.by,
     since: formatSince(now, test.at),
-    evidence: test.evidence,
   }));
 }
 
@@ -104,27 +103,31 @@ export interface FlowTestView {
   label: FlowTestLabel | null;
   rows: FlowTestRow[];
   canRecord: boolean;
+  retest: boolean;
 }
 
 /** What the task view shows about flow tests; null for a task that has no feature mark, no state and no test. */
 export function flowTestView(
   task: Pick<
     TaskDetail,
-    "feature" | "status" | "flow_test_state" | "flow_tests"
+    "feature" | "status" | "archived_at" | "flow_test_state" | "flow_tests"
   >,
   now: number,
 ): FlowTestView | null {
   const rows = flowTestRows(task.flow_tests, now);
   const canRecord = canRecordFlowTest(task);
   const label = flowTestLabel(task.flow_test_state, task.status);
-  if (!canRecord && label === null && rows.length === 0) {
+  if (!task.feature && label === null && rows.length === 0) {
     return null;
   }
-  return { label, rows, canRecord };
+  const retest = task.status === "done" || rows.length > 0;
+  return { label, rows, canRecord, retest };
 }
 
 export interface FlowTestRefusal {
   text: string;
+  /** Keep the notes for reference, but do not submit this origin again. */
+  retest: boolean;
   /** The daemon's next step, `error.details.hint`; null without one. */
   hint: string | null;
 }
@@ -133,22 +136,48 @@ const INVALID_REQUEST: Record<string, string> = {
   evidence_empty: "Write what you ran and saw. The evidence cannot be empty.",
 };
 
+const REQUIRES_RETEST: Record<string, true> = {
+  flow_origin_invalid: true,
+  flow_origin_stale: true,
+  flow_origin_conflict: true,
+  feature_children_not_done: true,
+  task_not_feature_parent: true,
+  task_closed: true,
+};
+
 /** The sentence and the hint of a refused record, by `code` and `details.reason`; never by the message. */
 export function flowTestRefusal(error: unknown): FlowTestRefusal {
   const hint =
     error instanceof ApiError && typeof error.details.hint === "string"
       ? error.details.hint
       : null;
-  return { text: refusalText(error), hint };
+  const code = apiErrorCode(error);
+  return {
+    text: refusalText(error, code),
+    retest: code !== null && Object.hasOwn(REQUIRES_RETEST, code),
+    hint,
+  };
 }
 
-function refusalText(error: unknown): string {
+function refusalText(error: unknown, code: string | null): string {
   const reason = apiErrorReason(error);
-  switch (apiErrorCode(error)) {
+  switch (code) {
+    case "flow_origin_invalid":
+      return "This test start is not valid for this person, project and task. Start a new test.";
+    case "flow_origin_stale":
+      if (reason === "newer_test") {
+        return "A newer test already has a result. Retest before recording another result.";
+      }
+      if (reason === "children_changed") {
+        return "Child work changed after this test started. Retest the feature with those changes.";
+      }
+      return "This test no longer applies. Start a new test and check the revision it shows.";
+    case "flow_origin_conflict":
+      return "This test already has a different result. Check the history and start a new test.";
     case "task_not_feature_parent":
       return "This task is not a feature parent, so it takes no flow test.";
     case "feature_children_not_done":
-      return "A child of this feature is not Done. Record the test when every child is Done.";
+      return "A child of this feature is not Done. Start a new test when every child is Done.";
     case "task_closed":
       return reason === "archived"
         ? "The task is archived and takes no flow test."

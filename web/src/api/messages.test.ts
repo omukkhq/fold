@@ -1,12 +1,15 @@
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { errorReply, stubFetch } from "../test/stubFetch";
 import { isApiError } from "./errors";
 import {
   listProposalThreads,
   listThreads,
+  mainThreadsQuery,
   markAnswered,
   markThreadRead,
   reopenAsk,
+  sendMainMessage,
   sendMessage,
 } from "./messages";
 
@@ -29,6 +32,53 @@ describe("listThreads", () => {
     expect(more).toBe(false);
     expect(calls[0]?.search.get("limit")).toBe("200");
     expect(calls[0]?.search.get("mine")).toBe("true");
+  });
+});
+
+describe("shared main conversations", () => {
+  it("includes other people's threads on every page, without changing the personal inbox", async () => {
+    const calls = stubFetch({
+      "GET /api/v1/projects/demo/messages": ({ search }) => ({
+        body: search.has("mine")
+          ? { items: [], next: null }
+          : search.has("before")
+            ? { items: [thread("m-2")], next: null }
+            : { items: [thread("m-3")], next: "m-3" },
+      }),
+    });
+    const client = new QueryClient();
+    const shared = await client.query(mainThreadsQuery("demo"));
+    expect(shared.items.map((t) => t.id)).toEqual(["m-3", "m-2"]);
+    expect((await listThreads("demo")).items).toEqual([]);
+    expect(
+      calls.map(({ search }) => [search.get("main"), search.get("mine")]),
+    ).toEqual([
+      ["true", null],
+      ["true", null],
+      [null, "true"],
+    ]);
+  });
+
+  it("keeps a replay's original receipt and surfaces a conflicting reuse", async () => {
+    const request = { submission_id: "one", body: "Ready?", reply_to: "m-2" };
+    const calls = stubFetch({
+      "POST /api/v1/projects/demo/main/messages": {
+        body: { id: "m-5", thread: "m-2" },
+      },
+    });
+    const receipt = await sendMainMessage("demo", request);
+    expect(receipt.id).toBe("m-5");
+    expect(receipt.thread).toBe("m-2");
+    expect(calls[0]?.body).toEqual(request);
+    stubFetch({
+      "POST /api/v1/projects/demo/main/messages": errorReply(
+        409,
+        "main_message_conflict",
+      ),
+    });
+    await expect(
+      sendMainMessage("demo", { ...request, body: "Changed" }),
+    ).rejects.toSatisfy((e: unknown) => isApiError(e, "main_message_conflict"));
   });
 });
 

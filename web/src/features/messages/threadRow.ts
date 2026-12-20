@@ -9,6 +9,7 @@ import {
   type AgentChat,
 } from "./chats";
 import { chatSets } from "./sets";
+import { threadTitle } from "./title";
 
 /** The newest message in one line of plain text: `You: …`, the body alone when the row already names its sender, else `@sender: …`. */
 export function rowPreview(
@@ -41,9 +42,13 @@ export function chatRow(
 ): ChatRow {
   const newest = newestMessage(chat);
   const asks = chatSets(chat, open);
+  const first = chat.threads[0];
   return {
-    title:
-      chat.agent === null ? { text: chatName(chat) } : { agent: chat.agent },
+    title: first?.main
+      ? { text: `Main · ${threadTitle(first)}` }
+      : chat.agent === null
+        ? { text: chatName(chat) }
+        : { agent: chat.agent },
     preview: newest === null ? [] : rowPreview(newest, you, chat.agent),
     questions: asks.length,
     unread: unreadMessages(chat, you).filter((m) => !open.has(m.id)).length,

@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_controls (goal_id, action, version, actor, reason, request_key, preview_digest, created_at)\n           SELECT id, ?, ?, ?, ?, ?, ?, ? FROM goals WHERE number = ? RETURNING id AS \"id!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_controls",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a9de2f1398ad0fc937c64fd7c0d01a96589f7ced566a29ab9cf0f1ff18b6cb35"
+}

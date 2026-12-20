@@ -20,13 +20,14 @@ pub struct Tasks {
 }
 
 pub const REVIEW_LEAD: &str = "review-lead";
+pub(super) const SCHEMA_REVIEWER: &str = "review-schema";
 pub const API_LEAD: &str = "api-lead";
 pub const WEB_LEAD: &str = "web-lead";
 pub const ROUTES_WORKER: &str = "api-routes";
 pub const LIMIT_WORKER: &str = "api-limit";
 
 /// The script of every agent the demo starts, by agent name. The leads wait for each other's work through the tools, as agents poll: the area leads start the work on the user routes and the review round once the schema is on main, so every proposal of the round has the same base, and the review lead integrates the local dates before it tries the relative dates, which changed the same line.
-pub fn scripts(tasks: &Tasks) -> Vec<(&'static str, Script)> {
+pub fn scripts(tasks: &Tasks, omp_review: bool) -> Vec<(&'static str, Script)> {
     vec![
         (REVIEW_LEAD, review_lead(tasks)),
         (API_LEAD, api_lead(tasks)),
@@ -40,10 +41,11 @@ pub fn scripts(tasks: &Tasks) -> Vec<(&'static str, Script)> {
         ("web-counts", counts_worker(tasks)),
         ("web-login", login_worker(tasks)),
         (
-            "review-schema",
-            reviewer(
+            SCHEMA_REVIEWER,
+            review_script(
                 &tasks.schema,
                 approve("The table and the helper look right."),
+                omp_review,
             ),
         ),
         (
@@ -190,7 +192,7 @@ fn integrate(proposal: &str) -> Step {
 fn review_lead(tasks: &Tasks) -> Script {
     let mut steps = vec![
         proposal_of(&tasks.schema, "schema"),
-        review_by("review-schema", "schema"),
+        review_by(SCHEMA_REVIEWER, "schema"),
         reviewed("schema"),
         integrate("schema"),
     ];
@@ -530,13 +532,24 @@ fn login_worker(tasks: &Tasks) -> Script {
 
 /// A reviewer of the one proposal of `task`, which its review lead gave it.
 pub(super) fn reviewer(task: &str, review: Value) -> Script {
-    let mut review = review;
-    review["id"] = json!("${proposal}");
-    review["version"] = json!(1);
-    one_turn(
-        vec![proposal_of(task, "proposal"), call("submit_review", review)],
-        "Reviewed ${proposal}.",
-    )
+    review_script(task, review, false)
+}
+
+fn review_script(task: &str, mut review: Value, omp_review: bool) -> Script {
+    let proposal = "${proposal}";
+    let version = 1;
+    let mut steps = Vec::with_capacity(if omp_review { 3 } else { 2 });
+    steps.push(proposal_of(task, "proposal"));
+    if omp_review {
+        steps.push(Step::OmpReview {
+            proposal: proposal.to_owned(),
+            version,
+        });
+    }
+    review["id"] = json!(proposal);
+    review["version"] = json!(version);
+    steps.push(call("submit_review", review));
+    one_turn(steps, "Reviewed ${proposal}.")
 }
 
 fn approve(body: &str) -> Value {
@@ -608,7 +621,7 @@ mod tests {
     /// Every worker a script starts has a script of its own, and every agent with a script is started by one, except the leads, which the main agent starts.
     #[test]
     fn every_started_worker_has_a_script() {
-        let scripts = scripts(&tasks());
+        let scripts = scripts(&tasks(), false);
         let named: Vec<&str> = scripts.iter().map(|(name, _)| *name).collect();
         let mut started = Vec::new();
         for (_, script) in &scripts {

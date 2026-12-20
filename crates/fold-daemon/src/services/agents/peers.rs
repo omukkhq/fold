@@ -2,9 +2,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use fold_core::policy::{self, SessionPeer};
-use fold_core::{AgentName, FoldError, codes};
-use fold_store::agents;
+use fold_core::policy::{self, HumanPeer, SessionPeer};
+use fold_core::{AgentName, FoldError, Timestamp, codes};
+use fold_store::projects::{self, MainSessionProcess};
+use fold_store::{Store, agents};
 
 use super::AgentError;
 use crate::projects::Projects;
@@ -64,6 +65,79 @@ pub fn check_peer(chain: &[u32]) -> Option<PeerWorker> {
     })
 }
 
+/// Records `pid`, the kernel's peer pid of `fld claude` or `fld new`, as the Claude Code process of a personal main session in the host registry, with its start time, which tells it from a later process with the same pid. The launcher registers itself just before it replaces itself with `claude`, which keeps the pid and the start time, so the row names the Claude Code process and every process it starts, such as its `fld mcp` adapter, its Bash commands and its hooks. A connection with the `main` tag records nothing, because a seed or a test client connects as main from the person's own terminal. The row outlives a daemon restart and stays while that process runs, also after a newer main session took the window over; the rows of processes that ended go at the next record. Returns `None` when the process is gone or is init.
+pub async fn register_main_session(
+    registry: &Store,
+    now: Timestamp,
+    pid: u32,
+) -> Result<Option<u32>, AgentError> {
+    if pid <= 1 {
+        return Ok(None);
+    }
+    let recorded = projects::main_session_processes(registry.read()).await?;
+    let found = tokio::task::spawn_blocking(move || {
+        let started = process_start(pid)?;
+        let ended: Vec<MainSessionProcess> = recorded
+            .into_iter()
+            .filter(|process| process.pid != pid && !runs(process))
+            .collect();
+        Some((MainSessionProcess { pid, started }, ended))
+    })
+    .await
+    .map_err(|_| walk_failed())?;
+    let Some((process, ended)) = found else {
+        return Ok(None);
+    };
+    registry
+        .write(async |tx| projects::record_main_session_process(tx, &process, &ended, now).await)
+        .await?;
+    Ok(Some(process.pid))
+}
+
+/// Whether `chain`, a process and its ancestors nearest first, runs under one of the `recorded` Claude Code processes of personal main sessions that still runs. Blocking: it reads the start time of each recorded process in the chain.
+pub fn main_session_peer(chain: &[u32], recorded: &[MainSessionProcess]) -> bool {
+    recorded
+        .iter()
+        .any(|process| chain.contains(&process.pid) && runs(process))
+}
+
+/// Whether the recorded process still runs: no later process took its pid.
+fn runs(process: &MainSessionProcess) -> bool {
+    process_start(process.pid).as_ref() == Some(&process.started)
+}
+
+/// The process tree that a request naming a human comes from: under a worker or a check of any open project, under the Claude Code process of a personal main session that `registry` records, or neither. A worker or a check wins over a main session that started it. Like [`peer_worker`], a process table that cannot be read fails the lookup, and a peer that forked twice to leave a tree is not found.
+pub async fn human_peer(
+    projects: &Projects,
+    registry: &Store,
+    pid: Option<u32>,
+) -> Result<HumanPeer, AgentError> {
+    let Some(pid) = pid else {
+        return Ok(HumanPeer::Person);
+    };
+    let workers = live_workers(projects).await?;
+    let recorded = projects::main_session_processes(registry.read()).await?;
+    if workers.is_empty() && lock(&CHECKS).is_empty() && recorded.is_empty() {
+        return Ok(HumanPeer::Person);
+    }
+    let (chain, main) = tokio::task::spawn_blocking(move || {
+        let chain = process_chain(pid)?;
+        let main = main_session_peer(&chain, &recorded);
+        Some((chain, main))
+    })
+    .await
+    .map_err(|_| walk_failed())?
+    .ok_or_else(unreadable_parents)?;
+    if chain.iter().any(|pid| workers.contains_key(pid)) || check_peer(&chain).is_some() {
+        return Ok(HumanPeer::Worker);
+    }
+    Ok(if main {
+        HumanPeer::MainSession
+    } else {
+        HumanPeer::Person
+    })
+}
+
 /// The worker whose process tree holds the process `pid`, or the check command it runs under, if any. Without a live worker process or a running check on the host it reads no process table. A process table that cannot be read fails the lookup, so a peer is never counted outside every worker only because its parents are unknown. A peer that forked twice to leave the tree is not found, whether it left a worker or a check.
 pub async fn peer_worker(
     projects: &Projects,
@@ -72,6 +146,20 @@ pub async fn peer_worker(
     let Some(pid) = pid else {
         return Ok(None);
     };
+    let mut workers = live_workers(projects).await?;
+    if workers.is_empty() && lock(&CHECKS).is_empty() {
+        return Ok(None);
+    }
+    let chain = tokio::task::spawn_blocking(move || process_chain(pid))
+        .await
+        .map_err(|_| walk_failed())?
+        .ok_or_else(unreadable_parents)?;
+    let worker = chain.iter().find_map(|pid| workers.remove(pid));
+    Ok(worker.or_else(|| check_peer(&chain)))
+}
+
+/// The live worker processes of every open project, by pid.
+async fn live_workers(projects: &Projects) -> Result<HashMap<u32, PeerWorker>, AgentError> {
     let mut workers = HashMap::new();
     for handle in projects.handles() {
         for (worker, agent) in agents::live_worker_pids(handle.store.read()).await? {
@@ -84,21 +172,19 @@ pub async fn peer_worker(
             );
         }
     }
-    if workers.is_empty() && lock(&CHECKS).is_empty() {
-        return Ok(None);
-    }
-    let chain = tokio::task::spawn_blocking(move || process_chain(pid))
-        .await
-        .map_err(|_| FoldError::new(codes::INTERNAL_ERROR, "the process walk failed"))?
-        .ok_or_else(|| {
-            FoldError::new(
-                codes::INTERNAL_ERROR,
-                "the daemon could not read the parent processes of the socket peer",
-            )
-            .with_hint("run the command again")
-        })?;
-    let worker = chain.iter().find_map(|pid| workers.remove(pid));
-    Ok(worker.or_else(|| check_peer(&chain)))
+    Ok(workers)
+}
+
+fn walk_failed() -> FoldError {
+    FoldError::new(codes::INTERNAL_ERROR, "the process walk failed")
+}
+
+fn unreadable_parents() -> FoldError {
+    FoldError::new(
+        codes::INTERNAL_ERROR,
+        "the daemon could not read the parent processes of the socket peer",
+    )
+    .with_hint("run the command again")
 }
 
 /// Refuses `agent` to a socket peer under a worker of another agent, for a socket route that names its agent itself instead of a bound session.
@@ -163,6 +249,41 @@ fn parse_stat_parent(stat: &str) -> Option<u32> {
     fields.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// The start time of the process `pid`, the 22nd field of `/proc/<pid>/stat`, counted after the command name's last `)` as in [`parse_stat_parent`]. `None` when the process is gone.
+#[cfg(target_os = "linux")]
+pub fn process_start(pid: u32) -> Option<String> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_stat_start(&stat).map(str::to_owned)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_stat_start(stat: &str) -> Option<&str> {
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(19)
+}
+
+/// The start time of the process `pid` as `ps` gives it. `None` when the process is gone or `ps` fails.
+#[cfg(not(target_os = "linux"))]
+pub fn process_start(pid: u32) -> Option<String> {
+    let output = start_command(pid)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let started = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (!started.is_empty()).then_some(started)
+}
+
+/// `ps` prints `lstart` in the local time zone and the locale's date format, so a fixed zone and locale keep a recorded start time equal to the one that a daemon started from another environment, such as launchd, reads later.
+#[cfg(any(not(target_os = "linux"), test))]
+fn start_command(pid: u32) -> std::process::Command {
+    let mut command = std::process::Command::new("/bin/ps");
+    command
+        .args(["-o", "lstart=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC0");
+    command
+}
+
 /// One `ps` listing of every process, read once per walk. macOS has no `/proc`. `None` when `ps` fails or lists nothing.
 #[cfg(not(target_os = "linux"))]
 fn parents() -> Option<impl FnMut(u32) -> Option<u32>> {
@@ -208,6 +329,61 @@ mod tests {
         assert_eq!(walk(7, |_| None), None);
         let empty = parse_ps_table("");
         assert_eq!(walk(7, |pid| empty.get(&pid).copied()), None);
+    }
+
+    #[test]
+    fn a_stat_line_gives_the_start_time_after_the_command_name() {
+        let stat = "4242 (we (ird) name) S 17 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1234 56";
+        assert_eq!(parse_stat_start(stat), Some("987654"));
+        assert_eq!(parse_stat_start("4242 (short) S 17"), None);
+    }
+
+    #[test]
+    fn ps_gives_a_start_time_in_one_zone_and_locale_whatever_the_daemon_runs_with() {
+        use std::ffi::OsStr;
+        let command = start_command(42);
+        let envs: Vec<_> = command.get_envs().collect();
+        assert_eq!(
+            envs,
+            [
+                (OsStr::new("LC_ALL"), Some(OsStr::new("C"))),
+                (OsStr::new("TZ"), Some(OsStr::new("UTC0"))),
+            ]
+        );
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["-o", "lstart=", "-p", "42"]
+        );
+    }
+
+    #[test]
+    fn a_recorded_main_session_counts_only_while_its_process_runs() {
+        let mut claude = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let me = std::process::id();
+        let process = MainSessionProcess {
+            pid: claude.id(),
+            started: process_start(claude.id()).unwrap(),
+        };
+        let recorded = [process.clone()];
+        assert!(main_session_peer(&[claude.id(), me], &recorded));
+        assert!(!main_session_peer(&[me], &recorded), "outside the session");
+        let reused = [MainSessionProcess {
+            started: format!("{}0", process.started),
+            ..process.clone()
+        }];
+        assert!(
+            !main_session_peer(&[claude.id(), me], &reused),
+            "another process with the same pid"
+        );
+        claude.kill().unwrap();
+        claude.wait().unwrap();
+        assert!(
+            !main_session_peer(&[claude.id()], &recorded),
+            "an ended process"
+        );
     }
 
     #[test]

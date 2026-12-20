@@ -156,6 +156,8 @@ pub struct RefreshFacts<'a> {
     pub role: Role,
     pub name: &'a AgentName,
     pub area: Option<(&'a AreaName, &'a LabelName)>,
+    /// The lead's assignment summary from fold records, shown before the note so the note adds what the records do not hold. The summary of an area lead with an area names every open task of that area, so its turn with a summary leaves out the list of `tasks`.
+    pub summary: Option<&'a str>,
     pub note: Option<&'a str>,
     /// The open tasks of the lead's area, every open task for the review lead, at most [`SUMMARY_ITEMS`].
     pub tasks: &'a [SummaryTask],
@@ -167,9 +169,12 @@ pub struct RefreshFacts<'a> {
     pub unread: u64,
 }
 
-/// The first user turn of a lead's fresh session: who it is, its own hand-off note, then a compact fold summary of its open tasks, open proposals and unread messages.
+/// The first user turn of a lead's fresh session: who it is, its assignment summary, its own hand-off note, then a compact fold summary of its open tasks unless the summary names them, its open proposals and unread messages.
 pub fn refresh_turn(facts: &RefreshFacts<'_>) -> String {
     let mut text = String::new();
+    let summary = facts.summary.map(str::trim).filter(|text| !text.is_empty());
+    let tasks_in_summary =
+        summary.is_some() && matches!((facts.role, facts.area), (Role::AreaLead, Some(_)));
     let name = facts.name;
     let who = match (facts.role, facts.area) {
         (Role::AreaLead, Some((area, label))) => {
@@ -183,6 +188,9 @@ pub fn refresh_turn(facts: &RefreshFacts<'_>) -> String {
         text,
         "fold started you again as {name}, {who}, with a fresh context. The state below comes from fold; read more with the fold tools."
     );
+    if let Some(summary) = summary {
+        let _ = writeln!(text, "\n{summary}");
+    }
     match facts.note.map(str::trim).filter(|note| !note.is_empty()) {
         Some(note) => {
             let _ = write!(
@@ -192,23 +200,25 @@ pub fn refresh_turn(facts: &RefreshFacts<'_>) -> String {
         }
         None => text.push_str("\nYour last session wrote no hand-off note.\n"),
     }
-    let tasks_heading = match facts.role {
-        Role::AreaLead => "Open tasks of your area",
-        _ => "Open tasks",
-    };
-    list(
-        &mut text,
-        tasks_heading,
-        facts.task_count,
-        facts.tasks.iter().map(|task| {
-            format!(
-                "{} {} {}",
-                task.id,
-                task.status,
-                shorten(&task.title, SUMMARY_TITLE)
-            )
-        }),
-    );
+    if !tasks_in_summary {
+        let tasks_heading = match facts.role {
+            Role::AreaLead => "Open tasks of your area",
+            _ => "Open tasks",
+        };
+        list(
+            &mut text,
+            tasks_heading,
+            facts.task_count,
+            facts.tasks.iter().map(|task| {
+                format!(
+                    "{} {} {}",
+                    task.id,
+                    task.status,
+                    shorten(&task.title, SUMMARY_TITLE)
+                )
+            }),
+        );
+    }
     list(
         &mut text,
         "Open proposals",
@@ -410,29 +420,61 @@ mod tests {
             task: TaskId::from_number(3).unwrap(),
             title: "Draw the page".to_owned(),
         }];
-        let turn = refresh_turn(&RefreshFacts {
+        let facts = RefreshFacts {
             role: Role::AreaLead,
             name: &name,
             area: Some((&area, &label)),
+            summary: Some("Area web, from fold records:\nReady tasks (1): T-4"),
             note: Some("  Next: split T-3.  "),
             tasks: &tasks,
             task_count: 4,
             proposals: &proposals,
             proposal_count: 1,
             unread: 2,
-        });
+        };
+        let turn = refresh_turn(&facts);
         assert!(turn.starts_with("fold started you again as web-lead, the area lead of area web"));
         assert!(turn.contains("hand-off note from your last session:\nNext: split T-3.\n"));
-        assert!(turn.contains("Open tasks of your area (4):\n- T-3 in_progress Draw "));
-        assert!(turn.contains("…\n- and 3 more\n"));
+        let summary = turn
+            .find("\nArea web, from fold records:\nReady tasks (1): T-4\n")
+            .unwrap();
+        assert!(summary < turn.find("hand-off note from your last session").unwrap());
+        assert!(
+            !turn.contains("Open tasks"),
+            "the summary names the open tasks once: {turn}"
+        );
         assert!(turn.contains("Open proposals (1):\n- P-2 for T-3 Draw the page\n"));
         assert!(turn.ends_with("Unread messages: 2. Call get_inbox."));
+
+        let without_summary = refresh_turn(&RefreshFacts {
+            summary: None,
+            ..facts.clone()
+        });
+        assert!(without_summary.contains("Open tasks of your area (4):\n- T-3 in_progress Draw "));
+        assert!(without_summary.contains("…\n- and 3 more\n"));
+        for (role, area) in [
+            (Role::Main, None),
+            (Role::ReviewLead, None),
+            (Role::AreaLead, None),
+        ] {
+            let turn = refresh_turn(&RefreshFacts {
+                role,
+                area,
+                summary: Some("Your work, from fold records:\nYour workers: none."),
+                ..facts.clone()
+            });
+            assert!(
+                turn.contains("Open tasks") && turn.contains(" (4):\n- T-3 in_progress Draw "),
+                "a summary without the open tasks keeps their list: {turn}"
+            );
+        }
 
         let review = AgentName::parse("review-lead").unwrap();
         let bare = refresh_turn(&RefreshFacts {
             role: Role::ReviewLead,
             name: &review,
             area: None,
+            summary: None,
             note: None,
             tasks: &[],
             task_count: 0,
@@ -452,6 +494,7 @@ mod tests {
                 role: Role::TaskWorker,
                 name: &review,
                 area: None,
+                summary: None,
                 note: None,
                 tasks: &[],
                 task_count: 0,
@@ -472,6 +515,7 @@ mod tests {
             role: Role::Main,
             name: &main,
             area: None,
+            summary: None,
             note: Some("Waiting for the OK to the plan in m-4."),
             tasks: &[],
             task_count: 0,

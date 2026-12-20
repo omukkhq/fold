@@ -1,6 +1,6 @@
 import type { ConnectionState } from "../live/status";
 
-/** The top bar shows its tabs, the Agents control and the avatar from the `wide` breakpoint (1440px). With the Settings tab, two-digit counts and a slug as wide as the switcher's 128px limit, the full row measured 1430px. Below, the tabs and those controls go into the menu, and Inbox and New task stay in the bar. */
+/** The top bar shows its tabs, the Agents control and the avatar from the `wide` breakpoint (1440px). Below, the tabs and those controls go into the menu, and Inbox and New task stay in the bar. */
 export const WIDE_ONLY = "max-wide:hidden";
 
 export const NARROW_ONLY = "wide:hidden";

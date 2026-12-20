@@ -5,6 +5,7 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use fold_daemon::services::agents::claude::{ADVISOR_OFF_ENV, advisor_off};
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -25,7 +26,7 @@ const NOTE_WORD: &str = "lantern";
 
 /// Starts the installed Claude Code headless the way fold starts a worker and records every line it reads and sends as fixtures in `tests/fixtures/claude/`. Each step records what happened and goes on, so one run answers every question; only a missing login or binary stops it.
 ///
-/// It runs in a fresh temporary project with harmless prompts, never passes a flag that skips permissions, removes every `CLAUDE*` variable and `ANTHROPIC_API_KEY` from the child's environment (so only the user's existing login can sign it in), and stops every process it starts. The fixtures replace paths below the temporary directory and the home directory, the account, the process id and every UUID, and they keep only Claude Code's own slash commands: the user's skills, plugins, agents and output styles become neutral examples.
+/// It runs in a fresh temporary project with harmless prompts, never passes a flag that skips permissions, removes `CLAUDE*` variables (except the host's advisor disable) and `ANTHROPIC_API_KEY` from the child's environment (so only the user's existing login can sign it in), and stops every process it starts. The fixtures replace paths below the temporary directory and the home directory, the account, the process id and every UUID, and they keep only Claude Code's own slash commands: the user's skills, plugins, agents and output styles become neutral examples.
 ///
 /// `FOLD_PROBE_CLAUDE` names the binary (default `claude` on `PATH`), `FOLD_PROBE_MODEL` the model (default `haiku`), `FOLD_PROBE_OUT` the fixture directory, and `FOLD_PROBE_RUNS` a comma-separated choice of the runs `main`, `resume`, `error`, `5m` and `question` (default all; `resume` resumes the session of `main`). Only the fixtures of the runs that ran are written.
 #[test]
@@ -100,6 +101,531 @@ fn claude_probe() {
         println!("- {finding}");
     }
     println!("fixtures: {}", out.display());
+}
+
+/// Paid metering diagnostics: each run prints field names and numbers, and Claude Code's own lines that name the advisor, never model text, tool input or raw ids. `FOLD_PROBE_RUNS` chooses `advisor` (the default), `advisor_capability`, `subagent` and `effort`; `FOLD_PROBE_MODEL` is the caller, `FOLD_PROBE_ADVISOR_MODEL` the advisor of the `advisor` run, and `FOLD_PROBE_EFFORT_MODEL` the model of the `effort` run (default `sonnet`, which the user's own `modelSettings` may give an `effortLevel`). With `FOLD_PROBE_OUT` set, the metering lines of each step (assistant usage, results, init identity) are written there as redacted fixtures.
+#[test]
+#[ignore = "paid Claude advisor diagnostic; requires explicit owner consent"]
+fn advisor_usage_probe() {
+    let claude = std::env::var_os("FOLD_PROBE_CLAUDE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("claude"));
+    let model = std::env::var("FOLD_PROBE_MODEL").unwrap_or_else(|_| "haiku".to_owned());
+    let scratch = tempfile::tempdir().expect("temporary directory");
+    let mut probe = Probe::new(claude, model, scratch.path());
+    println!("claude version: {}", probe.plain(&["--version"]));
+    let runs = std::env::var("FOLD_PROBE_RUNS").unwrap_or_else(|_| "advisor".to_owned());
+    let mut captured = BTreeMap::new();
+    for run in runs.split(',').map(str::trim) {
+        match run {
+            "advisor" => advisor_run(&mut probe, &mut captured),
+            "subagent" => subagent_run(&mut probe, &mut captured),
+            "effort" => effort_run(&mut probe, &mut captured),
+            "advisor_capability" => advisor_capability_run(&mut probe, &mut captured),
+            other => println!("unknown run {other:?}"),
+        }
+    }
+    if let Some(out) = std::env::var_os("FOLD_PROBE_OUT").map(PathBuf::from) {
+        std::fs::create_dir_all(&out).expect("fixture directory");
+        let mut uuids = BTreeMap::new();
+        for (name, lines) in captured {
+            let text: String = lines
+                .iter()
+                .map(|line: &Value| fake_uuids(&line.to_string(), &mut uuids) + "\n")
+                .collect();
+            std::fs::write(out.join(format!("{name}.jsonl")), text).expect("write a fixture");
+        }
+    }
+}
+
+/// Starts one metered headless worker and answers `initialize`.
+#[cfg(test)]
+fn metered(command: Command, step: &str) -> Worker {
+    println!("== {step}");
+    let mut worker = Worker::spawn(command, step);
+    worker.meter = Some(Meter::default());
+    worker.send(
+        &json!({"type":"control_request","request_id":"fold-probe-init",
+        "request":{"subtype":"initialize","hooks":null}}),
+    );
+    let initialized = worker.until(START_TIMEOUT, |line| {
+        line["type"] == "control_response" && line["response"]["request_id"] == "fold-probe-init"
+    });
+    match &initialized {
+        Some(line) => println!(
+            "initialize: subtype {} keys {:?}",
+            line["response"]["subtype"],
+            keys(&line["response"]["response"])
+        ),
+        None => println!("initialize: no answer"),
+    }
+    worker
+}
+
+/// Stops a metered worker and keeps its redacted lines under `name`.
+#[cfg(test)]
+fn finish(mut worker: Worker, name: &str, captured: &mut BTreeMap<String, Vec<Value>>) {
+    let (status, _) = worker.stop();
+    println!("exit {status:?}");
+    if let Some(meter) = worker.meter.take() {
+        captured.insert(name.to_owned(), meter.capture);
+    }
+}
+
+#[cfg(test)]
+fn advisor_run(probe: &mut Probe, captured: &mut BTreeMap<String, Vec<Value>>) {
+    let host: Vec<(String, String)> = std::env::var(ADVISOR_OFF_ENV)
+        .map(|value| vec![(ADVISOR_OFF_ENV.to_owned(), value)])
+        .unwrap_or_default();
+    if advisor_off(&host) {
+        println!("inconclusive: host advisor disable is set; no probe run");
+        return;
+    }
+    let advisor = std::env::var("FOLD_PROBE_ADVISOR_MODEL").unwrap_or_else(|_| "opus".to_owned());
+    let session = new_uuid();
+    let question = "Consult your advisor once to check whether 91 is prime. Reply yes or no. Do not use any other tool.";
+    for step in ["off", "consult", "resume"] {
+        let mut settings = json!({"permissions":{"ask":["Bash"]}});
+        if step != "off" {
+            settings["advisorModel"] = json!(advisor);
+        }
+        std::fs::write(&probe.settings, settings.to_string()).expect("write settings");
+        let extra = match step {
+            "off" => ["--session-id".to_owned(), new_uuid()],
+            "resume" => ["--resume".to_owned(), session.clone()],
+            _ => ["--session-id".to_owned(), session.clone()],
+        };
+        let mut command = probe.headless(&probe.project, "1h", &extra);
+        if step == "off" {
+            command.env(ADVISOR_OFF_ENV, "1");
+        }
+        let mut worker = metered(command, step);
+        let prompt = if step == "resume" {
+            "Reply with the word resumed."
+        } else {
+            question
+        };
+        let turn = probe.turn(&mut worker, prompt, Answer::Deny);
+        if !turn.result.is_some_and(|line| line["is_error"] == false) {
+            println!("inconclusive: the {step} turn failed");
+        }
+        if step == "consult" {
+            if !worker.meter.as_ref().unwrap().consulted {
+                println!(
+                    "inconclusive: no advisor_message observed; this does not establish zero usage"
+                );
+            }
+            println!("== interrupt");
+            let turn = probe.turn(
+                &mut worker,
+                "Use Bash to run exactly: sleep 30",
+                Answer::Interrupt,
+            );
+            if !turn
+                .result
+                .is_some_and(|line| line["subtype"] == "error_during_execution")
+                || turn.interrupt_response.is_none()
+            {
+                println!("inconclusive: interruption not confirmed");
+            }
+        }
+        finish(worker, &format!("advisor_{step}"), captured);
+    }
+}
+
+/// What Claude Code does when `advisorModel` equals the main model, and when it is less capable than the main model: one consult turn each, printing the advisor iterations, any system line other than init, and stderr's lines that name the advisor.
+#[cfg(test)]
+fn advisor_capability_run(probe: &mut Probe, captured: &mut BTreeMap<String, Vec<Value>>) {
+    let caller = probe.model.clone();
+    let cases = [
+        ("same", "claude-opus-5-5", "claude-opus-5-5"),
+        ("weaker", "claude-sonnet-5-5", "claude-haiku-5-5"),
+    ];
+    for (step, model, advisor) in cases {
+        probe.model = model.to_owned();
+        std::fs::write(
+            &probe.settings,
+            json!({"permissions":{"ask":["Bash"]},"advisorModel":advisor}).to_string(),
+        )
+        .expect("write settings");
+        let extra = ["--session-id".to_owned(), new_uuid()];
+        let command = probe.headless(&probe.project, "1h", &extra);
+        let mut worker = metered(command, &format!("advisor {step}: {model} with {advisor}"));
+        let turn = probe.turn(
+            &mut worker,
+            "Consult your advisor once to check whether 91 is prime. Reply yes or no. Do not use any other tool.",
+            Answer::Deny,
+        );
+        let consulted = worker.meter.as_ref().is_some_and(|meter| meter.consulted);
+        println!(
+            "advisor {step}: result {}, advisor_message seen {consulted}",
+            turn.result
+                .as_ref()
+                .map_or(Value::Null, |line| line["subtype"].clone())
+        );
+        let (status, stderr) = worker.stop();
+        println!("exit {status:?}");
+        for line in stderr
+            .lines()
+            .filter(|line| line.to_ascii_lowercase().contains("advisor"))
+        {
+            println!("stderr: {line}");
+        }
+        if let Some(meter) = worker.meter.take() {
+            captured.insert(format!("advisor_capability_{step}"), meter.capture);
+        }
+    }
+    probe.model = caller;
+}
+
+/// Two turns that each ask for one Explore subagent, to show the nested frames, whether the result's usage includes their tokens, and whether `subagent_stats` counts per turn or per session.
+#[cfg(test)]
+fn subagent_run(probe: &mut Probe, captured: &mut BTreeMap<String, Vec<Value>>) {
+    std::fs::write(
+        &probe.settings,
+        json!({"permissions":{"ask":["Bash"]}}).to_string(),
+    )
+    .expect("write settings");
+    let extra = ["--session-id".to_owned(), new_uuid()];
+    let command = probe.headless(&probe.project, "1h", &extra);
+    let mut worker = metered(command, "subagent");
+    for turn in 1..=2 {
+        println!("-- subagent turn {turn}");
+        let result = probe.turn(
+            &mut worker,
+            "Use the Agent tool once with subagent_type Explore to list the files in the current directory. Then reply with only the number of files it found.",
+            Answer::Deny,
+        );
+        if !result.result.is_some_and(|line| line["is_error"] == false) {
+            println!("inconclusive: subagent turn {turn} failed");
+        }
+    }
+    finish(worker, "subagent", captured);
+}
+
+/// Which effort carrier Claude Code honours under `-p`, and which wins over a per-model `modelSettings` effort of a settings file. Claude Code reports no effort level on the wire, but the level is part of the request: two starts in the same folder with the same effective level read each other's prompt cache to the end, and a different level writes a new cache. So each case prints its cache read and write. A bad value is ignored: `--effort bogus` warns on stderr and uses the default, `effortLevel: "bogus"` is ignored silently, and neither fails the start.
+#[cfg(test)]
+fn effort_run(probe: &mut Probe, captured: &mut BTreeMap<String, Vec<Value>>) {
+    let model = std::env::var("FOLD_PROBE_EFFORT_MODEL").unwrap_or_else(|_| "sonnet".to_owned());
+    let canonical = std::env::var("FOLD_PROBE_EFFORT_CANONICAL")
+        .unwrap_or_else(|_| "claude-sonnet-5-5".to_owned());
+    let caller = std::mem::replace(&mut probe.model, model);
+    // (step, --effort, --settings effortLevel, project modelSettings effortLevel). Each combination comes before the single-value case that shows which of its two values won, while neither value has a cache yet.
+    let cases = [
+        ("none", None, None, None),
+        ("flag_high", Some("high"), None, None),
+        ("project_max_setting_low", None, Some("low"), Some("max")),
+        ("setting_low", None, Some("low"), None),
+        (
+            "project_xhigh_flag_medium",
+            Some("medium"),
+            None,
+            Some("xhigh"),
+        ),
+        ("flag_medium", Some("medium"), None, None),
+        ("project_max", None, None, Some("max")),
+    ];
+    let project_settings = probe.project.join(".claude/settings.json");
+    for (step, flag, setting, project) in cases {
+        let mut settings = json!({"permissions":{"ask":["Bash"]}});
+        if let Some(level) = setting {
+            settings["effortLevel"] = json!(level);
+        }
+        std::fs::write(&probe.settings, settings.to_string()).expect("write settings");
+        match project {
+            Some(level) => std::fs::write(
+                &project_settings,
+                json!({"modelSettings": {&canonical: {"effortLevel": level}}}).to_string(),
+            )
+            .expect("write project settings"),
+            None => {
+                let _ = std::fs::remove_file(&project_settings);
+            }
+        }
+        let mut extra = vec!["--session-id".to_owned(), new_uuid()];
+        if let Some(level) = flag {
+            extra.extend(["--effort".to_owned(), level.to_owned()]);
+        }
+        let command = probe.headless(&probe.project, "1h", &extra);
+        let mut worker = metered(command, &format!("effort {step}"));
+        let turn = probe.turn(&mut worker, "Reply with the word ok.", Answer::Deny);
+        println!(
+            "effort {step}: flag {flag:?} setting {setting:?} project modelSettings {project:?}; {}",
+            turn.result.as_ref().map_or_else(
+                || format!("no result (closed {})", turn.closed),
+                |line| format!(
+                    "subtype {} cache read {} write {}",
+                    line["subtype"],
+                    line["usage"]["cache_read_input_tokens"],
+                    line["usage"]["cache_creation_input_tokens"]
+                )
+            )
+        );
+        let (status, stderr) = worker.stop();
+        println!(
+            "exit {status:?}; stderr names effort: {}",
+            effort_words(&stderr).join(" | ")
+        );
+        if let Some(meter) = worker.meter.take() {
+            captured.insert(format!("effort_{step}"), meter.capture);
+        }
+    }
+    let _ = std::fs::remove_file(&project_settings);
+    probe.model = caller;
+}
+
+/// The distinct short phrases around the word `effort`, so a line about the effective level shows without the rest of the log.
+#[cfg(test)]
+fn effort_words(text: &str) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        let mut from = 0;
+        while let Some(at) = lower[from..].find("effort") {
+            let start = (from + at).saturating_sub(24);
+            let end = (from + at + 40).min(line.len());
+            if line.is_char_boundary(start) && line.is_char_boundary(end) {
+                seen.insert(line[start..end].to_owned());
+            }
+            from += at + 6;
+        }
+    }
+    seen.into_iter().take(20).collect()
+}
+
+/// The metering a paid probe prints and keeps: for each request its model, nesting and final usage, and for each result the per-model session counters, their dollar sum, and the subagent counters. Only names and numbers leave it.
+#[cfg(test)]
+#[derive(Default)]
+struct Meter {
+    messages: BTreeMap<String, usize>,
+    tools: BTreeMap<String, usize>,
+    consulted: bool,
+    caller: Option<String>,
+    /// The final usage of each request of the current turn, by request number: nested, model, usage.
+    finals: BTreeMap<usize, (bool, Option<String>, Value)>,
+    /// The redacted metering lines, in order.
+    capture: Vec<Value>,
+}
+
+#[cfg(test)]
+impl Meter {
+    fn number(map: &mut BTreeMap<String, usize>, id: Option<&str>) -> Option<usize> {
+        let next = map.len() + 1;
+        id.map(|id| *map.entry(id.to_owned()).or_insert(next))
+    }
+
+    fn record(&mut self, line: &Value) {
+        let counts = |row: &Value| {
+            [
+                "input_tokens",
+                "output_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            ]
+            .map(|key| row[key].as_u64().unwrap_or_default())
+        };
+        match line["type"].as_str() {
+            Some("system") if line["subtype"] == "init" => {
+                self.caller = line["model"].as_str().map(str::to_owned);
+                println!(
+                    "init: model {:?}, keys naming effort or advisor {:?}",
+                    line["model"].as_str(),
+                    keys(line)
+                        .into_iter()
+                        .filter(|key| key.contains("ffort") || key.contains("dvisor"))
+                        .collect::<Vec<_>>()
+                );
+                for key in keys(line) {
+                    if key.contains("ffort") || key.contains("dvisor") {
+                        println!("  init {key} = {}", line[&key]);
+                    }
+                }
+                self.capture.push(json!({
+                    "type": "system", "subtype": "init",
+                    "session_id": line["session_id"], "model": line["model"],
+                    "claude_code_version": line["claude_code_version"],
+                }));
+            }
+            Some("system") => {
+                println!("system {}: keys {:?}", line["subtype"], keys(line));
+                for key in keys(line) {
+                    if line[&key]
+                        .to_string()
+                        .to_ascii_lowercase()
+                        .contains("advisor")
+                    {
+                        println!("  system {key} = {}", line[&key]);
+                    }
+                }
+            }
+            Some("assistant") => {
+                let message = &line["message"];
+                let id = Self::number(&mut self.messages, message["id"].as_str());
+                let nested = !line["parent_tool_use_id"].is_null();
+                let parent = Self::number(&mut self.tools, line["parent_tool_use_id"].as_str());
+                let model = message["model"].as_str().map(str::to_owned);
+                println!(
+                    "request {id:?}: model {model:?}, nested {nested}, stop reason present {}, usage {:?}, blocks {:?}",
+                    message["stop_reason"].is_string(),
+                    counts(&message["usage"]),
+                    message["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|block| format!("{} {}", block["type"], block["name"]))
+                        .collect::<Vec<_>>()
+                );
+                self.iterations(&message["usage"]);
+                if message["stop_reason"].is_string()
+                    && let Some(id) = id
+                {
+                    self.finals
+                        .insert(id, (nested, model.clone(), message["usage"].clone()));
+                }
+                let content: Vec<Value> = message["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|block| match block["type"].as_str() {
+                        Some("tool_use") => json!({
+                            "type": "tool_use",
+                            "id": format!("toolu_probe_{}", Self::number(&mut self.tools, block["id"].as_str()).unwrap_or_default()),
+                            "name": block["name"], "input": {},
+                        }),
+                        Some("thinking") => json!({"type": "thinking", "thinking": ""}),
+                        Some("text") => json!({"type": "text", "text": ""}),
+                        other => json!({"type": other}),
+                    })
+                    .collect();
+                self.capture.push(json!({
+                    "type": "assistant",
+                    "parent_tool_use_id": parent.map(|n| format!("toolu_probe_{n}")),
+                    "session_id": line["session_id"],
+                    "message": {
+                        "id": id.map(|n| format!("msg_probe_{n}")),
+                        "model": message["model"], "stop_reason": message["stop_reason"],
+                        "usage": message["usage"], "content": content,
+                    },
+                }));
+            }
+            Some("result") => {
+                self.result(line, counts);
+                let mut kept = line.clone();
+                if kept["result"].is_string() {
+                    kept["result"] = json!("");
+                }
+                if let Some(denials) = kept["permission_denials"].as_array_mut() {
+                    for denial in denials {
+                        denial["tool_input"] = json!({});
+                        denial["tool_use_id"] = Value::Null;
+                    }
+                }
+                if kept.get("credential_expires_at").is_some() {
+                    kept["credential_expires_at"] = json!("2030-01-01T00:00:00.000Z");
+                }
+                // A turn a background subagent's hand-back starts names it with its report.
+                if let Some(origin) = kept.get_mut("origin").and_then(Value::as_object_mut) {
+                    for (key, value) in origin.iter_mut() {
+                        if value.is_string() && !["kind", "name"].contains(&key.as_str()) {
+                            *value = json!("");
+                        }
+                    }
+                }
+                self.capture.push(kept);
+            }
+            _ => {}
+        }
+    }
+
+    fn iterations(&mut self, usage: &Value) {
+        for row in usage["iterations"].as_array().into_iter().flatten() {
+            self.consulted |= row["type"] == "advisor_message";
+            println!(
+                "  iteration {:?} model {:?} keys {:?}: {:?}",
+                row["type"].as_str(),
+                row["model"].as_str(),
+                keys(row),
+                [
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens"
+                ]
+                .map(|key| row[key].as_u64())
+            );
+        }
+    }
+
+    fn result(&mut self, line: &Value, counts: impl Fn(&Value) -> [u64; 4]) {
+        println!(
+            "turn: subtype {} requests {:?}, cumulative USD {:?}, usage {:?}, thinking {}, usage keys {:?}",
+            line["subtype"],
+            line["num_turns"].as_u64(),
+            line["total_cost_usd"].as_f64(),
+            counts(&line["usage"]),
+            line["usage"]["output_tokens_details"]["thinking_tokens"],
+            keys(&line["usage"])
+        );
+        self.iterations(&line["usage"]);
+        let mut sum = 0.0;
+        if let Some(models) = line["modelUsage"].as_object() {
+            for (model, row) in models {
+                sum += row["costUSD"].as_f64().unwrap_or_default();
+                println!(
+                    "cumulative {model:?}: in/out/read/write {:?} thinking {:?}, USD {:?}, keys {:?}",
+                    [
+                        "inputTokens",
+                        "outputTokens",
+                        "cacheReadInputTokens",
+                        "cacheCreationInputTokens"
+                    ]
+                    .map(|key| row[key].as_u64()),
+                    row["thinkingTokens"].as_u64(),
+                    row["costUSD"].as_f64(),
+                    keys(row)
+                );
+            }
+            let other: Vec<&String> = models
+                .keys()
+                .filter(|key| Some(key.as_str()) != self.caller.as_deref())
+                .collect();
+            println!(
+                "modelUsage keys other than the caller {:?}: {other:?}",
+                self.caller
+            );
+        }
+        if let Some(total) = line["total_cost_usd"].as_f64() {
+            println!(
+                "sum of costUSD {sum:.8} vs total_cost_usd {total:.8}: difference {:.8}",
+                total - sum
+            );
+        }
+        let mut parents = [0_u64; 4];
+        let mut nested = [0_u64; 4];
+        let mut models = BTreeMap::<String, usize>::new();
+        for (is_nested, model, usage) in self.finals.values() {
+            let into = if *is_nested {
+                &mut nested
+            } else {
+                &mut parents
+            };
+            for (slot, value) in into.iter_mut().zip(counts(usage)) {
+                *slot += value;
+            }
+            *models
+                .entry(format!(
+                    "{}{}",
+                    if *is_nested { "nested " } else { "" },
+                    model.as_deref().unwrap_or("-")
+                ))
+                .or_default() += 1;
+        }
+        println!(
+            "finals this turn: requests by model {models:?}; parents {parents:?}; nested {nested:?}"
+        );
+        println!("subagent_stats {}", line["subagent_stats"]);
+        self.finals.clear();
+    }
 }
 
 #[cfg(test)]
@@ -191,7 +717,9 @@ impl Probe {
         let mut command = Command::new(&self.claude);
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
-            if text.starts_with("CLAUDE") || text == "ANTHROPIC_API_KEY" {
+            if (text.starts_with("CLAUDE") && text != ADVISOR_OFF_ENV)
+                || text == "ANTHROPIC_API_KEY"
+            {
                 command.env_remove(&name);
             }
         }
@@ -308,7 +836,7 @@ impl Probe {
                 turn.closed = worker.closed;
                 break;
             };
-            if line["type"] == "system" && line["subtype"] == "init" {
+            if worker.meter.is_none() && line["type"] == "system" && line["subtype"] == "init" {
                 self.note(describe_init(&line));
                 worker.fixture = worker.fixture.replace("init", "result");
             }
@@ -329,10 +857,7 @@ impl Probe {
                 let request = &line["request"];
                 let id = line["request_id"].clone();
                 if request["subtype"] != "can_use_tool" {
-                    self.note(format!(
-                        "an unexpected control request {}; answered with an error",
-                        request["subtype"]
-                    ));
+                    self.note("unexpected control request; answered with an error".to_owned());
                     worker.send(&json!({
                         "type": "control_response",
                         "response": {"subtype": "error", "request_id": id, "error": "the fold probe does not handle this request"},
@@ -814,6 +1339,7 @@ struct Worker {
     /// The fixture the next line goes to; a sent line goes to `<fixture>.sent`.
     fixture: String,
     log: Vec<(String, String)>,
+    meter: Option<Meter>,
     closed: bool,
 }
 
@@ -850,14 +1376,17 @@ impl Worker {
             stderr,
             fixture: fixture.to_owned(),
             log: Vec::new(),
+            meter: None,
             closed: false,
         }
     }
 
     fn send(&mut self, value: &Value) {
         let line = value.to_string();
-        self.log
-            .push((format!("{}.sent", self.fixture), line.clone()));
+        if self.meter.is_none() {
+            self.log
+                .push((format!("{}.sent", self.fixture), line.clone()));
+        }
         if let Some(stdin) = &mut self.stdin
             && (stdin.write_all(line.as_bytes()).is_err()
                 || stdin.write_all(b"\n").is_err()
@@ -877,6 +1406,10 @@ impl Worker {
             {
                 Ok(line) => match serde_json::from_str::<Value>(&line) {
                     Ok(value) => {
+                        if let Some(meter) = &mut self.meter {
+                            meter.record(&value);
+                            return Some(value);
+                        }
                         println!(
                             "<- {} {}",
                             value["type"],

@@ -87,6 +87,19 @@ pub async fn recompute(
             recomputed.events.append(tx, &event, now).await?;
         }
     }
+    let changed: Vec<_> = recomputed
+        .events
+        .events()
+        .iter()
+        .filter(|event| {
+            event.event_type == types::TASK_STATUS_CHANGED
+                && (event.data["from"] == "done" || event.data["to"] == "done")
+        })
+        .filter_map(|event| event.task)
+        .collect();
+    if !changed.is_empty() {
+        super::evidence::settle_changed(tx, &mut recomputed.events, &changed, now).await?;
+    }
     crate::services::reviews::settle_plans(tx, &mut recomputed.events, now).await?;
     Ok(recomputed)
 }

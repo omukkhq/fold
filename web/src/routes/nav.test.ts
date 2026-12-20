@@ -5,6 +5,7 @@ describe("NAV_ENTRIES", () => {
   it("lists the entries in top bar order", () => {
     expect(NAV_ENTRIES.map((e) => e.label)).toEqual([
       "Board",
+      "Goals",
       "Proposals",
       "Requests",
       "Messages",
@@ -19,8 +20,8 @@ describe("NAV_ENTRIES", () => {
 
 describe("navPath", () => {
   it("builds the project path of an entry", () => {
-    const entry = NAV_ENTRIES[1];
-    expect(entry && navPath("demo", entry)).toBe("/p/demo/proposals");
+    const entry = NAV_ENTRIES.find((e) => e.id === "goals");
+    expect(entry && navPath("demo", entry)).toBe("/p/demo/goals");
   });
 });
 
@@ -30,10 +31,15 @@ describe("activeNav", () => {
     ["/p/demo/board/", "board"],
     ["/p/demo/t/T-12", "board"],
     ["/p/demo/plans/billing-v2", "board"],
+    ["/p/demo/goals/G-7", "goals"],
+    ["/p/demo/milestones/MS-2", "goals"],
+    ["/p/demo/plan-reviews", "goals"],
+    ["/p/demo/plan-reviews/queue/3", "goals"],
     ["/p/demo/activity", "activity"],
     ["/p/demo/proposals", "proposals"],
     ["/p/demo/proposals/P-3", "proposals"],
     ["/p/demo/batches/rb-3", "proposals"],
+    ["/p/demo/knowledge", "requests"],
     ["/p/demo/requests", "requests"],
     ["/p/demo/requests/RQ-4", "requests"],
     ["/p/demo/agents", "agents"],
@@ -62,13 +68,16 @@ describe("activeNav", () => {
 describe("switchProjectPath", () => {
   it.each([
     ["/p/demo/proposals/P-3", "/p/ledger/proposals"],
+    ["/p/demo/goals/G-7", "/p/ledger/goals"],
+    ["/p/demo/milestones/MS-2", "/p/ledger/goals"],
     ["/p/demo/requests/RQ-4", "/p/ledger/requests"],
     ["/p/demo/t/T-12", "/p/ledger/board"],
     ["/p/demo/plans/billing-v2", "/p/ledger/board"],
     ["/p/demo/batches/rb-3", "/p/ledger/proposals"],
     ["/p/demo/runs/cr-5", "/p/ledger/checks"],
-    ["/p/demo/diff", "/p/ledger/board"],
-    ["/p/demo", "/p/ledger/board"],
+    ["/p/demo/board", "/p/ledger/board"],
+    ["/p/demo/diff", "/p/ledger"],
+    ["/p/demo", "/p/ledger"],
   ])("%s goes to %s", (path, target) => {
     expect(switchProjectPath(path, "ledger")).toBe(target);
   });

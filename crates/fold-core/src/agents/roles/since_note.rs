@@ -17,6 +17,9 @@ pub const MAX_SINCE_NOTE_MESSAGES_CHARS: usize = 40_000;
 /// The longest item title a change line repeats, in characters.
 const CHANGE_TITLE_CHARS: usize = 100;
 
+/// An 80-character plan name, version and human action must fit on the same line.
+const DECISION_ITEM_CHARS: usize = 128;
+
 /// Whether the next main session sees `change`: a change of [`MAIN_SINCE_NOTE_TYPES`] after the note at `note_at` (any time when there is no note), by `main`, a worker of `main` or a human. A change by another agent or by fold does not count, and `integration.succeeded` counts only for a direct change.
 pub fn main_sees_change(
     note_at: Option<Timestamp>,
@@ -25,7 +28,11 @@ pub fn main_sees_change(
 ) -> bool {
     note_at.is_none_or(|note| change.at > note)
         && MAIN_SINCE_NOTE_TYPES.contains(&change.event_type)
-        && (change.actor.is_human() || change.actor.agent() == Some(main.as_str()))
+        // Personal main's terminal consent is not a human decision.
+        && (change.actor.is_human()
+            || (change.event_type != types::PLAN_DECIDED
+                && change.event_type != types::GOAL_DECIDED
+                && change.actor.agent() == Some(main.as_str())))
         && (change.event_type != types::INTEGRATION_SUCCEEDED
             || change.integration_kind == Some(INTEGRATION_KIND_DIRECT))
 }
@@ -98,8 +105,16 @@ pub fn since_note_text(since: &SinceNote<'_>) -> Option<SinceNoteText> {
             "- {} {} {}",
             change.at, change.actor, change.event_type
         );
-        for part in [change.item, change.title].into_iter().flatten() {
-            let _ = write!(file, " {}", shorten(&one_line(part), CHANGE_TITLE_CHARS));
+        if let Some(item) = change.item {
+            let limit = if change.event_type == types::PLAN_DECIDED {
+                DECISION_ITEM_CHARS
+            } else {
+                CHANGE_TITLE_CHARS
+            };
+            let _ = write!(file, " {}", shorten(&one_line(item), limit));
+        }
+        if let Some(title) = change.title {
+            let _ = write!(file, " {}", shorten(&one_line(title), CHANGE_TITLE_CHARS));
         }
         file.push('\n');
     }
@@ -330,6 +345,25 @@ mod tests {
                 "# After the hand-off note\n\nPrevious main session: {SESSION}\nHand-off note: 2026-12-11T14:23:20.000Z\n\n## fold changes (2)\n\n- 2026-12-11T14:40:00.000Z main task.created T-12 Export the data\n- 2026-12-11T14:41:00.000Z human:ana task.hold_set T-9\n\n## Messages of the user (0)\n\nNone.\n"
             )
         );
+    }
+
+    #[test]
+    fn a_long_plan_name_does_not_hide_the_decision_after_the_version() {
+        let actor = EventActor::parse("human:ana").unwrap();
+        let item = format!(
+            "{} version {}: approve_and_publish",
+            "p".repeat(80),
+            u32::MAX
+        );
+        let change = SinceNoteChange {
+            at: at(10),
+            actor: &actor,
+            event_type: types::PLAN_DECIDED,
+            item: Some(&item),
+            title: None,
+        };
+        let text = render(None, &[change], &[]).unwrap();
+        assert!(text.file.contains(&item));
     }
 
     #[test]

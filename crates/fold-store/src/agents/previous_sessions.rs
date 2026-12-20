@@ -16,6 +16,8 @@ pub enum SessionEnd {
     Lost,
     /// A human, the main agent or the worker's lead asked for a new session.
     Requested,
+    /// The new login uses a different Claude configuration directory.
+    AccountChanged,
 }
 
 impl SessionEnd {
@@ -24,6 +26,7 @@ impl SessionEnd {
             Self::Handoff => "handoff",
             Self::Lost => "lost",
             Self::Requested => "requested",
+            Self::AccountChanged => "account_changed",
         }
     }
 
@@ -32,6 +35,7 @@ impl SessionEnd {
             "handoff" => Ok(Self::Handoff),
             "lost" => Ok(Self::Lost),
             "requested" => Ok(Self::Requested),
+            "account_changed" => Ok(Self::AccountChanged),
             _ => Err(StoreError::Corrupt("worker_previous_sessions.reason")),
         }
     }

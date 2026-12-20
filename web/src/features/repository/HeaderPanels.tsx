@@ -4,10 +4,16 @@ import {
   FolderClock,
   FolderLock,
   GitBranch,
+  GitMerge,
   Link2,
   type LucideIcon,
 } from "lucide-react";
-import { gitQuery, needsYouQuery, stashQuery } from "@/api/queries";
+import {
+  conflictsQuery,
+  gitQuery,
+  needsYouQuery,
+  stashQuery,
+} from "@/api/queries";
 import { repositoryQuery, sharedQuery } from "@/api/repositoryQueries";
 import { Button } from "@/components/button/Button";
 import { Mono } from "@/components/mono/Mono";
@@ -16,6 +22,8 @@ import { ErrorBanner } from "@/components/states/ErrorBanner";
 import { codeParts } from "@/format/codeText";
 import { cn } from "@/lib/cn";
 import { GitStatus } from "../git/GitStatus";
+import { hasConflicts } from "./conflicts";
+import { ConflictsPanel } from "./ConflictsPanel";
 import { folderWaits, mainCopyText } from "./describe";
 import { FolderActions } from "./FolderActions";
 import { headerButtons, type HeaderPanel } from "./headerButtons";
@@ -63,21 +71,24 @@ const ICONS: Record<HeaderPanel, LucideIcon> = {
   shared: Link2,
   git: GitBranch,
   stash: Archive,
+  conflicts: GitMerge,
 };
 
-/** The project folder, the shared paths, Git and the stash, each a button in the repository header that opens its panel under it. A button whose panel waits for a person carries the warn mark; a button with nothing to show is left out. */
+/** The project folder, the shared paths, Git, the stash and the conflict report, each a button in the repository header that opens its panel under it. A button whose panel waits for a person carries the warn mark; a button with nothing to show is left out. */
 export function HeaderPanels({ slug, now }: { slug: string; now: number }) {
   const repository = useQuery(repositoryQuery(slug));
   const shared = useQuery(sharedQuery(slug));
   const git = useQuery(gitQuery(slug));
   const needsYou = useQuery(needsYouQuery(slug));
   const stash = useQuery(stashQuery(slug));
+  const conflicts = useQuery(conflictsQuery(slug));
   const buttons = headerButtons({
     repository: repository.data,
     shared: shared.isError || sharedNote(shared.data) !== null,
     git: git.data,
     needsYou: needsYou.data,
     stash: stash.isError || (stash.data?.entries.length ?? 0) > 0,
+    conflicts: conflicts.isError || hasConflicts(conflicts.data),
   });
   return (
     <div className="flex flex-wrap items-center gap-6">
@@ -130,6 +141,8 @@ function PanelBody({
       return <GitStatus slug={slug} variant="panel" />;
     case "stash":
       return <StashPanel slug={slug} now={now} />;
+    case "conflicts":
+      return <ConflictsPanel slug={slug} />;
   }
 }
 

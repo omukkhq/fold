@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT removed_session FROM worker_processes WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "removed_session",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "removed_session"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "6083408928abd5c4e6f39c4813a46e22b5084692bee6842d6f3631bcc74c9587"
+}

@@ -22,27 +22,36 @@ use crate::services::workspaces::WorkspaceLocks;
 
 /// Claude Code's headless stream-json protocol as fold reads and writes it, the oldest Claude Code fold drives, and the sign-in answer of `claude auth status`. It is public because `fld doctor` checks the installed Claude Code with the same version and sign-in types.
 pub mod accounts;
+mod assignment;
+pub(crate) use assignment::{TURN_SUMMARY_CHARS, Told, assignment_text};
 pub mod claude;
 mod context;
 mod cost;
 /// The environment of the workers: which variables of the login shell they take, and what the daemon found about it at its start.
 pub mod environment;
+mod experiments;
 mod folders;
 mod main_handoff;
 mod needs_you;
+pub mod omp;
 mod overview;
 /// The kernel's view of a socket peer: whether a worker that fold started is the peer or one of its ancestors.
 pub mod peers;
 mod presence;
 mod push;
+mod repeats;
+pub(crate) mod reviewer;
+mod session_files;
 mod takeover;
-mod workers;
+pub(crate) mod workers;
 
 pub use context::{
     CONTEXT_READY_TASKS, ContextClaim, MAX_MAIN_SESSION_CONTEXT, MAX_SESSION_CONTEXT, SessionFacts,
     SessionStart, render as render_session_context,
 };
 pub use cost::{ProjectCost, cost_totals};
+pub use experiments::{Decided, ExperimentView, StartExperiment};
+pub use fold_core::session_files::{SessionDecision, SessionKeep};
 pub use fold_core::worker_folders::{FolderDecision, FolderKeep};
 pub use folders::{WorkerFolder, collect_worker_folders};
 pub use main_handoff::{
@@ -50,29 +59,33 @@ pub use main_handoff::{
     MAIN_NOTE_FILE, MAX_SINCE_NOTE_CHANGES, MainNote, NoteChange,
 };
 pub use needs_you::{
-    MAIN_APPROVAL_REASON, NeedsYouAction, NeedsYouGroup, NeedsYouItem, NeedsYouKind, Screen,
-    for_the_main_agent, needs_you, next_timed_item, with_folder_attention,
+    MAIN_APPROVAL_REASON, NEW_WITHIN_MS, NeedsYouAction, NeedsYouGroup, NeedsYouItem, NeedsYouKind,
+    PersonGroup, Screen, by_person, for_the_main_agent, needs_you, next_timed_item,
+    with_folder_attention, without_repeated_asks,
 };
 pub use overview::{
     AgentAttention, AgentOverview, ClaimSummary, MAX_OVERVIEW_EVENTS, OverviewFilter,
     ProcessSummary, ProposalSummary, SessionSummary, WorkerOverview, WorkspaceSummary, waits_for,
 };
 pub use presence::SeenPresence;
+pub use repeats::RepeatedCall;
+pub use session_files::{SessionFiles, SessionHomes, collect_session_files};
 pub use takeover::{
     LOST_WINDOW_KEEP, LOST_WINDOWS_KEPT, MainConnection, MainLink, MainSessions, taken_over_notice,
 };
 pub use workers::{
-    DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, Launcher, MAX_PARK_TASKS, MCP_RETRY_TURN,
-    OWN_WORK_AGAIN, PAUSE_TURN, PauseState, ProjectAccount, QUEUE_PASS_EVERY, QueueEntry,
-    QueuePass, QueueRetries, QueuedWorkerStart, RESTART_TURN, RestartOutcome, ResumeGroups,
-    SentBackToTodo, StartOutcome, StartWorker, StartedWorker, StopTimeouts, StoppedWorker,
-    StreamFacts, Supervisor, WaitingFor, WorkerLimitsChanged, WorkerStreams, follow_park_waits,
-    follow_queued_starts, new_session_id,
+    AccountSwitch, DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, GOAL_PAUSE_TURN, Launcher,
+    LoginsApplied, MAX_PARK_TASKS, MCP_RETRY_TURN, OWN_WORK_AGAIN, PAUSE_TURN, PauseState,
+    ProjectAccount, QUEUE_PASS_EVERY, QueueEntry, QueuePass, QueueRetries, QueuedWorkerStart,
+    RESTART_TURN, RestartOutcome, ResumeGroups, SentBackToTodo, StartOutcome, StartWorker,
+    StartedWorker, StopTimeouts, StoppedWorker, StreamFacts, Supervisor, SwitchAgent,
+    TeamModeState, UNREAD_AFTER_RESTART, Verified, WaitingFor, WorkerLimitsChanged, WorkerStreams,
+    follow_park_waits, follow_queued_starts, new_session_id,
 };
 #[cfg(feature = "dev-launcher")]
 pub use workers::{DEV_STUB_COMMAND, DEV_STUB_DIR};
 pub(crate) use workers::{
-    code_of, named_area, ordered_starts, session_lost, starter_in, starter_of,
+    WorkerFacts, code_of, named_area, ordered_starts, session_lost, starter_in, starter_of,
 };
 
 #[derive(Debug, Error)]
@@ -167,6 +180,8 @@ pub struct AgentService {
     preflight: Option<Arc<tokio::sync::Mutex<()>>>,
     /// The waiting starts whose last try failed for a cause that passes (`ProjectHandle::queue_retries`), which the queue view shows as such.
     retries: QueueRetries,
+    /// Only the adapter admitted as interactive main carries its session, so the main agent there acts as the user's personal main.
+    interactive_main: Option<i64>,
 }
 
 impl std::fmt::Debug for AgentService {
@@ -193,7 +208,23 @@ impl AgentService {
             reviews: None,
             preflight: None,
             retries: QueueRetries::default(),
+            interactive_main: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_main_link(mut self, link: Option<&MainLink>) -> Self {
+        self.interactive_main = link.map(|link| link.session_id);
+        self
+    }
+
+    /// How `actor` acts as the main agent on this service's connection (see [`crate::services::tasks::main_mode`]).
+    pub(crate) async fn main_mode(
+        &self,
+        conn: &mut SqliteConnection,
+        actor: &Actor,
+    ) -> Result<policy::MainMode, StoreError> {
+        crate::services::tasks::main_mode(conn, actor, self.interactive_main).await
     }
 
     /// Lets a task worker start of a service without the review service refuse while the lock of the project's setup preflight is held.
@@ -338,7 +369,46 @@ impl AgentService {
         let written = self
             .store
             .write(async |tx| {
-                register_agent_in(tx, &mut buffer, session_id, name, tags, origin, now).await
+                // An omp worker has exactly one private tool transport. Registering
+                // by name from an unrelated adapter must not even renew its claim.
+                if agents::routes::is_omp(tx.conn(), name).await? {
+                    let peer = self
+                        .review_peer(ctx)
+                        .filter(|peer| {
+                            peer.omp
+                                && origin == TagOrigin::Handshake
+                                && ctx.peer.worker() == Some(name)
+                        })
+                        .ok_or_else(reviewer::wrong_session)?;
+                    let session = agents::find_session(tx.conn(), session_id)
+                        .await?
+                        .ok_or_else(reviewer::wrong_session)?;
+                    peer.check_adapter(session.pid).await?;
+                }
+                let registered =
+                    register_agent_in(tx, &mut buffer, session_id, name, tags, origin, now).await?;
+                // A direct send can establish the main identity before the
+                // first process (notably during a pause). Check on the writer:
+                // that send can race the preflight above. A tagless outside
+                // session must not silently bind it and bypass the main gate.
+                if !interactive_main
+                    && ctx.peer == SessionPeer::Unsupervised
+                    && ctx.agent.is_none()
+                    && registered.0.tags.iter().any(Tag::is_main)
+                    && fold_store::messages::next_main_message(tx.conn(), name, None)
+                        .await?
+                        .is_some()
+                {
+                    return Err(FoldError::new(
+                        codes::MAIN_SUPERVISED,
+                        "this identity has conversations waiting for supervised main",
+                    )
+                    .with_hint(
+                        "talk to main in Messages or start an explicit interactive main session",
+                    )
+                    .into());
+                }
+                Ok::<_, AgentError>(registered)
             })
             .await;
         let (registered, started_at) = match written {
@@ -488,6 +558,18 @@ impl AgentService {
         tool: &str,
         task: Option<TaskId>,
     ) -> Result<(), AgentError> {
+        self.record_authorized_call(ctx, worker, tool, task, None)
+            .await
+    }
+
+    pub(crate) async fn record_authorized_call(
+        &self,
+        ctx: &SessionContext,
+        worker: &WorkerRow,
+        tool: &str,
+        task: Option<TaskId>,
+        review: Option<(&reviewer::ReviewGuard, bool)>,
+    ) -> Result<(), AgentError> {
         let now = self.clock.now();
         let activity = match task {
             Some(task) => format!("{tool} {task}"),
@@ -497,11 +579,17 @@ impl AgentService {
         let (before, after) = self
             .store
             .write(async |tx| {
+                if let Some((review, pending)) = review {
+                    review.check(tx.conn(), pending).await?;
+                }
                 let before = agents::open_session_calls(tx.conn(), worker.agent_id).await?;
                 agents::touch_session(tx, ctx.session_id, now).await?;
                 agents::touch_worker(tx, worker.id, now, &activity).await?;
                 let after = agents::open_session_calls(tx.conn(), worker.agent_id).await?;
                 renew_leases::<AgentError>(tx, &mut buffer, &[worker.id], now).await?;
+                if let Some((review, _)) = review {
+                    review.check_live()?;
+                }
                 Ok::<_, AgentError>((
                     presence_of(now, &presence::facts(&before)),
                     presence_of(now, &presence::facts(&after)),

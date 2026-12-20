@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT DISTINCT m.number AS \"number!: i64\"\n           FROM message_recipients r\n           JOIN messages m ON m.id = r.message_id\n           JOIN workers w ON w.id = r.worker_id\n           JOIN agents a ON a.id = w.agent_id\n           WHERE a.name = ?1 AND m.created_at >= ?2 AND m.sender_kind <> 'fold'\n             AND r.addressed_as IN ('agent', 'worker')\n           ORDER BY m.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "messages",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e78555255b109393a93fe726e6ee0bdb20b7091e6a3d3d3aed3fecedc797bbfa"
+}

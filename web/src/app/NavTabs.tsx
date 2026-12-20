@@ -60,7 +60,7 @@ export function NavTabs({
             href={navPath(slug, entry)}
             aria-current={current ? "page" : undefined}
             className={cn(
-              "inline-flex items-center gap-6 rounded-s px-10 py-7 font-title text-15 whitespace-nowrap",
+              "inline-flex items-center gap-6 rounded-s px-7 py-7 font-title text-15 whitespace-nowrap",
               current
                 ? "bg-sunken font-semibold text-text"
                 : "font-medium text-text-2 hover:bg-sunken hover:text-text",

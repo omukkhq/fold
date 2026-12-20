@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT o.revision_number, o.created_at FROM goal_outcomes o JOIN goals g ON g.id = o.goal_id\n         WHERE g.number = ? AND o.version = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "revision_number",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_outcomes",
+            "name": "revision_number"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_outcomes",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "20af236c1272dbdc15e7d9becc4ac2188baaa343fa5608f03a7ef038553c37a7"
+}

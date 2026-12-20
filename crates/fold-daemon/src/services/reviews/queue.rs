@@ -16,7 +16,7 @@ use super::integrate::{AutomaticSkip, AutomaticTurn};
 use super::{ReviewError, ReviewService};
 use crate::services::projects::load_config;
 use crate::services::tasks::{
-    Board, TaskService, WaitsFor, integration_wait, read_candidates, task_not_found,
+    Board, BoardFilter, TaskService, WaitsFor, integration_wait, read_candidates, task_not_found,
 };
 
 /// How many of the newest passed integration runs the start estimate averages.
@@ -497,8 +497,12 @@ pub struct QueuedBoard {
 
 impl ReviewService {
     /// The board of `tasks` with one [`ReviewService::integration_queue`] read, so each card's proposal takes its standing from the same queue as every other card. Only an approved open proposal has a standing, and such a card stands `approved` or `conflict`, so a board without one skips the read.
-    pub async fn board_with_queue(&self, tasks: &TaskService) -> Result<QueuedBoard, ReviewError> {
-        let board = tasks.board().await?;
+    pub async fn board_with_queue(
+        &self,
+        tasks: &TaskService,
+        filter: BoardFilter,
+    ) -> Result<QueuedBoard, ReviewError> {
+        let board = tasks.board_in(filter).await?;
         let any_approved = board
             .columns
             .iter()

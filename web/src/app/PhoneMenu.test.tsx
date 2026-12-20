@@ -37,10 +37,12 @@ async function renderMenu(pausedSince: number | null) {
   });
   client.setQueryData(keys.session(), { human: "tanim", authenticated: true });
   // Two sets wait in Needs you: the tab counts sets, as the chat rows do.
-  client.setQueryData(keys.needsYou("demo"), [
-    needsItem({ kind: "question", message: FIRST }),
-    needsItem({ kind: "question", message: SECOND }),
-  ]);
+  client.setQueryData(keys.needsYou("demo"), {
+    items: [
+      needsItem({ kind: "question", message: FIRST }),
+      needsItem({ kind: "question", message: SECOND }),
+    ],
+  });
   const ask = (id: string) =>
     message(id, {
       sender: "web-lead",

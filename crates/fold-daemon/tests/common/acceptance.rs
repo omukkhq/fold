@@ -148,6 +148,22 @@ impl Harness {
         harness
     }
 
+    /// [`Harness::start_with_main_files`] on a prepared project, such as one whose database a test wrote at an earlier schema and the project opened at the current one.
+    pub async fn start_upgraded(project: TestProject, files: &[(&str, &str)]) -> Self {
+        let mut harness = Self::start_on_with(project, no_claude(), files).await;
+        crate::common::roles::give_role(&harness.handle.store, "review", Role::Reviewer, None)
+            .await;
+        fold_daemon::services::projects::ensure_human(
+            harness.project.registry(),
+            harness.project.clock(),
+            &fold_core::HumanName::parse(HUMAN).unwrap(),
+        )
+        .await
+        .unwrap();
+        harness.lead_the_work_area().await;
+        harness
+    }
+
     /// [`Harness::start_with_launcher`] whose `r1` and project folder also hold `files`, such as a `fold-checks.toml` that main has from the start.
     pub async fn start_with_files(launcher: Launcher, files: &[(&str, &str)]) -> Self {
         Self::start_on_with(TestProject::new().await, launcher, files).await
@@ -555,7 +571,7 @@ impl Harness {
         sent["id"].as_str().unwrap().to_owned()
     }
 
-    /// The bodies of every message from fold to `agent`'s workers, read or not, oldest first. A notice that a push or a wait gave whole counts as read, so `get_inbox` no longer lists it.
+    /// The bodies of every message from fold to `agent`'s workers, read or not, oldest first. A notice that a push or a wait gave whole counts as read, on a worker's stdin once the model answered its turn, so `get_inbox` no longer lists it.
     pub async fn fold_messages(&self, agent: &str) -> Vec<String> {
         sqlx::query_scalar(
             "SELECT m.body FROM messages m
@@ -715,6 +731,10 @@ impl Harness {
             .unwrap();
         let status = response.status();
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        // A 204 answer has no body to parse.
+        if bytes.is_empty() {
+            return (status, Value::Null);
+        }
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 

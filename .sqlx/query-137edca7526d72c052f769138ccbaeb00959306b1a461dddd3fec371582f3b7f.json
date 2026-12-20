@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes\n           SET last_error = ?2, last_error_at = ?3, stop_reason = ?5,\n               failed_turns = CASE WHEN ?4 OR ?5 IS NOT NULL THEN 0 ELSE failed_turns + 1 END\n           WHERE id = ?1 AND state IN ('starting', 'working', 'idle')\n           RETURNING failed_turns AS \"failed_turns!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "failed_turns!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "failed_turns"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "137edca7526d72c052f769138ccbaeb00959306b1a461dddd3fec371582f3b7f"
+}

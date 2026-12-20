@@ -32,6 +32,7 @@ export function filterThreads(
   threads: ThreadView[],
   filter: ThreadFilter,
   you: string | null = null,
+  open?: ReadonlySet<string>,
 ): ThreadView[] {
   return threads
     .filter(
@@ -39,7 +40,10 @@ export function filterThreads(
         (filter.agent === undefined || threadAgent(t) === filter.agent) &&
         (filter.task === undefined || t.task === filter.task) &&
         (filter.proposal === undefined || t.proposal === filter.proposal) &&
-        (filter.waiting !== true || t.awaiting_human) &&
+        (filter.waiting !== true ||
+          (t.main
+            ? you !== null && t.messages.some((m) => open?.has(m.id))
+            : t.awaiting_human)) &&
         (filter.questions !== true || hasAsk(t)) &&
         (filter.mine !== true || startedBy(t, you)),
     )
@@ -113,6 +117,7 @@ export function searchThreads(
   return threads.filter((t) => {
     const text = [
       threadTitle(t),
+      t.main ? "main" : "",
       t.id,
       t.task ?? "",
       t.proposal ?? "",

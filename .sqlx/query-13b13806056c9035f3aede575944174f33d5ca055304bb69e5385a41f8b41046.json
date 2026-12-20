@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO main_copy_counters (revision_number, last_number) VALUES (?, 1)\n           ON CONFLICT (revision_number) DO UPDATE SET last_number = last_number + 1\n           WHERE last_number < 4294967295\n           RETURNING last_number AS \"number!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "number!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "main_copy_counters",
+            "name": "last_number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "13b13806056c9035f3aede575944174f33d5ca055304bb69e5385a41f8b41046"
+}

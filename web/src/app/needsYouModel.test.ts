@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { needsItem } from "@/test/workers";
 import { codeData } from "@/format/codeText";
+import { formatTimeZone } from "@/format/time";
+import { providerName } from "@/features/settings/accountModel";
 import {
   GROUP_OF,
+  RESET_UNKNOWN,
+  costCapText,
   integrationBlockedText,
   limitText,
   loginRefusedText,
@@ -14,6 +18,7 @@ import {
   reviewsWaitingFor,
   filesSummary,
   pathsText,
+  peopleText,
   questionText,
   titleText,
   type NeedsYouGroup,
@@ -275,7 +280,7 @@ describe("needsYouGroups", () => {
     expect(new Set(Object.values(GROUP_OF))).toEqual(
       new Set(["ask", "wait", "project"]),
     );
-    expect(Object.keys(GROUP_OF)).toHaveLength(24);
+    expect(Object.keys(GROUP_OF)).toHaveLength(30);
   });
 
   it("drops an empty group and words a missing tool", () => {
@@ -311,6 +316,31 @@ describe("needsYouGroups", () => {
     expect(questionText({ header: null, choices: [], questions: 1 })).toBe(
       "asks a question",
     );
+  });
+
+  it("says how often the agent asked again in the thread", () => {
+    const plain = { header: null, choices: [], questions: 1 };
+    expect(questionText({ ...plain, later_asks: [] })).toBe("asks a question");
+    expect(questionText({ ...plain, later_asks: ["m-9"] })).toBe(
+      "asks a question, and asked again once in its thread",
+    );
+    expect(
+      questionText({ ...plain, later_asks: ["m-9", "m-11", "m-12"] }),
+    ).toBe("asks a question, and asked again 3 times in its thread");
+  });
+
+  it("names who answers what waits, named people first", () => {
+    const now = 10 * 60 * 60_000;
+    expect(peopleText([], now)).toBeNull();
+    expect(
+      peopleText(
+        [
+          { human: "ana", items: 2, new: 1, oldest: now - 3 * 60 * 60_000 },
+          { human: null, items: 1, new: 0, oldest: now - 5 * 60_000 },
+        ],
+        now,
+      ),
+    ).toBe("ana 2, 1 new, oldest 3 h · anyone 1, oldest 5 min");
   });
 
   it("counts the questions of a set of several", () => {
@@ -386,6 +416,89 @@ describe("needsYouGroups", () => {
     });
     const [human] = needsYouGroups("demo", [needsItem({ kind: "human_task" })]);
     expect(human?.lines[0]?.href).toBe("/p/demo/t/");
+  });
+
+  it("lists a proposed project rule as waiting, opening the knowledge entries", () => {
+    const [group] = needsYouGroups("demo", [
+      needsItem({
+        kind: "knowledge_rule",
+        screen: "knowledge",
+        knowledge: "K-3",
+        title: "Keep the cache at 80k",
+      }),
+    ]);
+    expect(group?.title).toBe("Waiting for you");
+    expect(group?.lines[0]).toMatchObject({
+      key: "knowledge_rule:K-3",
+      chip: "K-3",
+      person: null,
+      text: "is a proposed project rule, which agents follow only once you verify it",
+      title: "Keep the cache at 80k",
+      href: "/p/demo/knowledge",
+    });
+    const [bare] = needsYouGroups("demo", [
+      needsItem({ kind: "knowledge_rule" }),
+    ]);
+    expect(bare?.lines[0]).toMatchObject({ chip: null, title: null });
+  });
+
+  it("lists a goal version that waits for approval, opening that exact version", () => {
+    const [group] = needsYouGroups("demo", [
+      needsItem({
+        kind: "goal_paused",
+        screen: "goal",
+        goal: "G-1",
+        version: 1,
+        since: 50,
+        title: "Save drafts offline",
+        reason: "Wait for the storage review.",
+      }),
+      needsItem({
+        kind: "goal_approval",
+        screen: "goal",
+        goal: "G-2",
+        version: 3,
+        title: "Reports load in a second",
+        reason: "it replaces the active v2",
+      }),
+      needsItem({
+        kind: "goal_cancelled",
+        screen: "goal",
+        goal: "G-4",
+        version: 2,
+        title: "Import old notes",
+      }),
+    ]);
+    expect(group?.title).toBe("Waiting for you");
+    expect(group?.lines).toMatchObject([
+      {
+        key: "goal_approval:G-2:3",
+        chip: "G-2",
+        person: null,
+        task: null,
+        text: "v3 waits for your approval; it replaces the active v2",
+        title: "Reports load in a second",
+        href: "/p/demo/goals/G-2?version=3",
+      },
+      {
+        key: "goal_paused:G-1:50",
+        chip: "G-1",
+        text: "is paused: its new work starts once a person resumes it",
+        title: "Wait for the storage review.",
+        href: "/p/demo/goals/G-1",
+      },
+      {
+        key: "goal_cancelled:G-4",
+        chip: "G-4",
+        text: "is cancelled and still has open proposals or claims for a person to close",
+        title: "Import old notes",
+        href: "/p/demo/goals/G-4",
+      },
+    ]);
+    const [first] = needsYouGroups("demo", [
+      needsItem({ kind: "goal_approval", goal: "G-5", version: 1 }),
+    ]);
+    expect(first?.lines[0]?.text).toBe("v1 waits for your approval");
   });
 
   it("links a conflicting human change to the history of main", () => {
@@ -909,8 +1022,7 @@ describe("needsYouGroups", () => {
       agents: ["api-lead", "web-lead"],
       account: "work-a",
       title: "Invalid API key · Please run /login",
-      reason:
-        "run `claude setup-token` for a new token and `fld account update work-a` with it on stdin, or switch the account; fold then runs each waiting turn again at once",
+      reason: "check `fld account list` on the host, or switch the account",
       actions: [
         { action: "pause" },
         { action: "switch_account", account: "default" },
@@ -926,9 +1038,9 @@ describe("needsYouGroups", () => {
       person: null,
       chip: null,
       task: null,
-      text: "The token of work-a was refused",
+      text: "The Claude Code login of work-a was refused",
       title:
-        "@api-lead and @web-lead wait; run `claude setup-token` for a new token and `fld account update work-a` with it on stdin, or switch the account; fold then runs each waiting turn again at once",
+        "@api-lead and @web-lead wait; check `fld account list` on the host, or switch the account",
       href: "/p/demo/agents",
       wholeTitle: true,
       actions: ["pause", "switch_account", "switch_account"],
@@ -937,13 +1049,146 @@ describe("needsYouGroups", () => {
     expect(GROUP_OF.login_refused).toBe("project");
   });
 
+  it("offers a switch only for the provider of the failed launch, never a guessed one", () => {
+    const refused = (provider?: "anthropic" | "openai") =>
+      allLines(
+        needsYouGroups("demo", [
+          needsItem({
+            kind: "login_refused",
+            screen: "worker",
+            agents: ["web-lead"],
+            account: "gpt-1",
+            selected_account: "gpt-2",
+            provider,
+          }),
+        ]),
+      )[0];
+    expect(refused("openai")?.selection).toEqual({
+      provider: "openai",
+      selected: "gpt-2",
+    });
+    expect(refused()?.selection).toBeNull();
+    expect(refused("openai")?.waiting).toEqual(["web-lead"]);
+  });
+
   it("names Claude Code's own login for default and for an item without an account", () => {
     expect(loginRefusedText("default")).toBe("Claude Code's login was refused");
     expect(loginRefusedText(null)).toBe("Claude Code's login was refused");
     expect(loginRefusedText(undefined)).toBe("Claude Code's login was refused");
     expect(loginRefusedText("work`b")).toBe(
-      `The token of ${codeData("work`b")} was refused`,
+      `The Claude Code login of ${codeData("work`b")} was refused`,
     );
+  });
+
+  it("names the harness whose login of a named account was refused", () => {
+    expect(loginRefusedText("work", "claude")).toBe(
+      `The Claude Code login of ${codeData("work")} was refused`,
+    );
+    expect(loginRefusedText("work", "omp")).toBe(
+      `The omp login of ${codeData("work")} was refused`,
+    );
+    expect(loginRefusedText("default", "omp")).toBe(
+      "omp's own login was refused",
+    );
+    const line = allLines(
+      needsYouGroups("demo", [
+        needsItem({
+          kind: "login_refused",
+          screen: "worker",
+          agents: ["review"],
+          provider: "anthropic",
+          runtime: "omp",
+          account: "work",
+        }),
+      ]),
+    )[0];
+    expect(line?.text).toBe(`The omp login of ${codeData("work")} was refused`);
+  });
+
+  it("says Reset time unknown for an omp limit without a reset, and shows a known one", () => {
+    const now = new Date(2026, 10, 14, 9, 0).getTime();
+    const unknown = needsItem({
+      kind: "usage_limit",
+      screen: "worker",
+      agents: ["review"],
+      limit: "usage",
+      runtime: "omp",
+      provider: "openai-codex",
+      reset: null,
+      resets_at: null,
+      reason: "fold tries one waiting turn again with a growing wait",
+    });
+    const [line] = allLines(needsYouGroups("demo", [unknown], now));
+    expect(line?.text).toBe(
+      `${providerName("openai-codex")} reached its usage limit. ${RESET_UNKNOWN}`,
+    );
+    expect(
+      `${line?.title ?? ""} ${line?.text ?? ""}`.split(RESET_UNKNOWN),
+      "the line says it once",
+    ).toHaveLength(2);
+    const at = new Date(2026, 10, 14, 10, 30).getTime();
+    const [known] = allLines(
+      needsYouGroups("demo", [needsItem({ ...unknown, resets_at: at })], now),
+    );
+    expect(known?.text).toBe(
+      `${providerName("openai-codex")} reached its usage limit, which resets at 10:30 ${formatTimeZone(at)}`,
+    );
+  });
+
+  it("shows a spend limit as no usage limit: no reset, no switch, a pause, and a continue for each worker", () => {
+    const capped = needsItem({
+      kind: "cost_cap",
+      screen: "worker",
+      agents: ["review", "web-lead"],
+      account: "work-a",
+      provider: "anthropic",
+      runtime: "claude",
+      title: "You've hit your monthly spend limit",
+      reason: "fold does not run these turns again by itself",
+      actions: [{ action: "pause" }],
+    });
+    const groups = needsYouGroups("demo", [capped]);
+    expect(groups.map((group) => group.id)).toEqual(["project"]);
+    expect(allLines(groups)[0]).toMatchObject({
+      key: "demo:cost_cap:claude:anthropic:work-a",
+      person: null,
+      text: "work-a stopped at a spend limit",
+      title:
+        "@review and @web-lead wait; fold does not run these turns again by itself",
+      actions: ["pause"],
+      switchTo: [],
+      selection: null,
+      restart: null,
+      proceed: ["review", "web-lead"],
+      href: "/p/demo/agents",
+    });
+    expect(costCapText({ provider: "openai-codex" })).toBe(
+      `${providerName("openai-codex")} stopped at a spend limit`,
+    );
+    expect(costCapText({})).toBe("Claude Code stopped at a spend limit");
+  });
+
+  it("offers a restart in a new session for a worker whose context is full", () => {
+    const groups = needsYouGroups("demo", [
+      needsItem({
+        kind: "context_exhausted",
+        screen: "worker",
+        agent: "review",
+        agents: ["review"],
+        title: "Prompt is too long",
+        reason: "restart the worker in a new session",
+      }),
+    ]);
+    expect(groups.map((group) => group.id)).toEqual(["wait"]);
+    expect(allLines(groups)[0]).toMatchObject({
+      key: "context_exhausted:review",
+      person: "review",
+      text: "no longer fits its model's context window",
+      title: "Restart the worker in a new session",
+      restart: "review",
+      selection: null,
+      actions: [],
+    });
   });
 
   it("shows a usage limit as one project line with its reset and the pause action, opening the agents, after the workers that cannot reach fold", () => {
@@ -973,7 +1218,9 @@ describe("needsYouGroups", () => {
       wholeTitle: true,
       actions: ["pause"],
       switchTo: [],
+      waiting: ["web-lead"],
     });
+    expect(allLines(groups)[0]?.waiting).toEqual([]);
     const switching = needsYouGroups("demo", [
       needsItem({
         ...limit,
@@ -992,11 +1239,39 @@ describe("needsYouGroups", () => {
     const now = new Date(2026, 10, 14, 9, 0).getTime();
     const at = new Date(2026, 10, 14, 13, 50).getTime();
     expect(limitText({ limit: "usage", reset: null, resets_at: at }, now)).toBe(
-      "Claude Code reached its usage limit, which resets at 13:50",
+      `Claude Code reached its usage limit, which resets at 13:50 ${formatTimeZone(at)}`,
+    );
+    const seen = new Date(2026, 10, 14, 8, 41).getTime();
+    expect(
+      limitText(
+        { limit: "usage", reset: null, resets_at: at, reset_seen_at: seen },
+        now,
+      ),
+    ).toBe(
+      `Claude Code reached its usage limit, which resets at 13:50 ${formatTimeZone(at)} (seen 08:41)`,
     );
     expect(
+      limitText(
+        {
+          limit: "weekly",
+          reset: "Mon 12:00am",
+          resets_at: null,
+          reset_seen_at: seen,
+        },
+        now,
+      ),
+    ).toBe(
+      "Claude Code reached its weekly limit, which resets Mon 12:00am (seen 08:41)",
+    );
+    expect(
+      limitText(
+        { limit: "weekly", reset: null, resets_at: null, reset_seen_at: seen },
+        now,
+      ),
+    ).toBe("Claude Code reached its weekly limit. Reset time unknown");
+    expect(
       limitText({ limit: "sonnet", reset: null, resets_at: null }, now),
-    ).toBe("Claude Code reached its Sonnet limit");
+    ).toBe("Claude Code reached its Sonnet limit. Reset time unknown");
     expect(
       limitText({ limit: "opus", reset: "3:45pm `x`", resets_at: at }, now),
     ).toBe("Claude Code reached its Opus limit, which resets 3:45pm \\`x\\`");
@@ -1010,13 +1285,13 @@ describe("needsYouGroups", () => {
         },
         now,
       ),
-    ).toBe("default reached its session limit");
+    ).toBe("default reached its session limit. Reset time unknown");
     expect(
       limitText(
         { limit: "opus", account: "work-b", reset: null, resets_at: null },
         now,
       ),
-    ).toBe("work-b reached its Opus limit");
+    ).toBe("work-b reached its Opus limit. Reset time unknown");
     expect(waitersText(["a", "b", "c"], null)).toBe("3 agents wait");
   });
 

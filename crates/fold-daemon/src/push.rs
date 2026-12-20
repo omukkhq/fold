@@ -106,8 +106,164 @@ fn unix_connect() -> Connect {
     Arc::new(|path| Box::pin(async move { UnixStream::connect(path).await }))
 }
 
-/// Hands one notice text to a supervised worker's stdin as a user turn; it returns false once the worker's process is gone.
-pub type StdinSink = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// Hands one notice text to a supervised worker's stdin as a user turn, with the receipt of the messages the text gives in full; it returns false once the worker's process is gone.
+pub type StdinSink = Arc<dyn Fn(&str, Option<Receipt>) -> bool + Send + Sync>;
+
+/// What a notice on a worker's stdin owes the messages it carries. A write to stdin proves only that Claude Code queued the text: a process that ends before the turn, or a turn that ends at a usage limit or without reaching the model, never showed it to the model. So the messages it gives in full stay unread until the supervisor reports with [`Receipt::taken`] that the model answered the turn that carried them. A receipt that ends untaken, by [`Receipt::dropped`] or by its drop, takes back the delivery and push marks its notice wrote, so the wakes, the Stop hook and the start of a stopped worker carry those messages again: a message can come twice, never not at all. [`Receipt::forget`] keeps the marks, for a process that the daemon's own stop let go of, whose next start points the worker to its inbox.
+pub struct Receipt {
+    targets: Weak<Inner>,
+    agent: AgentName,
+    read: Vec<MessageId>,
+    marks: Vec<Marks>,
+    seq: u64,
+    settled: bool,
+}
+
+/// The marks one notice wrote: the rows it carried, the messages that got `pushed_at`, and the time it wrote them, which its push task sends once the write is done, `None` when it wrote nothing.
+struct Marks {
+    rows: Vec<i64>,
+    pushed: Vec<MessageId>,
+    written: tokio::sync::watch::Receiver<Option<Option<Timestamp>>>,
+}
+
+impl Marks {
+    /// The time the notice's marks were written, once its push task has written them; `None` when it wrote none or ended first.
+    async fn written_at(mut self) -> Option<Timestamp> {
+        match self.written.wait_for(Option::is_some).await {
+            Ok(at) => at.flatten(),
+            Err(_) => None,
+        }
+    }
+}
+
+impl Receipt {
+    /// Marks the messages that the turn gave in full read, as the model answered the turn that carried them.
+    pub async fn taken(mut self) {
+        self.settled = true;
+        let Some(recorder) = self
+            .targets
+            .upgrade()
+            .and_then(|inner| inner.recorder.get().cloned())
+        else {
+            return;
+        };
+        if self.read.is_empty() {
+            return;
+        }
+        let now = recorder.clock.now();
+        if let Err(error) = crate::services::messages::record_pushed(
+            &recorder.store,
+            &self.agent,
+            &[],
+            &[],
+            &self.read,
+            now,
+        )
+        .await
+        {
+            tracing::warn!(agent = %self.agent, seq = self.seq, code = error.log_code(), "session push could not record the messages a worker's turn read");
+        }
+    }
+
+    /// Takes back the marks of a notice whose turn the model never answered. Returns whether a message became undelivered again.
+    pub async fn dropped(mut self) -> bool {
+        self.settled = true;
+        undo(
+            self.targets.clone(),
+            self.agent.clone(),
+            std::mem::take(&mut self.marks),
+            self.seq,
+        )
+        .await
+    }
+
+    /// Settles the receipt without a write: its messages keep their marks and stay unread.
+    pub fn forget(mut self) {
+        self.settled = true;
+    }
+
+    /// One receipt for one turn that joins the texts of `receipts`, in their order; `None` without any.
+    pub fn join(receipts: impl IntoIterator<Item = Receipt>) -> Option<Receipt> {
+        let mut joined: Option<Receipt> = None;
+        for mut receipt in receipts {
+            receipt.settled = true;
+            let read = std::mem::take(&mut receipt.read);
+            let marks = std::mem::take(&mut receipt.marks);
+            match &mut joined {
+                Some(first) => {
+                    first.read.extend(read);
+                    first.marks.extend(marks);
+                }
+                None => {
+                    joined = Some(Receipt {
+                        targets: receipt.targets.clone(),
+                        agent: receipt.agent.clone(),
+                        read,
+                        marks,
+                        seq: receipt.seq,
+                        settled: false,
+                    });
+                }
+            }
+        }
+        joined
+    }
+}
+
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        if self.settled || self.marks.is_empty() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(undo(
+            self.targets.clone(),
+            self.agent.clone(),
+            std::mem::take(&mut self.marks),
+            self.seq,
+        ));
+    }
+}
+
+/// [`Receipt::dropped`]: one write for every notice of the receipt, after each notice's own write.
+async fn undo(targets: Weak<Inner>, agent: AgentName, marks: Vec<Marks>, seq: u64) -> bool {
+    let mut written = Vec::new();
+    for mark in marks {
+        let (rows, pushed) = (mark.rows.clone(), mark.pushed.clone());
+        if let Some(at) = mark.written_at().await {
+            written.push((rows, pushed, at));
+        }
+    }
+    let Some(recorder) = targets
+        .upgrade()
+        .and_then(|inner| inner.recorder.get().cloned())
+    else {
+        return false;
+    };
+    if written.is_empty() {
+        return false;
+    }
+    let store = recorder.store.clone();
+    let result = store
+        .write(async |tx| {
+            let mut changed = 0;
+            for (rows, pushed, at) in &written {
+                changed +=
+                    fold_store::messages::unmark_pushed(tx, &agent, pushed, rows, *at).await?;
+            }
+            Ok::<_, StoreError>(changed)
+        })
+        .await;
+    match result {
+        Ok(changed) => changed > 0,
+        Err(error) => {
+            tracing::warn!(agent = %agent, seq, code = error.log_code(), "session push could not take back the marks of a notice that no turn read");
+            false
+        }
+    }
+}
 
 /// How an agent's notices reach it now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -445,16 +601,34 @@ impl PushTargets {
         let agent = agent.clone();
         tokio::spawn(async move {
             while let Some(notice) = queue.next().await {
-                let Some(prepared) = prepare(&targets, &agent, &notice).await else {
+                let Some(prepared) = prepare(&targets, &agent, &notice, true).await else {
                     continue;
                 };
-                if !sink(&prepared.text) {
+                let (written, receiver) = tokio::sync::watch::channel(None);
+                let carries = !prepared.read.is_empty()
+                    || !prepared.rows.is_empty()
+                    || !prepared.messages.is_empty();
+                let receipt = carries.then(|| Receipt {
+                    targets: targets.clone(),
+                    agent: agent.clone(),
+                    read: prepared.read.clone(),
+                    marks: vec![Marks {
+                        rows: prepared.rows.clone(),
+                        pushed: prepared.messages.iter().map(|(id, _)| *id).collect(),
+                        written: receiver,
+                    }],
+                    seq: notice.seq,
+                    settled: false,
+                });
+                if !sink(&prepared.text, receipt) {
+                    let _ = written.send(Some(None));
                     if let Some(inner) = targets.upgrade() {
                         PushTargets { inner }.clear_stdin_queue(&agent, &queue);
                     }
                     return;
                 }
-                record(&targets, &agent, &notice, &prepared).await;
+                let at = record(&targets, &agent, &notice, &prepared, &[]).await;
+                let _ = written.send(Some(at));
             }
         });
     }
@@ -733,7 +907,42 @@ struct Prepared {
 }
 
 /// The text to post for `notice`. A notice whose next tool is `get_inbox` carries the messages that nothing has shown the agent's worker yet, read just before the post, so a notice posted after an earlier one has got through never carries the same message again. `None` skips a notice about a message that something has shown already, even when newer messages wait: each of those has its own notice behind this one. Without a store, or when the messages cannot be read, the notice keeps its call to `get_inbox`. A digest that waited for the notice follows its text in the same post, or posts alone when the notice is skipped.
-async fn prepare(targets: &Weak<Inner>, agent: &AgentName, notice: &Queued) -> Option<Prepared> {
+async fn prepare(
+    targets: &Weak<Inner>,
+    agent: &AgentName,
+    notice: &Queued,
+    supervised: bool,
+) -> Option<Prepared> {
+    // A private review has no Claude socket. Never forward a body, a digest
+    // or an event excerpt to the other runtime. Only a guarded inbox read
+    // may deliver its messages, so a failed wake leaves them owed on restart.
+    let inner = targets.upgrade()?;
+    if let Some(recorder) = inner.recorder.get()
+        && agents::routes::is_omp(recorder.store.read(), agent)
+            .await
+            .ok()?
+    {
+        if !supervised {
+            return None;
+        }
+        let text = if let Some(about) = notice.about {
+            if !fold_store::messages::review_wake(recorder.store.read(), agent, about.message)
+                .await
+                .ok()?
+            {
+                return None;
+            }
+            "fold: A message is waiting. Call get_inbox."
+        } else {
+            "fold: Check the assigned review with get_proposal and read get_inbox."
+        };
+        return Some(Prepared {
+            text: Arc::from(text),
+            rows: Vec::new(),
+            read: Vec::new(),
+            messages: Vec::new(),
+        });
+    }
     let Some(mut prepared) = prepare_own(targets, agent, notice).await else {
         return notice.digest.as_ref().map(|digest| Prepared {
             text: Arc::clone(digest),
@@ -813,17 +1022,20 @@ async fn prepare_own(
     }
 }
 
-/// Records a notice that just got through: its carried rows become delivered, the messages it gives in full become read, and the messages it is about or carries get `pushed_at`, each followed by a live `message.pushed` when that set it a first time, so the web's delivery line of its thread refreshes. A failure is logged with the agent and the event's seq alone and leaves the rows undelivered.
-async fn record(targets: &Weak<Inner>, agent: &AgentName, notice: &Queued, prepared: &Prepared) {
+/// Records a notice that just got through: its carried rows become delivered, the messages of `read` become read, and the messages it is about or carries get `pushed_at`, each followed by a live `message.pushed` when that set it a first time, so the web's delivery line of its thread refreshes. A socket's post reads the messages it gives in full as it gets through; a worker's stdin leaves them to its [`Receipt`]. A failure is logged with the agent and the event's seq alone and leaves the rows undelivered.
+async fn record(
+    targets: &Weak<Inner>,
+    agent: &AgentName,
+    notice: &Queued,
+    prepared: &Prepared,
+    read: &[MessageId],
+) -> Option<Timestamp> {
     if prepared.messages.is_empty() && prepared.rows.is_empty() {
-        return;
+        return None;
     }
-    let Some(recorder) = targets
+    let recorder = targets
         .upgrade()
-        .and_then(|inner| inner.recorder.get().cloned())
-    else {
-        return;
-    };
+        .and_then(|inner| inner.recorder.get().cloned())?;
     let now = recorder.clock.now();
     let ids: Vec<MessageId> = prepared.messages.iter().map(|(id, _)| *id).collect();
     match crate::services::messages::record_pushed(
@@ -831,7 +1043,7 @@ async fn record(targets: &Weak<Inner>, agent: &AgentName, notice: &Queued, prepa
         agent,
         &ids,
         &prepared.rows,
-        &prepared.read,
+        read,
         now,
     )
     .await
@@ -856,9 +1068,11 @@ async fn record(targets: &Weak<Inner>, agent: &AgentName, notice: &Queued, prepa
                     }
                 }
             }
+            Some(now)
         }
         Err(error) => {
             tracing::warn!(agent = %agent, seq = notice.seq, code = error.log_code(), "session push could not record a delivered notice");
+            None
         }
     }
 }
@@ -1038,7 +1252,7 @@ impl Sender {
             } else {
                 None
             };
-            let Some(prepared) = prepare(&self.targets, &self.agent, &notice).await else {
+            let Some(prepared) = prepare(&self.targets, &self.agent, &notice, false).await else {
                 drop(turn);
                 if self.probe().await.is_err_and(|error| session_gone(&error)) {
                     self.drop_gone(notice.seq).await;
@@ -1049,7 +1263,14 @@ impl Sender {
             let posted = self.post(&prepared.text).await;
             if posted.is_ok() {
                 self.queue.failing.store(false, Ordering::Relaxed);
-                record(&self.targets, &self.agent, &notice, &prepared).await;
+                let _ = record(
+                    &self.targets,
+                    &self.agent,
+                    &notice,
+                    &prepared,
+                    &prepared.read,
+                )
+                .await;
             }
             drop(turn);
             let Err(error) = posted else {
@@ -1313,7 +1534,7 @@ pub(crate) fn remove_temporary(dir: &Path) -> io::Result<()> {
 /// The project's push delivery.
 pub type PushTask = ProjectTask;
 
-/// Starts the delivery task of one project: it reads each event from the bus, which carries an event only after its commit, and queues the notices the event sends. Push is a hint: an event committed while no socket was registered is never replayed. The only writes come once a notice gets through: the recipients' `pushed_at` for a notice about a message, followed by a live `message.pushed`, `delivered_at` on the rows of the messages it carried, and the read marks of the messages it gives in full.
+/// Starts the delivery task of one project: it reads each event from the bus, which carries an event only after its commit, and queues the notices the event sends. Push is a hint: an event committed while no socket was registered is never replayed. The only writes come once a notice gets through: the recipients' `pushed_at` for a notice about a message, followed by a live `message.pushed`, `delivered_at` on the rows of the messages it carried, and the read marks of the messages it gives in full: at once for a socket, and for a worker's stdin once the model answered the turn that carried them (see [`Receipt`]).
 pub fn run(store: Store, clock: Arc<dyn Clock>, bus: &EventBus, targets: PushTargets) -> PushTask {
     targets.record_pushes_in(store.clone(), clock.clone(), bus.clone());
     let receiver = bus.subscribe();
@@ -1356,6 +1577,11 @@ async fn deliver_events(
             Err(RecvError::Closed) => return,
         };
         if !is_pushed(&event) || targets.is_empty() {
+            continue;
+        }
+        // The supervisor delivers each direct send as its own turn, including
+        // those the ordinary inbox has already shown during an earlier turn.
+        if event.event_type == types::MESSAGE_SENT && event.data["main_conversation"] == true {
             continue;
         }
         let loaded = match push_input(&store, &event).await {

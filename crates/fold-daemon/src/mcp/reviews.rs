@@ -254,6 +254,9 @@ pub struct GetProposalInput {
     /// A version number, such as 2 for v2. Leave it out for the current version.
     #[serde(default, deserialize_with = "super::args::optional_version")]
     pub version: Option<u32>,
+    /// For a supervised reviewer only: pin the read to your running session and its single pending review. Pass the current version explicitly and require reviewer_bound: true in the result. Omit for an ordinary read.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
     /// full adds the evidence text, the whole intent (what each part does, its files, and the contracts, decisions and not_changed it has), the task description and the whole body of each review of an earlier version. Leave it out for the short form, which gives evidence_chars, the intent's summary with each part's name and file_count, and the first 200 characters of those bodies with body_chars.
     #[serde(default)]
     pub detail: Option<String>,
@@ -267,6 +270,9 @@ pub struct GetProposalDiffInput {
     /// The version to read, such as 2 for v2. Leave it out for the current version.
     #[serde(default, deserialize_with = "super::args::optional_version")]
     pub version: Option<u32>,
+    /// For a supervised reviewer only: pin the read to your running session and its single pending review. Pass the current version explicitly and require reviewer_bound: true in the result. Omit for an ordinary read.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
     /// An earlier version, such as 1 for v1, to read only what changed since it; pass the last_reviewed version of get_proposal, the newest earlier version that has a verdict. Leave it out for the full change against the version's base.
     #[serde(default, deserialize_with = "super::args::optional_version")]
     pub since: Option<u32>,
@@ -406,6 +412,9 @@ pub struct SubmitReviewInput {
     /// The version you reviewed, such as 2 for v2: the version of your review checkout. When the current version is another one, nothing is written and the error is stale_version.
     #[serde(deserialize_with = "super::args::version")]
     pub version: u32,
+    /// Pin approve or request_changes to your supervised reviewer session and its single pending review. Require reviewer_bound: true in the result. Omit for an ordinary review.
+    #[serde(default)]
+    pub reviewer_session: Option<String>,
     /// comment, request_changes, approve or reject. Only the main agent and the reviewers that the review lead starts can approve or reject; reject closes the proposal. The review lead gives no verdict (review_lead_delegates).
     pub verdict: String,
     /// The review text. It may be empty only when the review carries a comment; a reject needs it. In the text `#` names a fold item (#T-12) and `@` names a file (@web/src/board.ts); the daemon parses nothing.
@@ -592,15 +601,15 @@ pub async fn call(
     let value = match tool {
         CREATE_PROPOSAL => create_proposal(reviews, &actor, arguments).await?,
         LIST_PROPOSALS => list_proposals(reviews, arguments).await?,
-        GET_PROPOSAL => get_proposal(reviews, &actor, arguments).await?,
-        GET_PROPOSAL_DIFF => get_proposal_diff(reviews, arguments).await?,
+        GET_PROPOSAL => get_proposal(server, reviews, &actor, arguments).await?,
+        GET_PROPOSAL_DIFF => get_proposal_diff(server, reviews, arguments).await?,
         UPDATE_PROPOSAL => update_proposal(reviews, &actor, arguments).await?,
         CLOSE_PROPOSAL => close_proposal(reviews, &actor, arguments).await?,
         SET_REVIEW_SCOPE => set_review_scope(reviews, &actor, arguments).await?,
         CLAIM_REVIEW => claim_review(reviews, &actor, arguments).await?,
         RELEASE_REVIEW => release_review(reviews, &actor, arguments).await?,
         CREATE_REVIEW_CHECKOUT => create_review_checkout(reviews, &actor, arguments).await?,
-        SUBMIT_REVIEW => submit_review(reviews, &actor, arguments).await?,
+        SUBMIT_REVIEW => submit_review(server, reviews, &actor, arguments).await?,
         GET_REVIEW_COMMENTS => get_review_comments(reviews, arguments).await?,
         INTEGRATE_PROPOSAL => integrate_proposal(reviews, &actor, arguments).await?,
         REQUIRE_HUMAN_REVIEW => require_human_review(reviews, &actor, arguments).await?,
@@ -1125,20 +1134,30 @@ async fn list_proposals(
 }
 
 async fn get_proposal(
+    server: &FoldServer,
     reviews: &ReviewService,
     actor: &Actor,
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
     let input: GetProposalInput = parse(arguments)?;
     let full = full_detail(input.detail.as_deref(), "get_proposal", "the short form")?;
+    let proposal = proposal_id(&input.id)?;
+    server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            Some(proposal),
+            input.version,
+        )
+        .await?;
     let view = reviews
-        .view_proposal(actor, proposal_id(&input.id)?, input.version)
+        .view_proposal(actor, proposal, input.version)
         .await
         .map_err(from_review)?;
     Ok(view_json(&view, full))
 }
 
 async fn get_proposal_diff(
+    server: &FoldServer,
     reviews: &ReviewService,
     arguments: &JsonObject,
 ) -> Result<Value, FoldError> {
@@ -1148,18 +1167,34 @@ async fn get_proposal_diff(
         version: input.version,
         since: input.since,
     };
-    let (shown, since, mut value) = match input.path {
+    server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            Some(proposal),
+            input.version,
+        )
+        .await?;
+    proposal_diff(reviews, proposal, range, input.path.as_deref()).await
+}
+
+async fn proposal_diff(
+    reviews: &ReviewService,
+    proposal: ProposalId,
+    range: ChangeRange,
+    path: Option<&str>,
+) -> Result<Value, FoldError> {
+    let (shown, since, mut value) = match path {
         Some(path) => {
             let diff = reviews
-                .proposal_file_diff(proposal, range, &path)
+                .proposal_file_diff(proposal, range, path)
                 .await
                 .map_err(from_review)?;
             (diff.version, diff.since, file_diff_value(&diff.change))
         }
-        None => match input.since {
+        None => match range.since {
             Some(since) => {
                 let changes = reviews
-                    .proposal_since_change(proposal, input.version, since)
+                    .proposal_since_change(proposal, range.version, since)
                     .await
                     .map_err(from_review)?;
                 let facts = &changes.change;
@@ -1396,6 +1431,7 @@ async fn submit_review_fix(
 }
 
 async fn submit_review(
+    server: &FoldServer,
     reviews: &ReviewService,
     actor: &Actor,
     arguments: &JsonObject,
@@ -1416,9 +1452,16 @@ async fn submit_review(
         .enumerate()
         .map(|(index, comment)| comment_input(index, comment))
         .collect::<Result<Vec<_>, _>>()?;
+    let guard = server
+        .bind_review(
+            input.reviewer_session.as_deref(),
+            Some(proposal),
+            Some(input.version),
+        )
+        .await?;
     let submitted = reviews
-        .submit_review(
-            actor,
+        .submit_authorized_review(
+            (actor, guard.as_deref()),
             proposal,
             input.version,
             verdict,

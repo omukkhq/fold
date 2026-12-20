@@ -1,0 +1,177 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT v.goal_id, g.owner, v.version, v.outcome, v.rationale, v.created_by, v.created_at,\n                  (SELECT MAX(version) FROM goal_decisions WHERE goal_id = g.id AND action = 'approve') AS \"active?: i64\",\n                  s.submitted_by AS \"submitted_by?\", s.created_at AS \"submitted_at?\",\n                  d.action AS \"action?\", d.decided_by AS \"decided_by?\", d.created_at AS \"decided_at?\", d.reason\n           FROM goals g JOIN goal_versions v ON v.goal_id = g.id\n           LEFT JOIN goal_submissions s ON s.goal_id = g.id AND s.version = v.version\n           LEFT JOIN goal_decisions d ON d.goal_id = g.id AND d.version = v.version\n           WHERE g.number = ? AND v.version = COALESCE(?, (SELECT MAX(version) FROM goal_versions WHERE goal_id = g.id))",
+  "describe": {
+    "columns": [
+      {
+        "name": "goal_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "goal_id"
+          }
+        }
+      },
+      {
+        "name": "owner",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "owner"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "outcome",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "outcome"
+          }
+        }
+      },
+      {
+        "name": "rationale",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "rationale"
+          }
+        }
+      },
+      {
+        "name": "created_by",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "created_by"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_versions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "active?: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "submitted_by?",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_submissions",
+            "name": "submitted_by"
+          }
+        }
+      },
+      {
+        "name": "submitted_at?",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_submissions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "action?",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_decisions",
+            "name": "action"
+          }
+        }
+      },
+      {
+        "name": "decided_by?",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_decisions",
+            "name": "decided_by"
+          }
+        }
+      },
+      {
+        "name": "decided_at?",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_decisions",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_decisions",
+            "name": "reason"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "1c22776cf0186d5b20f5c949ec66d7606482a65323064e7056eba502ec81e429"
+}

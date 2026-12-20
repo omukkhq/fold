@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT planned_api, planned_base_url FROM worker_processes WHERE id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "planned_api",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "planned_api"
+          }
+        }
+      },
+      {
+        "name": "planned_base_url",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_processes",
+            "name": "planned_base_url"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "12252ec4ad9ee084da4c81c9d3ec674d88e9750713f08d8db9ab0e2620eff480"
+}

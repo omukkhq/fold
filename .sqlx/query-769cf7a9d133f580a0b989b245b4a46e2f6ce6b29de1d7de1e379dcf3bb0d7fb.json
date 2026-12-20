@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO plan_candidate_tasks (name, version, position, key, task_number) VALUES (?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "769cf7a9d133f580a0b989b245b4a46e2f6ce6b29de1d7de1e379dcf3bb0d7fb"
+}

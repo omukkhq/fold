@@ -28,4 +28,5 @@ These files are next to the `fold` skill, in `.claude/skills/fold/`. Read a file
 
 - `INTEGRATION.md`: how fold integrates proposals, batches and serial lanes, with `integrate_proposal` and `integrate_review_batch`. Read it before you act on an integration, a conflict or a serial lane.
 - `WORKERS.md`: the worker agents. Read it before you park a reviewer, or act on a stalled reviewer, a stale claim, a queued start or a hand-off.
+- `KNOWLEDGE.md`: knowledge. Read it when your first turn or `list_workers` says Knowledge is on, before you search, record or propose knowledge.
 - `SHARED.md`: the shared rules in full. Read it before you ask a human or acknowledge a message, and when a request, a subagent or a recovery needs more than the shared rules below say.

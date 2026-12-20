@@ -15,7 +15,7 @@ export interface OpenSet {
 }
 
 /**
- * The asks that wait for the signed-in human, by message id: the question items of Needs you that are theirs.
+ * The asks that wait for the signed-in human, by message id: the question items of Needs you that are theirs, with the later asks each item stands for.
  * The daemon decides which asks are open, so the chat rows, the Messages tab and Needs you count the same sets.
  */
 export function openAskIds(
@@ -24,7 +24,9 @@ export function openAskIds(
 ): Set<string> {
   return new Set(
     itemsFor(items, you).flatMap((item) =>
-      item.kind === "question" && item.message !== null ? [item.message] : [],
+      item.kind === "question" && item.message !== null
+        ? [item.message, ...(item.later_asks ?? [])]
+        : [],
     ),
   );
 }

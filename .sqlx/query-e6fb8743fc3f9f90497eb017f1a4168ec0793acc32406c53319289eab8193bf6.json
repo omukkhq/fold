@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT d.entry_id AS \"entry_id!: i64\", d.action, s.number AS \"superseded_by?: i64\",\n             d.decided_by, d.reason, d.created_at\n           FROM knowledge_decisions d\n           JOIN knowledge_entries e ON e.id = d.entry_id\n           LEFT JOIN knowledge_entries s ON s.id = d.superseded_by_id\n           WHERE ?1 IS NULL OR e.number = ?1\n           ORDER BY d.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "entry_id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_decisions",
+            "name": "entry_id"
+          }
+        }
+      },
+      {
+        "name": "action",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_decisions",
+            "name": "action"
+          }
+        }
+      },
+      {
+        "name": "superseded_by?: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "decided_by",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_decisions",
+            "name": "decided_by"
+          }
+        }
+      },
+      {
+        "name": "reason",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_decisions",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_decisions",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "e6fb8743fc3f9f90497eb017f1a4168ec0793acc32406c53319289eab8193bf6"
+}

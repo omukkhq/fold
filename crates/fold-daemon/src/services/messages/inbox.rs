@@ -13,6 +13,7 @@ use fold_store::{SqliteConnection, Store, StoreError, WriteTx, agents};
 use serde_json::json;
 
 use super::{MessageError, MessageService, MessageView, message_not_found};
+use crate::services::agents::reviewer::ReviewGuard;
 use crate::services::agents::{actor_worker, worker_not_found};
 use crate::services::events::EventBuffer;
 #[cfg(feature = "failpoints")]
@@ -79,12 +80,30 @@ fn item(row: InboxRow, now: Timestamp) -> InboxItem {
 impl MessageService {
     /// The acting worker's unacknowledged rows in message number order. The same write transaction sets `delivered_at` on the rows that had none, so a returned row is always marked delivered and a marked row was always returned. Reading never acknowledges: the rows come back on every call until `acknowledge`. A worker whose owed work is held gets no note of that work (see [`is_owed_work_note`]), and its row stays undelivered for the resume after its stop.
     pub async fn inbox(&self, actor: &Actor) -> Result<Vec<InboxItem>, MessageError> {
+        self.authorized_inbox(actor, None).await
+    }
+
+    pub(crate) async fn authorized_inbox(
+        &self,
+        actor: &Actor,
+        review: Option<&ReviewGuard>,
+    ) -> Result<Vec<InboxItem>, MessageError> {
         let agent = policy::can_use_inbox(actor).map_err(FoldError::from)?;
         let now = self.clock.now();
         self.store
             .write(async |tx| {
+                if let Some(review) = review {
+                    review.check_actor(tx.conn(), actor).await?;
+                }
                 let worker = acting_worker(tx, agent).await?;
                 let mut rows = messages::inbox(tx.conn(), &[worker.id]).await?;
+                if let Some(review) = review {
+                    rows.retain(|row| {
+                        row.message
+                            .proposal
+                            .is_none_or(|id| id == review.proposal())
+                    });
+                }
                 let name = worker.name.agent();
                 if self.holds_owed_work(&name) {
                     rows = without_owed_work(tx.conn(), &name, rows).await?;
@@ -99,6 +118,9 @@ impl MessageService {
                 fail::fail_point!("inbox_after_delivery", |_| Err(MessageError::from(fired(
                     "inbox_after_delivery"
                 ))));
+                if let Some(review) = review {
+                    review.check_live()?;
+                }
                 Ok(rows.into_iter().map(|row| item(row, now)).collect())
             })
             .await
@@ -124,15 +146,45 @@ impl MessageService {
         targets: &[MessageId],
         up_to: bool,
     ) -> Result<Acknowledged, MessageError> {
+        self.acknowledge_authorized(actor, targets, up_to, None)
+            .await
+    }
+
+    pub(crate) async fn acknowledge_authorized(
+        &self,
+        actor: &Actor,
+        targets: &[MessageId],
+        up_to: bool,
+        review: Option<&ReviewGuard>,
+    ) -> Result<Acknowledged, MessageError> {
         let agent = policy::can_use_inbox(actor).map_err(FoldError::from)?;
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         let acknowledged = self
             .store
             .write(async |tx| {
+                if let Some(review) = review {
+                    review.check_actor(tx.conn(), actor).await?;
+                    if up_to {
+                        return Err(FoldError::new(
+                            codes::INVALID_REQUEST,
+                            "a pinned acknowledgement needs exact message ids",
+                        )
+                        .with_hint("give the ids read through get_inbox and omit up_to")
+                        .into());
+                    }
+                }
                 let worker = acting_worker(tx, agent).await?;
                 let mut ids = BTreeSet::new();
                 for message in targets {
+                    if let Some(review) = review
+                        && messages::find(tx.conn(), *message)
+                            .await?
+                            .and_then(|row| row.proposal)
+                            .is_some_and(|id| id != review.proposal())
+                    {
+                        return Err(message_not_found(*message).into());
+                    }
                     let changed = messages::acknowledge(tx, worker.id, *message, up_to, now)
                         .await?
                         .ok_or_else(|| message_not_found(*message))?;
@@ -140,6 +192,9 @@ impl MessageService {
                 }
                 let ids: Vec<MessageId> = ids.into_iter().collect();
                 append_acknowledged(tx, &mut buffer, actor, &ids, now).await?;
+                if let Some(review) = review {
+                    review.check_live()?;
+                }
                 Ok::<_, MessageError>(ids)
             })
             .await?;
@@ -391,6 +446,11 @@ pub(crate) async fn record_pushed(
 ) -> Result<Vec<MessageId>, MessageError> {
     Ok(store
         .write(async |tx| {
+            // The route may have changed since the push was prepared. An omp
+            // pointer is not a receipt, including a restart's message turn.
+            if agents::routes::is_omp(tx.conn(), agent).await? {
+                return Ok(Vec::new());
+            }
             messages::mark_delivered(tx, carried, now).await?;
             if !read.is_empty()
                 && let Some(worker) = agent_worker(tx.conn(), agent).await?
@@ -416,7 +476,7 @@ pub struct StopCarry {
     pub messages: Vec<MessageId>,
 }
 
-/// What a wake carries: its text, the recipient rows of the messages in it, which count as delivered once the text reaches the agent, the messages it gives in full, which count as read then, and each message with its thread.
+/// What a wake carries: its text, the recipient rows of the messages in it, which count as delivered once the text reaches the agent, the messages it gives in full, which count as read once the agent has read the text (for a worker's stdin, once the model answered the turn that carried it; see [`crate::push::Receipt`]), and each message with its thread.
 pub(crate) struct CarriedInbox {
     pub text: String,
     pub rows: Vec<i64>,
@@ -544,7 +604,8 @@ async fn to_carry(
     Ok(undelivered(without_digest(conn, worker, inbox).await?))
 }
 
-/// The rows of `inbox`, rows of `worker`, without those that wait in a main agent's digest. The main agent gets a message marked `no_reply` in its digest of notices that need no action, so nothing carries it and no count that starts, keeps or blocks a turn counts it: it stays unread until `get_inbox` or `get_thread`.
+/// Excludes digest notices and direct conversation turns from generic wakes.
+/// The supervisor dispatches direct sends individually, even after an inbox read.
 async fn without_digest(
     conn: &mut SqliteConnection,
     worker: &WorkerRow,
@@ -555,7 +616,7 @@ async fn without_digest(
         .holds_main;
     Ok(inbox
         .into_iter()
-        .filter(|row| !(main && row.message.no_reply))
+        .filter(|row| !(main && (row.message.no_reply || row.main_conversation)))
         .collect())
 }
 

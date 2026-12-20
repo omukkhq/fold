@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT key, required AS \"required: bool\", proof, expect, target FROM goal_criteria\n           WHERE goal_id = ? AND version = ? ORDER BY position",
+  "describe": {
+    "columns": [
+      {
+        "name": "key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_criteria",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "required: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goal_criteria",
+            "name": "required"
+          }
+        }
+      },
+      {
+        "name": "proof",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_criteria",
+            "name": "proof"
+          }
+        }
+      },
+      {
+        "name": "expect",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_criteria",
+            "name": "expect"
+          }
+        }
+      },
+      {
+        "name": "target",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "goal_criteria",
+            "name": "target"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "0203ed9a506d082bf7bf23e5bd323f43866f039d9fc6c30012795637edda40e1"
+}

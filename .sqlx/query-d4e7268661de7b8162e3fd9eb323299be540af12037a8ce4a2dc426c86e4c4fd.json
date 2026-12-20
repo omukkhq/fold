@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes\n         SET state = 'starting', started_at = ?2, stopped_at = NULL, idle_since = NULL, pid = NULL, exit_code = NULL,\n             failed_reason = NULL, held_at = NULL, goal_stop_id = NULL, parked_by = NULL, parked_for = NULL, parked_at = NULL,\n             parked_on_waits = 0\n         WHERE id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "d4e7268661de7b8162e3fd9eb323299be540af12037a8ce4a2dc426c86e4c4fd"
+}

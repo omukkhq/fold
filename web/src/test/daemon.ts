@@ -93,6 +93,8 @@ export class FakeDaemon {
       slug,
       name: slug,
       available: true,
+      removed_at: null,
+      last_used_at: 0,
       overview: null,
     }));
     this.on("GET /api/v1/session", ok({ human: "tanim", authenticated: true }));
@@ -102,6 +104,10 @@ export class FakeDaemon {
       return project ? ok(project) : refuse(404, "project_not_found");
     });
     this.on("GET /api/v1/projects/:slug/agents", ok({ agents: [] }));
+    this.on(
+      "GET /api/v1/projects/:slug/main/plans",
+      ok({ plans: [], next: null }),
+    );
     this.on(
       "GET /api/v1/projects/:slug/messages",
       ok({ items: [], next: null, total_awaiting_human: 0 }),

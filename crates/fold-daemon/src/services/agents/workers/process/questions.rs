@@ -18,10 +18,8 @@ use serde_json::{Value, json};
 
 use super::super::output::ToolRequest;
 use super::own_work::OwnWork;
-use super::{Input, Process, Supervisor, lock};
-use crate::services::agents::claude::{
-    ASK_USER_QUESTION, AskUserQuestion, ClaudeInput, PermissionDecision,
-};
+use super::{Control, Input, Process, Supervisor, lock};
+use crate::services::agents::claude::{ASK_USER_QUESTION, AskUserQuestion, PermissionDecision};
 use crate::services::agents::{AgentError, AgentService, main_actor};
 use crate::services::events::EventBuffer;
 use crate::services::messages::{MessageError, WorkerQuestion, ask_humans_in_tx};
@@ -85,15 +83,15 @@ impl Supervisor {
         request_id: &str,
         decision: PermissionDecision,
     ) {
-        let Ok(line) = ClaudeInput::permission(request_id, decision).to_line() else {
-            return;
-        };
         let input = lock(&self.inner.running)
             .get(agent)
             .filter(|run| run.generation == generation)
             .map(|run| run.input.clone());
         if let Some(input) = input {
-            let _ = input.send(Input::Line(line));
+            let _ = input.send(Input::Control(Control::Permission {
+                request_id: request_id.to_owned(),
+                decision,
+            }));
         }
     }
 
@@ -753,36 +751,65 @@ impl AgentService {
         ))
     }
 
-    /// Gives each usage-limit item and the refused-login item one switch to every account other than the project's, by name, after its pause: `default` first when the project runs on another account and Claude Code has its own login on the host. An account whose login a turn found refused is never offered, and the refused-login fix names a switch only when there is one (see [`AgentService::refused_accounts`]). A usage-limit item also gets the project's account; the refused-login item keeps the refused account it names, which a pause or a switch does not change.
+    /// A switch is scoped to the provider that failed, and offers only the logins that every role on that provider can run on. Claude's refusal history applies only to Claude Code logins.
     async fn offer_account_switches(&self, items: &mut [crate::services::agents::NeedsYouItem]) {
         use crate::services::agents::{NeedsYouAction, NeedsYouKind};
-        let switched = |kind: NeedsYouKind| {
-            matches!(kind, NeedsYouKind::UsageLimit | NeedsYouKind::LoginRefused)
-        };
-        if !items.iter().any(|item| switched(item.kind)) {
+        use fold_core::config::Runtime;
+
+        let switchable =
+            |kind| matches!(kind, NeedsYouKind::UsageLimit | NeedsYouKind::LoginRefused);
+        if !items.iter().any(|item| switchable(item.kind)) {
             return;
         }
-        let view = self.project_account().await;
-        let refused = self.refused_accounts().await;
-        let others: Vec<NeedsYouAction> = view
-            .accounts
-            .into_iter()
-            .filter(|name| name != &view.account && !refused.contains(name))
-            .map(NeedsYouAction::SwitchAccount)
-            .collect();
-        for item in items.iter_mut().filter(|item| switched(item.kind)) {
-            match item.kind {
-                NeedsYouKind::UsageLimit => item.account = Some(view.account.clone()),
-                // The fix names a switch only when the item offers one.
-                NeedsYouKind::LoginRefused => {
-                    item.reason = Some(fold_core::turn_waits::login_wait_hint(
-                        item.account.as_ref(),
-                        !others.is_empty(),
-                    ));
-                }
-                _ => {}
+        let config = self.worker_config().await;
+        let providers = self.provider_accounts(config.as_ref()).await;
+        let claude_refused = self.refused_accounts().await;
+        for provider in providers {
+            let applies = |item: &crate::services::agents::NeedsYouItem| {
+                item.provider.as_deref() == Some(provider.provider.as_str())
+                    && switchable(item.kind)
+            };
+            if !items.iter().any(applies) {
+                continue;
             }
-            item.actions.extend(others.iter().cloned());
+            let omp_refused: std::collections::BTreeSet<fold_core::accounts::AccountName> = items
+                .iter()
+                .filter(|item| {
+                    applies(item)
+                        && item.kind == NeedsYouKind::LoginRefused
+                        && item.runtime == Some(Runtime::Omp)
+                })
+                .filter_map(|item| item.account.clone())
+                .collect();
+            let selected = provider.account.clone();
+            // A choice is no fix while a login of it that a role here uses was refused.
+            let accounts: Vec<fold_core::accounts::AccountName> = provider
+                .choices
+                .iter()
+                .filter(|choice| {
+                    let refused = choice
+                        .runtimes
+                        .iter()
+                        .filter(|runtime| provider.runtimes.contains(runtime))
+                        .any(|runtime| match runtime {
+                            Runtime::Claude => claude_refused.contains(&choice.name),
+                            Runtime::Omp => omp_refused.contains(&choice.name),
+                        });
+                    choice.usable && choice.name != selected && !refused
+                })
+                .map(|choice| choice.name.clone())
+                .collect();
+            for item in items.iter_mut().filter(|item| applies(item)) {
+                item.selected_account = Some(selected.clone());
+                if item.kind == NeedsYouKind::LoginRefused {
+                    item.reason = Some(item.login_hint(!accounts.is_empty()));
+                } else if item.account.is_none() {
+                    // Legacy waits can predate durable launch routes.
+                    item.account = Some(selected.clone());
+                }
+                item.actions
+                    .extend(accounts.iter().cloned().map(NeedsYouAction::SwitchAccount));
+            }
         }
     }
 

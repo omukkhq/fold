@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::time::Duration;
 
-use fold_core::events::{Event, EventActor, EventFilter, EventType, MAIN_SINCE_NOTE_TYPES};
+use fold_core::events::{Event, EventActor, EventFilter, EventType, MAIN_SINCE_NOTE_TYPES, types};
 use fold_core::push::Notice;
 use fold_core::roles::{HandoffChange, main_sees_change};
 use fold_core::{AgentName, FoldError, TaskId, Timestamp, codes};
@@ -335,6 +335,40 @@ fn handoff_change(event: &Event) -> HandoffChange<'_> {
 }
 
 fn change_item(event: &Event) -> Option<String> {
+    if event.event_type == types::GOAL_DECIDED || event.event_type == types::PLAN_DECIDED {
+        let key = if event.event_type == types::GOAL_DECIDED {
+            "goal"
+        } else {
+            "plan"
+        };
+        let subject = event.data.get(key)?.as_str()?;
+        let version = event.data.get("version")?.as_u64()?;
+        let action = event.data.get("action")?.as_str()?;
+        return Some(format!("{subject} version {version}: {action}"));
+    }
+    if event.event_type == types::GOAL_DELEGATION_GRANTED
+        || event.event_type == types::GOAL_DELEGATION_REVOKED
+    {
+        let goal = event.data.get("goal")?.as_str()?;
+        let version = event.data.get("version")?.as_u64()?;
+        let change = if event.event_type == types::GOAL_DELEGATION_GRANTED {
+            "delegation granted"
+        } else {
+            "delegation withdrawn"
+        };
+        return Some(format!("{goal} version {version}: {change}"));
+    }
+    let control = match event.event_type {
+        types::GOAL_PAUSED => Some("paused"),
+        types::GOAL_RESUMED => Some("resumed"),
+        types::GOAL_CANCELLED => Some("cancelled"),
+        _ => None,
+    };
+    if let Some(control) = control {
+        let goal = event.data.get("goal")?.as_str()?;
+        let version = event.data.get("version")?.as_u64()?;
+        return Some(format!("{goal} version {version}: {control}"));
+    }
     if let Some(task) = event.task {
         return Some(task.to_string());
     }

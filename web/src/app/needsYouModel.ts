@@ -1,5 +1,11 @@
-import type { NeedsYouItem, NeedsYouKind } from "@/api/workers";
+import type {
+  AccountProvider,
+  NeedsYouItem,
+  NeedsYouKind,
+  NeedsYouPerson,
+} from "@/api/workers";
 import { taskPath } from "@/features/board/card";
+import { providerName } from "@/features/settings/accountModel";
 import { messagesHref } from "@/features/messages/search";
 import { changesChecksFile } from "@/features/proposals/checksFile";
 import { asksText } from "@/features/workers/permission";
@@ -11,10 +17,10 @@ import {
 } from "./cleanupFailedModel";
 import { setupView, type SetupView } from "./setupPreflightModel";
 import { codeData, codeParts } from "@/format/codeText";
-import { idHref, projectPath, withQuery } from "@/routes/paths";
+import { goalPath, idHref, projectPath, withQuery } from "@/routes/paths";
 import { activityText } from "@/live/workerActivity";
 import { limitWords } from "@/live/turnWaits";
-import { formatAsOfMinute } from "@/format/time";
+import { formatAge, formatAsOfMinute, formatTimeZone } from "@/format/time";
 
 /** A line of the list: a person who asks, or an item chip, then the words and the screen it opens, if any. */
 export interface NeedsYouLine {
@@ -26,7 +32,7 @@ export interface NeedsYouLine {
   /** The words, with each command between backticks and the item's data escaped, for `CodeText`. */
   text: string;
   task: string | null;
-  /** The second line's title: the proposal title of a review, the request title of a draft, the task title of a human task, the reason of a hold, the conflicting files of a human change or of an unstash, the files that hold the project folder back, the file, line and problem of main's checks file, the command that brings the Git branch back, lets a worker reach fold again or lets the daemon find claude, Claude Code's error of a worker that cannot reach the model. Marked and escaped as `text` is. */
+  /** The second line's title: the proposal title of a review, the request title of a draft, the task title of a human task, the reason of a hold, the conflicting files of a human change or of an unstash, the files that hold the project folder back, the file, line and problem of main's checks file, the command that brings the Git branch back, lets a worker reach fold again or lets the daemon find claude, Claude Code's error of a worker that cannot reach the model, the outcome of a goal version that waits for approval or of a cancelled goal with open work, the person's reason of a goal's pause. Marked and escaped as `text` is. */
   title: string | null;
   since: number;
   /** True when the title belongs in the sentence after a colon, as `P-4 needs your review: Audit log`; otherwise it is the second line. */
@@ -49,10 +55,15 @@ export interface NeedsYouLine {
   dismiss: number | null;
   /** The worker that the line's Restart worker starts again in a new session: a stalled worker, or the holder of a stale claim, when the daemon names restarting as the person's action; null for every other line, and for a worker whose session fold does not run. */
   restart: string | null;
+  /** The workers that a spend limit stopped, each of which the line's Continue goes on with in its own session or its Restart worker starts in a new one, in the daemon's order; empty for every other line. */
+  proceed: readonly string[];
   /** What the human can do from the line, as the daemon lists it for the item, such as `pause` for a usage limit. */
   actions: readonly NeedsYouActionKind[];
   /** The other accounts of the host that the line's Switch to buttons make the project's, by name, in the daemon's order; empty for every other line. */
   switchTo: readonly string[];
+  selection: { provider: AccountProvider; selected: string } | null;
+  /** The agents whose turns wait on a usage limit or a refused login, which the line's switch can move; empty for every other line. */
+  waiting: readonly string[];
   /** The second line says what the person or fold does, so it wraps whole instead of being cut: a row that opens nothing, a stalled worker with its restart, a stale claim, and the waits for the network, a usage limit or a working login. */
   wholeTitle: boolean;
 }
@@ -88,9 +99,13 @@ const KIND_ORDER: readonly NeedsYouKind[] = [
   "question",
   "permission",
   "human_review",
+  "goal_approval",
   "request_draft",
   "human_task",
+  "knowledge_rule",
   "blocker",
+  "goal_paused",
+  "goal_cancelled",
   "integration_blocked",
   "human_change",
   "head_moved",
@@ -109,6 +124,8 @@ const KIND_ORDER: readonly NeedsYouKind[] = [
   "usage_limit",
   "stale_claim",
   "login_refused",
+  "cost_cap",
+  "context_exhausted",
 ];
 
 /** Agents that ask, things that wait for the human's decision, and the project's own state, which includes workers fold cannot run. */
@@ -118,6 +135,10 @@ export const GROUP_OF: Readonly<Record<NeedsYouKind, NeedsYouGroupId>> = {
   human_review: "wait",
   request_draft: "wait",
   human_task: "wait",
+  knowledge_rule: "wait",
+  goal_approval: "wait",
+  goal_paused: "wait",
+  goal_cancelled: "wait",
   blocker: "wait",
   integration_blocked: "wait",
   human_change: "project",
@@ -137,6 +158,8 @@ export const GROUP_OF: Readonly<Record<NeedsYouKind, NeedsYouGroupId>> = {
   usage_limit: "project",
   stale_claim: "wait",
   login_refused: "project",
+  cost_cap: "project",
+  context_exhausted: "wait",
 };
 
 /** The kinds whose title is the item's own name, which the sentence ends with. */
@@ -220,13 +243,37 @@ function changedBy(agents: readonly string[]): {
     : { person: null, subject: `${codeData(agentsText(agents))} ` };
 }
 
-/** `asks 3 questions` for a set of several, else `asks about Chart library` with the question's header, else what kind of answer it wants. */
+/** `asks 3 questions` for a set of several, else `asks about Chart library` with the question's header, else what kind of answer it wants; then how many later asks of the same agent in the thread the same reply ends. */
 export function questionText(
-  item: Pick<NeedsYouItem, "header" | "choices" | "questions">,
+  item: Pick<NeedsYouItem, "header" | "choices" | "questions" | "later_asks">,
 ): string {
-  if (item.questions > 1) return `asks ${String(item.questions)} questions`;
-  if (item.header !== null) return `asks about ${codeData(item.header)}`;
-  return item.choices.length > 0 ? "asks you to choose" : "asks a question";
+  const asks =
+    item.questions > 1
+      ? `asks ${String(item.questions)} questions`
+      : item.header !== null
+        ? `asks about ${codeData(item.header)}`
+        : item.choices.length > 0
+          ? "asks you to choose"
+          : "asks a question";
+  const later = item.later_asks?.length ?? 0;
+  if (later === 0) return asks;
+  return `${asks}, and asked again ${later === 1 ? "once" : `${String(later)} times`} in its thread`;
+}
+
+/** `ana 2, 1 new, oldest 3 d · anyone 1, oldest 5 min`: who answers what waits, named people first; null when nothing waits. */
+export function peopleText(
+  people: readonly NeedsYouPerson[],
+  now: number,
+): string | null {
+  if (people.length === 0) return null;
+  return people
+    .map((person) => {
+      const parts = [`${person.human ?? "anyone"} ${String(person.items)}`];
+      if (person.new > 0) parts.push(`${String(person.new)} new`);
+      parts.push(`oldest ${formatAge(now, person.oldest)}`);
+      return parts.join(", ");
+    })
+    .join(" · ");
 }
 
 /** Why fold could not run an integration, in the words of the line. */
@@ -289,31 +336,65 @@ export function waitersText(
   return next === null ? waits : `${waits}; ${next}`;
 }
 
-/** The line of the project's refused login: `The token of work-a was refused`, or `Claude Code's login was refused` for `default`, Claude Code's own login, and for an item that names no account. */
-export function loginRefusedText(account: string | null | undefined): string {
-  if (account === null || account === undefined || account === "default") {
-    return "Claude Code's login was refused";
+/** A named Anthropic account can hold a Claude Code login and an omp login, so the text names the harness whose login was refused; Claude Code without one. */
+export function loginRefusedText(
+  account: string | null | undefined,
+  runtime?: NeedsYouItem["runtime"],
+): string {
+  const named =
+    account !== null && account !== undefined && account !== "default";
+  if (runtime === "omp") {
+    return named
+      ? `The omp login of ${codeData(account)} was refused`
+      : "omp's own login was refused";
   }
-  return `The token of ${codeData(account)} was refused`;
+  return named
+    ? `The Claude Code login of ${codeData(account)} was refused`
+    : "Claude Code's login was refused";
 }
 
-/** `work-a reached its weekly limit, which resets Mon 12:00am`: the account that reached the limit, such as `default`, or `Claude Code` when the item names none, then the limit and its reset in Claude Code's words, or the reset instant in local time when the message gave one, or no reset at all. */
+/** The words a line uses when no message gave the reset of a usage limit, as the daemon's hint starts. */
+export const RESET_UNKNOWN = "Reset time unknown";
+
+interface LimitHolder {
+  account?: string | null;
+  provider?: string | null;
+}
+
+/** Who reached a limit: the account, such as `default`, else the provider of an omp login, else `Claude Code`. */
+function limitHolder(item: LimitHolder): string {
+  return (
+    item.account ??
+    (item.provider && item.provider !== "anthropic"
+      ? providerName(item.provider)
+      : "Claude Code")
+  );
+}
+
+/** `work-a reached its weekly limit, which resets Mon 12:00am (seen 09:12)`: the account that reached the limit, such as `default`, or `Claude Code` when the item names none, then the limit and its reset in Claude Code's words, or the reset instant in local time with the time zone when the message gave one, each with the time fold read the message, else `Reset time unknown`. */
 export function limitText(
-  item: Pick<NeedsYouItem, "limit" | "reset" | "resets_at"> & {
-    account?: string | null;
-  },
+  item: Pick<NeedsYouItem, "limit" | "reset" | "resets_at"> &
+    Partial<Pick<NeedsYouItem, "reset_seen_at">> &
+    LimitHolder,
   now: number,
 ): string {
-  const who = item.account ?? "Claude Code";
-  const reached = `${who} reached its ${limitWords(item.limit)}`;
+  const reached = `${limitHolder(item)} reached its ${limitWords(item.limit)}`;
+  const seenAt = item.reset_seen_at ?? null;
+  const seen =
+    seenAt === null ? "" : ` (seen ${formatAsOfMinute(now, seenAt)})`;
   const reset = markedText(item.reset);
   if (reset !== null) {
-    return `${reached}, which resets ${codeData(reset)}`;
+    return `${reached}, which resets ${codeData(reset)}${seen}`;
   }
   if (item.resets_at !== null) {
-    return `${reached}, which resets at ${formatAsOfMinute(now, item.resets_at)}`;
+    return `${reached}, which resets at ${formatAsOfMinute(now, item.resets_at)} ${formatTimeZone(item.resets_at)}${seen}`;
   }
-  return reached;
+  return `${reached}. ${RESET_UNKNOWN}`;
+}
+
+/** `work-a stopped at a spend limit`: a spend limit or cost cap is no usage limit, so the line names no reset. */
+export function costCapText(item: LimitHolder): string {
+  return `${limitHolder(item)} stopped at a spend limit`;
 }
 
 function lineOf(
@@ -322,8 +403,17 @@ function lineOf(
   index: number,
   now: number,
 ): NeedsYouLine {
+  const incident = item.kind === "usage_limit" || item.kind === "login_refused";
+  const provider = item.provider ?? null;
+  const selected = item.selected_account ?? item.account ?? "";
+  // Without the provider of the failed launch, no switch is offered rather than one for a guessed provider.
+  const selection: NeedsYouLine["selection"] =
+    incident && provider ? { provider, selected } : null;
   const base = {
-    key: `${item.kind}:${item.message ?? item.question ?? item.proposal ?? item.request ?? item.task ?? item.commit ?? String(index)}`,
+    key: incident
+      ? `${slug}:${item.kind}:${provider ?? ""}:${item.account ?? ""}:${selected}:${item.limit ?? ""}`
+      : `${item.kind}:${item.message ?? item.question ?? item.proposal ?? item.request ?? item.task ?? item.commit ?? String(index)}`,
+    selection,
     kind: item.kind,
     task: item.task,
     title:
@@ -337,10 +427,12 @@ function lineOf(
     files: null,
     dismiss: null,
     restart: null,
+    proceed: [],
     setup: null,
     cleanup: null,
     actions: item.actions.map((entry) => entry.action),
     switchTo: switchTargets(item.actions),
+    waiting: incident ? item.agents : [],
     wholeTitle: false,
     checksFile: item.kind === "human_review" && changesChecksFile(item),
   };
@@ -571,6 +663,31 @@ function lineOf(
         href: projectPath(slug, "agents"),
         wholeTitle: true,
       };
+    case "cost_cap":
+      return {
+        ...base,
+        key: `${slug}:cost_cap:${item.runtime ?? ""}:${provider ?? ""}:${item.account ?? ""}`,
+        person: null,
+        chip: null,
+        task: null,
+        title: waitersText(item.agents, markedText(item.reason)),
+        text: costCapText(item),
+        href: projectPath(slug, "agents"),
+        proceed: item.agents,
+        wholeTitle: true,
+      };
+    case "context_exhausted":
+      return {
+        ...base,
+        key: `context_exhausted:${item.agent ?? String(index)}`,
+        person: item.agent,
+        chip: null,
+        title: sentence(markedText(item.reason)),
+        text: "no longer fits its model's context window",
+        href: projectPath(slug, "agents"),
+        restart: item.agent,
+        wholeTitle: true,
+      };
     case "login_refused":
       return {
         ...base,
@@ -578,7 +695,10 @@ function lineOf(
         chip: null,
         task: null,
         title: waitersText(item.agents, markedText(item.reason)),
-        text: loginRefusedText(item.account),
+        text:
+          provider && provider !== "anthropic" && !item.account
+            ? `The ${providerName(provider)} login was refused`
+            : loginRefusedText(item.account, item.runtime),
         href: projectPath(slug, "agents"),
         wholeTitle: true,
       };
@@ -606,6 +726,50 @@ function lineOf(
         text: "needs your review",
         href: projectPath(slug, "proposals", item.proposal ?? ""),
       };
+    case "knowledge_rule":
+      return {
+        ...base,
+        key: `${item.kind}:${item.knowledge ?? String(index)}`,
+        person: null,
+        chip: item.knowledge ?? null,
+        task: null,
+        title: titleText(item.title),
+        text: "is a proposed project rule, which agents follow only once you verify it",
+        href: projectPath(slug, "knowledge"),
+      };
+    case "goal_approval":
+      return {
+        ...base,
+        key: `${item.kind}:${item.goal ?? String(index)}:${String(item.version ?? "")}`,
+        person: null,
+        chip: item.goal ?? null,
+        task: null,
+        title: titleText(item.title),
+        text: goalApprovalText(item.version, item.reason),
+        href: goalPath(slug, item.goal ?? "", item.version ?? undefined),
+      };
+    case "goal_paused":
+      return {
+        ...base,
+        key: `${item.kind}:${item.goal ?? String(index)}:${String(item.since)}`,
+        person: null,
+        chip: item.goal ?? null,
+        task: null,
+        title: titleText(item.reason),
+        text: "is paused: its new work starts once a person resumes it",
+        href: goalPath(slug, item.goal ?? ""),
+      };
+    case "goal_cancelled":
+      return {
+        ...base,
+        key: `${item.kind}:${item.goal ?? String(index)}`,
+        person: null,
+        chip: item.goal ?? null,
+        task: null,
+        title: titleText(item.title),
+        text: "is cancelled and still has open proposals or claims for a person to close",
+        href: goalPath(slug, item.goal ?? ""),
+      };
     case "integration_blocked":
       return {
         ...base,
@@ -632,6 +796,16 @@ function lineOf(
         href: projectPath(slug, "requests", item.request ?? ""),
       };
   }
+}
+
+/** The words of a goal version that waits for approval, with the daemon's reason, which names the active version an approval replaces. */
+export function goalApprovalText(
+  version: number | null | undefined,
+  reason: string | null,
+): string {
+  const which = version == null ? "A version" : `v${String(version)}`;
+  const text = `${which} waits for your approval`;
+  return reason ? `${text}; ${codeData(reason)}` : text;
 }
 
 /** The list in three groups, Agents ask you, Waiting for you and Project, each in kind order and then in the order the daemon lists the items; a group without items is left out. */

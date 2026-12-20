@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_verification_notices (goal_id, version, criterion_key, scope, created_at)\n         VALUES ((SELECT id FROM goals WHERE number = ?), ?, ?, ?, ?)\n         ON CONFLICT (goal_id, version, criterion_key, scope) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "243100e28572a3e46d115b67bc52a9cb2406e420f6761833601d8e4c68931e66"
+}

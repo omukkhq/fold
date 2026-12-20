@@ -1,0 +1,45 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.id, r.number, (SELECT MAX(id) FROM completions) AS \"boundary?: i64\"\n           FROM refs JOIN revisions r ON r.id = refs.revision_id WHERE refs.name = 'main'",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "revisions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "number",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "revisions",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "boundary?: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "4c1a5e3933be74d473040053e538ed6ab9fdbd12d55450a8718a94669358d54d"
+}

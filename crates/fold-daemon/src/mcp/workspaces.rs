@@ -293,12 +293,12 @@ pub fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             CREATE_MAIN_COPY,
-            "Main agent only. Make a throwaway copy of the newest main for a flow test: the tracked files of main's head at that moment and a real copy of each shared path of the project (see share_paths), in a new folder outside the project folder, so the [preview] commands run there while other proposals integrate and never write into the project folder. No other ignored file, such as installed dependencies, is copied. A later integration never changes the copy. The result gives copy (the name, <revision>-<n> such as r812-1), path (absolute), revision and holds, the line that names the shared paths copied. A shared path that cannot be read is workspace_io with the path, and no copy is left. Put the revision in the record_flow_test evidence. Copies older than 24 hours are removed at the next create and when fold opens the project.",
+            "Main agent only. Make an isolated copy of main before a flow test. Returns copy (a unique name such as r812-1), origin (the reference to that exact capture), path (absolute), revision and holds (the shared paths copied). Keep copy and origin together for record_flow_test. Run [preview] only in the copy, never in the project folder. The copy contains the tracked files at that revision and real copies of shared paths, not other ignored files such as installed dependencies. Later integrations never change it. An unreadable shared path is workspace_io with the path. Stop the preview and call remove_main_copy after testing. Copies older than 24 hours are removed at the next create and when fold opens the project.",
             schema_for_type::<CreateMainCopyInput>(),
         ),
         Tool::new(
             REMOVE_MAIN_COPY,
-            "Main agent only. Remove a copy of main that create_main_copy made, after the [preview] down command ran in it. A name that is no copy name is invalid_id; a copy that is not there is workspace_not_found; a removal that fails, such as of files a container owns, is workspace_io with the path.",
+            "Main agent only. Remove a copy of main that create_main_copy made, after the [preview] down command ran in it. The origin remains available and the name is never reused. A name that is no copy name is invalid_id; a copy that is not there is workspace_not_found; a removal that fails, such as of files a container owns, is workspace_io with the path.",
             schema_for_type::<RemoveMainCopyInput>(),
         ),
     ]
@@ -880,6 +880,7 @@ pub async fn call(
                 .map_err(from_workspace)?;
             json!({
                 "copy": made.copy.to_string(),
+                "origin": made.origin,
                 "path": made.path.to_string_lossy(),
                 "revision": made.copy.revision.to_string(),
                 "holds": made.holds,

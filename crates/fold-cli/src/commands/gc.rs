@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use clap::Args;
 use fold_cli::daemon_client::{ClientConfig, ClientError, DaemonClient, Response};
 use fold_daemon::http::projects::{
-    GcAction, GcCleanup, GcCleanupResult, GcCounts, GcWorker, GcWorkerReason, GcWorkspace,
-    GcWorkspaceReason,
+    GcAction, GcCleanup, GcCleanupResult, GcCounts, GcSession, GcSessionReason, GcWorker,
+    GcWorkerReason, GcWorkspace, GcWorkspaceReason,
 };
 use fold_daemon::services::projects::{ProjectError, slug_for_dir_on_host};
 use hyper::Method;
@@ -147,6 +147,8 @@ fn print_counts(
         ("checkpoints pruned", counts.checkpoints_pruned),
         ("worker folders removed", counts.workers_removed),
         ("worker folder bytes freed", counts.worker_bytes_freed),
+        ("sessions removed", counts.sessions_removed),
+        ("session bytes freed", counts.session_bytes_freed),
     ];
     for (label, value) in rows {
         output::line(out, &format!("{label}: {value}"))?;
@@ -156,6 +158,9 @@ fn print_counts(
     }
     for worker in &counts.workers {
         output::line(out, &worker_line(worker, dry_run))?;
+    }
+    for session in &counts.sessions {
+        output::line(out, &session_line(session, dry_run))?;
     }
     for cleanup in &counts.cleanups {
         output::line(out, &cleanup_line(cleanup))?;
@@ -229,6 +234,32 @@ fn worker_line(worker: &GcWorker, dry_run: bool) -> String {
     )
 }
 
+/// The session files of one agent as `sessions of reviewer-3, 2 sessions, 9100 bytes: would remove, nothing can resume them`.
+fn session_line(session: &GcSession, dry_run: bool) -> String {
+    let why = match session.reason {
+        GcSessionReason::Unused => "nothing can resume them",
+        GcSessionReason::MainSession => "it is the newest main session, which fld claude continues",
+        GcSessionReason::Waiting => "fold owes it a turn",
+        GcSessionReason::Parked => "it is parked",
+        GcSessionReason::OwedResume => "fold owes it a resume",
+        GcSessionReason::OwedMessage => "a message waits for it",
+        GcSessionReason::Queued => "a queued start names it",
+        GcSessionReason::InvalidPath => "a file is no plain file or folder fold owns",
+        GcSessionReason::Failed => "the removal failed; the next run tries again",
+    };
+    let count = if session.sessions == 1 {
+        "1 session".to_owned()
+    } else {
+        format!("{} sessions", session.sessions)
+    };
+    format!(
+        "sessions of {}, {count}, {} bytes: {}, {why}",
+        session.agent,
+        session.bytes,
+        action(session.action, dry_run)
+    )
+}
+
 /// One cleanup the run ran, or would run, as `cleanup ws-12: failed, workspace_cleanup_failed, exit code 2`; the code and the exit code only when the daemon gave them.
 fn cleanup_line(cleanup: &GcCleanup) -> String {
     let result = match cleanup.result {
@@ -292,6 +323,11 @@ mod tests {
                 {"agent": "reviewer-3", "bytes": 372, "action": "remove", "reason": "finished"},
                 {"agent": "web-worker-2", "bytes": 40, "action": "keep", "reason": "claim"},
             ],
+            "sessions_removed": 2, "session_bytes_freed": 9100,
+            "sessions": [
+                {"agent": "reviewer-3", "sessions": 2, "bytes": 9100, "action": "remove", "reason": "unused"},
+                {"agent": "web-lead", "sessions": 1, "bytes": 800, "action": "keep", "reason": "owed_message"},
+            ],
         })
     }
 
@@ -333,32 +369,42 @@ mod tests {
         print_counts(&mut out, "demo", true, &counts).unwrap();
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 15);
+        assert_eq!(lines.len(), 19);
         assert!(lines[0].contains("dry run"));
         assert_eq!(lines[1], "objects examined: 5");
         assert_eq!(lines[3], "bytes freed: 80");
         assert_eq!(lines[7], "checkpoints pruned: 1");
         assert_eq!(lines[8], "worker folders removed: 1");
         assert_eq!(lines[9], "worker folder bytes freed: 372");
+        assert_eq!(lines[10], "sessions removed: 2");
+        assert_eq!(lines[11], "session bytes freed: 9100");
         assert_eq!(
-            lines[10],
+            lines[12],
             "workspace ws-2 .fold/ws/review-p-1: would remove, it closed more than closed_workspace_days ago"
         );
         assert_eq!(
-            lines[11],
+            lines[13],
             "workspace ws-9 .fold/ws/t-5 (it came back after fold removed it): kept, main has an open session"
         );
         assert_eq!(
-            lines[12],
+            lines[14],
             "workspace ws-12 .fold/ws/t-8: kept, the removal failed (unrecorded_changes); the next run tries again"
         );
         assert_eq!(
-            lines[13],
+            lines[15],
             "worker folder reviewer-3, 372 bytes: would remove, it can never run again on its own"
         );
         assert_eq!(
-            lines[14],
+            lines[16],
             "worker folder web-worker-2, 40 bytes: kept, it holds a claim"
+        );
+        assert_eq!(
+            lines[17],
+            "sessions of reviewer-3, 2 sessions, 9100 bytes: would remove, nothing can resume them"
+        );
+        assert_eq!(
+            lines[18],
+            "sessions of web-lead, 1 session, 800 bytes: kept, a message waits for it"
         );
         let mut out = Vec::new();
         print_counts(&mut out, "demo", false, &counts).unwrap();
@@ -368,6 +414,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("reviewer-3, 372 bytes: removed, "), "{text}");
+        assert!(text.contains("2 sessions, 9100 bytes: removed, "), "{text}");
     }
 
     #[test]
@@ -386,7 +433,7 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
-            lines[15..],
+            lines[19..],
             [
                 "cleanup checks: passed, exit code 0",
                 "cleanup ws-9: failed, workspace_cleanup_failed, exit code 2",
@@ -407,7 +454,7 @@ mod tests {
         let text = String::from_utf8(out).unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(
-            lines[15..],
+            lines[19..],
             ["cleanup checks: would run", "cleanup ws-12: would run"]
         );
         let mut none = report(0);
@@ -416,7 +463,7 @@ mod tests {
         let mut out = Vec::new();
         print_counts(&mut out, "demo", false, &counts).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert_eq!(text.lines().count(), 15);
+        assert_eq!(text.lines().count(), 19);
         assert!(!text.contains("cleanup"), "{text}");
     }
 

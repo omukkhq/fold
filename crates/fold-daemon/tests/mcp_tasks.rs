@@ -543,24 +543,67 @@ async fn bad_input_is_refused_with_a_code() {
     assert!(error["hint"].as_str().unwrap().contains("linked_task"));
 }
 
+#[tokio::test]
+async fn a_legacy_flow_report_gets_a_retest_instruction_not_a_pass_inferred_from_its_text() {
+    let fx = Fixture::new().await;
+    let client = fx.connect("frontend").await;
+    fx.make_main("frontend").await;
+    ok(
+        &client,
+        "create_task",
+        json!({"title": "Sign in", "feature": true}),
+    )
+    .await;
+    ok(
+        &client,
+        "create_task",
+        json!({"title": "Enable access", "kind": "human", "parent": "T-1"}),
+    )
+    .await;
+    ok(&client, "complete_task", json!({"id": "T-2"})).await;
+    for mut args in [
+        json!({}),
+        json!({"copy": "r1-1"}),
+        json!({"origin": "r1-1"}),
+    ] {
+        args["task"] = json!("T-1");
+        args["passed"] = json!(true);
+        args["evidence"] = json!("Signed in on r1 in r1-1");
+        let error = err(&client, "record_flow_test", args).await;
+        assert_eq!(error["code"], "flow_origin_invalid", "{error}");
+        let hint = error["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("create_main_copy") && hint.contains("retest"),
+            "{hint}"
+        );
+    }
+    let view = ok(&client, "get_task", json!({"id": "T-1"})).await;
+    assert_ne!(view["status"], "done", "{view}");
+    assert_eq!(view["flow_tests"], json!([]));
+}
+
 #[test]
 fn every_task_tool_input_field_has_a_description() {
     let tools = fold_daemon::mcp::tasks::tools();
-    assert_eq!(tools.len(), 32);
     for tool in &tools {
         assert!(tool.description.is_some(), "{}", tool.name);
-        let properties = tool
+        let nested = tool
             .input_schema
-            .get("properties")
-            .and_then(serde_json::Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        assert!(!properties.contains_key("as"), "{}", tool.name);
-        for (field, schema) in &properties {
-            let described = schema["description"]
-                .as_str()
-                .is_some_and(|text| !text.trim().is_empty());
-            assert!(described, "{}.{field} has no description", tool.name);
+            .get("$defs")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|defs| defs.values().filter_map(Value::as_object));
+        for object in std::iter::once(tool.input_schema.as_ref()).chain(nested) {
+            let Some(properties) = object.get("properties").and_then(Value::as_object) else {
+                continue;
+            };
+            assert!(!properties.contains_key("as"), "{}", tool.name);
+            for (field, schema) in properties {
+                let described = schema["description"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty());
+                assert!(described, "{}.{field} has no description", tool.name);
+            }
         }
     }
 }
@@ -887,6 +930,95 @@ async fn a_plan_refuses_misspelled_review_fields_instead_of_omitting_the_gate() 
 }
 
 #[tokio::test]
+async fn a_bad_candidate_never_falls_back_to_an_ordinary_publication_or_draft_part() {
+    let fx = Fixture::new().await;
+    let main = fx.connect("planner").await;
+    fx.make_main("planner").await;
+    let candidate = json!({
+        "name": "offline", "expected_version": 0, "request_key": "offline-1",
+        "summary": "Keep edits offline"
+    });
+    let tasks = json!([{"key":"store", "title":"Store edits", "description":"Write to disk"}]);
+    let mut forged = candidate.clone();
+    forged["approved_by"] = json!("human:ana");
+    let refusal = err(
+        &main,
+        "create_task",
+        json!({"title":"Store", "candidate": forged}),
+    )
+    .await;
+    assert_eq!(refusal["code"], "invalid_request");
+    assert_eq!(refusal["details"]["field"], "candidate.approved_by");
+
+    let mut incomplete = candidate.clone();
+    incomplete["scope"] = json!({"goal":"G-1", "goal_version":1, "milestone":"MS-1"});
+    let refusal = err(
+        &main,
+        "create_task_plan",
+        json!({"tasks":tasks, "candidate":incomplete}),
+    )
+    .await;
+    assert_eq!(refusal["code"], "invalid_request");
+    assert_eq!(
+        refusal["details"]["field"],
+        "candidate.scope.expected_plan_revision"
+    );
+
+    let refusal = err(
+        &main,
+        "create_task_plan",
+        json!({"tasks":tasks, "draft":"offline", "candidate":candidate}),
+    )
+    .await;
+    assert_eq!(refusal["code"], "invalid_request");
+    assert_eq!(
+        ok(&main, "get_task_plan", json!({})).await["plans"],
+        json!([])
+    );
+
+    ok(
+        &main,
+        "create_task_plan",
+        json!({"tasks":tasks, "draft":"offline"}),
+    )
+    .await;
+    let refusal = err(
+        &main,
+        "publish_task_plan",
+        json!({
+            "draft":"offline", "candidate":candidate, "summary":"Different work", "approval":"yes"
+        }),
+    )
+    .await;
+    assert_eq!(refusal["code"], "invalid_request");
+    assert!(fx.tasks.graph(true).await.unwrap().tasks.is_empty());
+}
+
+#[tokio::test]
+async fn candidate_recovery_is_for_main_and_never_ignores_a_version_or_filter() {
+    let fx = Fixture::new().await;
+    let lead = fx.connect("lead").await;
+    give_role(fx.project.store(), "lead", Role::AreaLead, None).await;
+    let error = err(&lead, "get_plan_candidate", json!({})).await;
+    assert_eq!(error["code"], "main_agent_required");
+    assert!(error["hint"].as_str().unwrap().contains("get_task_plan"));
+
+    let main = fx.connect("planner").await;
+    fx.make_main("planner").await;
+    for args in [
+        json!({"version":1}),
+        json!({"name":"offline", "milestone":"MS-1"}),
+        json!({"name":"offline", "limit":1}),
+        json!({"milestone":"MS-1", "pending_only":true}),
+    ] {
+        assert_eq!(
+            err(&main, "get_plan_candidate", args).await["code"],
+            "invalid_request"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_plan_links_existing_work_and_validates_named_human_review() {
     let fx = Fixture::new().await;
     let name = HumanName::parse("ana").unwrap();
@@ -904,6 +1036,7 @@ async fn a_plan_links_existing_work_and_validates_named_human_review() {
         checklist: Vec::new(),
         main_approves: false,
         feature: false,
+        expected_paths: Vec::new(),
     };
     let base = fx
         .tasks

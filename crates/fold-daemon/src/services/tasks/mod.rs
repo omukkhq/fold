@@ -5,6 +5,7 @@ use std::sync::Arc;
 use fold_core::events::types;
 use fold_core::roles::check_model;
 use fold_core::tasks::areas::{areas_conflict, check_one_area, in_main_area};
+use fold_core::tasks::overlap::ExpectedPath;
 use fold_core::{
     Actor, AreaName, ChecklistName, Clock, DependencyOrigin, EventError, FoldError, HoldMark,
     IdKind, LabelColor, LabelName, NewEvent, ProjectPaths, TaskDescription, TaskId, TaskKind,
@@ -21,15 +22,20 @@ use crate::live::LiveState;
 use crate::services::workspaces::WorkspaceLocks;
 
 mod attention;
+mod candidates;
 mod checklists;
 mod claims;
 mod decisions;
 mod dependencies;
 mod drafts;
+mod evidence;
 mod flow_tests;
+mod goals;
 mod hold;
+mod knowledge;
 mod lead_checks;
 mod leases;
+mod overlap;
 mod plans;
 mod ready;
 mod recompute;
@@ -42,6 +48,11 @@ mod waits;
 mod watches;
 
 pub use attention::{AttentionItem, AttentionKind, PersonAction, attention, stalled_tasks};
+pub use candidates::{
+    Adoption, AdoptionPreview, FrozenStep, FrozenTask, PlanOptions, PlanPreview, PlanSource,
+    ReplanInput, route_of,
+};
+pub(crate) use candidates::{goal_permits_provider, main_mode, require_goal_model};
 pub use checklists::{
     ChecklistItemPatch, ChecklistItemView, ChecklistProgress, ChecklistView, ItemContent,
     NewChecklistItem, item_content,
@@ -58,12 +69,31 @@ pub use drafts::{
     DraftPart, MAX_PLAN_NAME_CHARS, PlanContent, PlanDetail, PlanSummary, PublishMode, Published,
     problem_json,
 };
+pub(crate) use evidence::open_milestones;
+pub use evidence::{
+    CriterionProgress, DelegationProgress, DelegationUsageView, EvidenceSource, GoalEvidenceView,
+    GoalMilestone, GoalMilestones, GoalProgress, LinkEvidence, MilestoneProgress, ObligationView,
+    RetryUsageView, WorkCountsView,
+};
 pub use flow_tests::{
-    FlowTestRecorded, MAX_EVIDENCE_CHARS, RESULT_FAILED, RESULT_PASSED, follow_ready_features,
+    FlowTestRecorded, FlowTestReport, FlowTestStart, MAX_EVIDENCE_CHARS, RESULT_FAILED,
+    RESULT_PASSED, follow_ready_features,
 };
 pub use fold_core::reviews::HumanReviewMark;
+pub use goals::{
+    ClaimImpactView, ControlCommand, DelegationView, GoalControlOutcome, GoalControlView,
+    GoalImpactView, GoalLifecycleView, MAX_REVOKE_REASON_CHARS, OwnerRecordView, QueuedImpactView,
+    TaskOwnershipView, TaskTransferView, TransferCommand, WorkspaceImpactView,
+};
+pub(crate) use goals::{
+    ProgressFacts, held_tasks, hold_refusal, lifecycle_view, refuse_goal_write,
+};
 pub(crate) use hold::agent_refusal;
 pub use hold::{HOLD_NAMES_TASK_HINT, HumanTaskRights, human_task_rights, reason_names_task};
+pub use knowledge::{
+    DEFAULT_KNOWLEDGE_LIMIT, KnowledgeCorrection, KnowledgeFilter, KnowledgeSearch,
+    KnowledgeSwitch, MAX_KNOWLEDGE_LIMIT, RecordKnowledge,
+};
 pub use lead_checks::{MAX_NOTE_CHARS, REPORT_LIMIT, ReportView};
 pub(crate) use lead_checks::{areas_of, proposal_kind_refusal};
 pub use leases::sweep_leases;
@@ -85,9 +115,10 @@ pub fn can_change_human_review(starter: &fold_core::policy::Starter) -> bool {
 }
 
 pub use views::{
-    Activity, BOARD_DONE_LIMIT, Board, BoardCard, BoardColumn, CardCheckRun, CardProposal,
-    ChangesetSummary, ChecklistCounts, DetailChecklist, DetailEdge, DetailItem, GraphTask,
-    HISTORY_LIMIT, TaskDetail, TaskGraph, TaskIntegration, TaskProposal, TaskRef, WorkspaceInfo,
+    Activity, BOARD_DONE_LIMIT, Board, BoardCard, BoardColumn, BoardFilter, BoardGoal,
+    CardCheckRun, CardProposal, ChangesetSummary, ChecklistCounts, DetailChecklist, DetailEdge,
+    DetailItem, GraphTask, HISTORY_LIMIT, TaskDetail, TaskGraph, TaskIntegration, TaskProposal,
+    TaskRef, WorkspaceInfo,
 };
 pub(crate) use waits::read_candidates;
 pub use waits::{
@@ -118,6 +149,17 @@ impl From<ProjectError> for TaskError {
     }
 }
 
+impl From<crate::services::agents::AgentError> for TaskError {
+    fn from(error: crate::services::agents::AgentError) -> Self {
+        use crate::services::agents::AgentError;
+        match error {
+            AgentError::Fold(error) => Self::Fold(error),
+            AgentError::Store(error) => Self::Store(error),
+            AgentError::Event(error) => Self::Event(error),
+        }
+    }
+}
+
 impl TaskError {
     /// The stable code of a refusal, `None` for an internal failure.
     pub fn code(&self) -> Option<&'static str> {
@@ -141,6 +183,13 @@ pub struct CreateTask {
     pub labels: Vec<LabelName>,
 }
 
+/// What a new task stores beside its row: the model of its task worker and the files or folders it is expected to change.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewTaskOptions<'a> {
+    pub model: Option<&'a str>,
+    pub expected_paths: &'a [ExpectedPath],
+}
+
 /// Fields left `None` stay as they are. `labels` is the whole new set.
 #[derive(Debug, Clone, Default)]
 pub struct TaskPatch {
@@ -151,6 +200,8 @@ pub struct TaskPatch {
     pub model: Option<Option<String>>,
     /// `Some(true)` marks the task as a feature parent and `Some(false)` takes the mark off.
     pub feature: Option<bool>,
+    /// The whole new list of expected paths; an empty list removes them.
+    pub expected_paths: Option<Vec<ExpectedPath>>,
 }
 
 /// The model change of an `update_task` call from its `model` and `clear_model` inputs: `None` keeps the model, `Some(None)` clears it and `Some(Some(_))` sets a name that `check_model` accepts. Both inputs at once are refused with `invalid_request`.
@@ -226,6 +277,8 @@ pub struct TaskService {
     objects: Option<ObjectAccess>,
     /// The project's task watches; every clone of the service shares them.
     watches: TaskWatches,
+    /// Only the adapter admitted as interactive main carries its session into publication.
+    interactive_main: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -246,7 +299,14 @@ impl TaskService {
             ops: Arc::new(WorkspaceLocks::default()),
             objects: None,
             watches: TaskWatches::default(),
+            interactive_main: None,
         }
+    }
+
+    #[must_use]
+    pub(crate) fn with_main_link(mut self, link: Option<&super::agents::MainLink>) -> Self {
+        self.interactive_main = link.map(|link| link.session_id);
+        self
     }
 
     /// Stores request attachments in the project's object store under the project's object lock, which garbage collection takes for its sweep.
@@ -333,6 +393,28 @@ impl TaskService {
         parent: Option<TaskId>,
         model: Option<&str>,
     ) -> Result<TaskView, TaskError> {
+        let options = NewTaskOptions {
+            model,
+            expected_paths: &[],
+        };
+        self.create_task_with(actor, input, created_as, needs, parent, options)
+            .await
+    }
+
+    /// [`TaskService::create_task_of_kind`] with the task's expected paths, written in the same transaction.
+    pub async fn create_task_with(
+        &self,
+        actor: &Actor,
+        input: CreateTask,
+        created_as: CreatedAs,
+        needs: &[TaskId],
+        parent: Option<TaskId>,
+        options: NewTaskOptions<'_>,
+    ) -> Result<TaskView, TaskError> {
+        let NewTaskOptions {
+            model,
+            expected_paths,
+        } = options;
         let CreatedAs { kind, .. } = created_as;
         if let Some(model) = model {
             check_model(model)?;
@@ -346,6 +428,7 @@ impl TaskService {
         let id = self
             .store
             .write(async |tx| {
+                self.require_direct_authority(tx, actor).await?;
                 if created_as.feature {
                     require_feature_right(tx, actor, true, &input.labels).await?;
                 }
@@ -359,6 +442,7 @@ impl TaskService {
                 if model.is_some() {
                     tasks::set_model(tx, id, model, now).await?;
                 }
+                tasks::set_expected_paths(tx, id, expected_paths).await?;
                 for need in &needs {
                     add_edge_in_tx(
                         tx,
@@ -399,7 +483,18 @@ impl TaskService {
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
         self.store
-            .write(async |tx| update_in_tx(tx, &mut buffer, actor, id, &patch, now).await)
+            .write(async |tx| {
+                if let Some(Some(model)) = &patch.model {
+                    let starter = crate::services::agents::starter_of(tx, actor).await?;
+                    let mode = if self.supervised_in(tx.conn(), actor).await? {
+                        policy::MainMode::Supervised
+                    } else {
+                        policy::MainMode::Personal
+                    };
+                    require_goal_model(tx.conn(), &starter, mode, id, model, now).await?;
+                }
+                update_in_tx(tx, &mut buffer, actor, id, &patch, now).await
+            })
             .await?;
         self.bus.publish(buffer);
         self.get(id).await
@@ -766,6 +861,14 @@ async fn update_in_tx(
             .collect();
         require_feature_right(tx, actor, on, &own).await?;
     }
+    let expected_paths = match &patch.expected_paths {
+        Some(wanted) => {
+            let current = tasks::expected_paths(tx.conn(), id).await?;
+            let wanted_text: Vec<&str> = wanted.iter().map(ExpectedPath::as_str).collect();
+            (wanted_text != current).then_some(wanted)
+        }
+        None => None,
+    };
     let mut fields = Vec::new();
     if title.is_some() {
         fields.push("title");
@@ -781,6 +884,9 @@ async fn update_in_tx(
     }
     if feature.is_some() {
         fields.push("feature");
+    }
+    if expected_paths.is_some() {
+        fields.push("expected_paths");
     }
     if fields.is_empty() {
         return Ok(());
@@ -809,6 +915,9 @@ async fn update_in_tx(
     if let Some(wanted) = feature {
         tasks::set_feature(tx, id, wanted, now).await?;
     }
+    if let Some(paths) = expected_paths {
+        tasks::set_expected_paths(tx, id, paths).await?;
+    }
     let entering_main = labels_added.contains(&fold_core::MAIN_AREA);
     let event = NewEvent::new(types::TASK_UPDATED, actor.event_actor())?
         .task(id)
@@ -818,6 +927,9 @@ async fn update_in_tx(
     unmark_main_task(tx, buffer, id, leaving_main, now).await?;
     if feature.is_some() {
         buffer.extend(recompute(tx, &[id], now).await?.events);
+        if row.status == TaskStatus::Done {
+            evidence::settle_changed(tx, buffer, &[id], now).await?;
+        }
     }
     crate::services::reviews::settle_plans(tx, buffer, now).await?;
     Ok(())

@@ -30,7 +30,7 @@ use crate::push::starter_agent;
 use crate::services::events::{BusMessage, EventBuffer, EventBus};
 use crate::services::projects::load_config;
 
-/// Decides what fold saw of the worker of every live workspace of `project` at `now`, with the project's `stall_minutes`, sets it in the live state with the check run that goes in each workspace, and tells the worker's lead of each new stall. A workspace whose files are its open proposal's newest version never stalls while the proposal waits on others; once it comes back to its author, the stall time counts from that moment at the earliest. A workspace whose checks run never stalls, and the stall time counts from the end of its newest run at the earliest, so the worker gets the whole window to act on the result. A worker never stalls while an ask about its task or one of its permission questions waits for a person, and the stall time counts from a person's newest answer and the start of its current process at the earliest. A worker whose process fold supervises counts from its newest output too: an open call is work, a call that runs long, a silence of `stall_minutes` and a process that ended without anyone asking and without a report are stalls, and a stop that a person, an agent or fold asked for is not. A worker whose resume fold owes while the worker limits hold it, or that waits for its resume group after a daemon start, waits for a slot, which is never a stall; once a place is free for it, the stall time counts from the newest stop of a worker of its role or change of the limits at the earliest. Each new stall appends `worker.stalled`, which tells the worker's lead, or else the main agents; the stall needs a person once one more `stall_minutes` passed after that, or at once when no agent can act. A worker whose every claim waits on others by the rule that keeps its lease ([`crate::services::tasks::claims_wait_on_others`]): a proposal that waits for review, a reviewer's fix or the integration, an ask to a person, an open report or a verdict it gave, never stalls, running or stopped. Each stall is told once: a stall that starts no later than the newest one told of its workspace is the same stall, also after the worker was quiet between them, and only new activity, which moves the start, makes a new one. A stall that a `worker.stalled` from before the daemon started already told is not told again, and its person's window counts from that event. A change publishes `workspace.changed`. Returns how many workspaces changed, the ones a starting run cleared included. While the project's agents are paused no worker stalls: the pause clears every activity and stalled flag and appends no `worker.stalled`, and after a resume the stall time counts from the resume at the earliest, so the paused time never stalls a worker.
+/// Decides what fold saw of the worker of every live workspace of `project` at `now`, with the project's `stall_minutes`, sets it in the live state with the check run that goes in each workspace, and tells the worker's lead of each new stall. A workspace whose files are its open proposal's newest version never stalls while the proposal waits on others; once it comes back to its author, the stall time counts from that moment at the earliest. A workspace whose checks run never stalls, and the stall time counts from the end of its newest run at the earliest, so the worker gets the whole window to act on the result. A worker never stalls while an ask about its task or one of its permission questions waits for a person, and the stall time counts from a person's newest answer and the start of its current process at the earliest. A worker whose process fold supervises counts from its newest output too: an open call is work, a call that runs long, a silence of `stall_minutes` and a process that ended without anyone asking and without a report are stalls, and a stop that a person, an agent or fold asked for is not. A worker whose resume fold owes while the worker limits hold it, or that waits for its resume group after a daemon start, waits for a slot, which is never a stall; once a place is free for it, the stall time counts from the newest stop of a worker of its role or change of the limits at the earliest. Each new stall appends `worker.stalled`, which tells the worker's lead, or else the main agents; the stall needs a person once one more `stall_minutes` passed after that, or at once when no agent can act. A worker whose every claim waits on others by the rule that keeps its lease ([`crate::services::tasks::claims_wait_on_others`]): a proposal that waits for review, a reviewer's fix or the integration, an ask to a person, an open report or a verdict it gave, never stalls, running or stopped. Each stall is told once: a stall that starts no later than the newest one told of its workspace is the same stall, also after the worker was quiet between them, and only new activity, which moves the start, makes a new one. A stall that a `worker.stalled` from before the daemon started already told is not told again, and its person's window counts from that event. A change publishes `workspace.changed`. Returns how many workspaces changed, the ones a starting run cleared included. While the project's agents are paused no worker stalls: the pause clears every activity and stalled flag and appends no `worker.stalled`, and after a resume the stall time counts from the resume at the earliest, so the paused time never stalls a worker. The same holds for the workspaces of the tasks of a paused goal, and of the task workers that the goal's resume queued until they run.
 pub async fn check_stalls(
     project: &ProjectHandle,
     now: Timestamp,
@@ -133,7 +133,10 @@ pub(super) async fn decide_stalls(
                 .task
                 .is_some_and(|task| inputs.reported.contains(&task)),
             explained: process.is_some_and(|process| process.explained),
-            paused: inputs.paused,
+            paused: inputs.paused
+                || view.task.is_some_and(|task| {
+                    inputs.held.contains_key(&task) || inputs.queued_resumes.contains(&task)
+                }),
             owed: agent.as_ref().and_then(|agent| {
                 waits_for_group(live, agent, process).or_else(|| inputs.owed_turn(agent, limits))
             }),
@@ -378,6 +381,10 @@ fn gives_a_turn(event: &Event) -> bool {
 /// What the stall rule reads from the store for one decision.
 struct StallInputs {
     paused: bool,
+    /// The tasks a paused goal holds, whose workers wait for a person as under a pause of the project.
+    held: BTreeMap<TaskId, fold_core::tasks::goal_control::Hold>,
+    /// The tasks of the task workers that a goal's resume queued, which wait for a place as they waited for the resume.
+    queued_resumes: BTreeSet<TaskId>,
     resumed_at: Option<Timestamp>,
     holders: HashMap<TaskId, WorkerName>,
     turns: HashMap<TaskId, (ProposalId, ProposalTurn)>,
@@ -515,7 +522,45 @@ fn process_facts(row: agents::WorkerProcessRow) -> (AgentName, ProcessFacts) {
     (row.agent, facts)
 }
 
-/// The pause, the holder of each unreleased implementation claim by task, the turn of each open proposal by task, the proposal-stage check runs by workspace, and what each worker waits for and when it was last given the turn, read in one read transaction.
+/// [`stall_receivers`] of `agent` as the store holds them now: the agent that started its worker process while that agent exists, or else the agents with the `main` tag, never `agent` itself. fold tells them of a worker that repeats a failure as it tells them of a stall.
+pub(crate) async fn stall_receivers_in(
+    conn: &mut fold_store::SqliteConnection,
+    agent: &AgentName,
+) -> Result<Vec<AgentName>, StoreError> {
+    let started_by = agents::find_worker_process(&mut *conn, agent)
+        .await?
+        .and_then(|process| starter_agent(&process.started_by));
+    let starter = match started_by {
+        Some(starter) if agents::find_agent(&mut *conn, &starter).await?.is_some() => Some(starter),
+        _ => None,
+    };
+    let tagged: HashSet<i64> = agents::all_tags(&mut *conn)
+        .await?
+        .into_iter()
+        .filter(|(_, tag)| tag.is_main())
+        .map(|(agent, _)| agent)
+        .collect();
+    let main_agents = agents::list_agents(&mut *conn)
+        .await?
+        .into_iter()
+        .filter(|row| tagged.contains(&row.id))
+        .map(|row| row.name)
+        .collect();
+    Ok(stall_receivers(agent, starter.as_ref(), &main_agents))
+}
+
+/// The main worker of each agent of `agents`, addressed as that agent, for a message from fold to the agents [`stall_receivers_in`] names.
+pub(crate) fn told_recipients(agents: &[AgentName]) -> Vec<fold_core::Recipient> {
+    agents
+        .iter()
+        .map(|agent| fold_core::Recipient {
+            target: fold_core::Target::Worker(WorkerName::main(agent)),
+            addressed_as: fold_core::AddressedAs::Agent,
+        })
+        .collect()
+}
+
+/// The pause, the tasks of paused goals and of the task workers their resumes queued, the holder of each unreleased implementation claim by task, the turn of each open proposal by task, the proposal-stage check runs by workspace, and what each worker waits for and when it was last given the turn, read in one read transaction.
 async fn stall_inputs(
     store: &Store,
     opened_at: Timestamp,
@@ -523,6 +568,13 @@ async fn stall_inputs(
 ) -> Result<StallInputs, StoreError> {
     let mut tx = store.read().begin().await?;
     let pause = agents::pause_state(&mut *tx).await?;
+    let held = fold_store::tasks::goal_controls::held(&mut tx).await?;
+    let queued_resumes: BTreeSet<TaskId> = agents::waiting_starts(&mut tx)
+        .await?
+        .into_iter()
+        .filter(|start| start.resumes_session)
+        .flat_map(|start| start.tasks)
+        .collect();
     let names: HashMap<i64, WorkerName> = agents::all_workers(&mut *tx)
         .await?
         .into_iter()
@@ -623,6 +675,8 @@ async fn stall_inputs(
     tx.commit().await?;
     Ok(StallInputs {
         paused: pause.is_paused(),
+        held,
+        queued_resumes,
         resumed_at: pause.resumed_at,
         holders,
         turns,

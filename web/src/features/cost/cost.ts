@@ -1,4 +1,4 @@
-import type { ProjectCost, TaskCost, TokenCounts } from "@/api/cost";
+import type { GoalCost, ProjectCost, TaskCost, TokenCounts } from "@/api/cost";
 import type { ProjectOverview, ProjectSummary } from "@/api/projects";
 import type { WorkerRole } from "@/api/workers";
 import {
@@ -10,6 +10,14 @@ import {
   weekdayText,
 } from "@/format/days";
 import { costText } from "@/features/workers/team";
+import {
+  type Coverage,
+  projectCoverage,
+  reportCount,
+  type Usage,
+  usageBy,
+  usageOf,
+} from "./measurements";
 
 export { costText };
 
@@ -69,10 +77,72 @@ export function tokensText(count: number): string {
   return text(rounded(1_000_000_000_000n, 100n), 100n, "T");
 }
 
-/** `1.2M tokens` and `98.0k output`. */
-function tokensLine(tokens: TokenCounts): string[] {
+function reportedCost(value: number): string {
+  return value > 0 && value < 10_000 ? "<$0.01" : costText(value);
+}
+
+/** No work, no report and a report of zero are three different states. */
+export function measuredCost(
+  value: number,
+  usage: Coverage | undefined,
+): string {
+  if (!usage) return NO_VALUE;
+  if (usage.costReports === 0) return "Unavailable";
+  const amount = reportedCost(value);
+  return usage.costReports < usage.turns + usage.interrupted
+    ? `${amount} (partial)`
+    : amount;
+}
+
+export function measuredTokens(
+  value: number,
+  usage: Coverage | undefined,
+): string {
+  if (!usage || usage.tokenReports === 0) return "Unavailable";
+  const amount = tokensText(value);
+  return usage.tokenReports < usage.turns ? `${amount} (partial)` : amount;
+}
+
+/** `claude-opus-5-5 ×2, unnamed model ×1`: the calls by model, the most first. */
+function modelsText(models: Map<string, number>): string {
+  return Array.from(models)
+    .sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
+    .map(([model, calls]) => `${model || "unnamed model"} ×${String(calls)}`)
+    .join(", ");
+}
+
+/** A helper's line: none when every turn's runtime or launch runs without it, unavailable without a measured turn, else its calls, tokens, models, own cost and coverage. Unknown tokens and dollars read as unknown, never as zero. */
+export function helperText(
+  helper: Usage["advisor"],
+  turns: number,
+  noun: "call" | "request" = "call",
+): string {
+  const applicable = turns - helper.notApplicable;
+  if (turns > 0 && applicable <= 0) return "None";
+  if (helper.reports === 0) return "Breakdown unavailable";
+  const parts = [
+    plural(helper.calls, noun),
+    helper.tokens === null
+      ? "tokens unknown"
+      : `${tokensText(helper.tokens)} tokens`,
+  ];
+  if (helper.calls > 0) {
+    if (helper.models === null) parts.push("models unknown");
+    else if (helper.models.size > 0) parts.push(modelsText(helper.models));
+    parts.push(
+      helper.cost === null
+        ? "cost not separable"
+        : `${reportedCost(helper.cost)} own cost`,
+    );
+  }
+  parts.push(`${reportCount(helper.reports, applicable)} reports`);
+  return parts.join(" · ");
+}
+
+function tokensLine(tokens: TokenCounts, usage: Coverage): string[] {
+  if (usage.tokenReports === 0) return ["Tokens unavailable"];
   return [
-    `${tokensText(tokens.total)} tokens`,
+    `${measuredTokens(tokens.total, usage)} tokens`,
     `${tokensText(tokens.output)} output`,
   ];
 }
@@ -114,37 +184,53 @@ export function tileHoverText(tile: CostTile): string {
 }
 
 /** The four totals: everything, then the task workers, the reviews (the review lead and the reviewers) and the leads (the area leads and the supervised main agent), each with its share and its workers. */
-export function costTiles(view: ProjectCost): CostTile[] {
+export function costTiles(
+  view: ProjectCost,
+  coverage = projectCoverage(view.measurements),
+): CostTile[] {
   const total = view.total.cost_micro_usd;
-  const sum = (roles: readonly WorkerRole[]) =>
-    view.by_role
-      .filter((entry) => roles.includes(entry.role))
-      .reduce(
-        (acc, entry) => ({
-          cost: acc.cost + entry.cost_micro_usd,
-          workers: acc.workers + entry.workers,
-          tokens: addTokens(acc.tokens, entry.tokens),
-        }),
-        { cost: 0, workers: 0, tokens: NO_TOKENS },
-      );
+  const usage = coverage.total;
+  const showShare = usage.costReports === usage.turns + usage.interrupted;
   const part = (label: string, roles: readonly WorkerRole[]): CostTile => {
-    const { cost, workers, tokens } = sum(roles);
+    let cost = 0;
+    let workers = 0;
+    let tokens = NO_TOKENS;
+    const reports = {
+      turns: 0,
+      interrupted: 0,
+      costReports: 0,
+      tokenReports: 0,
+    };
+    for (const entry of view.by_role) {
+      if (!roles.includes(entry.role)) continue;
+      cost += entry.cost_micro_usd;
+      workers += entry.workers;
+      tokens = addTokens(tokens, entry.tokens);
+      const role = coverage.roles.get(entry.role);
+      if (role) {
+        reports.turns += role.turns;
+        reports.interrupted += role.interrupted;
+        reports.costReports += role.costReports;
+        reports.tokenReports += role.tokenReports;
+      }
+    }
+    const share = showShare ? `${shareText(cost, total)} · ` : "";
     return {
       label,
-      amount: costText(cost),
-      detail: `${shareText(cost, total)} · ${plural(workers, "worker")}`,
-      tokens: tokensLine(tokens),
+      amount: workers === 0 ? NO_VALUE : measuredCost(cost, reports),
+      detail: `${share}${plural(workers, "worker")}`,
+      tokens: tokensLine(tokens, reports),
     };
   };
   return [
     {
       label: "Total",
-      amount: costText(total),
+      amount: measuredCost(total, usage),
       detail:
         view.first_turn_at === null
           ? "no turns yet"
           : `since ${dayText(view.first_turn_at)} · ${plural(view.total.turns, "turn")}`,
-      tokens: tokensLine(view.total.tokens),
+      tokens: tokensLine(view.total.tokens, usage),
     },
     part("Task workers", ["task_worker"]),
     part("Reviews", ["review_lead", "reviewer"]),
@@ -199,9 +285,25 @@ export interface CostBar {
   height: number;
 }
 
-/** The bar's text equivalent: its hour or day, its cost and its tokens. */
-export function barLabel(bar: CostBar): string {
-  return `${bar.title}: ${costText(bar.cost)} · ${tokensText(bar.tokens)} tokens`;
+/** Slots have no report counts of their own. Never claim that a zero in a partially covered range is a measured zero. */
+export function barAmounts(
+  part: Pick<CostBar, "cost" | "tokens">,
+  usage: Usage,
+): string {
+  const cost =
+    part.cost === 0 && usage.costReports < usage.turns + usage.interrupted
+      ? "No reported cost"
+      : reportedCost(part.cost);
+  const tokens =
+    part.tokens === 0 &&
+    (usage.tokenReports === 0 || usage.tokenReports < usage.turns)
+      ? "No reported tokens"
+      : `${tokensText(part.tokens)} tokens`;
+  return `${cost} · ${tokens}`;
+}
+
+export function barLabel(bar: CostBar, usage: Usage): string {
+  return `${bar.title}: ${barAmounts(bar, usage)}`;
 }
 
 export interface CostChart {
@@ -402,22 +504,30 @@ export interface BreakdownRow {
 
 function rows<T extends { cost_micro_usd: number }>(
   entries: readonly T[],
+  reports: Map<string, Coverage>,
   describe: (entry: T) => { key: string; name: string; count: string },
 ): BreakdownRow[] {
   const max = Math.max(0, ...entries.map((entry) => entry.cost_micro_usd));
-  return entries.map((entry) => ({
-    ...describe(entry),
-    amount: costText(entry.cost_micro_usd),
-    fill: fraction(entry.cost_micro_usd, max),
-  }));
+  return entries.map((entry) => {
+    const row = describe(entry);
+    return {
+      ...row,
+      amount: measuredCost(entry.cost_micro_usd, reports.get(row.key)),
+      fill: fraction(entry.cost_micro_usd, max),
+    };
+  });
 }
 
-/** The roles with a turn, the most expensive first. */
-export function roleRows(view: ProjectCost): BreakdownRow[] {
+/** A role can have only interruptions, which still count towards cost. */
+export function roleRows(
+  view: ProjectCost,
+  reports = projectCoverage(view.measurements).roles,
+): BreakdownRow[] {
   return rows(
-    [...view.by_role]
-      .filter((entry) => entry.turns > 0)
+    view.by_role
+      .filter((entry) => reports.has(entry.role))
       .sort((a, b) => b.cost_micro_usd - a.cost_micro_usd),
+    reports,
     (entry) => ({
       key: entry.role,
       name: roleRowName(entry.role),
@@ -426,17 +536,22 @@ export function roleRows(view: ProjectCost): BreakdownRow[] {
   );
 }
 
-/** The areas, with the review lead and the reviewers in one row: they review every area's work. */
-export function areaRows(view: ProjectCost): BreakdownRow[] {
-  return rows(view.by_area, (entry) => ({
+export function areaRows(
+  view: ProjectCost,
+  reports = projectCoverage(view.measurements).areas,
+): BreakdownRow[] {
+  return rows(view.by_area, reports, (entry) => ({
     key: entry.area ?? "",
-    name: entry.area ?? "Reviews (all areas)",
+    name: entry.area ?? "Review and main agents (all areas)",
     count: plural(entry.workers, "worker"),
   }));
 }
 
-export function modelRows(view: ProjectCost): BreakdownRow[] {
-  return rows(view.by_model, (entry) => ({
+export function modelRows(
+  view: ProjectCost,
+  reports = projectCoverage(view.measurements).models,
+): BreakdownRow[] {
+  return rows(view.by_model, reports, (entry) => ({
     key: entry.model ?? "",
     name: entry.model ?? "Unknown model",
     count: plural(entry.turns, "turn"),
@@ -456,10 +571,11 @@ export interface TaskRow {
   tokens: string;
 }
 
-/** The most expensive tasks first, at most `limit` of them, and how many more there are. A task without a review cost shows no review amount. */
+/** Each amount takes the report counts of the same part of the task that the daemon summed it from. */
 export function taskRows(
   view: ProjectCost,
   limit: number | null,
+  { tasks: totals, builds, reviews } = projectCoverage(view.measurements),
 ): { rows: TaskRow[]; more: number } {
   const shown = limit === null ? view.tasks : view.tasks.slice(0, limit);
   return {
@@ -467,13 +583,10 @@ export function taskRows(
       task: task.task,
       title: task.title,
       area: task.area ?? NO_VALUE,
-      build: costText(task.build_micro_usd),
-      review:
-        task.review_micro_usd === 0
-          ? NO_VALUE
-          : costText(task.review_micro_usd),
-      total: costText(task.total_micro_usd),
-      tokens: tokensText(task.tokens.total),
+      build: measuredCost(task.build_micro_usd, builds.get(task.task)),
+      review: measuredCost(task.review_micro_usd, reviews.get(task.task)),
+      total: measuredCost(task.total_micro_usd, totals.get(task.task)),
+      tokens: measuredTokens(task.tokens.total, totals.get(task.task)),
     })),
     more: view.tasks.length - shown.length,
   };
@@ -500,23 +613,26 @@ const ONE_ROLE: Record<WorkerRole, string> = {
   main: "Main agent",
 };
 
-export function workerRows(view: ProjectCost): WorkerRow[] {
+export function workerRows(
+  view: ProjectCost,
+  workers = projectCoverage(view.measurements).workers,
+): WorkerRow[] {
   return view.workers.map((worker) => ({
     name: worker.name,
     role: ONE_ROLE[worker.role],
     area: worker.area ?? NO_VALUE,
     model: worker.model ?? NO_VALUE,
     turns: String(worker.turns),
-    cost: costText(worker.cost_micro_usd),
-    tokens: tokensText(worker.tokens.total),
-    output: tokensText(worker.tokens.output),
+    cost: measuredCost(worker.cost_micro_usd, workers.get(worker.name)),
+    tokens: measuredTokens(worker.tokens.total, workers.get(worker.name)),
+    output: measuredTokens(worker.tokens.output, workers.get(worker.name)),
     ended: worker.state === "stopped" || worker.state === "failed",
   }));
 }
 
 /** The view has no turn in its range. */
 export function isEmptyCost(view: ProjectCost): boolean {
-  return view.total.turns === 0;
+  return view.measurements.length === 0;
 }
 
 export interface TokenPart {
@@ -536,7 +652,10 @@ export interface TokensCard {
 }
 
 /** The tokens of the range: the total, its four parts and how much of the input came from the prompt cache. The input is everything the model read: the cache reads and writes and the input the cache did not hold. */
-export function tokensCard(view: ProjectCost): TokensCard {
+export function tokensCard(
+  view: ProjectCost,
+  usage = usageOf(view.measurements),
+): TokensCard {
   const tokens = view.total.tokens;
   const part = (
     key: TokenPart["key"],
@@ -550,7 +669,7 @@ export function tokensCard(view: ProjectCost): TokensCard {
   });
   const read = tokens.cache_read + tokens.cache_write + tokens.input;
   return {
-    total: tokensText(tokens.total),
+    total: measuredTokens(tokens.total, usage),
     parts: [
       part("cache_read", "Cache read", tokens.cache_read),
       part("cache_write", "Cache write", tokens.cache_write),
@@ -558,7 +677,7 @@ export function tokensCard(view: ProjectCost): TokensCard {
       part("input", "Input", tokens.input),
     ],
     cacheLine:
-      tokens.total === 0
+      usage.tokenReports === 0 || read === 0
         ? null
         : `${shareText(tokens.cache_read, read)} of the input came from the prompt cache`,
   };
@@ -568,22 +687,38 @@ export interface TaskCostSection {
   total: string;
   /** `1.2M tokens · 1.0M from the cache · 98.0k output`. */
   tokens: string;
-  /** The part of the total its build is, from 0 to 1; 0 for a task that cost nothing. */
-  buildPart: number;
+  /** A cost share is only meaningful for a complete, positive total. */
+  buildPart: number | null;
   build: string;
   review: string;
   rows: { name: string; line: string; amount: string; tokens: string }[];
 }
 
 /** The task screen's cost section: the total, the build and review parts and one row per worker, with what it did. */
-export function taskCostSection(cost: TaskCost): TaskCostSection {
+export function taskCostSection(
+  cost: TaskCost,
+  usage = usageOf(cost.measurements),
+): TaskCostSection {
+  const workers = usageBy(
+    cost.measurements,
+    (row) => `${row.worker}:${row.part}`,
+  );
+  const parts = usageBy(cost.measurements, (row) => row.part);
   return {
-    total: costText(cost.total_micro_usd),
-    tokens: `${tokensText(cost.tokens.total)} tokens · ${tokensText(cost.tokens.cache_read)} from the cache · ${tokensText(cost.tokens.output)} output`,
-    buildPart: fraction(cost.build_micro_usd, cost.total_micro_usd),
-    build: costText(cost.build_micro_usd),
-    review: costText(cost.review_micro_usd),
+    total: measuredCost(cost.total_micro_usd, usage),
+    tokens:
+      usage.tokenReports === 0
+        ? "Tokens unavailable"
+        : `${measuredTokens(cost.tokens.total, usage)} tokens · ${tokensText(cost.tokens.cache_read)} from the cache · ${tokensText(cost.tokens.output)} output`,
+    buildPart:
+      cost.total_micro_usd > 0 &&
+      usage.costReports === usage.turns + usage.interrupted
+        ? fraction(cost.build_micro_usd, cost.total_micro_usd)
+        : null,
+    build: measuredCost(cost.build_micro_usd, parts.get("build")),
+    review: measuredCost(cost.review_micro_usd, parts.get("review")),
     rows: cost.workers.map((worker) => {
+      const reports = workers.get(`${worker.name}:${worker.part}`);
       const did =
         worker.part === "build"
           ? "built the task"
@@ -598,39 +733,100 @@ export function taskCostSection(cost: TaskCost): TaskCostSection {
           plural(worker.turns, "turn"),
           did,
         ].join(" · "),
-        amount: costText(worker.cost_micro_usd),
-        tokens: `${tokensText(worker.tokens.total)} tokens`,
+        amount: measuredCost(worker.cost_micro_usd, reports),
+        tokens: reports?.tokenReports
+          ? `${measuredTokens(worker.tokens.total, reports)} tokens`
+          : "Tokens unavailable",
       };
     }),
   };
 }
 
-/** A project card's cost: the total of all time, and today and the last seven days and the tokens of all time under it. */
+/** A project card's cost: the total of all time, and today and the last seven days and the tokens of all time under it. An amount whose turns reported no cost is unavailable, never $0.00. */
 export function projectCostLines(
   overview: ProjectOverview | null,
 ): { total: string; recent: string; tokens: string } | null {
   if (overview === null) return null;
   const { cost } = overview;
+  const amount = (micro: number, reported: boolean) =>
+    reported ? costText(micro) : "Unavailable";
   return {
-    total: costText(cost.all_time_micro_usd),
-    recent: `today ${costText(cost.today_micro_usd)} · 7 days ${costText(cost.week_micro_usd)}`,
+    total: amount(cost.all_time_micro_usd, cost.all_time_reported),
+    recent: `today ${amount(cost.today_micro_usd, cost.today_reported)} · 7 days ${amount(cost.week_micro_usd, cost.week_reported)}`,
     tokens: `${tokensText(cost.all_time_tokens)} tokens`,
   };
 }
 
-/** The cost and the tokens of every project whose overview the list read. */
+/** The cost and the tokens of every project whose overview the list read. A project whose turns reported no cost adds nothing; when no listed project's cost is known, as when the list could read none of them, the sum is unavailable. */
 export function allProjectsCost(projects: readonly ProjectSummary[]): {
   cost: string;
   tokens: string;
 } {
-  const sum = (read: (cost: ProjectOverview["cost"]) => number) =>
-    projects.reduce(
-      (total, project) =>
-        total + (project.overview ? read(project.overview.cost) : 0),
-      0,
-    );
+  const read = projects.flatMap((project) =>
+    project.overview ? [project.overview.cost] : [],
+  );
+  const known = read.filter((cost) => cost.all_time_reported);
+  const total = known.reduce((sum, cost) => sum + cost.all_time_micro_usd, 0);
+  const tokens = read.reduce((sum, cost) => sum + cost.all_time_tokens, 0);
+  const partial = known.length < read.length;
   return {
-    cost: costText(sum((cost) => cost.all_time_micro_usd)),
-    tokens: `${tokensText(sum((cost) => cost.all_time_tokens))} tokens`,
+    cost:
+      projects.length > 0 && known.length === 0
+        ? "Unavailable"
+        : partial
+          ? `${costText(total)} (partial)`
+          : costText(total),
+    tokens: `${tokensText(tokens)} tokens`,
+  };
+}
+
+/** The line that shows the attribution adds up: goals, shared work and unattributed work against the total. Without a cost report the amounts are unknown, not zero. */
+export function attributionText(view: ProjectCost, usage: Coverage): string {
+  if (usage.costReports === 0) return "Goal attribution unavailable";
+  const owned = view.attribution.owned.reduce(
+    (sum, row) => sum + row.amount.cost_micro_usd,
+    0,
+  );
+  const { shared, unattributed } = view.attribution;
+  const line = `Goals ${costText(owned)} + shared ${costText(shared.cost_micro_usd)} + unattributed ${costText(unattributed.cost_micro_usd)} = ${costText(view.total.cost_micro_usd)}`;
+  return usage.costReports < usage.turns + usage.interrupted
+    ? `${line} (partial)`
+    : line;
+}
+
+/** `1 version`: the reviewer fix versions of task work, a count and not a cost. */
+export function fixesText(count: number): string {
+  return `Reviewer fixes made ${plural(count, "version")}.`;
+}
+
+function reworkTotal(split: GoalCost["rework"]["rework"]): number {
+  return (
+    split.changes.cost_micro_usd +
+    split.checks.cost_micro_usd +
+    split.both.cost_micro_usd +
+    split.unknown.cost_micro_usd
+  );
+}
+
+/** The goal page's cost section: the total and its parts, the rework share and the goal's tasks without a recorded owner. Unknown stays unknown, never $0. */
+export function goalCostSummary(view: GoalCost, usage: Usage) {
+  const known = (value: number) =>
+    usage.costReports === 0 ? "Unavailable" : reportedCost(value);
+  const total = view.total.cost_micro_usd;
+  const rework = reworkTotal(view.rework.rework);
+  return {
+    empty: view.measurements.length === 0,
+    total: measuredCost(total, usage),
+    owned: known(view.owned_total.cost_micro_usd),
+    unattributed: known(view.unattributed_total.cost_micro_usd),
+    rework:
+      usage.costReports === 0
+        ? "Rework unavailable"
+        : `Rework ${reportedCost(rework)} · ${shareText(rework, total)} of the goal`,
+    unattributedTasks: view.unattributed.map((row) => ({
+      task: row.task,
+      title: row.title,
+      amount: known(row.amount.cost_micro_usd),
+    })),
   };
 }

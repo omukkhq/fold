@@ -205,8 +205,8 @@ describe("connectProject", () => {
     );
     await vi.advanceTimersByTimeAsync(0);
     // Read while the stream is down, when a `needs_you_changed` frame would be lost.
-    client.setQueryData(keys.needsYou("demo"), []);
-    client.setQueryData(keys.needsYou("other"), []);
+    client.setQueryData(keys.needsYou("demo"), { items: [] });
+    client.setQueryData(keys.needsYou("other"), { items: [] });
     handle.retry();
     await vi.advanceTimersByTimeAsync(0);
     expect(connection).toBe(2);
@@ -217,6 +217,47 @@ describe("connectProject", () => {
       false,
     );
     handle.stop();
+  });
+
+  it("refreshes goal decisions and plans on a cursorless snapshot or a gap, not after complete replay", async () => {
+    const client = new QueryClient();
+    const moving = [
+      keys.goals("demo"),
+      keys.goal("demo", "G-2"),
+      keys.goalVersion("demo", "G-2", 1),
+      keys.milestone("demo", "MS-4"),
+      keys.planCandidates("demo"),
+    ];
+    const other = [
+      keys.goalVersion("other", "G-2", 1),
+      keys.planCandidates("other"),
+    ];
+    for (const [seq, fresh] of [
+      [5, true],
+      [5, false],
+      [6, true],
+    ] as const) {
+      const transport: Transport = () =>
+        Promise.resolve(
+          (async function* () {
+            await Promise.resolve();
+            yield `data: ${JSON.stringify({ kind: "snapshot", seq, workspaces: [] })}\n\n`;
+          })(),
+        );
+      for (const key of [...moving, ...other]) client.setQueryData(key, {});
+      const handle = connectProject(
+        client,
+        "demo",
+        transport,
+        createLiveStatusStore(),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      handle.stop();
+      for (const key of moving)
+        expect(client.getQueryState(key)?.isInvalidated).toBe(fresh);
+      for (const key of other)
+        expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+    }
   });
 
   it("resumes after the last stored event when the project opens again", async () => {

@@ -71,7 +71,13 @@ function filterTone(on: boolean): string {
   return on ? "bg-accent-soft text-accent" : "bg-fill text-text hover:bg-line";
 }
 
-function Header({ onNew }: { onNew: () => void }) {
+function Header({
+  onNew,
+  knowledgeHref,
+}: {
+  onNew: () => void;
+  knowledgeHref: string;
+}) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-x-24 gap-y-12">
       <div className="flex flex-col gap-4">
@@ -82,6 +88,12 @@ function Header({ onNew }: { onNew: () => void }) {
           Problems, ideas and questions from people and agents. An orchestrator
           drafts the cards; the requester approves them.
         </p>
+        <HrefLink
+          href={knowledgeHref}
+          className="text-14 text-text underline underline-offset-2"
+        >
+          Knowledge: what the agents learned and the rules they propose
+        </HrefLink>
       </div>
       <Button
         icon={<Plus aria-hidden="true" size={16} />}
@@ -449,6 +461,7 @@ export function RequestsScreen({
   return (
     <div className="flex flex-col gap-16 px-16 pt-16 pb-24 md:gap-18 md:px-28 md:pt-24 md:pb-32">
       <Header
+        knowledgeHref={projectPath(slug, "knowledge")}
         onNew={() => {
           setCreating(true);
         }}

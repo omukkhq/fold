@@ -9,6 +9,7 @@ mod hook;
 mod init;
 mod mcp;
 mod news;
+mod omp_reviewer;
 mod output;
 mod platform;
 mod restart;
@@ -106,17 +107,35 @@ enum Command {
     Worker(commands::worker::WorkerArgs),
     /// Manage the project's check runs: fld checks cancel stops one running run, every running run of a task with --task, or every running run of the project with --all
     Checks(commands::checks::ChecksArgs),
+    /// Draft, submit and decide exact goal versions; goal approval publishes no tasks
+    Goal(commands::goals::GoalArgs),
+    /// Inspect a milestone in its goal
+    Milestone(commands::goals::MilestoneArgs),
+    /// Inspect, approve and publish, or return an exact version of a main agent plan
+    Plan(commands::plans::PlanArgs),
     /// List main's revisions, newest first, as the web app's repository screen shows them: id and title, then the proposal, task and author or what the revision is, and the time in your local time zone with the Git commit
     Log(commands::log::LogArgs),
+    /// Print the project's conflict report from stored ids and paths: conflicted integrations by file against how often each file changed without a conflict, and the live tasks that touch the same paths; it changes nothing
+    Conflicts(commands::conflicts::ConflictsArgs),
     /// Print what the project's supervised workers cost, from the values Claude Code reported: the total of all time, today and the last 7 days, the tokens, by role, by area and the top tasks; --since, --by and --task narrow it
     Cost(commands::cost::CostArgs),
+    /// Run an experiment on one launch setting of a role, show each arm's numbers, and record the decision; adopting prints the config change for you to apply
+    Experiment(commands::experiments::ExperimentArgs),
+    /// Show the project's areas, or change an area's model, MCP servers or advisor: fld area show [NAME], fld area set NAME --model M --mcp a,b --advisor A
+    Area(commands::area::AreaArgs),
+    /// Show or choose who starts the project's task workers: standard (the area leads) or compact (also the main agent, for a task whose area has no lead)
+    TeamMode(commands::team::TeamModeArgs),
+    /// Show, or turn on or off, the project's knowledge: the lessons and proposed rules the agents search and record
+    Knowledge(commands::team::KnowledgeArgs),
     /// Print the path of an agent's Claude Code transcript, the file of its current session; --tail N prints the file's last N lines instead
     Transcript(commands::transcript::TranscriptArgs),
     /// Development helpers
     #[cfg(feature = "dev-seed")]
     #[command(hide = true)]
     Dev(seed::DevArgs),
-    /// Keep the Claude subscriptions that the projects' workers run with: add one with the token of claude setup-token on stdin, list, remove, and use one for the project in this folder
+    #[command(hide = true)]
+    OmpReviewer(omp_reviewer::Args),
+    /// Manage native provider logins on the host or select an account for a project
     Account(commands::account::AccountArgs),
 }
 
@@ -148,6 +167,7 @@ fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
         Command::Init(args) => ("init", args.dir.as_deref()),
         Command::Serve(_) => ("serve", None),
         Command::Mcp(_) => ("mcp", None),
+        Command::OmpReviewer(_) => ("omp-reviewer", None),
         Command::Restart(_) => ("restart", None),
         Command::Setup(_) => ("setup", None),
         Command::Gc(_) => ("gc", None),
@@ -160,6 +180,13 @@ fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
         Command::Pull(args) => ("pull", args.project()),
         Command::Pause(args) => ("pause", args.project()),
         Command::Resume(args) => ("resume", args.project()),
+        Command::Goal(args) => ("goal", args.project()),
+        Command::Milestone(args) => ("milestone", args.project()),
+        Command::Plan(args) => ("plan", args.project()),
+        Command::Experiment(args) => ("experiment", args.project()),
+        Command::Area(args) => ("area", args.project()),
+        Command::TeamMode(args) => ("team-mode", args.project()),
+        Command::Knowledge(args) => ("knowledge", args.project()),
         _ => return None,
     })
 }
@@ -194,6 +221,12 @@ fn run_as(
         Some(Command::Setup(args)) => service::run(&args, out).map_err(Failure::Service),
         Some(Command::Restart(args)) => restart::run(&args, out).map_err(Failure::Restart),
         Some(Command::Mcp(args)) => mcp::run(&args).map_err(Failure::Mcp),
+        Some(Command::OmpReviewer(args)) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(Failure::Write)?
+            .block_on(omp_reviewer::run(args))
+            .map_err(Failure::Write),
         Some(Command::Gc(args)) => commands::gc::run(
             &args,
             &serve::Dirs::from_env(),
@@ -278,8 +311,18 @@ fn run_as(
         }
         Some(Command::Worker(args)) => commands::worker::run(&args, out).map_err(Failure::Remote),
         Some(Command::Checks(args)) => commands::checks::run(&args, out).map_err(Failure::Remote),
+        Some(Command::Goal(args)) => args.run(out).map_err(Failure::Remote),
+        Some(Command::Milestone(args)) => args.run(out).map_err(Failure::Remote),
+        Some(Command::Plan(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Log(args)) => commands::log::run_log(&args, out).map_err(Failure::Remote),
+        Some(Command::Conflicts(args)) => {
+            commands::conflicts::run_conflicts(&args, out).map_err(Failure::Remote)
+        }
         Some(Command::Cost(args)) => commands::cost::run_cost(&args, out).map_err(Failure::Remote),
+        Some(Command::Experiment(args)) => args.run(out).map_err(Failure::Remote),
+        Some(Command::Area(args)) => args.run(out).map_err(Failure::Remote),
+        Some(Command::TeamMode(args)) => args.run(out).map_err(Failure::Remote),
+        Some(Command::Knowledge(args)) => args.run(out).map_err(Failure::Remote),
         Some(Command::Transcript(args)) => {
             commands::transcript::run_transcript(&args, out).map_err(Failure::Remote)
         }
@@ -428,7 +471,7 @@ mod tests {
             panic!("expected a parse failure, got {result:?}");
         };
         assert_eq!(error.kind(), ErrorKind::DisplayVersion);
-        assert_eq!(error.to_string().trim(), "fld 0.12.0");
+        assert_eq!(error.to_string().trim(), "fld 0.13.0");
         assert!(out.is_empty());
     }
 
@@ -460,6 +503,28 @@ mod tests {
             Some(("init", Some(Path::new("/srv/app"))))
         );
         assert_eq!(host_command(&parsed(&["fld", "exclude", "--list"])), None);
+    }
+
+    #[test]
+    fn goal_and_plan_commands_reject_invalid_ids_names_versions_and_page_sizes() {
+        for args in [
+            &["fld", "goal", "show", "MS-1"][..],
+            &["fld", "goal", "revise", "G-01"],
+            &["fld", "milestone", "show", "G-1"],
+            &["fld", "goal", "list", "--after", "T-1"],
+            &["fld", "goal", "list", "--limit", "0"],
+            &["fld", "goal", "show", "G-1", "--version", "0"],
+            &["fld", "plan", "show", "changes", "--version", "0"],
+            &["fld", "plan", "approve", "a/b", "--version", "1"],
+            &["fld", "plan", "list", "--after", "a&limit=1"],
+            &["fld", "plan", "list", "--limit", "0"],
+        ] {
+            assert_eq!(
+                parse_kind(run_with(args).0),
+                ErrorKind::ValueValidation,
+                "{args:?}"
+            );
+        }
     }
 
     #[test]
@@ -564,8 +629,21 @@ mod tests {
     #[test]
     fn the_host_commands_are_the_ones_only_the_owner_runs() {
         for name in [
-            "init", "serve", "mcp", "restart", "setup", "gc", "claude", "new", "pause", "resume",
-            "remote", "push", "pull",
+            "init",
+            "serve",
+            "mcp",
+            "restart",
+            "setup",
+            "gc",
+            "claude",
+            "new",
+            "pause",
+            "resume",
+            "remote",
+            "push",
+            "pull",
+            "team-mode",
+            "knowledge",
         ] {
             let command = parsed(&["fld", name]);
             assert_eq!(host_command(&command), Some((name, None)), "{name}");
@@ -573,6 +651,10 @@ mod tests {
         assert_eq!(
             host_command(&parsed(&["fld", "token", "list"])),
             Some(("token", None))
+        );
+        assert_eq!(
+            host_command(&parsed(&["fld", "account", "login", "work"])),
+            Some(("account", None))
         );
         assert_eq!(
             host_command(&parsed(&[
@@ -584,6 +666,10 @@ mod tests {
                 "/srv/app"
             ])),
             Some(("account", Some(Path::new("/srv/app"))))
+        );
+        assert_eq!(
+            host_command(&parsed(&["fld", "area", "set", "web", "--model", "opus"])),
+            Some(("area", None))
         );
         assert_eq!(
             host_command(&parsed(&["fld", "init", "/srv/app/new"])),
@@ -616,6 +702,37 @@ mod tests {
         for args in [
             vec!["fld", "pause", "--project", project, "--socket", socket],
             vec!["fld", "resume", "--project", project, "--socket", socket],
+            vec![
+                "fld",
+                "goal",
+                "new",
+                "--project",
+                project,
+                "--socket",
+                socket,
+            ],
+            vec![
+                "fld",
+                "milestone",
+                "show",
+                "MS-1",
+                "--project",
+                project,
+                "--socket",
+                socket,
+            ],
+            vec![
+                "fld",
+                "plan",
+                "approve",
+                "offline",
+                "--version",
+                "1",
+                "--project",
+                project,
+                "--socket",
+                socket,
+            ],
             vec!["fld", "push", "--project", project, "--socket", socket],
             vec!["fld", "pull", "--project", project, "--socket", socket],
             vec!["fld", "remote", "list", "--project", project],

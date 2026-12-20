@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO goal_delegation_revocations (goal_id, version, revoked_by, reason, created_at)\n         VALUES ((SELECT id FROM goals WHERE number = ?), ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "f699dd01948f915bda0653cd5ff2c390b1af59cf255ba5e59435fd6977719957"
+}

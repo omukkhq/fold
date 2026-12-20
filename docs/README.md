@@ -11,4 +11,5 @@ Start with the [README](../README.md) for a short introduction and the quickstar
 | [Work with Git](git.md) | Git on a project, remotes, push and pull |
 | [Use several Claude subscriptions](accounts.md) | Run projects on other Claude accounts |
 | [Get notices](notifications.md) | Webhooks, Slack and Discord |
+| [Back up and restore](backup.md) | What to back up, a consistent backup with the daemon stopped or running, restore and rehearsal |
 | [Commands](commands.md) | Every `fld` command |

@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT r.experiment_arm_id, a.id AS \"arm_id?\", a.arm AS \"arm?\", e.number AS \"number?\",\n                  e.variable AS \"variable?\", e.control AS \"control?\", e.treatment AS \"treatment?\",\n                  e.state AS \"state?\"\n           FROM worker_session_routes r\n           LEFT JOIN experiment_arms a ON a.id = r.experiment_arm_id\n           LEFT JOIN experiments e ON e.id = a.experiment_id\n           WHERE r.worker_process_id = ?\n           ORDER BY r.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "experiment_arm_id",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_session_routes",
+            "name": "experiment_arm_id"
+          }
+        }
+      },
+      {
+        "name": "arm_id?",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "experiment_arms",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "arm?",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "experiment_arms",
+            "name": "arm"
+          }
+        }
+      },
+      {
+        "name": "number?",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "experiments",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "variable?",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "experiments",
+            "name": "variable"
+          }
+        }
+      },
+      {
+        "name": "control?",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "experiments",
+            "name": "control"
+          }
+        }
+      },
+      {
+        "name": "treatment?",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "experiments",
+            "name": "treatment"
+          }
+        }
+      },
+      {
+        "name": "state?",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "experiments",
+            "name": "state"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "9949a0ae3b17bed27b9347a49873b95d1ed451fb8950527489adcb7cd54f9ab8"
+}

@@ -1,0 +1,218 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT e.id AS \"id!: i64\", e.number AS \"number!: i64\", e.kind, e.title, e.body, e.scope,\n             a.name AS \"area?: String\", g.number AS \"goal?: i64\", m.number AS \"milestone?: i64\",\n             r.number AS \"revision!: i64\", t.number AS \"task?: i64\", p.number AS \"proposal?: i64\",\n             c.number AS \"comment?: i64\", k.number AS \"check_run?: i64\",\n             e.evidence, e.recorded_by, e.created_at\n           FROM knowledge_entries e\n           JOIN revisions r ON r.id = e.revision_id\n           LEFT JOIN areas a ON a.id = e.area_id\n           LEFT JOIN goals g ON g.id = e.goal_id\n           LEFT JOIN milestones m ON m.id = e.milestone_id\n           LEFT JOIN tasks t ON t.id = e.task_id\n           LEFT JOIN proposals p ON p.id = e.proposal_id\n           LEFT JOIN review_comments c ON c.id = e.comment_id\n           LEFT JOIN check_runs k ON k.id = e.check_run_id\n           WHERE ?1 IS NULL OR e.number = ?1\n           ORDER BY e.number DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "number!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "scope",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "scope"
+          }
+        }
+      },
+      {
+        "name": "area?: String",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "areas",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "goal?: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "goals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "milestone?: i64",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "milestones",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "revision!: i64",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "revisions",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "task?: i64",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "proposal?: i64",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "comment?: i64",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "review_comments",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "check_run?: i64",
+        "ordinal": 13,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "check_runs",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "evidence",
+        "ordinal": 14,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "evidence"
+          }
+        }
+      },
+      {
+        "name": "recorded_by",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "recorded_by"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 16,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "knowledge_entries",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "9a0cdd5e8fbd29b684f2548b7e57ebe4c2ac6b2d394875de62b3063087f63ff7"
+}

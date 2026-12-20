@@ -215,8 +215,14 @@ describe("agentStateText of a supervised agent", () => {
     expect(agentStateText(supervised("failed", {}, "account_not_found"))).toBe(
       "failed: account not found",
     );
+    expect(
+      agentStateText(supervised("failed", {}, "account_runtime_mismatch")),
+    ).toBe("failed: no login of its harness");
     expect(agentStateText(supervised("failed", {}, "exited"))).toBe("failed");
     expect(failedText(null)).toBe("failed");
+    expect(failedText("omp_effort_not_listed")).toBe(
+      "failed: effort not listed for the model",
+    );
   });
 
   it("reads a live session by the presence rules once the process has ended, and the process without one", () => {

@@ -615,6 +615,7 @@ fn the_context_is_capped_at_1500_characters_and_counts_the_claims_it_leaves_out(
             .map(|number| (t(number), "é".repeat(400)))
             .collect(),
         note: None,
+        assignment: None,
     };
     let text = render_session_context(&facts);
     assert_eq!(text.chars().count(), MAX_SESSION_CONTEXT);
@@ -647,6 +648,7 @@ fn the_context_is_capped_at_1500_characters_and_counts_the_claims_it_leaves_out(
         claims: Vec::new(),
         ready: Vec::new(),
         note: None,
+        assignment: None,
     };
     assert_eq!(
         render_session_context(&orchestrator(Vec::new())),
@@ -658,6 +660,121 @@ fn the_context_is_capped_at_1500_characters_and_counts_the_claims_it_leaves_out(
             "\nRequests to claim: RQ-1, RQ-2, RQ-3, RQ-4, RQ-5, RQ-6, RQ-7, RQ-8, RQ-9, RQ-10 and 2 more. Call get_request for each, then claim_request.\n"
         ),
         "{many}"
+    );
+}
+
+#[test]
+fn a_supervised_task_workers_summary_takes_the_place_of_its_claims_and_leaves_the_ready_tasks_room()
+{
+    use fold_core::assignment::{AssignedTask, AssignmentFacts, DecisionFact};
+    let tasks = (1..=30)
+        .map(|number| AssignedTask {
+            id: t(number),
+            title: "é".repeat(200),
+            kind: fold_core::TaskKind::NoProposal,
+            claim_minutes: Some(5),
+            workspace: None,
+            proposal: None,
+            failed_runs: Vec::new(),
+            decisions: vec![DecisionFact {
+                date: "2026-12-01".to_owned(),
+                text: "d".repeat(120),
+            }],
+        })
+        .collect();
+    let facts = SessionFacts {
+        project: "demo".to_owned(),
+        agent: name("web-worker"),
+        registered: true,
+        unread: 0,
+        requests: None,
+        claims: vec![ContextClaim {
+            task: t(1),
+            kind: ClaimKind::Implementation,
+            minutes_left: 20,
+        }],
+        ready: (40..45)
+            .map(|number| (t(number), "r".repeat(100)))
+            .collect(),
+        note: None,
+        assignment: Some(AssignmentFacts::TaskWorker(tasks)),
+    };
+    let text = render_session_context(&facts);
+    assert!(text.chars().count() <= MAX_SESSION_CONTEXT, "{text}");
+    assert!(!text.contains("Claims"), "{text}");
+    assert!(
+        text.contains("Unread messages: 0.\nYour tasks, from fold records:\nT-1 "),
+        "{text}"
+    );
+    let more = text
+        .lines()
+        .find(|line| line.starts_with("- and "))
+        .unwrap_or_else(|| panic!("no count of the lines left out: {text}"));
+    assert!(more.ends_with(" more"), "{more}");
+    assert!(
+        text.ends_with(&format!(
+            "Ready tasks:\n- T-40 {}\n- T-41 {}\n- T-42 {}\n- T-43 {}\n- T-44 {}",
+            "r".repeat(100),
+            "r".repeat(100),
+            "r".repeat(100),
+            "r".repeat(100),
+            "r".repeat(100)
+        )),
+        "the ready tasks keep their room: {text}"
+    );
+    assert!(!text.ends_with('…'), "no line is cut: {text}");
+}
+
+#[test]
+fn a_supervised_reviewers_summary_names_changed_contracts_and_earlier_findings_within_the_limit() {
+    use fold_core::assignment::{AssignedReview, AssignmentFacts, Finding};
+    use fold_core::reviews::{ContractKind, Verdict};
+    use fold_core::{CommentId, ProposalId};
+    let review = AssignedReview {
+        proposal: ProposalId::from_number(3).unwrap(),
+        task: t(7),
+        version: 30,
+        own_verdict: Some((29, Verdict::RequestChanges)),
+        scope: None,
+        runs: Vec::new(),
+        checkout: None,
+        contracts: vec![(ContractKind::Routes, 2), (ContractKind::Database, 1)],
+        earlier_findings: (1..30)
+            .rev()
+            .map(|version| Finding {
+                version,
+                reviewer: "reviewer".to_owned(),
+                comments: (1..=9)
+                    .map(|n| CommentId::from_number(n).unwrap())
+                    .collect(),
+            })
+            .collect(),
+    };
+    let facts = SessionFacts {
+        project: "demo".to_owned(),
+        agent: name("reviewer"),
+        registered: true,
+        unread: 0,
+        requests: None,
+        claims: Vec::new(),
+        ready: Vec::new(),
+        note: None,
+        assignment: Some(AssignmentFacts::Reviewer(vec![review])),
+    };
+    let text = render_session_context(&facts);
+    assert!(text.chars().count() <= MAX_SESSION_CONTEXT, "{text}");
+    assert!(
+        text.contains(
+            "P-3 for T-7: review v30 since v29, where your verdict was request_changes; no review checkout yet\n\
+             - changed contracts: routes 2, database 1\n\
+             - earlier findings on v29 by reviewer: 9 comments (rc-1, rc-2, rc-3, rc-4, rc-5 and 4 more)\n"
+        ),
+        "the newest findings come first: {text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("- and ") && line.ends_with(" more")),
+        "the summary counts the findings it leaves out: {text}"
     );
 }
 

@@ -111,10 +111,17 @@ function workspaceOf(event: DurableEvent): string {
   return event.workspace ?? "a workspace";
 }
 
-function requestOf(event: DurableEvent): string {
-  const request = text(event.data.request) ?? "a request";
+function subjectOf(
+  event: DurableEvent,
+  kind: "goal" | "plan" | "request",
+): string {
+  const subject = text(event.data[kind]) ?? `a ${kind}`;
   const version = count(event.data.version);
-  return version === null ? request : `${request} v${String(version)}`;
+  return version === null ? subject : `${subject} v${String(version)}`;
+}
+
+function requestOf(event: DurableEvent): string {
+  return subjectOf(event, "request");
 }
 
 function batchOf(event: DurableEvent): string {
@@ -450,6 +457,109 @@ const SPECS: Record<EventType, Spec> = {
   "session.bind_refused": { icon: TriangleAlert, text: bindRefusedText },
   "agent.tag_added": { icon: Tag, text: fixed("added an agent tag") },
   "agent.tag_removed": { icon: Tag, text: fixed("removed an agent tag") },
+  "goal.drafted": {
+    icon: FilePen,
+    text: (e) => `drafted ${subjectOf(e, "goal")}`,
+  },
+  "goal.submitted": {
+    icon: ClipboardCheck,
+    text: (e) => `submitted ${subjectOf(e, "goal")} for approval`,
+  },
+  "goal.decided": {
+    icon: ClipboardCheck,
+    text: (e) => {
+      const goal = subjectOf(e, "goal");
+      switch (e.data.action) {
+        case "approve":
+          return `approved ${goal}`;
+        case "return":
+          return `returned ${goal} for changes`;
+        default:
+          return `reviewed ${goal}`;
+      }
+    },
+    look: (e) =>
+      e.data.action === "approve"
+        ? { icon: Check, emphasis: true }
+        : { icon: ClipboardCheck, emphasis: false },
+  },
+  "goal.delegation_granted": {
+    icon: Check,
+    text: (e) => `granted the delegation of ${subjectOf(e, "goal")}`,
+  },
+  "goal.delegation_revoked": {
+    icon: X,
+    text: (e) => `withdrew the delegation of ${subjectOf(e, "goal")}`,
+  },
+  "goal.paused": {
+    icon: Pause,
+    text: (e) => `paused ${subjectOf(e, "goal")}`,
+  },
+  "goal.resumed": {
+    icon: Play,
+    text: (e) => `resumed ${subjectOf(e, "goal")}`,
+  },
+  "goal.cancelled": {
+    icon: X,
+    text: (e) => `cancelled ${subjectOf(e, "goal")}`,
+  },
+  "goal.verification_needed": {
+    icon: ClipboardCheck,
+    text: (e) => `requested verification for ${subjectOf(e, "goal")}`,
+  },
+  "goal.evidence_linked": {
+    icon: ClipboardCheck,
+    text: (e) => `recorded evidence for ${subjectOf(e, "goal")}`,
+  },
+  "goal.achieved": {
+    icon: Check,
+    text: (e) => `verified ${subjectOf(e, "goal")}`,
+  },
+  "goal.regression_reported": {
+    icon: TriangleAlert,
+    text: (e) => `reported a regression in ${subjectOf(e, "goal")}`,
+  },
+  "milestone.verified": {
+    icon: Check,
+    text: (e) =>
+      `verified ${text(e.data.milestone) ?? "a milestone"} of ${subjectOf(e, "goal")}`,
+  },
+  "plan.staged": {
+    icon: ListChecks,
+    text: (e) => `submitted ${subjectOf(e, "plan")} for plan review`,
+  },
+  "plan.decided": {
+    icon: ClipboardCheck,
+    text: (e) => {
+      const plan = subjectOf(e, "plan");
+      switch (e.data.action) {
+        case "approve_and_publish":
+          return `approved and published ${plan}`;
+        case "request_changes":
+          return `requested changes to ${plan}`;
+        case "terminal_consent":
+          return `published ${plan} with terminal consent`;
+        case "delegated":
+          return `published ${plan} under the goal's delegation`;
+        default:
+          return `reviewed ${plan}`;
+      }
+    },
+    look: (e) =>
+      e.data.action === "approve_and_publish"
+        ? { icon: Check, emphasis: true }
+        : { icon: ClipboardCheck, emphasis: false },
+  },
+  "milestone.task_transferred": {
+    icon: Milestone,
+    text: (e) =>
+      `moved ${taskOf(e)} to ${text(e.data.milestone) ?? "a milestone"}`,
+  },
+  "milestone.plan_published": {
+    icon: Milestone,
+    text: (e) =>
+      `published ${subjectOf(e, "plan")} for ${text(e.data.milestone) ?? "a milestone"}`,
+  },
   "task.created": {
     icon: CircleDot,
     text: (e) => `created ${taskOf(e)}`,
@@ -949,6 +1059,25 @@ const SPECS: Record<EventType, Spec> = {
     text: () => "resumed the agents of the project",
   },
   "worker.started": { icon: Bot, text: startedText },
+  "worker.route_bound": {
+    icon: Bot,
+    text: (event) => {
+      const account = text(event.data.account);
+      const runtime =
+        event.data.runtime === "claude"
+          ? "Claude Code"
+          : text(event.data.runtime);
+      const session =
+        event.data.fresh_session === true ? " in a new session" : "";
+      const binding = account === null ? "" : ` on ${account}`;
+      return `launched ${workerOf(event)} with ${runtime ?? "a runtime"}${binding}${session}`;
+    },
+  },
+  "worker.route_planned": {
+    icon: Bot,
+    text: (e) =>
+      `pinned the current role settings to ${workerOf(e)} for its next start`,
+  },
   "worker.stopped": { icon: Bot, text: (e) => `stopped ${workerOf(e)}` },
   "worker.failed": {
     icon: TriangleAlert,
@@ -1077,6 +1206,14 @@ const SPECS: Record<EventType, Spec> = {
     icon: ListChecks,
     text: (e) => `marked failed checks of ${taskOf(e)} as flaky`,
   },
+  "checks.repeated_failure": {
+    icon: TriangleAlert,
+    text: (e) => {
+      const times = count(e.data.count);
+      const repeat = times === null ? "again" : `${String(times)} times`;
+      return `saw the checks of ${taskOf(e)} fail the same way ${repeat} and refuses another run of the same files`;
+    },
+  },
   "integration.queued": {
     icon: ListChecks,
     text: (e) => `queued the integration of ${queuedOf(e)}`,
@@ -1121,6 +1258,16 @@ const SPECS: Record<EventType, Spec> = {
     text: (e) => `${workerOf(e)} cannot reach the model`,
   },
   "worker.stalled": { icon: Hand, text: stalledText },
+  "worker.repeating": {
+    icon: Hand,
+    text: (e) => {
+      const tool = text(e.data.tool);
+      const call = tool === null ? "a refused call" : `a refused ${tool} call`;
+      const times = count(e.data.count);
+      const repeat = times === null ? "" : ` ${String(times)} times`;
+      return `saw ${workerOf(e)} repeat ${call}${repeat} and told its lead`;
+    },
+  },
   "claim.needs_person": {
     icon: TriangleAlert,
     text: (e) =>
@@ -1256,6 +1403,81 @@ const SPECS: Record<EventType, Spec> = {
     },
   },
   "workers.account_changed": { icon: Bot, text: accountChangedText },
+  "workers.roles_changed": {
+    icon: Bot,
+    text: () => "changed the runtime, model or effort for new assignments",
+  },
+  "experiment.started": {
+    icon: Bot,
+    text: (e) => {
+      const id = text(e.data.experiment) ?? "an experiment";
+      const variable = text(e.data.variable);
+      const role = text(e.data.role);
+      return variable && role
+        ? `started ${id} on the ${variable.replace("_", " ")} of ${role.replace("_", " ")}s`
+        : `started ${id}`;
+    },
+  },
+  "experiment.decided": {
+    icon: Bot,
+    text: (e) => {
+      const id = text(e.data.experiment) ?? "an experiment";
+      const decision = text(e.data.decision);
+      return decision === "adopt"
+        ? `decided to adopt the treatment of ${id}`
+        : decision === "reject"
+          ? `decided to reject the treatment of ${id}`
+          : `decided ${id}`;
+    },
+  },
+  "knowledge.recorded": {
+    icon: Bot,
+    text: (e) => {
+      const id = text(e.data.entry);
+      const rule = e.data.kind === "rule";
+      if (id === null) {
+        return rule ? "proposed a project rule" : "recorded an observation";
+      }
+      return rule
+        ? `proposed the project rule ${id}`
+        : `recorded the observation ${id}`;
+    },
+  },
+  "knowledge.decided": {
+    icon: Bot,
+    text: (e) => {
+      const id = text(e.data.entry) ?? "an entry";
+      const by = text(e.data.superseded_by);
+      switch (e.data.action) {
+        case "verify":
+          return `verified ${id}`;
+        case "reject":
+          return `rejected ${id}`;
+        case "retire":
+          return `retired ${id}`;
+        case "supersede":
+          return by ? `superseded ${id} with ${by}` : `superseded ${id}`;
+        default:
+          return `decided ${id}`;
+      }
+    },
+  },
+  "knowledge.switched": {
+    icon: Bot,
+    text: (e) =>
+      e.data.enabled === true
+        ? "turned knowledge on for the agents"
+        : "turned knowledge off for the agents",
+  },
+  "team_mode.changed": {
+    icon: Bot,
+    text: (e) =>
+      e.data.mode === "compact"
+        ? "turned on the compact team: the main agent may start task workers"
+        : e.data.mode === "standard"
+          ? "chose the standard team: area leads start task workers"
+          : "changed the team mode",
+  },
   "worker.waiting": { icon: Hourglass, text: waitingText },
   "worker.wait_ended": {
     icon: Play,
@@ -1303,7 +1525,7 @@ function notifyTargetText(event: DurableEvent): string {
 
 /** The account change names accounts only; a change that names none chose `default`, Claude Code's own login. */
 function accountChangedText(event: DurableEvent): string {
-  return `gave the workers the account ${text(event.data.new) ?? "default"}`;
+  return `selected the project account ${text(event.data.new) ?? "default"}`;
 }
 
 function notifyTargetLook(event: DurableEvent): Look {

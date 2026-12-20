@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_processes\n         SET wait_reason = NULL, wait_limit = NULL, wait_since = NULL, wait_tried_at = NULL, wait_tries = 0,\n             wait_reset = NULL, wait_resets_at = NULL, wait_account = NULL, wait_route_id = NULL\n         WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "0a1866eb9aa999e9293b1083690b6717a7eeeeeb5d3c0f90c96d1ca7dc72935a"
+}

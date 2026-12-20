@@ -12,7 +12,7 @@ use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::actor::{HUMAN_HEADER, Human, cookie, refuse_worker_peer};
+use super::actor::{HUMAN_HEADER, Human, cookie, refuse_peer};
 use super::error::{ApiError, ApiJson, ErrorEnvelope};
 use super::host::web_origin;
 use super::shared::SharedHuman;
@@ -274,7 +274,7 @@ pub struct CreatedToken {
     pub token: String,
 }
 
-/// Creates a web token for `fld token create`. Only over the socket, and never for a process in the tree of a worker that fold started or of a check command that fold runs: a token signs in as the human it names. A human that an account owns gets none.
+/// Creates a web token for `fld token create`. Only over the socket, and never for a process in the tree of a worker that fold started, of a check command that fold runs or of a personal main session: a token signs in as the human it names. A human that an account owns gets none.
 #[utoipa::path(
     post,
     path = "/api/v1/tokens",
@@ -283,7 +283,7 @@ pub struct CreatedToken {
     responses(
         (status = 201, description = "The new token", body = CreatedToken),
         (status = 400, description = "`invalid_name`: the human's name breaks the name pattern", body = ErrorEnvelope),
-        (status = 403, description = "`worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `linked_human_refused`: the human belongs to an account that a shared project socket linked", body = ErrorEnvelope),
+        (status = 403, description = "`worker_peer_refused`: the request comes from the process tree of a worker that fold started or of a check command that fold runs; `main_session_peer_refused`: the request comes from the process tree of a personal main session; `linked_human_refused`: the human belongs to an account that a shared project socket linked", body = ErrorEnvelope),
         (status = 404, description = "Not on the socket", body = ErrorEnvelope),
         (status = 500, description = "Internal error", body = ErrorEnvelope),
     )
@@ -294,7 +294,7 @@ pub async fn create_token(
     parts: Parts,
     ApiJson(request): ApiJson<CreateToken>,
 ) -> Result<(StatusCode, Json<CreatedToken>), ApiError> {
-    refuse_worker_peer(&parts, &state).await?;
+    refuse_peer(&parts, &state, true).await?;
     let human = HumanName::parse(&request.human).map_err(FoldError::from)?;
     let token = projects::create_web_token(
         &state.registry,
@@ -318,7 +318,7 @@ pub struct CreatedLink {
     pub expires_in_secs: u64,
 }
 
-/// Creates a one-time sign-in link for `fld web`, for the human that `x-fold-human` names. Only over the socket, where the `Human` extractor refuses a process in the tree of a worker that fold started or of a check command that fold runs. The link opens one session, within a few minutes.
+/// Creates a one-time sign-in link for `fld web`, for the human that `x-fold-human` names. Only over the socket, where the `Human` extractor refuses a process in the tree of a worker that fold started, of a check command that fold runs or of a personal main session. The link opens one session, within a few minutes.
 #[utoipa::path(
     post,
     path = "/api/v1/sign-in-links",

@@ -10,7 +10,7 @@ import {
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { errorReply, stubFetch } from "@/test/stubFetch";
-import { taskCost } from "@/test/cost";
+import { taskCost, tokens } from "@/test/cost";
 import { TaskCostSection } from "./TaskCostSection";
 
 afterEach(() => {
@@ -67,10 +67,43 @@ describe("TaskCostSection", () => {
     ).toBe("/p/demo/agents?tab=cost");
   });
 
+  it("shows a partial task without inventing a free review or token counts", async () => {
+    const view = taskCost();
+    const missing = { cost_micro_usd: 0, tokens: tokens(0) };
+    stubFetch({
+      "GET /api/v1/projects/demo/cost/tasks/T-12": {
+        body: taskCost({
+          total_micro_usd: 4_000_000,
+          review_micro_usd: 0,
+          tokens: tokens(800_000),
+          workers: view.workers.map((worker) =>
+            worker.part === "review" ? { ...worker, ...missing } : worker,
+          ),
+          measurements: view.measurements.map((entry) =>
+            entry.phase === "review"
+              ? {
+                  ...entry,
+                  cost_micro_usd: null,
+                  cost_reports: 0,
+                  token_reports: 0,
+                  tokens: missing.tokens,
+                }
+              : entry,
+          ),
+        }),
+      },
+    });
+    show();
+    expect(await screen.findByText("$4.00 (partial)")).toBeTruthy();
+    expect(screen.getByText("Review Unavailable")).toBeTruthy();
+    expect(screen.getByText("Tokens unavailable")).toBeTruthy();
+    expect(screen.queryByText("$0.00")).toBeNull();
+  });
+
   it("says when no worker worked on the task or the read failed", async () => {
     stubFetch({
       "GET /api/v1/projects/demo/cost/tasks/T-12": {
-        body: taskCost({ workers: [], total_micro_usd: 0 }),
+        body: taskCost({ workers: [], measurements: [], total_micro_usd: 0 }),
       },
     });
     show();

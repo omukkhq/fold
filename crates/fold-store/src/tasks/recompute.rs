@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 
-use fold_core::container::{ContainerFacts, FlowTestFact, ItemFact};
+use fold_core::container::{
+    ChildCompletion, ContainerFacts, FlowOriginFact, FlowTestFact, ItemFact,
+};
 use fold_core::status::{ProposalFact, TaskFacts, TaskStatus, completion_stands};
-use fold_core::{TaskId, TaskKind};
+use fold_core::{RevisionId, TaskId, TaskKind};
 use sqlx::SqliteConnection;
 
-use crate::columns::{count, optional_time, time};
+use crate::columns::{count, optional_time};
 use crate::error::StoreError;
 use crate::store::WriteTx;
 
@@ -17,10 +19,18 @@ pub struct LoadedFacts {
     pub blocked: bool,
     pub archived: bool,
     pub facts: TaskFacts,
+    /// The standing completion came from the container rule, regardless of whether a new test could certify it today.
+    pub completed_by_children: bool,
     pub container: ContainerFacts,
 }
 
-/// Reads the facts of `ids` from the tables that hold them: the task's kind, completions and the reopens that reversed them, dependencies with the prerequisites' stored statuses, task workspaces, the unreleased implementation claim, the open report, the open proposal, its highest version and the latest verdict on that version, and for the container rule the checklist items with their linked children's stored statuses, whether a task workspace ever existed, the feature mark, the newest completion of a linked child and the newest flow test by row id. Reviews with the verdict `comment` are not verdicts and are skipped; among the rest the newest by `created_at`, then by row id, decides, whoever wrote it. Run on the writer's connection (`WriteTx::conn`) it sees the prerequisite statuses this transaction last wrote; on a read connection it sees the committed ones. Unknown numbers are left out; the result is in number order.
+#[derive(Default)]
+struct ChecklistFacts {
+    items: Vec<ItemFact>,
+    newest_completion_at: Option<i64>,
+}
+
+/// Read task and proposal facts with the prerequisite statuses this connection sees. For a feature, include each linked child's current completion and successful integration revision, plus the capture of the latest verdict. Unknown numbers are left out; the result is in number order.
 pub async fn load_facts(
     conn: &mut SqliteConnection,
     ids: &[TaskId],
@@ -46,15 +56,23 @@ pub async fn load_facts(
             .or_default()
             .push((needs, parse_status(&edge.status)?));
     }
-    let mut items: BTreeMap<i64, Vec<ItemFact>> = BTreeMap::new();
+    let mut checklists: BTreeMap<i64, ChecklistFacts> = BTreeMap::new();
     let item_rows = sqlx::query!(
         r#"SELECT t.number AS "task!: i64",
                   i.done_at IS NOT NULL AS "ticked!: bool",
-                  l.status AS "child_status?: String"
+                  l.status AS "child_status?: String",
+                  d.created_at AS "completed_at?: i64",
+                  CASE WHEN d.integration_id IS NULL OR r.id IS NOT NULL THEN d.id END AS "completion?: i64",
+                  r.number AS "revision?: i64"
            FROM checklist_items i
            JOIN checklists c ON c.id = i.checklist_id
            JOIN tasks t ON t.id = c.task_id
            LEFT JOIN tasks l ON l.id = i.linked_task_id
+           LEFT JOIN completions d ON t.feature = 1 AND l.id IS NOT NULL
+              AND d.id = (SELECT MAX(id) FROM completions WHERE task_id = l.id)
+              AND NOT EXISTS (SELECT 1 FROM task_reopens WHERE completion_id = d.id)
+           LEFT JOIN integrations g ON g.id = d.integration_id AND g.result = 'succeeded'
+           LEFT JOIN revisions r ON r.id = g.revision_id
            WHERE t.number IN (SELECT value FROM json_each(?1))
            ORDER BY t.number, c.position, i.position"#,
         numbers
@@ -62,13 +80,21 @@ pub async fn load_facts(
     .fetch_all(&mut *conn)
     .await?;
     for row in item_rows {
+        let checklist = checklists.entry(row.task).or_default();
+        checklist.newest_completion_at = checklist.newest_completion_at.max(row.completed_at);
         let fact = match row.child_status {
             None => ItemFact::Step { ticked: row.ticked },
-            Some(status) => ItemFact::Linked {
-                child_done: parse_status(&status)? == TaskStatus::Done,
-            },
+            Some(status) => {
+                let revision = row.revision.map(revision).transpose()?;
+                ItemFact::Linked {
+                    child_done: parse_status(&status)? == TaskStatus::Done,
+                    completion: row
+                        .completion
+                        .map(|order| ChildCompletion { order, revision }),
+                }
+            }
         };
-        items.entry(row.task).or_default().push(fact);
+        checklist.items.push(fact);
     }
     let rows = sqlx::query!(
         r#"SELECT t.number AS "number!: i64",
@@ -77,15 +103,14 @@ pub async fn load_facts(
                   t.archived_at IS NOT NULL AS "archived!: bool",
                   t.kind,
                   t.feature AS "feature: bool",
-                  (SELECT MAX(c.created_at)
-                   FROM checklist_items i
-                   JOIN checklists l ON l.id = i.checklist_id
-                   JOIN completions c ON c.task_id = i.linked_task_id
-                   WHERE l.task_id = t.id) AS "newest_child_completion?: i64",
-                  (SELECT f.passed FROM flow_tests f WHERE f.task_id = t.id ORDER BY f.id DESC LIMIT 1) AS "flow_test_passed?: bool",
-                  (SELECT f.created_at FROM flow_tests f WHERE f.task_id = t.id ORDER BY f.id DESC LIMIT 1) AS "flow_test_at?: i64",
+                  f.passed AS "flow_test_passed?: bool",
+                  capture.id AS "capture?: i64",
+                  capture.completion_id AS "boundary?: i64",
+                  tested.number AS "revision?: i64",
                   (SELECT COUNT(*) FROM completions c WHERE c.task_id = t.id) AS "completions!: i64",
                   (SELECT COUNT(*) FROM task_reopens r WHERE r.task_id = t.id) AS "reopens!: i64",
+                  (SELECT c.kind = 'children' FROM completions c WHERE c.task_id = t.id
+                   ORDER BY c.id DESC LIMIT 1) AS "last_by_children?: bool",
                   EXISTS (
                       SELECT 1 FROM claims c
                       WHERE c.task_id = t.id AND c.kind = 'implementation' AND c.released_at IS NULL
@@ -104,6 +129,10 @@ pub async fn load_facts(
                   (SELECT pv.verdict FROM proposal_verdicts pv WHERE pv.proposal_id = p.id) AS "verdict?: String"
            FROM tasks t
            LEFT JOIN proposals p ON p.task_id = t.id AND p.state = 'open'
+           LEFT JOIN flow_tests f ON f.id = (SELECT MAX(id) FROM flow_tests WHERE task_id = t.id)
+           LEFT JOIN flow_test_origins o ON o.origin = f.origin
+           LEFT JOIN flow_test_captures capture ON capture.id = o.capture_id
+           LEFT JOIN revisions tested ON tested.id = capture.revision_id
            WHERE t.number IN (SELECT value FROM json_each(?1))
            ORDER BY t.number"#,
         numbers
@@ -127,13 +156,18 @@ pub async fn load_facts(
                 count(row.completions, "completions.task_id")?,
                 count(row.reopens, "task_reopens.task_id")?,
             );
-            let newest_flow_test = match (row.flow_test_passed, row.flow_test_at) {
-                (Some(passed), Some(at)) => Some(FlowTestFact {
-                    passed,
-                    at: time(at, "flow_tests.created_at")?,
+            let checklist = checklists.remove(&row.number).unwrap_or_default();
+            let origin = match (row.capture, row.revision) {
+                (Some(order), Some(number)) => Some(FlowOriginFact {
+                    order,
+                    revision: revision(number)?,
+                    completion: row.boundary,
                 }),
                 _ => None,
             };
+            let newest_flow_test = row
+                .flow_test_passed
+                .map(|passed| FlowTestFact { passed, origin });
             Ok(LoadedFacts {
                 task: TaskId::try_from_db(row.number).ok_or(StoreError::Corrupt("tasks.number"))?,
                 status: parse_status(&row.status)?,
@@ -148,15 +182,16 @@ pub async fn load_facts(
                     reported: row.reported,
                     prerequisites: prerequisites.remove(&row.number).unwrap_or_default(),
                 },
+                completed_by_children: completed && row.last_by_children == Some(true),
                 container: ContainerFacts {
-                    items: items.remove(&row.number).unwrap_or_default(),
+                    items: checklist.items,
                     ever_had_workspace: row.ever_had_workspace,
                     completed,
                     archived: row.archived,
                     human_task: kind == TaskKind::Human,
                     feature: row.feature,
                     newest_child_completion: optional_time(
-                        row.newest_child_completion,
+                        checklist.newest_completion_at,
                         "completions.created_at",
                     )?,
                     newest_flow_test,
@@ -205,6 +240,10 @@ pub async fn write_cache(
     } else {
         Err(StoreError::Invalid("the task does not exist"))
     }
+}
+
+pub(super) fn revision(number: i64) -> Result<RevisionId, StoreError> {
+    RevisionId::try_from_db(number).ok_or(StoreError::Corrupt("revisions.number"))
 }
 
 fn parse_status(text: &str) -> Result<TaskStatus, StoreError> {

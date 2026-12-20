@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.revision_number AS \"revision!: i64\" FROM goal_check_sources s\n           JOIN tasks t ON t.id = s.task_id WHERE s.check_number = ? AND t.number = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "revision!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "revisions",
+            "name": "number"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2bfb59c6000e34334514715b922e2f61cf7f4fc3a2f03f09f70c98c95f85c54f"
+}

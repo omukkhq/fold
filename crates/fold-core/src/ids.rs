@@ -52,10 +52,14 @@ pub enum IdKind {
     PermissionQuestion,
     CheckRun,
     ReviewPlan,
+    Goal,
+    Milestone,
+    Experiment,
+    Knowledge,
 }
 
 impl IdKind {
-    pub const ALL: [IdKind; 15] = [
+    pub const ALL: [IdKind; 19] = [
         IdKind::Task,
         IdKind::Proposal,
         IdKind::Changeset,
@@ -71,6 +75,10 @@ impl IdKind {
         IdKind::PermissionQuestion,
         IdKind::CheckRun,
         IdKind::ReviewPlan,
+        IdKind::Goal,
+        IdKind::Milestone,
+        IdKind::Experiment,
+        IdKind::Knowledge,
     ];
 
     pub const fn prefix(self) -> &'static str {
@@ -90,6 +98,10 @@ impl IdKind {
             IdKind::PermissionQuestion => "pq-",
             IdKind::CheckRun => "cr-",
             IdKind::ReviewPlan => "rp-",
+            IdKind::Goal => "G-",
+            IdKind::Milestone => "MS-",
+            IdKind::Experiment => "X-",
+            IdKind::Knowledge => "K-",
         }
     }
 
@@ -110,6 +122,10 @@ impl IdKind {
             IdKind::PermissionQuestion => "permission_question",
             IdKind::CheckRun => "check_run",
             IdKind::ReviewPlan => "review_plan",
+            IdKind::Goal => "goal",
+            IdKind::Milestone => "milestone",
+            IdKind::Experiment => "experiment",
+            IdKind::Knowledge => "knowledge",
         }
     }
 }
@@ -202,6 +218,8 @@ macro_rules! define_id {
 }
 
 define_id!(TaskId, IdKind::Task);
+define_id!(GoalId, IdKind::Goal);
+define_id!(MilestoneId, IdKind::Milestone);
 define_id!(ProposalId, IdKind::Proposal);
 define_id!(ChangesetId, IdKind::Changeset);
 
@@ -316,6 +334,16 @@ define_id!(
     IdKind::ReviewPlan
 );
 define_id!(
+    /// The public id of a human's experiment on one launch setting of a role; the `experiment` counter numbers them.
+    ExperimentId,
+    IdKind::Experiment
+);
+define_id!(
+    /// The public id of a knowledge entry, an observation or a proposed project rule; the `knowledge` counter numbers them.
+    KnowledgeId,
+    IdKind::Knowledge
+);
+define_id!(
     @prefixed
     /// The public id of a web sign-in token: `web_tokens.number`, unique across the host registry rather than one project. A revoked token keeps its row and its number, so a number is never handed out twice.
     WebTokenId,
@@ -356,6 +384,10 @@ mod tests {
         #[test]
         fn ids_round_trip(n in 1..=u32::MAX) {
             round_trip!(TaskId, n);
+            round_trip!(GoalId, n);
+            round_trip!(MilestoneId, n);
+            round_trip!(ExperimentId, n);
+            round_trip!(KnowledgeId, n);
             round_trip!(ProposalId, n);
             round_trip!(ChangesetId, n);
             round_trip!(RevisionId, n);
@@ -459,6 +491,23 @@ mod tests {
             "pq-4".parse::<PermissionQuestionId>().unwrap().to_string(),
             "pq-4"
         );
+    }
+
+    #[test]
+    fn goals_and_milestones_have_separate_project_numbers() {
+        let goal = GoalId::from_number(7).unwrap();
+        let milestone = MilestoneId::from_number(2).unwrap();
+        assert_eq!(serde_json::to_string(&goal).unwrap(), "\"G-7\"");
+        assert_eq!(serde_json::to_string(&milestone).unwrap(), "\"MS-2\"");
+        assert_eq!(GoalId::KIND.counter_key(), "goal");
+        assert_eq!(MilestoneId::KIND.counter_key(), "milestone");
+        assert_eq!("G-0".parse::<GoalId>(), Err(IdParseError::Zero));
+        assert_eq!(
+            "MS-02".parse::<MilestoneId>(),
+            Err(IdParseError::LeadingZero)
+        );
+        assert_eq!("MS-2".parse::<GoalId>(), Err(IdParseError::WrongPrefix));
+        assert_eq!("m-2".parse::<MilestoneId>(), Err(IdParseError::WrongPrefix));
     }
 
     #[test]

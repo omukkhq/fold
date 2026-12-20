@@ -13,6 +13,7 @@ function BoardRoute() {
   const navigate = Route.useNavigate();
   return (
     <BoardScreen
+      key={slug}
       slug={slug}
       search={search}
       onSearch={(next) => {

@@ -6,10 +6,11 @@ use axum::http::{Method, StatusCode};
 use fold_core::roles::Role;
 use fold_core::{HumanName, codes};
 use fold_daemon::services::projects::ensure_human;
+use fold_store::testing::execute;
 use serde_json::{Value, json};
 
-use crate::common::acceptance::{HUMAN, Harness, SLUG};
-use crate::common::roles::give_role;
+use crate::common::acceptance::{HUMAN, Harness, SLUG, main_copies_dir};
+use crate::common::roles::{give_claim, give_role};
 
 const MAIN: &str = "frontend";
 const LEAD: &str = "backend";
@@ -19,6 +20,29 @@ const WAIT: Duration = Duration::from_secs(20);
 
 fn path(task: &str) -> String {
     format!("/api/v1/projects/{SLUG}/tasks/{task}/flow-tests")
+}
+
+fn starts(task: &str) -> String {
+    format!("/api/v1/projects/{SLUG}/tasks/{task}/flow-test-starts")
+}
+
+pub(crate) async fn human_start(h: &Harness, task: &str) -> Value {
+    let (status, start) = h.http(Method::POST, &starts(task), None, HUMAN).await;
+    assert_eq!(status, StatusCode::CREATED, "{start}");
+    assert!(start["origin"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(
+        start,
+        json!({"origin": start["origin"], "revision": start["revision"]}),
+        "a human start returns no checkout path or private identifiers"
+    );
+    start
+}
+
+pub(crate) fn copy_report(task: &str, copy: &Value, passed: bool, evidence: &str) -> Value {
+    json!({
+        "task": task, "copy": copy["copy"], "origin": copy["origin"],
+        "passed": passed, "evidence": evidence
+    })
 }
 
 /// A project with the main agent `frontend`, the area lead `backend` and the reviewer `review`, and the roleless session `loner`.
@@ -72,6 +96,13 @@ async fn complete(h: &Harness, task: &str) {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+pub(crate) async fn ready_feature(h: &Harness, title: &str) -> String {
+    let task = feature(h, title).await;
+    let part = human_child(h, &task).await;
+    complete(h, &part).await;
+    task
+}
+
 async fn task_updates(h: &Harness) -> Vec<Value> {
     h.events()
         .await
@@ -103,25 +134,31 @@ async fn until_a_notice(h: &Harness) -> String {
 #[tokio::test]
 async fn only_the_main_agent_or_a_human_records_a_flow_test_and_each_other_actor_gets_its_own_step()
 {
-    let h = project(&[]).await;
-    let task = feature(&h, "Whole flow").await;
-    let arguments = json!({"task": task, "passed": true, "evidence": "ran it"});
+    let h = project_with_areas().await;
+    let task = ready_feature(&h, "Whole flow").await;
+    let copy = h.call(MAIN, "create_main_copy", json!({})).await;
+    let arguments = copy_report(&task, &copy, true, "ran it");
     let lead = h.refused(LEAD, "record_flow_test", arguments.clone()).await;
     assert_eq!(lead["code"], codes::MAIN_AGENT_REQUIRED, "{lead}");
-    let hint = lead["hint"].as_str().unwrap();
+    let lead_hint = lead["hint"].as_str().unwrap();
     assert!(
-        hint.contains("send_message") && hint.contains("record_flow_test"),
-        "{hint}"
+        lead_hint.contains("send_message") && lead_hint.contains("record_flow_test"),
+        "{lead_hint}"
     );
     let reviewer = h
         .refused(REVIEWER, "record_flow_test", arguments.clone())
         .await;
     assert_eq!(reviewer["code"], codes::MAIN_AGENT_REQUIRED, "{reviewer}");
-    let hint = reviewer["hint"].as_str().unwrap();
+    let reviewer_hint = reviewer["hint"].as_str().unwrap();
     assert!(
-        hint.contains("area lead") && hint.contains("review lead"),
-        "{hint}"
+        reviewer_hint.contains("area lead") && reviewer_hint.contains("review lead"),
+        "{reviewer_hint}"
     );
+    let worker = h
+        .refused(WORKER, "record_flow_test", arguments.clone())
+        .await;
+    assert_eq!(worker["code"], codes::MAIN_AGENT_REQUIRED, "{worker}");
+    assert!(hint(&worker).contains("area lead"), "{worker}");
     let loner = h.refused(LONER, "record_flow_test", arguments).await;
     assert_eq!(loner["code"], codes::ORCHESTRATOR_REQUIRED, "{loner}");
     assert!(
@@ -151,7 +188,8 @@ async fn the_target_refusals_carry_the_hint_of_the_main_agent_and_of_a_human() {
     let open = feature(&h, "Whole flow").await;
     let part = human_child(&h, &open).await;
     let empty = feature(&h, "No child").await;
-    let args = |task: &str| json!({"task": task, "passed": true, "evidence": "ran it"});
+    let copy = h.call(MAIN, "create_main_copy", json!({})).await;
+    let args = |task: &str| copy_report(task, &copy, true, "ran it");
 
     let not_feature = h.refused(MAIN, "record_flow_test", args(&plain)).await;
     assert_eq!(
@@ -160,14 +198,7 @@ async fn the_target_refusals_carry_the_hint_of_the_main_agent_and_of_a_human() {
         "{not_feature}"
     );
     assert!(not_feature["hint"].as_str().unwrap().contains("get_task"));
-    let (status, body) = h
-        .http(
-            Method::POST,
-            &path(&plain),
-            Some(&json!({"passed": true, "evidence": "ran it"})),
-            HUMAN,
-        )
-        .await;
+    let (status, body) = h.http(Method::POST, &starts(&plain), None, HUMAN).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["code"], codes::TASK_NOT_FEATURE_PARENT);
     assert!(
@@ -191,14 +222,7 @@ async fn the_target_refusals_carry_the_hint_of_the_main_agent_and_of_a_human() {
                 .unwrap()
                 .contains("fold tells the main agent")
         );
-        let (status, body) = h
-            .http(
-                Method::POST,
-                &path(task),
-                Some(&json!({"passed": true, "evidence": "ran it"})),
-                HUMAN,
-            )
-            .await;
+        let (status, body) = h.http(Method::POST, &starts(task), None, HUMAN).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
         assert_eq!(body["error"]["code"], codes::FEATURE_CHILDREN_NOT_DONE);
         assert!(
@@ -213,12 +237,13 @@ async fn the_target_refusals_carry_the_hint_of_the_main_agent_and_of_a_human() {
     assert_eq!(missing["code"], codes::TASK_NOT_FOUND, "{missing}");
 
     complete(&h, &part).await;
+    let start = human_start(&h, &open).await;
     for evidence in ["   ", &"x".repeat(20_001)] {
         let (status, body) = h
             .http(
                 Method::POST,
                 &path(&open),
-                Some(&json!({"passed": true, "evidence": evidence})),
+                Some(&json!({"origin": start["origin"], "passed": true, "evidence": evidence})),
                 HUMAN,
             )
             .await;
@@ -227,31 +252,116 @@ async fn the_target_refusals_carry_the_hint_of_the_main_agent_and_of_a_human() {
     }
     let view = h.call(MAIN, "get_task", json!({"id": open})).await;
     assert_eq!(view["flow_tests"], json!([]), "{view}");
+
+    h.call(MAIN, "archive_task", json!({"id": open})).await;
+    let report = json!({"origin": start["origin"], "passed": true, "evidence": "ran it"});
+    for (url, body) in [(starts(&open), None), (path(&open), Some(&report))] {
+        let (status, error) = h.http(Method::POST, &url, body, HUMAN).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(error["error"]["code"], codes::TASK_CLOSED, "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_changed_web_session_cannot_start_a_test_for_the_previous_person() {
+    let h = project(&[]).await;
+    let task = ready_feature(&h, "Sign in").await;
+    let url = starts(&task);
+    let request = json!({"expected_human": HUMAN});
+    let (status, error) = h.http(Method::POST, &url, Some(&request), "bea").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{error}");
+    assert_eq!(error["error"]["code"], codes::AUTH_REQUIRED, "{error}");
+    let origins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM flow_test_origins")
+        .fetch_one(h.handle.store.read())
+        .await
+        .unwrap();
+    assert_eq!(origins, 0, "a refused start issues no test reference");
+
+    let (status, start) = h.http(Method::POST, &url, Some(&request), HUMAN).await;
+    assert_eq!(status, StatusCode::CREATED, "{start}");
+    assert_eq!(start["revision"], "r1");
+    assert!(start["origin"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[tokio::test]
+async fn clearing_the_feature_mark_keeps_history_but_not_a_current_flow_verdict() {
+    let h = project(&[]).await;
+    let task = ready_feature(&h, "Sign in").await;
+    let copy = h.call(MAIN, "create_main_copy", json!({})).await;
+    let evidence = "A valid invitation failed to start a session";
+    let report = copy_report(&task, &copy, false, evidence);
+    h.call(MAIN, "record_flow_test", report).await;
+    let before = h.call(MAIN, "get_task", json!({"id": task})).await;
+    assert_eq!(before["flow_tests"][0]["current"], true, "{before}");
+
+    h.call(MAIN, "update_task", json!({"id": task, "feature": false}))
+        .await;
+    let mcp = h.call(MAIN, "get_task", json!({"id": task})).await;
+    let (status, http) = h
+        .http(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/tasks/{task}"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{http}");
+    for view in [&http, &mcp] {
+        assert!(view.get("flow_test_state").is_none(), "{view}");
+        let history = view["flow_tests"].as_array().unwrap();
+        assert_eq!(history.len(), 1, "{view}");
+        let test = &history[0];
+        assert_eq!(test["origin"], copy["origin"]);
+        assert_eq!(test["revision"], "r1");
+        assert_eq!(test["evidence"], evidence);
+        assert_eq!(test["result"], "failed");
+        assert_eq!(test["current"], false);
+    }
 }
 
 #[tokio::test]
 async fn a_human_records_a_flow_test_through_the_route_and_the_view_lists_it() {
-    let h = project(&[]).await;
-    let task = feature(&h, "Whole flow").await;
-    let part = human_child(&h, &task).await;
-    h.project.clock().advance(Duration::from_secs(1)).unwrap();
-    complete(&h, &part).await;
-    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    let mut h = project(&[]).await;
+    let task = ready_feature(&h, "Whole flow").await;
+    let start = human_start(&h, &task).await;
+    assert_eq!(start["revision"], "r1");
+    assert!(!main_copies_dir(&h.project).join(SLUG).join("r1-1").exists());
+
+    let report = json!({"origin": start["origin"], "passed": true, "evidence": "Signed in"});
     let (status, view) = h
-        .http(
-            Method::POST,
-            &path(&task),
-            Some(&json!({"passed": true, "evidence": "Signed in"})),
-            HUMAN,
-        )
+        .http(Method::POST, &path(&task), Some(&report), HUMAN)
         .await;
     assert_eq!(status, StatusCode::OK, "{view}");
     assert_eq!(view["status"], "done", "{view}");
     assert_eq!(view["feature"], true);
     assert_eq!(
         view["flow_tests"],
-        json!([{"result": "passed", "evidence": "Signed in", "by": format!("human:{HUMAN}"), "at": view["flow_tests"][0]["at"]}])
+        json!([{
+            "result": "passed", "evidence": "Signed in", "by": format!("human:{HUMAN}"),
+            "at": view["flow_tests"][0]["at"], "origin": start["origin"], "revision": "r1",
+            "current": true
+        }])
     );
+
+    h.restart().await;
+    let (status, retry) = h
+        .http(Method::POST, &path(&task), Some(&report), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{retry}");
+    assert_eq!(retry["flow_tests"], view["flow_tests"]);
+    for (field, changed) in [
+        ("passed", json!(false)),
+        ("evidence", json!("different run")),
+    ] {
+        let mut conflict = report.clone();
+        conflict[field] = changed;
+        let (status, error) = h
+            .http(Method::POST, &path(&task), Some(&conflict), HUMAN)
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_eq!(error["error"]["code"], "flow_origin_conflict", "{error}");
+    }
+    assert_eq!(h.completions(&task).await, 1);
     let events = h.events().await;
     let recorded: Vec<_> = events
         .iter()
@@ -260,6 +370,154 @@ async fn a_human_records_a_flow_test_through_the_route_and_the_view_lists_it() {
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].actor, format!("human:{HUMAN}"));
     assert_eq!(recorded[0].data, json!({"result": "passed"}));
+}
+
+#[tokio::test]
+async fn an_origin_cannot_cross_projects_people_tasks_or_the_copy_and_human_boundary() {
+    let h = project(&[]).await;
+    let other = project(&[]).await;
+    let task = ready_feature(&h, "Sign in").await;
+    let elsewhere = ready_feature(&other, "Sign in").await;
+    assert_eq!(task, elsewhere);
+    let second = ready_feature(&h, "Sign out").await;
+    ensure_human(
+        h.project.registry(),
+        h.project.clock(),
+        &HumanName::parse("bob").unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let start = human_start(&h, &task).await;
+    let foreign = human_start(&other, &elsewhere).await;
+    let copy = h.call(MAIN, "create_main_copy", json!({})).await;
+    let foreign_copy = other.call(MAIN, "create_main_copy", json!({})).await;
+    assert_eq!(copy["copy"], foreign_copy["copy"]);
+    let next = h.call(MAIN, "create_main_copy", json!({})).await;
+
+    let report = |source: &Value| {
+        json!({
+            "origin": source["origin"], "passed": true, "evidence": "r1: signed in"
+        })
+    };
+    for (target, who, body) in [
+        (
+            &task,
+            HUMAN,
+            json!({"passed": true, "evidence": "r1: signed in"}),
+        ),
+        (&task, HUMAN, report(&foreign)),
+        (&task, HUMAN, report(&copy)),
+        (&task, "bob", report(&start)),
+        (&second, HUMAN, report(&start)),
+    ] {
+        let (status, error) = h.http(Method::POST, &path(target), Some(&body), who).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{who} {target}: {error}");
+        assert_eq!(error["error"]["code"], "flow_origin_invalid", "{error}");
+    }
+    for (name, origin) in [
+        (&copy["copy"], &start["origin"]),
+        (&copy["copy"], &foreign_copy["origin"]),
+        (&copy["copy"], &next["origin"]),
+        (&copy["path"], &copy["origin"]),
+        (&copy["copy"], &copy["copy"]),
+    ] {
+        let error = h.refused(MAIN, "record_flow_test", json!({
+            "task": task, "copy": name, "origin": origin, "passed": true, "evidence": "r1: signed in"
+        })).await;
+        assert_eq!(error["code"], "flow_origin_invalid", "{error}");
+    }
+    assert!(
+        !h.events()
+            .await
+            .iter()
+            .any(|e| e.kind == "flow_test.recorded")
+    );
+    let (status, accepted) = h
+        .http(Method::POST, &path(&task), Some(&report(&start)), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["status"], "done");
+}
+
+#[tokio::test]
+async fn late_reports_never_overwrite_a_newer_verdict_even_at_the_same_revision_and_time() {
+    let h = project(&[]).await;
+    let task = ready_feature(&h, "Sign in").await;
+    let old = h.call(MAIN, "create_main_copy", json!({})).await;
+    record(&h, &task, false).await;
+    let late = h
+        .refused(
+            MAIN,
+            "record_flow_test",
+            copy_report(&task, &old, true, "Signed in"),
+        )
+        .await;
+    assert_eq!(late["code"], "flow_origin_stale", "{late}");
+    assert_eq!(
+        states(&h, &task).await,
+        (Some("failed".into()), Some("failed".into()))
+    );
+    assert_eq!(h.completions(&task).await, 0);
+
+    let slow = human_start(&h, &task).await;
+    let fresh = h.call(MAIN, "create_main_copy", json!({})).await;
+    let pass = copy_report(&task, &fresh, true, "Signed in");
+    h.call(MAIN, "record_flow_test", pass).await;
+    let (status, error) = h
+        .http(
+            Method::POST,
+            &path(&task),
+            Some(
+                &json!({"origin": slow["origin"], "passed": false, "evidence": "Session expired"}),
+            ),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"]["code"], "flow_origin_stale", "{error}");
+    assert_eq!(
+        states(&h, &task).await,
+        (Some("passed".into()), Some("passed".into()))
+    );
+    let view = h.call(MAIN, "get_task", json!({"id": task})).await;
+    let tests = view["flow_tests"].as_array().unwrap();
+    assert_eq!(tests.len(), 2, "{view}");
+    assert_eq!(tests[0]["at"], tests[1]["at"]);
+    assert_eq!(tests[0]["origin"], fresh["origin"]);
+    assert_eq!(tests[0]["current"], true);
+    assert_eq!(tests[1]["current"], false);
+    assert_eq!(tests[1]["result"], "failed");
+}
+
+#[tokio::test]
+async fn a_failed_completion_rolls_back_the_verdict_event_and_receipt_together() {
+    let h = project(&[]).await;
+    let task = ready_feature(&h, "Sign in").await;
+    let start = human_start(&h, &task).await;
+    let report = json!({"origin": start["origin"], "passed": true, "evidence": "Signed in"});
+    execute(&h.handle.store, "CREATE TRIGGER reject_completion BEFORE INSERT ON events WHEN NEW.type = 'task.completed' BEGIN SELECT RAISE(ABORT, 'no event'); END;").await;
+    let (status, error) = h
+        .http(Method::POST, &path(&task), Some(&report), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{error}");
+    assert_eq!(h.completions(&task).await, 0);
+    assert!(
+        !h.events()
+            .await
+            .iter()
+            .any(|e| e.kind == "flow_test.recorded")
+    );
+    let view = h.call(MAIN, "get_task", json!({"id": task})).await;
+    assert_eq!(view["flow_tests"], json!([]), "{view}");
+
+    execute(&h.handle.store, "DROP TRIGGER reject_completion").await;
+    let (status, retry) = h
+        .http(Method::POST, &path(&task), Some(&report), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{retry}");
+    assert_eq!(retry["status"], "done");
+    assert_eq!(retry["flow_tests"][0]["current"], true);
 }
 
 #[tokio::test]
@@ -296,7 +554,9 @@ async fn the_notice_names_a_missing_or_invalid_preview_section() {
         );
         assert!(notice.contains(line), "{notice}");
         assert!(
-            notice.ends_with("then call record_flow_test with the result and the evidence."),
+            notice.ends_with(
+                "then call record_flow_test with its copy and origin, the result and the evidence."
+            ),
             "{notice}"
         );
         let wait = h.call(MAIN, "get_task", json!({"id": task})).await["waits_for"].clone();
@@ -667,17 +927,136 @@ async fn states(h: &Harness, task: &str) -> (Option<String>, Option<String>) {
 }
 
 async fn record(h: &Harness, task: &str, passed: bool) {
-    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+    let start = human_start(h, task).await;
     let (status, body) = h
         .http(
             Method::POST,
             &path(task),
-            Some(&json!({"passed": passed, "evidence": "ran the flow"})),
+            Some(&json!({"origin": start["origin"], "passed": passed, "evidence": "ran the flow"})),
             HUMAN,
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    h.project.clock().advance(Duration::from_secs(1)).unwrap();
+}
+
+#[tokio::test]
+async fn recomputation_does_not_reuse_a_pass_after_a_human_child_reopens_and_finishes_again() {
+    let h = project(&[]).await;
+    let task = feature(&h, "Sign in").await;
+    let part = human_child(&h, &task).await;
+    let step = h
+        .call(
+            MAIN,
+            "add_checklist_item",
+            json!({"task": task, "text": "Release notes"}),
+        )
+        .await;
+    complete(&h, &part).await;
+    // The unticked plain step keeps the parent open despite its passing flow test.
+    record(&h, &task, true).await;
+    assert_eq!(
+        states(&h, &task).await,
+        (Some("passed".into()), Some("passed".into()))
+    );
+    assert_eq!(h.completions(&task).await, 0);
+    let pending = human_start(&h, &task).await;
+    let report = json!({"origin": pending["origin"], "passed": true, "evidence": "Signed in"});
+
+    let (status, reopened) = h
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/tasks/{part}/reopen"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    assert_eq!(states(&h, &task).await, (None, None));
+    let (status, open) = h
+        .http(Method::POST, &path(&task), Some(&report), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{open}");
+    assert_eq!(open["error"]["code"], codes::FEATURE_CHILDREN_NOT_DONE);
+    complete(&h, &part).await;
+    h.call(
+        MAIN,
+        "update_checklist_item",
+        json!({"id": step["item"], "done": true}),
+    )
+    .await;
+    let (status, stale) = h
+        .http(Method::POST, &path(&task), Some(&report), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{stale}");
+    assert_eq!(stale["error"]["code"], "flow_origin_stale");
+    assert_eq!(
+        states(&h, &task).await,
+        (Some("ready".into()), Some("ready".into()))
+    );
+    let view = h.call(MAIN, "get_task", json!({"id": task})).await;
+    assert_eq!(view["flow_tests"][0]["current"], false, "{view}");
+    assert_eq!(view["waits_for"]["kind"], "flow_test", "{view}");
+    assert_eq!(h.completions(&task).await, 0);
+    record(&h, &task, true).await;
+    assert_eq!(h.completions(&task).await, 1);
+}
+
+#[tokio::test]
+async fn a_lead_check_and_a_nested_feature_completion_each_require_a_fresh_copy() {
+    let h = project_with_areas().await;
+    let outer = feature(&h, "Launch the store").await;
+    let inner = h
+        .call(
+            MAIN,
+            "create_task",
+            json!({
+                "title": "Checkout", "parent": outer, "labels": ["web"], "feature": true
+            }),
+        )
+        .await;
+    let inner = inner["id"].as_str().unwrap();
+    let design = h.call(MAIN, "create_task", json!({
+        "title": "Draw the receipt", "kind": "no_proposal", "parent": inner, "labels": ["web"]
+    })).await;
+    let task = design["id"].as_str().unwrap();
+    give_claim(
+        &h.handle.store,
+        WORKER,
+        task.parse().unwrap(),
+        h.project.now(),
+    )
+    .await;
+    h.call(
+        WORKER,
+        "report_task",
+        json!({"id": task, "note": "Drew the receipt"}),
+    )
+    .await;
+
+    let before_check = h.call(MAIN, "create_main_copy", json!({})).await;
+    h.call(WEB_LEAD, "complete_task", json!({"id": task})).await;
+    let stale = h
+        .refused(
+            MAIN,
+            "record_flow_test",
+            copy_report(inner, &before_check, true, "Checked out"),
+        )
+        .await;
+    assert_eq!(stale["code"], "flow_origin_stale", "{stale}");
+    let before_inner = h.call(MAIN, "create_main_copy", json!({})).await;
+    record(&h, inner, true).await;
+    assert_eq!(h.completions(inner).await, 1);
+    let stale = h
+        .refused(
+            MAIN,
+            "record_flow_test",
+            copy_report(&outer, &before_inner, true, "Placed an order"),
+        )
+        .await;
+    assert_eq!(stale["code"], "flow_origin_stale", "{stale}");
+    assert_eq!(h.completions(&outer).await, 0);
+    record(&h, &outer, true).await;
+    assert_eq!(h.completions(&outer).await, 1);
 }
 
 #[tokio::test]
@@ -696,9 +1075,7 @@ async fn the_board_card_and_the_task_view_show_the_flow_test_state_of_a_feature_
         assert_eq!(states(&h, id).await, (None, None), "{id} has open work");
     }
 
-    h.project.clock().advance(Duration::from_secs(1)).unwrap();
     complete(&h, &part).await;
-    h.project.clock().advance(Duration::from_secs(1)).unwrap();
     let ready = Some("ready".to_owned());
     assert_eq!(states(&h, &task).await, (ready.clone(), ready.clone()));
     assert_eq!(states(&h, &plain).await, (None, None));
@@ -714,7 +1091,6 @@ async fn the_board_card_and_the_task_view_show_the_flow_test_state_of_a_feature_
         "a fix child that is not Done"
     );
     complete(&h, &fix).await;
-    h.project.clock().advance(Duration::from_secs(1)).unwrap();
     assert_eq!(
         states(&h, &task).await,
         (ready.clone(), ready),

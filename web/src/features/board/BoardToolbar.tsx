@@ -12,10 +12,11 @@ import type { BoardLabel } from "@/api/board";
 import { Button, IconButton } from "@/components/button/Button";
 import { AddressInput } from "@/components/form/AddressInput";
 import { COUNT_CLASSES } from "@/components/badge/chips";
+import { Id } from "@/components/id/Id";
 import { Menu, type MenuItem } from "@/components/overlay/Menu";
 import { Popover } from "@/components/overlay/Popover";
 import { cn } from "@/lib/cn";
-import { choiceTitle } from "./filters";
+import { choiceTitle, type GoalOptions } from "./filters";
 import type { OwnerOption } from "./owners";
 import { MAX_TEXT_LENGTH, toggleName, type BoardSearch } from "./search";
 import { needsYouPill } from "./view";
@@ -28,6 +29,8 @@ const PRESSED = "bg-accent-soft text-accent hover:bg-accent-soft";
 interface ToolbarProps {
   search: BoardSearch;
   onSearch: (next: BoardSearch) => void;
+  filtered: boolean;
+  goals: GoalOptions;
   labels: readonly BoardLabel[];
   owners: readonly OwnerOption[];
   /** null while the board loads; the button then shows `–`. */
@@ -64,12 +67,70 @@ function tickItems(
   ];
 }
 
+function ScopeFilter<T extends string | number>({
+  title,
+  clear,
+  value,
+  options,
+  choose,
+}: {
+  title: string;
+  clear: string;
+  value: T | undefined;
+  options: readonly T[];
+  choose: (value: T | undefined) => void;
+}) {
+  const name = (entry: string | number) =>
+    entry === "unassigned"
+      ? "Unassigned work"
+      : typeof entry === "number"
+        ? `v${String(entry)}`
+        : entry;
+  return (
+    <Menu
+      trigger={
+        <Button
+          className={cn(
+            CONTROL,
+            "max-w-full whitespace-normal tabular-nums",
+            value && PRESSED,
+          )}
+        >
+          {value === undefined ? title : `${title}: ${name(value)}`}
+          <ChevronDown
+            aria-hidden="true"
+            size={14}
+            className="-ml-2 shrink-0"
+          />
+        </Button>
+      }
+      items={[
+        {
+          label: clear,
+          disabled: value === undefined,
+          onSelect: () => {
+            choose(undefined);
+          },
+        },
+        ...options.map((entry) => ({
+          label: name(entry),
+          disabled: value === entry,
+          onSelect: () => {
+            choose(entry);
+          },
+        })),
+      ]}
+    />
+  );
+}
+
 function OtherFilters({
   search,
   set,
+  goals,
   labels,
   owners,
-}: Pick<ToolbarProps, "search" | "labels" | "owners"> & {
+}: Pick<ToolbarProps, "search" | "goals" | "labels" | "owners"> & {
   set: (patch: Partial<BoardSearch>) => void;
 }) {
   const ownerNames = (search.owner ?? []).map(
@@ -77,6 +138,37 @@ function OtherFilters({
   );
   return (
     <>
+      <ScopeFilter
+        title="Goal"
+        clear="All goals"
+        value={search.goal}
+        options={["unassigned", ...goals.goals]}
+        choose={(goal) => {
+          set({ goal, goalVersion: undefined, milestone: undefined });
+        }}
+      />
+      {goals.versions.length > 0 || search.goalVersion !== undefined ? (
+        <ScopeFilter
+          title="Goal version"
+          clear="All versions"
+          value={search.goalVersion}
+          options={goals.versions}
+          choose={(goalVersion) => {
+            set({ goalVersion, milestone: undefined });
+          }}
+        />
+      ) : null}
+      {goals.milestones.length > 0 || search.milestone !== undefined ? (
+        <ScopeFilter
+          title="Milestone"
+          clear="All milestones"
+          value={search.milestone}
+          options={goals.milestones}
+          choose={(milestone) => {
+            set({ milestone });
+          }}
+        />
+      ) : null}
       <Menu
         trigger={
           <Button
@@ -132,6 +224,8 @@ function OtherFilters({
 export function BoardToolbar({
   search,
   onSearch,
+  filtered,
+  goals,
   labels,
   owners,
   needsYou,
@@ -142,12 +236,28 @@ export function BoardToolbar({
   const set = (patch: Partial<BoardSearch>) => {
     onSearch({ ...search, ...patch });
   };
-  const othersSet = Boolean(search.label ?? search.owner ?? search.blocked);
+  const othersSet = Boolean(
+    search.goal ||
+      search.goalVersion ||
+      search.milestone ||
+      search.label ||
+      search.owner ||
+      search.blocked,
+  );
+  const filters = (
+    <OtherFilters
+      search={search}
+      set={set}
+      goals={goals}
+      labels={labels}
+      owners={owners}
+    />
+  );
   return (
     <div
       className={cn(
-        "flex shrink-0 items-center gap-8",
-        phone ? "px-12 pt-12" : "flex-wrap justify-between px-22 pt-16 pb-4",
+        "flex shrink-0 flex-wrap items-center gap-8",
+        phone ? "px-12 pt-12" : "justify-between px-22 pt-16 pb-4",
       )}
     >
       <div
@@ -155,7 +265,7 @@ export function BoardToolbar({
         aria-label="Filters"
         className={cn(
           "flex items-center gap-8",
-          phone ? "min-w-0 flex-1" : "flex-wrap",
+          phone ? "min-w-0 basis-full" : "min-w-0 flex-wrap",
         )}
       >
         <label
@@ -204,12 +314,14 @@ export function BoardToolbar({
         {phone ? (
           <Popover
             align="end"
+            label="Board filters"
+            className="max-h-(--radix-popover-content-available-height) max-w-(--radix-popover-content-available-width) overflow-y-auto"
             trigger={
               <IconButton
                 aria-label={
                   othersSet
-                    ? "Filters: labels, owner, blocked only; a filter is set"
-                    : "Filters: labels, owner, blocked only"
+                    ? "Filters: goal, goal version, milestone, labels, owner, blocked only; a filter is set"
+                    : "Filters: goal, goal version, milestone, labels, owner, blocked only"
                 }
                 className={cn(
                   SURFACE,
@@ -227,27 +339,40 @@ export function BoardToolbar({
               </IconButton>
             }
           >
-            <div className="flex flex-col items-start gap-8">
-              <OtherFilters
-                search={search}
-                set={set}
-                labels={labels}
-                owners={owners}
-              />
-            </div>
+            <div className="flex flex-col items-start gap-8">{filters}</div>
           </Popover>
         ) : (
-          <OtherFilters
-            search={search}
-            set={set}
-            labels={labels}
-            owners={owners}
-          />
+          filters
         )}
       </div>
-      {phone ? null : (
-        <p className="text-14 text-text-2 tabular-nums">{summary}</p>
-      )}
+      {phone && (search.goal || search.goalVersion || search.milestone) ? (
+        <p className="flex flex-wrap items-center gap-6 text-14 font-medium text-text tabular-nums">
+          {search.goal === "unassigned" ? (
+            "Unassigned work"
+          ) : search.goal ? (
+            <Id>{search.goal}</Id>
+          ) : null}
+          {search.goalVersion ? <span>v{search.goalVersion}</span> : null}
+          {search.milestone ? <Id>{search.milestone}</Id> : null}
+        </p>
+      ) : null}
+      {filtered ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            onSearch({});
+          }}
+        >
+          Clear filters
+        </Button>
+      ) : null}
+      <p
+        aria-live="polite"
+        className={cn("text-14 text-text-2 tabular-nums", phone && "sr-only")}
+      >
+        {summary}
+      </p>
     </div>
   );
 }

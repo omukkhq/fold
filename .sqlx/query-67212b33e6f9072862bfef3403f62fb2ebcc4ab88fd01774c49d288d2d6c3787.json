@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT t.number AS \"task!: i64\", a.name AS agent\n           FROM claims c JOIN tasks t ON t.id = c.task_id\n           JOIN workers w ON w.id = c.worker_id JOIN agents a ON a.id = w.agent_id\n           WHERE c.kind = 'implementation' AND c.released_at IS NULL\n             AND t.number IN (SELECT value FROM json_each(?))\n           ORDER BY t.number",
+  "describe": {
+    "columns": [
+      {
+        "name": "task!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tasks",
+            "name": "number"
+          }
+        }
+      },
+      {
+        "name": "agent",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agents",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "67212b33e6f9072862bfef3403f62fb2ebcc4ab88fd01774c49d288d2d6c3787"
+}

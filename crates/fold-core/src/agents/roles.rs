@@ -27,8 +27,9 @@ pub use handoff::{
 };
 pub use message_start::{BoundTask, MessageStart, MessageStartFacts, message_start};
 pub use model::{
-    DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL, default_advisor, default_model,
-    model_of_tasks, resolve_advisor, resolve_model, task_models_differ,
+    DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL, LaunchAdvisor, default_advisor,
+    default_model, launch_advisor, model_of_tasks, resolve_advisor, resolve_model, same_model,
+    task_models_differ,
 };
 pub use owed::{
     OWED_RESUME_AREA, OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead,
@@ -36,7 +37,7 @@ pub use owed::{
 };
 pub use profile::{
     AreaProfile, AreaProfileChange, AreaProfileRequest, FieldChange, MAX_AREA_INSTRUCTIONS_CHARS,
-    MAX_DENY_RULE_CHARS, area_prompt, check_deny_rules, merged_deny_rules,
+    MAX_DENY_RULE_CHARS, ServerGain, area_prompt, check_deny_rules, merged_deny_rules, server_gain,
 };
 pub use since_note::{
     MAX_SINCE_NOTE_MESSAGE_CHARS, MAX_SINCE_NOTE_MESSAGES_CHARS, SinceNote, SinceNoteChange,
@@ -144,6 +145,22 @@ impl Role {
     }
 }
 
+/// The prompt file a launch of `role` writes: the project's own role text with what fold adds to it when the project has `.fold/roles/<role>.md`, else the shipped prompt, then the instructions of the worker's area when it has some. `fld doctor context` measures the same text.
+pub fn launch_prompt(
+    role: Role,
+    own_text: Option<&str>,
+    area: Option<(&AreaName, &str)>,
+) -> String {
+    let role_prompt = match own_text {
+        Some(text) => role.with_own_text(text),
+        None => role.prompt().to_owned(),
+    };
+    match area {
+        None => role_prompt,
+        Some((area, instructions)) => area_prompt(&role_prompt, area, instructions),
+    }
+}
+
 /// The authority and recovery rules followed by the default engineering practices, which every agent prompt ends with, the main agent's and the workers' alike, whether the role text ships with fold or comes from a project file.
 pub fn shared_prompt() -> &'static str {
     concat!(
@@ -215,6 +232,9 @@ pub const FLD_MISSING: &str = "fld_missing";
 /// The `worker.failed` reason of a worker whose `claude` the daemon did not find on the `PATH` it gives workers. The daemon reads that `PATH` from the user's login shell once at its start, so a restart is what makes a newly installed Claude Code or a changed shell file count.
 pub const CLAUDE_NOT_FOUND: &str = "claude_not_found";
 
+/// The `worker.failed` reason of an omp reviewer whose `omp --version` is not a release at or above the oldest omp fold supports.
+pub const OMP_UNSUPPORTED: &str = "omp_unsupported";
+
 /// A worker that failed for `reason` cannot reach fold or cannot run Claude Code, and starting it again fails the same way until the daemon starts again. Such a worker keeps its claims, as in a pause, and a daemon start resumes it in its own session: its cause lies outside the agent, and a start of the installed fld, which reads the shell's `PATH` again, removes it.
 pub fn needs_restart(reason: &str) -> bool {
     reason == MCP_UNAVAILABLE || reason == FLD_MISSING || reason == CLAUDE_NOT_FOUND
@@ -225,6 +245,18 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
     match reason {
         codes::ACCOUNT_NOT_FOUND | codes::ACCOUNTS_IO => Some(
             "the project's account is missing or its token cannot be read: run `fld account add <name>` (or `fld account update <name>`) with the token on stdin, or choose another account with `fld account use <name>` or in the project's Settings, or sign in with `claude login` and run `fld account use default`, then message the worker to resume it in its session",
+        ),
+        codes::ACCOUNT_RUNTIME_MISMATCH => Some(
+            "the project's account for the role's provider has no login of the role's harness: add that login to the account on the host (`fld account login <name>` for Claude Code, with `--provider <provider> --runtime omp` for omp) or select default (the harness's own login) in Settings → Accounts, then message the worker to resume it",
+        ),
+        codes::OMP_ROUTE_CHANGED => Some(
+            "omp now sends this assignment's model to another API or address than at its first launch: check omp's login and model for the provider; when the new destination is expected, stop this reviewer so that the review lead assigns a new one, which records the new destination",
+        ),
+        codes::OMP_MODEL_NOT_LISTED => Some(
+            "omp lists no such model for the selected login: choose a model that `omp models` lists in Settings → Agents, then message the worker to resume it",
+        ),
+        OMP_UNSUPPORTED => Some(
+            "install omp 19.8.2 or later on the host PATH, then message the worker to resume it",
         ),
         MCP_UNAVAILABLE => Some("run `fld restart`; the daemon then resumes the worker"),
         FLD_MISSING => Some(
@@ -482,6 +514,10 @@ pub struct StartFacts<'a> {
     pub proposals: &'a [ProposalId],
     /// The batch fold made of a reviewer's proposals when the lead gave it two or more.
     pub batch: Option<ReviewBatchId>,
+    /// The agent a task worker reports to when its area has no lead: the main agent that started it in the compact team.
+    pub coordinator: Option<&'a AgentName>,
+    /// The project has knowledge on, so the worker reads how to search and record it.
+    pub knowledge: bool,
     pub instructions: Option<&'a str>,
 }
 
@@ -498,11 +534,19 @@ pub fn first_turn(facts: &StartFacts<'_>) -> String {
             "fold started you as {}, the review lead. Give each open proposal its own reviewer with start_worker. Put proposals in one group, and so in one batch, only when they cannot work without each other; when a task that a proposal cannot work without can still open its proposal, make a review plan with create_review_plan first; you never review a proposal yourself.",
             facts.name
         ),
-        (Role::TaskWorker, _) => format!(
-            "fold started you as {}, a task worker for {}, and gave you the claim on each of them. Read each task with get_task and reuse its workspace when present. For a proposal task, work only in its task workspace and send create_proposal or update_proposal with an intent: a summary of how the change works in the code and parts that cover every changed file, with contracts, decisions and not_changed only when they apply. For a no_proposal task, create no workspace and send report_task with verifiable evidence.",
-            facts.name,
-            ids(facts.tasks.iter().map(ToString::to_string).collect())
-        ),
+        (Role::TaskWorker, _) => {
+            let line = format!(
+                "fold started you as {}, a task worker for {}, and gave you the claim on each of them. Read each task with get_task and reuse its workspace when present. For a proposal task, work only in its task workspace and send create_proposal or update_proposal with an intent: a summary of how the change works in the code and parts that cover every changed file, with contracts, decisions and not_changed only when they apply. For a no_proposal task, create no workspace and send report_task with verifiable evidence.",
+                facts.name,
+                ids(facts.tasks.iter().map(ToString::to_string).collect())
+            );
+            match facts.coordinator {
+                Some(lead) => format!(
+                    "{line} Your area has no lead: {lead} started you in the compact team, so send {lead} with send_message what your steps send your area lead. Review stays independent: the review lead gives your proposal to a reviewer."
+                ),
+                None => line,
+            }
+        }
         (Role::Main, _) => format!(
             "fold started you as {}, the main agent of this project, as a supervised worker without a terminal. Read the project first, then handle what waits for you, one item per turn.",
             facts.name
@@ -521,6 +565,11 @@ pub fn first_turn(facts: &StartFacts<'_>) -> String {
             }
         }
     };
+    let line = if facts.knowledge {
+        format!("{line} {KNOWLEDGE_ON}")
+    } else {
+        line
+    };
     match facts
         .instructions
         .map(str::trim)
@@ -530,6 +579,10 @@ pub fn first_turn(facts: &StartFacts<'_>) -> String {
         None => line,
     }
 }
+
+/// The line of a first turn while the project has knowledge on.
+pub const KNOWLEDGE_ON: &str =
+    "Knowledge is on in this project: read KNOWLEDGE.md, next to the fold skill, and follow it.";
 
 /// What waits for a lead whose process starts again in its own session: for an area lead the ready tasks of its area in the ready order, for the review lead the open proposals that have no verdict on their current version and that no reviewer works on. A claim hides its task or proposal only while its worker runs or the same start runs it again, because a start moves the claim of a worker that has ended; a review claim also hides its proposal while fold owes its ended reviewer a resume for the newest version, since that reviewer gets the version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -659,6 +712,11 @@ mod tests {
                 .is_some_and(|hint| hint.contains("fld restart") && hint.contains("fld doctor"))
         );
         assert_eq!(restart_hint("exited"), None);
+        assert!(
+            restart_hint(codes::ACCOUNT_RUNTIME_MISMATCH).is_some_and(|hint| hint.starts_with(
+                "the project's account for the role's provider has no login of the role's harness"
+            ))
+        );
         for reason in [codes::ACCOUNT_NOT_FOUND, codes::ACCOUNTS_IO] {
             assert!(!needs_restart(reason), "{reason}");
             assert!(
@@ -1031,7 +1089,8 @@ mod tests {
             for wanted in [
                 "Read and search project files with the Read, Grep and Glob tools by absolute path in your workspace; a session without Grep or Glob runs one `grep` or `find` as below.",
                 "as `cd '<absolute path of your workspace>' && <one command>`; never chain more commands with `&&`, `;` or `|`.",
-                "opens a file for every word of an unquoted redirect target",
+                "never use a path with `..`",
+                "zsh, which does not split an unquoted `$var` and opens a file for every word of an unquoted redirect target: quote every path",
             ] {
                 assert!(prompt.contains(wanted), "{role}: {wanted}");
             }
@@ -1091,6 +1150,25 @@ mod tests {
             include_str!("roles/main_supervised.md")
                 .contains("read a human's message in a fold thread, quoted with `#m-<id>`")
         );
+    }
+
+    #[test]
+    fn a_granted_delegation_stands_for_the_plan_ok_and_each_role_knows_when_to_stop() {
+        assert!(main_prompt().contains(
+            "Then wait for an explicit OK to that version, or a granted delegation covering it."
+        ));
+        assert!(include_str!("roles/main_supervised.md").contains(
+            "Unless a person's grant of the goal version's delegation covers the plan and fold publishes it at once, wait for a human to approve and publish that exact version in Plan reviews."
+        ));
+        assert!(Role::TaskWorker.prompt().contains(
+            "When your approach fails, try another approach that the task allows. Stop for a human's authority or a real dependency, not for routine local verification."
+        ));
+        assert!(Role::Reviewer.prompt().contains(
+            "Each finding names a reproducible defect or a concrete code path; the author's agreement with your reading does not prove the code correct."
+        ));
+        assert!(Role::AreaLead.prompt().contains(
+            "While such a decision is pending, start no work that depends on it, and end your turn once no other work of your area can go on."
+        ));
     }
 
     #[test]
@@ -1155,8 +1233,8 @@ mod tests {
             "No person reads your terminal",
             "`AskUserQuestion`",
             "`asks_human` true",
-            "the plan (section 5), a revised plan (section 8) and a main-change diff",
-            "A human's explicit OK in that thread to the version you sent is the user's OK",
+            "approve and publish that exact version",
+            "An ordinary message or approval text cannot publish work",
             "Handle one item per turn",
             "Call `write_handoff`",
             "fold starts your next session only with that note",
@@ -1196,6 +1274,8 @@ mod tests {
             tasks: &[],
             proposals: &[],
             batch: None,
+            coordinator: None,
+            knowledge: false,
             instructions: None,
         });
         assert!(
@@ -1423,6 +1503,7 @@ mod tests {
             assert!(prompt.contains("`submit_review_fix`"));
             assert!(prompt.contains("The kind of fix decides, not its size."));
             assert!(prompt.contains("never resolve it yourself"));
+            assert!(prompt.contains("Edit files only in your own review checkout of one proposal"));
             assert!(prompt.contains("Never edit a batch checkout."));
             assert!(prompt.contains("still waits for the human after your approval"));
             assert!(prompt.contains(
@@ -1462,6 +1543,9 @@ mod tests {
                 .contains("parts that cover every changed file")
         );
         assert!(worker.contains("Wait for `checks.finished` with `wait_for_events`"));
+        assert!(worker.contains(
+            "do not edit the workspace files meanwhile: the first edit of a tracked file stops the run with the reason files_changed"
+        ));
         assert!(worker.contains("fold ends a `wait_for_events` after at most 270 s"));
         assert!(
             Role::Reviewer
@@ -1542,6 +1626,8 @@ mod tests {
             tasks: &[],
             proposals: &[],
             batch: None,
+            coordinator: None,
+            knowledge: false,
             instructions: None,
         });
         assert!(turn.contains("you never review a proposal yourself"));
@@ -1579,6 +1665,8 @@ mod tests {
             tasks: &[],
             proposals: &[],
             batch: None,
+            coordinator: None,
+            knowledge: false,
             instructions: None,
         });
         assert!(turn.contains("make a review plan with create_review_plan first"));
@@ -1605,6 +1693,8 @@ mod tests {
             tasks: &tasks,
             proposals: &proposals,
             batch,
+            coordinator: None,
+            knowledge: false,
             instructions: None,
         };
         let worker = first_turn(&facts(Role::TaskWorker, None));
@@ -1654,7 +1744,12 @@ mod tests {
     fn a_task_worker_syncs_to_continue_from_a_reviewer_version() {
         let prompt = Role::TaskWorker.prompt();
         assert!(prompt.contains("A reviewer may fix your proposal itself"));
-        assert!(prompt.contains("call `sync_workspace`: it writes that version into your files"));
+        assert!(prompt.contains(
+            "Before you work in the workspace again, call `sync_workspace`: it writes that version into your files"
+        ));
+        assert!(prompt.contains(
+            "until then `record_changes` and `update_proposal` fail with `workspace_write_unfinished`"
+        ));
     }
 
     #[test]
@@ -1780,6 +1875,8 @@ mod tests {
             tasks: &[],
             proposals: &[],
             batch: None,
+            coordinator: None,
+            knowledge: false,
             instructions: Some("  Start with the board.  "),
         });
         assert!(lead_turn.contains("area lead of area web"));
@@ -1792,10 +1889,46 @@ mod tests {
             tasks: &[task],
             proposals: &[],
             batch: None,
+            coordinator: None,
+            knowledge: false,
             instructions: Some(" "),
         });
         assert!(task_worker_turn.contains("task worker for T-4"));
         assert!(!task_worker_turn.contains("\n\n"));
+        assert!(!task_worker_turn.contains("compact team"));
+        let main = AgentName::parse("main").unwrap();
+        let direct_turn = first_turn(&StartFacts {
+            role: Role::TaskWorker,
+            name: &task_worker,
+            area: Some((&web, &label)),
+            tasks: &[task],
+            proposals: &[],
+            batch: None,
+            coordinator: Some(&main),
+            knowledge: false,
+            instructions: None,
+        });
+        assert!(
+            direct_turn.contains("main started you in the compact team, so send main with send_message what your steps send your area lead"),
+            "{direct_turn}"
+        );
+        assert!(direct_turn.contains("the review lead gives your proposal to a reviewer"));
+        assert!(!direct_turn.contains(KNOWLEDGE_ON));
+        let knowing = first_turn(&StartFacts {
+            role: Role::TaskWorker,
+            name: &task_worker,
+            area: Some((&web, &label)),
+            tasks: &[task],
+            proposals: &[],
+            batch: None,
+            coordinator: None,
+            knowledge: true,
+            instructions: Some("Start with the board."),
+        });
+        assert!(
+            knowing.contains(&format!("{KNOWLEDGE_ON}\n\nStart with the board.")),
+            "{knowing}"
+        );
         let reviewer_turn = first_turn(&StartFacts {
             role: Role::Reviewer,
             name: &task_worker,
@@ -1803,6 +1936,8 @@ mod tests {
             tasks: &[],
             proposals: &[proposal],
             batch: None,
+            coordinator: None,
+            knowledge: false,
             instructions: None,
         });
         assert!(reviewer_turn.contains("reviewer for P-2"));
@@ -1815,6 +1950,8 @@ mod tests {
             tasks: &[],
             proposals: &[proposal, other],
             batch: ReviewBatchId::from_number(7),
+            coordinator: None,
+            knowledge: false,
             instructions: None,
         });
         assert!(batch_turn.contains("reviewer for P-2, P-3"));
@@ -1830,6 +1967,8 @@ mod tests {
                 tasks: &[],
                 proposals: &[],
                 batch: None,
+                coordinator: None,
+                knowledge: false,
                 instructions: None,
             });
             assert!(turn.starts_with("fold started you as web-lead"));

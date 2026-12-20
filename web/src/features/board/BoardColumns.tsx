@@ -24,6 +24,7 @@ import {
   type ColumnSpec,
   type ColumnView,
 } from "./columns";
+import { useBoardScroll } from "./position";
 import { phoneHint, taskCountText } from "./view";
 
 const LOADING_CARDS = [0, 1, 2];
@@ -47,6 +48,7 @@ export interface PhoneColumns {
 }
 
 function Column({ frame }: { frame: ColumnFrame }) {
+  const scroll = useBoardScroll(frame.spec.status);
   return (
     <section
       aria-label={frame.spec.name}
@@ -69,7 +71,10 @@ function Column({ frame }: { frame: ColumnFrame }) {
           </span>
         </div>
       </Tooltip>
-      <div className="flex min-h-0 flex-1 flex-col gap-10 overflow-y-auto px-10 pt-4 pb-12">
+      <div
+        ref={scroll}
+        className="flex min-h-0 flex-1 flex-col gap-10 overflow-y-auto px-10 pt-4 pb-12"
+      >
         {frame.body}
       </div>
     </section>
@@ -85,6 +90,8 @@ function PhoneBoard({
 }) {
   const current =
     frames.find((frame) => frame.spec.status === phone.selected) ?? frames[0];
+  const tabs = useBoardScroll("tabs");
+  const scroll = useBoardScroll(phone.selected);
   return (
     <RadixTabs.Root
       value={current?.spec.status}
@@ -95,6 +102,7 @@ function PhoneBoard({
       className="flex min-h-0 flex-1 flex-col gap-10 px-12 pt-10"
     >
       <RadixTabs.List
+        ref={tabs}
         aria-label="Column"
         // Long counts or a narrow phone make the switch wider than the screen, so it scrolls sideways and its rings sit inside.
         className={cn(SEGMENT_LIST, "flex-nowrap overflow-x-auto bg-surface")}
@@ -131,7 +139,10 @@ function PhoneBoard({
               <span>{phoneHint(current.spec.name, current.hint)}</span>
               <span className="shrink-0 tabular-nums">{current.tasks}</span>
             </p>
-            <div className="flex min-h-0 flex-1 flex-col gap-10 overflow-y-auto pb-16">
+            <div
+              ref={scroll}
+              className="flex min-h-0 flex-1 flex-col gap-10 overflow-y-auto pb-16"
+            >
               {current.body}
             </div>
           </section>
@@ -148,11 +159,15 @@ function Layout({
   frames: readonly ColumnFrame[];
   phone: PhoneColumns | null;
 }) {
+  const scroll = useBoardScroll("columns");
   if (phone !== null) {
     return <PhoneBoard frames={frames} phone={phone} />;
   }
   return (
-    <div className="flex min-h-0 flex-1 gap-14 overflow-x-auto px-22 pt-10 pb-22">
+    <div
+      ref={scroll}
+      className="flex min-h-0 flex-1 gap-14 overflow-x-auto px-22 pt-10 pb-22"
+    >
       {frames.map((frame) => (
         <Column key={frame.spec.status} frame={frame} />
       ))}

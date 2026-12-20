@@ -63,6 +63,8 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::REVIEW_BATCH_NOT_FOUND
         | codes::PATH_NOT_TRACKED => Some(StatusCode::NOT_FOUND),
         codes::INVALID_REQUEST
+        | codes::GOAL_EVIDENCE_INVALID
+        | codes::FLOW_ORIGIN_INVALID
         | codes::INVALID_NAME
         | codes::INVALID_ID
         | codes::INVALID_PATH
@@ -90,6 +92,7 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::DRAFTER_REQUIRED
         | codes::ORCHESTRATOR_REQUIRED
         | codes::WORKER_PEER_REFUSED
+        | codes::MAIN_SESSION_PEER_REFUSED
         | codes::CLIENT_HEADER_REQUIRED
         | codes::PROJECT_NOT_SHARED
         | codes::SHARED_COMMAND_REFUSED
@@ -117,6 +120,28 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::WORKSPACE_NOT_ACTIVE
         | codes::HUMAN_REVIEW_ALREADY_SET
         | codes::STALE_VERSION
+        | codes::GOAL_VERSION_STALE
+        | codes::GOAL_REQUEST_CONFLICT
+        | codes::GOAL_NOT_PENDING
+        | codes::GOAL_NOT_APPROVED
+        | codes::MILESTONE_BLOCKED
+        | codes::PLAN_VERSION_STALE
+        | codes::PLAN_REQUEST_CONFLICT
+        | codes::PLAN_DECISION_CONFLICT
+        | codes::PLAN_APPROVAL_REQUIRED
+        | codes::GOAL_EVIDENCE_STALE
+        | codes::GOAL_EVIDENCE_BLOCKED
+        | codes::FLOW_ORIGIN_STALE
+        | codes::FLOW_ORIGIN_CONFLICT
+        | codes::MAIN_MESSAGE_CONFLICT
+        | codes::MAIN_UNAVAILABLE
+        | codes::DELEGATION_EXCEEDED
+        | codes::DELEGATION_INACTIVE
+        | codes::RETRY_LIMIT_REACHED
+        | codes::AMENDMENT_TARGET_STARTED
+        | codes::ADOPTION_CONFLICT
+        | codes::GOAL_PAUSED
+        | codes::GOAL_CANCELLED
         | codes::CHANGES_REQUESTED
         | codes::NOT_APPROVED
         | codes::HUMAN_APPROVAL_MISSING
@@ -162,9 +187,10 @@ fn status_of(code: &str) -> Option<StatusCode> {
         | codes::CHECKLIST_DENIED => Some(StatusCode::FORBIDDEN),
         codes::CHECKLIST_AMBIGUOUS => Some(StatusCode::CONFLICT),
         codes::HUMAN_EDIT_DENIED => Some(StatusCode::FORBIDDEN),
-        codes::WORKER_BUSY | codes::VERSION_UNCHANGED | codes::NOT_WORKSPACE_OWNER => {
-            Some(StatusCode::CONFLICT)
-        }
+        codes::WORKER_BUSY
+        | codes::VERSION_UNCHANGED
+        | codes::NOT_WORKSPACE_OWNER
+        | codes::REVIEW_CLAIM_REQUIRED => Some(StatusCode::CONFLICT),
         codes::FILE_NOT_EDITABLE => Some(StatusCode::UNPROCESSABLE_ENTITY),
         codes::TASK_KIND_MISMATCH
         | codes::TASK_NOT_DONE
@@ -183,9 +209,10 @@ fn status_of(code: &str) -> Option<StatusCode> {
         codes::CHECK_RUN_ENDED => Some(StatusCode::CONFLICT),
         codes::CHECK_CANCEL_DENIED => Some(StatusCode::FORBIDDEN),
         codes::CHECKS_FILE_INVALID => Some(StatusCode::UNPROCESSABLE_ENTITY),
-        codes::CHECKS_RUNNING | codes::PROJECT_WORKERS_RUNNING | codes::UPDATE_CHECKS_RUNNING => {
-            Some(StatusCode::CONFLICT)
-        }
+        codes::CHECKS_RUNNING
+        | codes::CHECKS_REPEATED_FAILURE
+        | codes::PROJECT_WORKERS_RUNNING
+        | codes::UPDATE_CHECKS_RUNNING => Some(StatusCode::CONFLICT),
         codes::ASK_NOT_OPEN => Some(StatusCode::CONFLICT),
         codes::ASK_CLOSE_DENIED => Some(StatusCode::FORBIDDEN),
         codes::ASK_REOPEN_DENIED => Some(StatusCode::FORBIDDEN),
@@ -208,9 +235,20 @@ fn status_of(code: &str) -> Option<StatusCode> {
         codes::INVALID_ACCOUNT_NAME | codes::INVALID_ACCOUNT_TOKEN => Some(StatusCode::BAD_REQUEST),
         codes::ACCOUNT_NOT_FOUND => Some(StatusCode::NOT_FOUND),
         codes::ACCOUNT_IN_USE => Some(StatusCode::CONFLICT),
+        codes::ACCOUNT_RUNTIME_MISMATCH
+        | codes::OMP_MODEL_NOT_LISTED
+        | codes::OMP_EFFORT_NOT_LISTED
+        | codes::OMP_ROUTE_CHANGED => Some(StatusCode::CONFLICT),
+        codes::EXPERIMENT_NOT_FOUND => Some(StatusCode::NOT_FOUND),
+        codes::EXPERIMENT_RUNNING | codes::EXPERIMENT_DECIDED => Some(StatusCode::CONFLICT),
+        codes::KNOWLEDGE_CLOSED | codes::KNOWLEDGE_OFF => Some(StatusCode::CONFLICT),
         codes::ACCOUNTS_IO => Some(StatusCode::INTERNAL_SERVER_ERROR),
         codes::ACCOUNT_EXISTS => Some(StatusCode::CONFLICT),
-        codes::ACCOUNT_RESERVED => Some(StatusCode::BAD_REQUEST),
+        codes::ACCOUNT_RESERVED | codes::PAID_CHECK_UNCONFIRMED => Some(StatusCode::BAD_REQUEST),
+        codes::ACCOUNT_DISABLED
+        | codes::ACCOUNT_DRAINING
+        | codes::ACCOUNT_IDENTITY_CHANGED
+        | codes::ACCOUNT_TOKEN_REJECTED => Some(StatusCode::CONFLICT),
         _ => None,
     }
 }
@@ -367,6 +405,13 @@ mod tests {
     fn mapped_codes_keep_their_code_and_unmapped_codes_become_internal() {
         for (code, status) in [
             (codes::NOT_FOUND, StatusCode::NOT_FOUND),
+            (codes::DELEGATION_EXCEEDED, StatusCode::CONFLICT),
+            (codes::DELEGATION_INACTIVE, StatusCode::CONFLICT),
+            (codes::RETRY_LIMIT_REACHED, StatusCode::CONFLICT),
+            (codes::AMENDMENT_TARGET_STARTED, StatusCode::CONFLICT),
+            (codes::ADOPTION_CONFLICT, StatusCode::CONFLICT),
+            (codes::GOAL_PAUSED, StatusCode::CONFLICT),
+            (codes::GOAL_CANCELLED, StatusCode::CONFLICT),
             (codes::CHECK_RUN_NOT_FOUND, StatusCode::NOT_FOUND),
             (codes::CHECK_RUN_ENDED, StatusCode::CONFLICT),
             (codes::CHECK_CANCEL_DENIED, StatusCode::FORBIDDEN),
@@ -386,6 +431,7 @@ mod tests {
             (codes::NOTIFY_SETTINGS_IO, StatusCode::INTERNAL_SERVER_ERROR),
             (codes::CHECKS_FILE_INVALID, StatusCode::UNPROCESSABLE_ENTITY),
             (codes::CHECKS_RUNNING, StatusCode::CONFLICT),
+            (codes::CHECKS_REPEATED_FAILURE, StatusCode::CONFLICT),
             (codes::UPDATE_CHECKS_RUNNING, StatusCode::CONFLICT),
             (codes::INVALID_TASK_KIND, StatusCode::BAD_REQUEST),
             (codes::TASK_REOPEN_REASON_MISSING, StatusCode::BAD_REQUEST),
@@ -424,6 +470,7 @@ mod tests {
             (codes::HOST_NOT_ALLOWED, StatusCode::FORBIDDEN),
             (codes::CLIENT_HEADER_REQUIRED, StatusCode::FORBIDDEN),
             (codes::WORKER_PEER_REFUSED, StatusCode::FORBIDDEN),
+            (codes::MAIN_SESSION_PEER_REFUSED, StatusCode::FORBIDDEN),
             (codes::HUMAN_REQUIRED, StatusCode::FORBIDDEN),
             (codes::ACTOR_CANNOT_CLAIM, StatusCode::FORBIDDEN),
             (codes::GIT_NOT_FOUND, StatusCode::SERVICE_UNAVAILABLE),
@@ -503,6 +550,7 @@ mod tests {
             (codes::WORKER_BUSY, StatusCode::CONFLICT),
             (codes::VERSION_UNCHANGED, StatusCode::CONFLICT),
             (codes::NOT_WORKSPACE_OWNER, StatusCode::CONFLICT),
+            (codes::REVIEW_CLAIM_REQUIRED, StatusCode::CONFLICT),
             (codes::FILE_NOT_EDITABLE, StatusCode::UNPROCESSABLE_ENTITY),
             (codes::TASK_ON_HOLD, StatusCode::CONFLICT),
             (codes::SETUP_PREFLIGHT_FAILED, StatusCode::CONFLICT),

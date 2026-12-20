@@ -7,10 +7,15 @@ import {
   batch,
   member,
   permissionQuestion,
+  providerAccount,
   workerList,
   workerProcess,
 } from "@/test/workers";
 import {
+  accountCell,
+  filterTeam,
+  isFilteredTeam,
+  teamAccounts,
   actorAgent,
   areaLabel,
   areaNote,
@@ -20,6 +25,7 @@ import {
   batchedProposals,
   contextText,
   costText,
+  workerCost,
   errorHoverText,
   groupName,
   hasNoLeads,
@@ -65,6 +71,9 @@ function card(
 function input(fields: Partial<TeamInput> = {}): TeamInput {
   return {
     workers: workerList(),
+    stale: false,
+    checkingSettings: false,
+    checkingBatches: false,
     agents: [],
     questions: [],
     steps: {},
@@ -80,6 +89,9 @@ describe("numbers", () => {
   it("words cost to the cent and context in thousands", () => {
     expect(costText(5_870_000)).toBe("$5.87");
     expect(costText(0)).toBe("$0.00");
+    expect(workerCost({ turns: 0, cost_micro_usd: 0 })).toBe("$0.00");
+    expect(workerCost({ turns: 3, cost_micro_usd: 0 })).toBe("Unavailable");
+    expect(workerCost({ turns: 3, cost_micro_usd: 10_000 })).toBe("$0.01");
     expect(contextText(164_000)).toBe("164k");
     expect(contextText(640)).toBe("640");
     expect(contextText(0)).toBe("-");
@@ -248,8 +260,20 @@ describe("steps", () => {
 
   it("reads a role's model from the project config", () => {
     const roles = [
-      { role: "area_lead", cache_ttl: "1h", model: "opus" },
-      { role: "task_worker", cache_ttl: "5m", model: null },
+      {
+        role: "area_lead",
+        runtime: "claude",
+        cache_ttl: "1h",
+        effort: null,
+        model: "opus",
+      },
+      {
+        role: "task_worker",
+        runtime: "claude",
+        cache_ttl: "5m",
+        effort: null,
+        model: null,
+      },
     ] as const;
     expect(roleModel(roles, "area_lead")).toBe("opus");
     expect(roleModel(roles, "task_worker")).toBeNull();
@@ -262,7 +286,12 @@ describe("steps", () => {
         }),
       }),
     );
-    expect(group?.rows[0]?.model).toBe("opus");
+    // A configured role model is not a launch or a model report.
+    expect(group?.rows[0]?.model).toBe("-");
+    expect(group?.rows[0]?.launch).toContainEqual([
+      "Launch",
+      "No binding recorded",
+    ]);
   });
 
   it("shows a paused worker as paused, with no Stop, until the resume", () => {
@@ -285,7 +314,7 @@ describe("steps", () => {
     );
     expect(group?.rows[0]).toMatchObject({
       pill: { label: "paused", tone: "paused" },
-      step: { text: "paused · resumes in its own session" },
+      step: { text: "waiting for the project to resume" },
       stop: null,
     });
     expect(pillSpec("paused").fill).toBe("bg-warn-soft");
@@ -471,11 +500,184 @@ describe("steps", () => {
     expect(fine?.rows[0]?.errorInStep).toBe(false);
   });
 
-  it("words the earlier sessions of an open row", () => {
+  it("offers a reviewer handoff for a single free proposal, never for a batch or a stale binding", () => {
+    const reviewer = workerProcess("review-3", {
+      role: "reviewer",
+      area: null,
+      state: "idle",
+      proposals: ["P-3"],
+      planned_runtime: "claude",
+      planned_model: "sonnet",
+      route: {
+        runtime: "claude",
+        account: "default",
+        running: true,
+        native: false,
+      },
+    });
+    const data = input({
+      human: "ana",
+      workers: workerList({
+        workers: [reviewer],
+        providers: [
+          providerAccount("anthropic", "default", ["default"]),
+          providerAccount("openai-codex", "gpt-1", ["gpt-1"]),
+        ],
+        roles: [
+          {
+            role: "reviewer",
+            runtime: "omp",
+            model: "openai-codex/gpt-6.3-astra",
+            cache_ttl: "1h",
+            effort: null,
+          },
+        ],
+      }),
+    });
+    const handoff = (state: TeamInput) =>
+      teamGroups(state).find((group) => group.kind === "review")?.rows[0]
+        ?.handoff;
+    expect(handoff(data)?.blocked).toBeNull();
+    expect(
+      handoff({ ...data, batches: [batch({ members: [member("P-3")] })] })
+        ?.blocked,
+    ).toContain("outside a review batch");
+    expect(handoff({ ...data, stale: true })?.blocked).toContain(
+      "current worker",
+    );
+    expect(
+      handoff({
+        ...data,
+        workers: { ...data.workers, workers: [{ ...reviewer, route: null }] },
+      }),
+    ).toBeNull();
+  });
+
+  it("offers a stopped or failed assignment the saved settings with its old and new route", () => {
+    const route = {
+      runtime: "omp" as const,
+      account: "gpt-1",
+      model: "openai-codex/gpt-6.3-astra",
+      running: false,
+      native: false,
+    };
+    const reviewer = workerProcess("review-3", {
+      role: "reviewer",
+      area: null,
+      state: "stopped",
+      proposals: ["P-3"],
+      planned_runtime: "omp",
+      planned_model: "openai-codex/gpt-6.3-astra",
+      route,
+    });
+    const data = input({
+      human: "ana",
+      workers: workerList({
+        workers: [reviewer],
+        providers: [
+          providerAccount("anthropic", "work-a", ["default", "work-a"]),
+          providerAccount("openai-codex", "gpt-1", ["gpt-1"]),
+        ],
+        roles: [
+          {
+            role: "reviewer",
+            runtime: "claude",
+            model: "opus",
+            cache_ttl: "1h",
+            effort: null,
+          },
+        ],
+      }),
+    });
+    const handoff = (worker: typeof reviewer) =>
+      teamGroups({
+        ...data,
+        workers: { ...data.workers, workers: [worker] },
+      }).find((group) => group.kind === "review")?.rows[0]?.handoff;
+    const stopped = handoff(reviewer);
+    expect(stopped?.atRest).toBe(true);
+    expect(stopped?.blocked).toBeNull();
+    expect(stopped?.source).toBe(
+      "omp · openai-codex/gpt-6.3-astra · OpenAI Codex · gpt-1 (omp)",
+    );
+    expect(stopped?.destination).toBe(
+      "Claude Code · opus · Anthropic · work-a (Claude Code)",
+    );
+    expect(stopped?.body).toEqual({
+      expected_session: reviewer.session_id,
+      expected_runtime: "claude",
+      expected_model: "opus",
+      expected_account: "work-a",
+    });
+    const failed = handoff({ ...reviewer, state: "failed", route: null });
+    expect(failed?.atRest).toBe(true);
+    expect(failed?.source).toBe(
+      "omp · openai-codex/gpt-6.3-astra · OpenAI Codex · gpt-1 (omp)",
+    );
+    // A running worker without its attached process keeps waiting for the daemon's facts.
+    expect(
+      handoff({
+        ...reviewer,
+        state: "idle",
+        route: { ...route, running: false },
+      }),
+    ).toBeNull();
+    const working = handoff({
+      ...reviewer,
+      state: "working",
+      route: { ...route, running: true },
+    });
+    expect(working?.atRest).toBe(false);
+    expect(working?.blocked).toBe("Wait until the worker is idle.");
+  });
+
+  it("shows where omp sends an assignment's requests once omp reported it", () => {
+    const reviewer = (planned_destination?: {
+      api: string;
+      base_url: string;
+    }) =>
+      workerProcess("reviewer", {
+        role: "reviewer",
+        area: null,
+        proposals: ["P-3"],
+        planned_runtime: "omp",
+        planned_model: "anthropic/claude-opus-5-5",
+        ...(planned_destination ? { planned_destination } : {}),
+      });
+    const launch = (row: ReturnType<typeof reviewer>) =>
+      teamGroups(input({ workers: workerList({ workers: [row] }) })).find(
+        (group) => group.kind === "review",
+      )?.rows[0]?.launch;
+    expect(
+      launch(
+        reviewer({
+          api: "anthropic-messages",
+          base_url: "https://api.anthropic.com",
+        }),
+      ),
+    ).toContainEqual([
+      "Destination",
+      "anthropic-messages · https://api.anthropic.com",
+    ]);
+    expect(launch(reviewer())?.some(([label]) => label === "Destination")).toBe(
+      false,
+    );
+  });
+
+  it("keeps the previous account with its session and leaves older unknown accounts unknown", () => {
     expect(sessionsFact([])).toBe("first session");
-    expect(sessionsFact(["2a8f6309-aaaa-bbbb"])).toBe("1 earlier: 2a8f6309");
-    expect(sessionsFact(["2a8f6309-aaaa", "d94cb4d2-bbbb"])).toBe(
-      "2 earlier: 2a8f6309, d94cb4d2",
+    expect(
+      sessionsFact([
+        { session_id: "2a8f6309-aaaa", ended_at: 1, reason: "lost" },
+        {
+          session_id: "d94cb4d2-bbbb",
+          ended_at: 2,
+          reason: "account_changed",
+          account: "work-a",
+        },
+      ]),
+    ).toBe(
+      "2a8f6309 · account unknown · session lost; d94cb4d2 · work-a · binding changed · new session, same assignment",
     );
   });
 
@@ -913,5 +1115,81 @@ describe("teamGroups", () => {
     );
     expect(askingRow(groups, questions, "pq-3")?.name).toBe("web-lead");
     expect(askingRow(groups, questions, "pq-9")).toBeNull();
+  });
+});
+
+describe("team account column and filters", () => {
+  const route = (account: string, running = true) => ({
+    account,
+    native: false,
+    running,
+    runtime: "claude" as const,
+  });
+  const workers = [
+    workerProcess("web-lead", { route: route("work-b") }),
+    workerProcess("web-1", {
+      role: "task_worker",
+      route: route("work-a", false),
+      waits_for: "usage_limit",
+      state: "idle",
+    }),
+    workerProcess("web-2", { role: "task_worker", route: route("work-a") }),
+    workerProcess("web-3", {
+      role: "task_worker",
+      parked: { by: "web-lead", since: 1, wait_for: "my go" },
+      state: "stopped",
+    }),
+  ];
+  const groups = () =>
+    teamGroups(
+      input({
+        workers: workerList({
+          workers,
+          providers: [
+            providerAccount("anthropic", "work-b", ["work-a", "work-b"]),
+          ],
+        }),
+        questions: [permissionQuestion({ worker: "web-2" })],
+      }),
+    );
+
+  it("names the account of the latest launch beside a different selection", () => {
+    const rows = groups()[0]?.rows ?? [];
+    expect(rows.map((row) => row.account)).toEqual([
+      { name: "work-b", running: true, selected: null },
+      { name: "work-a", running: false, selected: "work-b" },
+      { name: "work-a", running: true, selected: "work-b" },
+      null,
+    ]);
+    expect(rows.map((row) => row.waiting)).toEqual([false, true, true, true]);
+    expect(accountCell(rows[0]?.account ?? null)).toEqual({
+      name: "work-b",
+      note: null,
+    });
+    expect(accountCell(rows[1]?.account ?? null)).toEqual({
+      name: "work-a",
+      note: "last launch · selected work-b",
+    });
+    expect(accountCell(null)).toEqual({ name: "-", note: null });
+    expect(teamAccounts(groups())).toEqual(["work-a", "work-b"]);
+  });
+
+  it("keeps only the rows a filter matches, and leaves out a group without one", () => {
+    const all = groups();
+    expect(isFilteredTeam({})).toBe(false);
+    expect(filterTeam(all, {})).toEqual(all);
+    const names = (filter: Parameters<typeof filterTeam>[1]) =>
+      filterTeam(all, filter).flatMap((group) =>
+        group.rows.map((row) => row.name),
+      );
+    expect(names({ account: "work-a" })).toEqual(["web-1", "web-2"]);
+    expect(names({ waiting: true })).toEqual(["web-1", "web-2", "web-3"]);
+    expect(names({ waiting: true, account: "work-a" })).toEqual([
+      "web-1",
+      "web-2",
+    ]);
+    expect(names({ agent: "web-3" })).toEqual(["web-3"]);
+    expect(isFilteredTeam({ agent: "web-3" })).toBe(true);
+    expect(filterTeam(all, { account: "nobody" })).toEqual([]);
   });
 });

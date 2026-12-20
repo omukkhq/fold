@@ -16,7 +16,7 @@ use crate::socket::SocketPeer;
 /// The header every CLI command sends over the Unix socket.
 pub const HUMAN_HEADER: &str = "x-fold-human";
 
-/// The named human behind a request, registered in the host registry on first use. On a shared project's socket it is the human of the peer's uid that the socket's gate admitted, whatever `x-fold-human` says. Over the daemon's socket the name comes only from `x-fold-human`, never from a process under a worker that fold started or under a check command that fold runs, and never names a human that another account owns. Over HTTP it comes only from the live session that `fold_session` names, on loopback too: an agent runs as the host's user and can reach a loopback port, so a name that a request states itself, in a header or a cookie, would let it act as any human.
+/// The named human behind a request, registered in the host registry on first use. On a shared project's socket it is the human of the peer's uid that the socket's gate admitted, whatever `x-fold-human` says. Over the daemon's socket the name comes only from `x-fold-human`, never from a process under a worker that fold started or under a check command that fold runs, and never names a human that another account owns. On either socket, a process under a personal main session's Claude Code process names a human only for a read that takes an `Option<Human>`, never for a route that requires one. Over HTTP it comes only from the live session that `fold_session` names, on loopback too: an agent runs as the host's user and can reach a loopback port, so a name that a request states itself, in a header or a cookie, would let it act as any human.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Human(pub HumanName);
 
@@ -30,7 +30,7 @@ impl FromRequestParts<AppState> for Human {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-        named(parts, state).await?.ok_or_else(|| {
+        named(parts, state, true).await?.ok_or_else(|| {
             FoldError::new(
                 codes::HUMAN_NAME_REQUIRED,
                 "the request does not name a human",
@@ -41,7 +41,7 @@ impl FromRequestParts<AppState> for Human {
     }
 }
 
-/// A read that shows more to a named human, such as what waits for them, and the same as before to a request that names none. A name that is malformed, or claimed from a worker's process tree, is still refused.
+/// A read that shows more to a named human, such as what waits for them, and the same as before to a request that names none. A name that is malformed, or claimed from a worker's process tree, is still refused; a personal main session's process reads as the human it names.
 impl OptionalFromRequestParts<AppState> for Human {
     type Rejection = ApiError;
 
@@ -49,14 +49,18 @@ impl OptionalFromRequestParts<AppState> for Human {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Option<Self>, ApiError> {
-        named(parts, state).await
+        named(parts, state, false).await
     }
 }
 
-async fn named(parts: &Parts, state: &AppState) -> Result<Option<Human>, ApiError> {
+/// `decides` is true for a route that requires a human.
+async fn named(parts: &Parts, state: &AppState, decides: bool) -> Result<Option<Human>, ApiError> {
     let raw = match parts.extensions.get::<Transport>() {
-        // The gate made or found this human from the peer's uid; the header plays no part.
+        // The gate made or found this human from the peer's uid; the header plays no part. The gate refused a worker's process already, for reads too.
         Some(Transport::Shared) => {
+            if decides {
+                refuse_peer(parts, state, true).await?;
+            }
             return Ok(parts
                 .extensions
                 .get::<SharedHuman>()
@@ -66,7 +70,7 @@ async fn named(parts: &Parts, state: &AppState) -> Result<Option<Human>, ApiErro
             let Some(raw) = header_name(parts)? else {
                 return Ok(None);
             };
-            refuse_worker_peer(parts, state).await?;
+            refuse_peer(parts, state, decides).await?;
             let name = HumanName::parse(&raw).map_err(FoldError::from)?;
             let name = sharing::owner_socket_human(
                 &state.registry,
@@ -90,26 +94,35 @@ async fn named(parts: &Parts, state: &AppState) -> Result<Option<Human>, ApiErro
     Ok(Some(Human(name)))
 }
 
-/// A worker's Bash and a check command run as the host's user and can set `FOLD_HUMAN`, so the kernel's peer pid decides instead.
-pub(crate) async fn refuse_worker_peer(parts: &Parts, state: &AppState) -> Result<(), ApiError> {
+/// A worker's Bash, a check command and the main agent's Bash run as the host's user and can set `FOLD_HUMAN`, so the kernel's peer pid decides instead. `decides` is true for a route that requires a human, which a personal main session's process is refused too.
+pub(crate) async fn refuse_peer(
+    parts: &Parts,
+    state: &AppState,
+    decides: bool,
+) -> Result<(), ApiError> {
     let pid = parts
         .extensions
         .get::<SocketPeer>()
         .and_then(|peer| peer.pid);
-    refuse_worker_pid(state, pid).await
+    refuse_pid(state, pid, decides).await
 }
 
-/// [`refuse_worker_peer`] for the kernel's peer pid `pid`.
-pub(crate) async fn refuse_worker_pid(state: &AppState, pid: Option<u32>) -> Result<(), ApiError> {
-    let worker = peers::peer_worker(&state.projects, pid).await?;
-    if let Some(worker) = &worker {
+/// [`refuse_peer`] for the kernel's peer pid `pid`.
+pub(crate) async fn refuse_pid(
+    state: &AppState,
+    pid: Option<u32>,
+    decides: bool,
+) -> Result<(), ApiError> {
+    let peer = peers::human_peer(&state.projects, &state.registry, pid).await?;
+    let refused = policy::can_name_human(peer, decides).map_err(FoldError::from);
+    if refused.is_err() {
         tracing::warn!(
-            project = worker.project,
-            worker = worker.agent.as_ref().map(fold_core::AgentName::as_str),
-            "refused x-fold-human from a worker's or a check's process tree"
+            ?peer,
+            pid,
+            "refused x-fold-human from an agent's process tree"
         );
     }
-    policy::can_name_human(worker.is_some()).map_err(FoldError::from)?;
+    refused?;
     Ok(())
 }
 

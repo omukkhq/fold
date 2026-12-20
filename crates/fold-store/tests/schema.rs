@@ -24,7 +24,9 @@ INSERT INTO workspaces (id, number, task_id, worker_id, kind, path, base_revisio
 INSERT INTO review_batch_lines (workspace_id, member_id, path, start_line, end_line, member_start_line) VALUES (2, 1, 'a.rs', 1, 1, 1);
 INSERT INTO review_batch_comments (id, batch_id, number, body, created_at) VALUES (1, 1, 1, 'b', 0);
 INSERT INTO handoffs (agent_id, session_id, body, created_at) VALUES (1, 's', 'b', 0);
-INSERT INTO worker_processes (id, agent_id, role, session_id, state, started_by, started_at) VALUES (1, 1, 'review_lead', 's-1', 'working', 'human:ana', 0);
+INSERT INTO worker_processes (id, agent_id, role, session_id, state, started_by, started_at) VALUES (1, 1, 'review_lead', 's-1', 'starting', 'human:ana', 0);
+INSERT INTO worker_session_routes (worker_process_id, session_id, started_at, account) VALUES (1, 's-1', 0, 'default');
+UPDATE worker_processes SET state = 'working' WHERE id = 1;
 INSERT INTO worker_permission_questions (id, number, kind, worker_process_id, session_id, request_id, tool, input, created_at) VALUES (1, 1, 'tool', 1, 's-1', 'r-1', 'Bash', '{}', 0), (2, NULL, 'ask', 1, 's-1', 'r-2', 'AskUserQuestion', '{}', 0), (3, 2, 'tool', 1, 's-1', 'r-3', 'Bash', '{}', 0);
 INSERT INTO worker_permission_answers (question_id, behavior, answered_by, created_at) VALUES (1, 'allow', 'human:ana', 0);
 INSERT INTO worker_permission_closures (question_id, created_at) VALUES (3, 0);
@@ -59,10 +61,105 @@ INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, kind) 
 INSERT INTO completions (task_id, kind, created_at) VALUES (3, 'human', 0);
 INSERT INTO task_reopens (task_id, completion_id, reopened_by_human, created_at) VALUES (3, (SELECT id FROM completions WHERE task_id = 3), 'ana', 0);
 INSERT INTO tasks (id, number, title, created_by, created_at, updated_at, feature) VALUES (4, 4, 'four', 'ana', 0, 0, 1);
-INSERT INTO flow_tests (task_id, passed, evidence, recorded_by_human, created_at) VALUES (4, 1, 'the flow works', 'ana', 0);
+INSERT INTO flow_test_captures(id,revision_id,completion_id,captured_at,task_id,human) VALUES(1,1,(SELECT MAX(id) FROM completions),0,4,'ana');
+INSERT INTO flow_test_origins(origin,capture_id) VALUES('abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',1);
+INSERT INTO flow_tests(task_id,passed,evidence,recorded_by_human,created_at,origin) VALUES(4,1,'the flow works','ana',0,'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG');
+INSERT INTO flow_test_notices(task_id,completion_id) VALUES(4,(SELECT MAX(id) FROM completions));
+INSERT INTO goals (id, number, owner, created_at) VALUES (1, 1, 'human:ana', 0);
+INSERT INTO milestones (number, goal_id, key, created_at) VALUES (1, 1, 'start', 0), (2, 1, 'finish', 0);
+INSERT INTO goal_boundaries (goal_id, version, section, position, text) VALUES (1, 1, 'constraint', 1, 'offline');
+INSERT INTO goal_criteria (goal_id, version, key, position, required, proof, expect, target) VALUES (1, 1, 'C1', 1, 1, 'human', 'works', '');
+INSERT INTO milestone_versions (goal_id, version, key, position, outcome) VALUES (1, 1, 'start', 1, 'start'), (1, 1, 'finish', 2, 'finish');
+INSERT INTO milestone_criteria (goal_id, version, milestone_key, position, criterion_key) VALUES (1, 1, 'finish', 1, 'C1');
+INSERT INTO milestone_needs (goal_id, version, milestone_key, position, needs_key) VALUES (1, 1, 'finish', 1, 'start');
+INSERT INTO goal_delegations VALUES (1, 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 1, 1, 1, 0, 0, 1, 0, 5, 3, 2, NULL, NULL);
+INSERT INTO goal_delegation_areas VALUES (1, 1, 'backend');
+INSERT INTO goal_delegation_kinds VALUES (1, 1, 'proposal');
+INSERT INTO goal_delegation_models VALUES (1, 1, 'opus');
+INSERT INTO goal_delegation_review_areas VALUES (1, 1, 'backend');
+INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key) VALUES (1, 1, 'works offline', '', 'human:ana', 0, 'first');
+INSERT INTO goal_submissions VALUES (1, 1, 'main', 0);
+INSERT INTO goal_decisions VALUES (1, 1, 'approve', 'human:ana', 0, NULL);
+INSERT INTO goal_controls (goal_id, action, version, actor, reason, request_key, created_at) VALUES (1, 'pause', 1, 'human:ana', 'wait', 'pause-1', 0);
+INSERT INTO goal_review_receipts VALUES ('main', 'submit', 1, 1, NULL, 0), ('human:ana', 'approve', 1, 1, 'approve', 0);
+INSERT INTO goal_delegation_grants (goal_id, version, digest, granted_by, created_at) VALUES (1, 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'human:ana', 0);
+INSERT INTO goal_delegation_revocations VALUES (1, 1, 'human:ana', 'stop', 0);
+INSERT INTO plan_candidates(name,version,summary,author,created_at,command,review_all,request_key) VALUES ('sample',1,'s','frontend',0,'[{\"key\":\"one\"}]',0,'sample');
+INSERT INTO plan_candidate_tasks(name,version,position,key,task_number) VALUES ('sample',1,1,'one',1);
+INSERT INTO plan_decisions(name,version,action,actor,created_at) VALUES ('sample',1,'approve_and_publish','human:ana',0);
+INSERT INTO plan_operations(name,version,position,op,task_number,needs_number) VALUES ('fix',1,1,'order',1,2);
+INSERT INTO plan_candidate_criteria VALUES ('fix',1,'C1');
+INSERT INTO plan_candidate_exposure VALUES ('fix',1,'provider','openai-codex');
+INSERT INTO plan_candidate_spend VALUES ('fix',1,5);
+INSERT INTO plan_candidates(name,version,summary,author,created_at,goal_id,goal_version,milestone_key,expected_plan_revision,command,review_all,request_key,kind,reason) VALUES ('fix',1,'s','main',0,1,1,'start',0,'[]',0,'fix','amendment','reorder');
+INSERT INTO plan_operations(name,version,position,op,task_number) VALUES ('take',1,1,'adopt',1);
+INSERT INTO plan_candidates(name,version,summary,author,created_at,goal_id,goal_version,milestone_key,expected_plan_revision,command,review_all,request_key,kind,reason) VALUES ('take',1,'s','human:ana',0,1,1,'start',0,'[]',0,'take','adoption','adopt');
+INSERT INTO milestone_adoptions(name,version,position,task_number) VALUES ('take',1,1,1);
+INSERT INTO plan_decisions(name,version,action,actor,created_at,milestone_number,expected_plan_revision) VALUES ('take',1,'approve_and_publish','human:ana',0,1,0);
+INSERT INTO milestone_task_moves(task_number,kind,milestone_number,goal_version,from_milestone_number,plan_revision,actor,reason,request_key,created_at) VALUES (1,'transfer',2,1,1,0,'human:ana','belongs to finish','move-1',0);
+INSERT INTO goal_verification_notices VALUES (1,1,'C1','scope',0);
+INSERT INTO criterion_evidence(goal_id,version,criterion_key,number,actor,created_at,passed,revision_number,note,scope,request_key) VALUES (1,1,'C1',1,'human:ana',0,1,1,'verified','scope','proof');
+INSERT INTO milestone_verifications VALUES (1,1,'finish','scope',0);
+INSERT INTO goal_outcome_proof VALUES (1,1,'C1',1);
+INSERT INTO goal_outcomes VALUES (1,1,1,0);
+INSERT INTO agent_tags (agent_id,tag,created_at) VALUES (1,'main',0);
+INSERT INTO messages (id,number,thread_id,sender_kind,sender_human,body,created_at) VALUES (13,13,13,'human','ana','hello',0);
+INSERT INTO message_recipients (message_id,worker_id,addressed_as) VALUES (13,1,'agent');
+INSERT INTO main_conversations (human,submission_id,message_number) VALUES ('ana','send-1',13);
+INSERT INTO verification_obligations VALUES (1,1,'C1','human','','proof_due',NULL,0);
+INSERT INTO goal_wakes VALUES (1,1,'needs_plan:MS-1',1,0);
+INSERT INTO goals (id, number, owner, created_at) VALUES (2, 2, 'human:ana', 0);
+INSERT INTO goal_delegations VALUES (2, 1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 2, 1, 1, 0, 0, 1, 0, 5, 3, 2, NULL, 100);
+INSERT INTO goal_delegation_providers VALUES (2, 1, 'openai-codex');
+INSERT INTO goal_delegation_payers VALUES (2, 1, 'work');
+INSERT INTO goal_delegation_resources VALUES (2, 1, 'bucket');
+INSERT INTO goal_versions (goal_id, version, outcome, rationale, created_by, created_at, request_key) VALUES (2, 1, 'bounded', '', 'human:ana', 0, 'second');
+INSERT INTO team_modes (mode,set_by,created_at) VALUES ('compact','human:ana',0);
+INSERT INTO knowledge_entries (id,number,kind,title,body,scope,revision_id,task_id,recorded_by,created_at) VALUES (1,1,'observation','t','b','project',1,1,'frontend',0),(2,2,'observation','t2','b2','project',1,1,'frontend',0);
+INSERT INTO knowledge_decisions (entry_id,action,superseded_by_id,decided_by,created_at) VALUES (1,'supersede',2,'frontend',0);
+INSERT INTO knowledge_switches (enabled,set_by,created_at) VALUES (1,'human:ana',0);
 ";
 
-const APPEND_ONLY: [&str; 34] = [
+const APPEND_ONLY: [&str; 81] = [
+    "milestone_adoptions",
+    "milestone_task_moves",
+    "goal_delegation_providers",
+    "goal_delegation_payers",
+    "goal_delegation_resources",
+    "plan_candidate_exposure",
+    "plan_candidate_spend",
+    "verification_obligations",
+    "goal_wakes",
+    "knowledge_switches",
+    "team_modes",
+    "knowledge_entries",
+    "knowledge_decisions",
+    "goal_controls",
+    "goal_delegations",
+    "goal_delegation_areas",
+    "goal_delegation_kinds",
+    "goal_delegation_models",
+    "goal_delegation_review_areas",
+    "goal_delegation_grants",
+    "goal_delegation_revocations",
+    "plan_operations",
+    "plan_candidate_criteria",
+    "worker_session_routes",
+    "goal_verification_notices",
+    "flow_test_captures",
+    "flow_test_origins",
+    "flow_test_notices",
+    "criterion_evidence",
+    "milestone_verifications",
+    "goal_outcome_proof",
+    "goal_outcomes",
+    "main_conversations",
+    "goal_submissions",
+    "goal_decisions",
+    "goal_review_receipts",
+    "plan_candidates",
+    "plan_candidate_tasks",
+    "plan_decisions",
     "completions",
     "revisions",
     "changesets",
@@ -97,10 +194,38 @@ const APPEND_ONLY: [&str; 34] = [
     "task_plan_tasks",
     "task_reopens",
     "flow_tests",
+    "goals",
+    "milestones",
+    "goal_versions",
+    "goal_boundaries",
+    "goal_criteria",
+    "milestone_versions",
+    "milestone_criteria",
+    "milestone_needs",
 ];
 
 /// The append-only tables whose rows are derived in the transaction of a row that carries the time, so they have no `created_at` of their own.
-const WITHOUT_CREATED_AT: [&str; 11] = [
+const WITHOUT_CREATED_AT: [&str; 36] = [
+    "milestone_adoptions",
+    "goal_delegation_providers",
+    "goal_delegation_payers",
+    "goal_delegation_resources",
+    "plan_candidate_exposure",
+    "plan_candidate_spend",
+    "goal_delegations",
+    "goal_delegation_areas",
+    "goal_delegation_kinds",
+    "goal_delegation_models",
+    "goal_delegation_review_areas",
+    "plan_operations",
+    "plan_candidate_criteria",
+    "worker_session_routes",
+    "flow_test_captures",
+    "flow_test_origins",
+    "flow_test_notices",
+    "goal_outcome_proof",
+    "main_conversations",
+    "plan_candidate_tasks",
     "review_batch_lines",
     "worker_question_messages",
     "message_choices",
@@ -112,14 +237,23 @@ const WITHOUT_CREATED_AT: [&str; 11] = [
     "message_questions",
     "message_question_choices",
     "message_answers",
+    "goal_boundaries",
+    "goal_criteria",
+    "milestone_versions",
+    "milestone_criteria",
+    "milestone_needs",
 ];
 
 #[cfg(test)]
 async fn seeded() -> (tempfile::TempDir, Store) {
     let (dir, _paths, store) = open().await;
-    for statement in SEED.lines().filter(|line| !line.is_empty()) {
-        exec(&store, statement).await.unwrap();
-    }
+    store
+        .write(async |tx| {
+            sqlx::raw_sql(SEED).execute(tx.conn()).await?;
+            Ok::<_, StoreError>(())
+        })
+        .await
+        .unwrap();
     (dir, store)
 }
 
@@ -138,6 +272,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
     .await
     .unwrap();
     let expected: BTreeSet<&str> = [
+        "account_selections",
         "agent_changes",
         "agent_tags",
         "agents",
@@ -155,23 +290,56 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "claims",
         "completions",
         "counters",
+        "criterion_evidence",
         "dependencies",
         "events",
+        "experiment_arms",
+        "experiments",
         "failed_cleanups",
         "folder_runs_due",
         "folder_stash_conflicts",
         "folder_stash_drops",
+        "flow_test_captures",
+        "flow_test_notices",
+        "flow_test_origins",
         "flow_tests",
         "folder_stashes",
         "folder_unstash_conflicts",
         "folder_unstashes",
         "git_sync",
+        "goal_boundaries",
+        "goal_controls",
+        "goal_criteria",
+        "goal_decisions",
+        "goal_delegation_areas",
+        "goal_delegation_grants",
+        "goal_delegation_kinds",
+        "goal_delegation_models",
+        "goal_delegation_payers",
+        "goal_delegation_providers",
+        "goal_delegation_resources",
+        "goal_delegation_review_areas",
+        "goal_delegation_revocations",
+        "goal_delegations",
+        "goal_outcome_proof",
+        "goal_outcomes",
+        "goal_review_receipts",
+        "goal_submissions",
+        "goal_verification_notices",
+        "goal_versions",
+        "goal_wakes",
+        "goals",
         "handoffs",
         "human_change_conflicts",
         "human_changes",
         "integration_requests",
         "integrations",
+        "knowledge_decisions",
+        "knowledge_entries",
+        "knowledge_switches",
         "labels",
+        "main_conversations",
+        "main_copy_counters",
         "message_answers",
         "message_ask_closures",
         "message_ask_notices",
@@ -183,11 +351,25 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "message_questions",
         "message_recipients",
         "messages",
+        "milestone_adoptions",
+        "milestone_task_moves",
+        "milestone_criteria",
+        "milestone_needs",
+        "milestone_verifications",
+        "milestone_versions",
+        "milestones",
         "notify_needs_you",
         "notify_outbox",
         "notify_sends",
         "notify_state",
         "pending_review_fixes",
+        "plan_candidate_criteria",
+        "plan_candidate_exposure",
+        "plan_candidate_spend",
+        "plan_candidate_tasks",
+        "plan_candidates",
+        "plan_decisions",
+        "plan_operations",
         "project_pause",
         "proposal_intent_entries",
         "proposal_intent_files",
@@ -225,6 +407,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "sessions",
         "setup_preflights",
         "shared_changes",
+        "task_expected_paths",
         "task_labels",
         "task_plan_draft_checklist_items",
         "task_plan_draft_labels",
@@ -235,7 +418,9 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "task_reopens",
         "task_reports",
         "tasks",
+        "team_modes",
         "tool_schema_hashes",
+        "verification_obligations",
         "worker_cursors",
         "worker_park_waits",
         "worker_permission_answers",
@@ -245,10 +430,13 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "worker_processes",
         "worker_proposals",
         "worker_question_messages",
+        "worker_session_routes",
         "worker_start_queue",
         "worker_start_queue_proposals",
         "worker_start_queue_tasks",
         "worker_tasks",
+        "worker_turn_helper_models",
+        "worker_turn_models",
         "worker_turns",
         "workers",
         "workspace_conflicts",

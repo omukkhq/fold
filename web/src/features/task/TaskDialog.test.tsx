@@ -584,6 +584,64 @@ async function openLabels(task = "T-2", title = TITLE) {
 const UI_LABEL = `label=${encodeURIComponent(JSON.stringify(["ui"]))}`;
 
 describe("the task dialog route", () => {
+  it("returns to the same scrolled column and pinned milestone, but not in a different project", async () => {
+    daemon.on(
+      `GET ${P}/demo/board`,
+      ok(
+        boardView([
+          boardCard("T-2", {
+            title: TITLE,
+            goal: "G-2",
+            goal_version: 3,
+            milestone: "MS-7",
+            labels: [ui],
+          }),
+        ]),
+      ),
+    );
+    const { router } = setup(
+      "/p/demo/board?goal=G-2&goalVersion=3&milestone=MS-7&label=ui",
+    );
+    const link = await screen.findByRole("link", { name: TITLE }, WAIT);
+    const todo = () => within(screen.getByRole("region", { name: "To do" }));
+    const list = todo().getByRole("list").parentElement;
+    if (!list) throw new Error("Missing card list");
+    list.scrollTop = 42;
+    await userEvent.click(link);
+    const dialog = await screen.findByRole("dialog", {}, WAIT);
+    const filters = {
+      goal: "G-2",
+      goalVersion: 3,
+      milestone: "MS-7",
+      label: ["ui"],
+    };
+    expect(router.state.location.search).toEqual(filters);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Close" }),
+    );
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe("/p/demo/board");
+    });
+    expect(router.state.location.search).toEqual(filters);
+    expect(todo().getByRole("list").parentElement?.scrollTop).toBe(42);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Project demo, switch project" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitemradio", { name: /ledger/ }, WAIT),
+    );
+    await screen.findByRole(
+      "button",
+      { name: "Project ledger, switch project" },
+      WAIT,
+    );
+    expect(router.state.location.pathname).toBe("/p/ledger/board");
+    expect(router.state.location.search).toEqual({});
+    expect(
+      screen.queryByRole("button", { name: "Milestone: MS-7" }),
+    ).toBeNull();
+  }, 15_000);
+
   it("opens from a board card with the board's filters and shows the sections the task payload has data for", async () => {
     const { router, queryClient } = setup("/p/demo/board?label=ui");
     const link = await screen.findByRole("link", { name: TITLE }, WAIT);
@@ -877,8 +935,88 @@ describe("the task dialog route", () => {
     ).toBeTruthy();
   }, 15_000);
 
+  it("keeps the automatic phone column when clearing a historical filter and returning from a task", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("max-width"),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      const owned = { goal: "G-2", goal_version: 1, milestone: "MS-7" };
+      const done = boardCard("T-2", { title: TITLE, status: "done", ...owned });
+      daemon.on(`GET ${P}/demo/board`, ({ path }) =>
+        ok({
+          ...boardView(path.includes("?") ? [done] : [boardCard("T-1"), done]),
+          ownership: [owned],
+        }),
+      );
+      const { router } = setup(
+        "/p/demo/board?goal=G-2&goalVersion=1&milestone=MS-7",
+      );
+      await screen.findByRole("tab", { name: "Done 1", selected: true }, WAIT);
+      await userEvent.click(
+        screen.getByRole("button", { name: "Clear filters" }),
+      );
+      await screen.findByRole("tab", { name: "To do 1" }, WAIT);
+      await userEvent.click(screen.getByRole("link", { name: TITLE }));
+      await screen.findByRole("dialog", {}, WAIT);
+      act(() => {
+        router.history.back();
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(router.state.location.search).toEqual({});
+      expect(
+        screen.getByRole("tab", { name: "Done 1", selected: true }),
+      ).toBeTruthy();
+      expect(screen.getByRole("link", { name: TITLE })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 15_000);
+
+  it("restores the selected phone column on Back from a filtered task", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("max-width"),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      daemon.on(
+        `GET ${P}/demo/board`,
+        ok(
+          boardView([
+            boardCard("T-1", { title: "First" }),
+            boardCard("T-2", { title: TITLE, status: "in_progress" }),
+          ]),
+        ),
+      );
+      const { router } = setup("/p/demo/board?goal=unassigned");
+      await userEvent.click(
+        await screen.findByRole("tab", { name: "In progress 1" }, WAIT),
+      );
+      await userEvent.click(screen.getByRole("link", { name: TITLE }));
+      await screen.findByRole("dialog", {}, WAIT);
+      act(() => {
+        router.history.back();
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+      expect(router.state.location.search).toEqual({ goal: "unassigned" });
+      expect(
+        screen.getByRole("tab", { name: "In progress 1", selected: true }),
+      ).toBeTruthy();
+      expect(screen.getByRole("link", { name: TITLE })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 15_000);
+
   it("closes back to the board with its filters", async () => {
-    const router = setup("/p/demo/t/T-2?label=ui").router;
+    const scope = "goal=G-2&goalVersion=3&milestone=MS-7";
+    const router = setup(`/p/demo/t/T-2?${scope}&label=ui`).router;
     const dialog = await screen.findByRole("dialog", {}, WAIT);
     await within(dialog).findByRole("heading", { name: TITLE }, WAIT);
     // A linked item and a dependency open their task over the same filtered board.
@@ -886,19 +1024,24 @@ describe("the task dialog route", () => {
       within(region(dialog, "Subtasks"))
         .getByRole("link", { name: /Form field components/ })
         .getAttribute("href"),
-    ).toBe(`/p/demo/t/T-13?${UI_LABEL}`);
+    ).toBe(`/p/demo/t/T-13?${scope}&${UI_LABEL}`);
     expect(
       within(region(dialog, "Dependencies"))
         .getByRole("link", { name: /Login flow/ })
         .getAttribute("href"),
-    ).toBe(`/p/demo/t/T-5?${UI_LABEL}`);
+    ).toBe(`/p/demo/t/T-5?${scope}&${UI_LABEL}`);
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Close" }),
     );
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/p/demo/board");
     });
-    expect(router.state.location.search).toEqual({ label: ["ui"] });
+    expect(router.state.location.search).toEqual({
+      goal: "G-2",
+      goalVersion: 3,
+      milestone: "MS-7",
+      label: ["ui"],
+    });
     expect(screen.queryByRole("dialog")).toBeNull();
   }, 15_000);
 
@@ -2156,8 +2299,9 @@ describe("a task without a proposal", () => {
     // The kind of work and the report note wait in the card's detail panel.
     expect(within(card).queryByText(REPORT)).toBeNull();
     act(() => {
-      title.focus();
+      within(card).getByRole("button", { name: "T-7 details" }).focus();
     });
+    await userEvent.keyboard("{Enter}");
     expect(await within(card).findByText(REPORT)).toBeTruthy();
     expect(within(card).getByText("no proposal")).toBeTruthy();
   }, 15_000);

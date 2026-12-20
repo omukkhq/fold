@@ -3,6 +3,7 @@ import { useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { keys } from "@/api/keys";
 import { getSession, signIn, signInWithLink } from "@/api/session";
+import { keepOwnDrafts } from "@/app/authRedirect";
 import { signInView, withoutFragment } from "./link";
 import { signInErrorMessage } from "./messages";
 import { safeRedirect } from "./redirect";
@@ -29,6 +30,7 @@ export function SignInScreen({ link, redirect }: SignInScreenProps) {
       return getSession();
     },
     onSuccess: (session) => {
+      keepOwnDrafts(queryClient, session.human);
       queryClient.setQueryData(keys.session(), session);
       void router.navigate({ href: safeRedirect(redirect), replace: true });
     },

@@ -370,10 +370,10 @@ async fn open(state: &AppState, line: &[u8], peer: SocketPeer) -> Result<Opened,
         }
     };
     Ok(Opened {
-        agents,
+        agents: agents.with_main_link(main.as_ref()),
         events,
         workspaces,
-        tasks: handle.tasks.clone(),
+        tasks: handle.tasks.clone().with_main_link(main.as_ref()),
         messages,
         reviews: handle.reviews(&state.registry),
         session,
