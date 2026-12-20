@@ -2,7 +2,7 @@
 
 // The whole correction cycle of a supervised omp reviewer through every failure it must survive, on the real `fld omp-reviewer` adapter and the scripted omp of `mixed_review`. Leads and the author are `fld dev stub` workers on Claude Code's route.
 //
-// Narrower tests hold the details: `mixed_review::a_reviewer_waiting_for_omps_own_login_starts_again_on_a_new_omp_login` (a store without a login keeps the wait), the RPC tests in `omp_reviewer/rpc/tests.rs` (`duplicate_or_substituted_calls_never_reach_a_second_dispatch`, `replaying_a_finished_call_does_not_inflate_partial_usage`, `abort_waits_for_matching_settlement_and_does_not_issue_a_late_tool_reply`, `expiry_during_inspection_settles_without_a_reply_and_requires_verified_reopen`), and `login_waits::identical_account_names_keep_provider_waits_and_switches_separate`.
+// Narrower tests hold the details: `mixed_review::a_reviewer_waiting_for_omps_own_login_starts_again_on_a_new_omp_login` (a store without a login keeps the wait), the RPC tests in `omp_agent/rpc/tests.rs` (`duplicate_or_substituted_calls_never_reach_a_second_dispatch`, `replaying_a_finished_call_does_not_inflate_partial_usage`, `abort_waits_for_matching_settlement_and_does_not_issue_a_late_tool_reply`, `expiry_during_inspection_settles_without_a_reply_and_requires_verified_reopen`), and `login_waits::identical_account_names_keep_provider_waits_and_switches_separate`.
 
 use std::fs;
 use std::io::Write;

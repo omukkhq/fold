@@ -21,9 +21,25 @@ pub(super) struct ReviewPin {
     pub claim: i64,
 }
 
-/// One omp launch. `model` is the resolved model, which the route records and the process's first frame must report; a request can override the role's planned model.
+/// The role an omp worker serves. Only a reviewer runs on omp.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Seat {
+    Reviewer,
+}
+
+impl Seat {
+    pub(super) fn of(role: Role) -> Option<Self> {
+        match role {
+            Role::Reviewer => Some(Self::Reviewer),
+            _ => None,
+        }
+    }
+}
+
+/// One omp launch. `model` is the resolved model, which the route records and the process's first frame must report; a request can override the role's planned model. A reviewer's launch carries its review pin.
 pub(super) struct OmpLaunch<'a> {
-    pub review: ReviewPin,
+    pub seat: Seat,
+    pub review: Option<ReviewPin>,
     pub model: Option<&'a str>,
     pub session: &'a str,
     pub resume: bool,
@@ -168,6 +184,7 @@ impl Supervisor {
         launch: OmpLaunch<'_>,
     ) -> Result<Command, FilesError> {
         let OmpLaunch {
+            seat,
             review,
             model,
             session,
@@ -175,6 +192,9 @@ impl Supervisor {
             effort,
         } = launch;
         let model = model.ok_or(FilesError::Io)?.to_owned();
+        let review = match seat {
+            Seat::Reviewer => review.ok_or(FilesError::Io)?,
+        };
         let fold = launcher.fold.clone();
         let program = tokio::task::spawn_blocking(move || {
             fold.or_else(own_binary).filter(|path| path.is_file())

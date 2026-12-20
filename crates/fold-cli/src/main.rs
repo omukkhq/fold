@@ -10,7 +10,7 @@ mod hook;
 mod init;
 mod mcp;
 mod news;
-mod omp_reviewer;
+mod omp_agent;
 mod output;
 mod platform;
 mod restart;
@@ -135,7 +135,7 @@ enum Command {
     #[command(hide = true)]
     Dev(seed::DevArgs),
     #[command(hide = true)]
-    OmpReviewer(omp_reviewer::Args),
+    OmpReviewer(omp_agent::Args),
     /// Manage native provider logins on the host or select an account for a project
     Account(commands::account::AccountArgs),
 }
@@ -226,7 +226,7 @@ fn run_as(
             .enable_all()
             .build()
             .map_err(Failure::Write)?
-            .block_on(omp_reviewer::run(args))
+            .block_on(omp_agent::run(args))
             .map_err(Failure::Write),
         Some(Command::Gc(args)) => commands::gc::run(
             &args,

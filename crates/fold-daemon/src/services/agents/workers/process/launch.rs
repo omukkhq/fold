@@ -191,8 +191,16 @@ impl Supervisor {
             effort.accepted(runtime)
                 && (runtime == Runtime::Omp || effort_supported(launcher.claude_version))
         });
-        let (openai, review, destination) = if runtime == Runtime::Omp {
-            let Ok(pin) = self.pin(row).await else {
+        let (openai, seat, review, destination) = if runtime == Runtime::Omp {
+            let pinned = match omp::Seat::of(row.role) {
+                Some(omp::Seat::Reviewer) => self
+                    .pin(row)
+                    .await
+                    .ok()
+                    .map(|pin| (omp::Seat::Reviewer, Some(pin))),
+                None => None,
+            };
+            let Some((seat, pin)) = pinned else {
                 if self.finish_decided_review(row).await? {
                     return Ok(None);
                 }
@@ -210,9 +218,9 @@ impl Supervisor {
                 }
             };
             let destination = agents::routes::destination(self.inner.store.read(), row.id).await?;
-            (Some(binding), Some(pin), destination)
+            (Some(binding), Some(seat), pin, destination)
         } else {
-            (None, None, None)
+            (None, None, None, None)
         };
         let account = match config
             .account_for(fold_core::config::ANTHROPIC)
@@ -305,10 +313,11 @@ impl Supervisor {
             .iter()
             .map(|(name, hash)| (name.clone(), hash.clone()))
             .collect();
-        let prepared = match (openai.as_ref(), review) {
-            (Some(binding), Some(pin)) => {
+        let prepared = match (openai.as_ref(), seat) {
+            (Some(binding), Some(seat)) => {
                 let launch = omp::OmpLaunch {
-                    review: pin,
+                    seat,
+                    review,
                     model,
                     session: session_id,
                     resume,
