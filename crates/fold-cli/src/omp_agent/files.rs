@@ -48,7 +48,7 @@ const VISITS: usize = 100_000;
 const REGEX_SIZE: usize = 1 << 20;
 const ANSWER: Duration = Duration::from_secs(2);
 
-const READ_HINT: &str = "read files in your own workspaces, in the project folder, or in the skill copies under .claude/skills of your start folder";
+const READ_HINT: &str = "read files in your own workspaces or in the project folder, or in the skill copies under .claude/skills of your start folder when you have one";
 const WRITE_HINT: &str = "write only inside your own workspace under .fold/ws/";
 const MAIN_WRITE_HINT: &str = "write only inside your main workspace under .fold/ws/; call open_main_workspace to open it or to find its path";
 

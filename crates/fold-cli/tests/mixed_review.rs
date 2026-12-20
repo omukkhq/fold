@@ -519,8 +519,13 @@ def direct_change():
 
 def main_work(message):
     assert message.startswith('fold:\n'), message
+    mode = (home / 'worker-mode').read_text().strip()
     try:
-        if not (home / 'main-started').exists():
+        if 'Call write_handoff now' in message:
+            fold('write_handoff', dict(text='Lead note: the greeting task waits for its worker.'))
+            # The next session's requests no longer fill the context.
+            (home / 'omp-scale').unlink(missing_ok=True)
+        elif mode == 'main' and not (home / 'main-started').exists():
             (home / 'main-started').write_text(session)
             direct_change()
     except Aborted:
@@ -573,13 +578,13 @@ while True:
             assert {'read_file', 'glob', 'grep', 'bash', 'list_proposals', 'start_worker',
                     'wait_for_events', 'write_handoff', 'get_inbox', 'send_message',
                     'acknowledge_message'} <= set(names), names
-            assert not {'write_file', 'edit_file', 'register_agent', 'create_proposal',
+            assert not {'write_file', 'edit_file', 'register_agent', 'run_checks',
                         'create_workspace', 'create_task_plan', 'task', 'eval', 'lsp'} & set(names), names
         elif lead:
             assert {'read_file', 'glob', 'grep', 'bash', 'create_task_plan', 'start_worker',
                     'wait_for_events', 'write_handoff', 'get_inbox', 'send_message',
                     'acknowledge_message'} <= set(names), names
-            assert not {'write_file', 'edit_file', 'register_agent', 'create_proposal', 'task',
+            assert not {'write_file', 'edit_file', 'register_agent', 'run_checks', 'task',
                         'eval', 'lsp'} & set(names), names
         elif worker:
             assert {'read_file', 'glob', 'grep', 'write_file', 'edit_file', 'bash', 'create_workspace',
@@ -1594,7 +1599,12 @@ model = "fold-dev-stub"
 
 /// A host and project where fold runs the main agent `main` on omp, with the fake omp's main mode: once the project's interactive main session, which made the area `web` and its task, has ended, fold starts the supervised main, which reads and writes files, plans, asks for a person's decisions from its process tree, starts the area lead `web-lead` (`fld dev stub`, which does nothing) and brings a change of its main workspace onto main.
 pub(crate) async fn supervising_main() -> Building {
-    let mut run = project("main", &[], &main_config(true), CHECKS).await;
+    supervising_main_with("main", &[]).await
+}
+
+/// A host and project where fold starts the supervised main on omp as [`supervising_main`] does, with the fake omp's main `mode`: `main` works as that function says, and `main-handoff` only writes the hand-off note fold asks for. `files` are written into the host folder first, each as `(name, text)`.
+async fn supervising_main_with(mode: &str, files: &[(&str, &str)]) -> Building {
+    let mut run = project(mode, files, &main_config(true), CHECKS).await;
     script(&run.root, "web-lead", &json!([]));
     run.main.close().await;
     run
@@ -2043,7 +2053,14 @@ async fn the_omp_review_lead_hands_off_into_a_new_session_with_its_note() {
     hands_off(reviewing_lead("lead-handoff", &files).await, "review-lead").await;
 }
 
-/// The omp lead `name` of `run` hands off at its hand-off point into a new session whose first turn holds its note.
+/// The supervised main on omp hands off as an omp lead does: fold asks for its note at the hand-off point and starts it in a new session whose first turn holds the note.
+#[tokio::test]
+async fn the_supervised_omp_main_hands_off_into_a_new_session_with_its_note() {
+    let files = [("omp-window", "1000"), ("omp-scale", "450")];
+    hands_off(supervising_main_with("main-handoff", &files).await, "main").await;
+}
+
+/// The omp lead or supervised main `name` of `run` hands off at its hand-off point into a new session whose first turn holds its note.
 async fn hands_off(run: Building, name: &str) {
     let prompts = eventually(WAIT, async || {
         let errors = run.errors();

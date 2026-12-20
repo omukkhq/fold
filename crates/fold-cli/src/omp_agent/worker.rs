@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use fold_cli::claude_files::{ON_DEMAND_FILES, ON_DEMAND_TEXTS, role_skill};
 use fold_core::layout::START_DIR_ENV;
 use fold_core::roles::Role;
 use fold_core::{AgentName, FoldError, ProjectPaths, codes};
@@ -283,9 +284,9 @@ pub(super) fn writes(role: Role, name: &str, args: &Value) -> bool {
     }
 }
 
-/// The fold tools a worker of `role` gets: those its role loads at every start and those its role text and skill name, never `register_agent`, since fold names the worker. The daemon's own schemas, descriptions and results stay as they are.
+/// The fold tools a worker of `role` gets: those its role loads at every start and those named in a text it reads (see [`readable`]), never `register_agent`, since fold names the worker. A Claude Code session finds any other tool with its tool search, which omp has none of. The daemon's own schemas, descriptions and results stay as they are.
 fn offered(role: Role, listed: Vec<Tool>) -> Vec<Tool> {
-    let texts = [role.prompt(), fold_cli::claude_files::role_skill(role)];
+    let texts = readable(role);
     let always = always_loaded(Seat::Role(role));
     listed
         .into_iter()
@@ -295,6 +296,26 @@ fn offered(role: Role, listed: Vec<Tool>) -> Vec<Tool> {
                 && (always.contains(&name) || texts.iter().any(|text| names(text, name)))
         })
         .collect()
+}
+
+/// The texts an omp worker of `role` reads: its role text, its role skill, and each on-demand file of the `fold` skill that one of these or an on-demand file it reads names, which the skill tells it to read when its work comes up. `ERRORS.md` and `REFERENCE.md` are left out: they name nearly every tool of every role.
+fn readable(role: Role) -> Vec<&'static str> {
+    let mut texts = vec![role.prompt(), role_skill(role)];
+    let mut unread: Vec<(&str, &'static str)> = ON_DEMAND_FILES
+        .iter()
+        .zip(ON_DEMAND_TEXTS)
+        .map(|(file, text)| (file.rsplit('/').next().unwrap_or(file), text))
+        .collect();
+    loop {
+        let (named, rest): (Vec<_>, Vec<_>) = unread
+            .into_iter()
+            .partition(|(file, _)| texts.iter().any(|text| names(text, file)));
+        if named.is_empty() {
+            return texts;
+        }
+        texts.extend(named.into_iter().map(|(_, text)| text));
+        unread = rest;
+    }
 }
 
 /// Whether `text` names the tool `name` as a word of its own.
@@ -420,11 +441,11 @@ mod tests {
             "claim_request",
             "submit_request_draft",
             "complete_task",
+            "set_worker_limits",
             "register_agent",
-            "create_proposal",
-            "submit_review",
-            "define_area",
-            "pause_project",
+            "integrate_proposal",
+            "run_checks",
+            "open_main_workspace",
         ];
         let offered: Vec<String> = offered(
             Role::AreaLead,
@@ -442,7 +463,8 @@ mod tests {
                 "write_handoff",
                 "claim_request",
                 "submit_request_draft",
-                "complete_task"
+                "complete_task",
+                "set_worker_limits"
             ]
         );
     }
@@ -491,9 +513,10 @@ mod tests {
             "submit_main_change",
             "change_shared_file",
             "write_handoff",
+            "restore_checkpoint",
             "register_agent",
-            "create_review_checkout",
-            "record_checkpoint",
+            "create_review_plan",
+            "list_review_plans",
         ];
         let offered: Vec<String> =
             offered(Role::Main, listed.iter().map(|name| tool(name)).collect())
@@ -512,7 +535,8 @@ mod tests {
                 "sync_workspace",
                 "submit_main_change",
                 "change_shared_file",
-                "write_handoff"
+                "write_handoff",
+                "restore_checkpoint"
             ]
         );
     }
@@ -574,10 +598,11 @@ mod tests {
             "create_review_plan",
             "wait_for_events",
             "write_handoff",
+            "takeover_claim",
             "register_agent",
-            "create_proposal",
             "create_workspace",
-            "define_area",
+            "create_task_plan",
+            "run_checks",
         ];
         let offered: Vec<String> = offered(
             Role::ReviewLead,
@@ -593,9 +618,62 @@ mod tests {
                 "start_worker",
                 "create_review_plan",
                 "wait_for_events",
-                "write_handoff"
+                "write_handoff",
+                "takeover_claim"
             ]
         );
+    }
+
+    #[test]
+    fn every_tool_named_in_a_file_the_role_reads_is_offered() {
+        let listed: Vec<String> = fold_daemon::mcp::tool_schema_hashes().into_keys().collect();
+        for role in [
+            Role::TaskWorker,
+            Role::AreaLead,
+            Role::ReviewLead,
+            Role::Main,
+        ] {
+            let offered: Vec<String> =
+                offered(role, listed.iter().map(|name| tool(name)).collect())
+                    .into_iter()
+                    .map(|tool| tool.name.into_owned())
+                    .collect();
+            assert!(!offered.iter().any(|name| name == REGISTER_AGENT), "{role}");
+            let mut read = vec![role.prompt(), role_skill(role)];
+            // A file that the role's skill or another file it reads names, by its name or by its path below the project folder.
+            while let Some(text) = ON_DEMAND_FILES
+                .iter()
+                .zip(ON_DEMAND_TEXTS)
+                .find(|(file, text)| {
+                    let name = file.rsplit('/').next().unwrap();
+                    !read.contains(text) && read.iter().any(|seen| seen.contains(name))
+                })
+                .map(|(_, text)| text)
+            {
+                read.push(text);
+            }
+            for text in &read {
+                for name in listed
+                    .iter()
+                    .filter(|name| name.as_str() != REGISTER_AGENT && names(text, name))
+                {
+                    assert!(offered.contains(name), "{role} {name}");
+                }
+            }
+            assert!(offered.len() < listed.len(), "{role}");
+        }
+        // A tool named only in an on-demand file the role reads.
+        let only = |role: Role, name: &str| {
+            assert!(
+                !names(role.prompt(), name) && !names(role_skill(role), name),
+                "{role} {name}"
+            );
+            assert!(offered(role, vec![tool(name)]).len() == 1, "{role} {name}");
+        };
+        only(Role::Main, "restore_checkpoint");
+        only(Role::AreaLead, "set_worker_limits");
+        only(Role::ReviewLead, "takeover_claim");
+        only(Role::TaskWorker, "approve_request_draft");
     }
 
     #[test]
