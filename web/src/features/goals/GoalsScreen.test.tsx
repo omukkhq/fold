@@ -2201,6 +2201,65 @@ describe("goal tabs", () => {
   });
 });
 
+describe("task transfer", () => {
+  const subject = `${base}/goals/G-7`;
+
+  it("moves a task another milestone owns after reading its owner, and waits for the reply", async () => {
+    let finish: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: approved },
+      [`GET ${subject}/progress`]: { body: progress },
+      [`GET ${base}/milestones/MS-2/plans`]: {
+        body: { revision: 0, plans: [] },
+      },
+      [`GET ${base}/tasks/T-4/ownership`]: {
+        body: { task: "T-4", milestone: "MS-1", goal: "G-3", records: [] },
+      },
+      [`POST ${base}/milestones/MS-2/transfers`]: async () => {
+        await pending;
+        return { body: {} };
+      },
+    });
+    open("goals/G-7?version=1&milestone=MS-2");
+    await click("Move a task here");
+    const dialog = await screen.findByRole("dialog");
+    fill("Task", "t-4");
+    expect(
+      await within(dialog).findByText(
+        "T-4 belongs to MS-1 of G-3 now. It moves to MS-2.",
+      ),
+    ).toBeTruthy();
+    fill("Reason", "It serves the store.");
+    const move = within(dialog).getByRole("button", { name: "Move T-4 here" });
+    await waitFor(() => {
+      expect(move.hasAttribute("disabled")).toBe(false);
+    });
+    await userEvent.click(move);
+    expect(
+      await within(dialog).findByRole("button", { name: "Moving task…" }),
+    ).toBeTruthy();
+    finish?.();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    const sent = calls.filter(
+      (call) => call.method === "POST" && call.path.endsWith("/transfers"),
+    );
+    expect(sent.map((call) => call.body)).toEqual([
+      {
+        task: "T-4",
+        reason: "It serves the store.",
+        request_key: expect.stringMatching(/\S/) as unknown,
+        expected_human: "tanim",
+      },
+    ]);
+  });
+});
+
 describe("goal adoption", () => {
   const subject = `${base}/goals/G-7`;
   const row = {
