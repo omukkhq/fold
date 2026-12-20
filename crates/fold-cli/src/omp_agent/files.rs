@@ -239,7 +239,7 @@ fn handle(
         WRITE_FILE => arguments(args).and_then(|args| write(scope, &own, ask, &args)),
         EDIT_FILE => arguments(args).and_then(|args| edit(scope, &own, ask, &args)),
         _ => Err(FoldError::new(codes::INVALID_REQUEST, "no such file tool")
-            .with_hint("use read_file, glob, search, write_file or edit_file")),
+            .with_hint("use read_file, glob, grep, write_file or edit_file")),
     };
     reply(match result {
         Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
@@ -429,7 +429,7 @@ fn file_error(error: NoFollowError, path: &Path) -> FoldError {
             codes::INVALID_REQUEST,
             format!("{shown} is larger than {FILE_LIMIT} bytes"),
         )
-        .with_hint("call search to find the lines you need"),
+        .with_hint("call grep to find the lines you need"),
         NoFollowError::Io(error) => FoldError::new(
             codes::WORKSPACE_IO,
             format!("{shown} could not be used: {}", error.kind()),
