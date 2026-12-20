@@ -1,6 +1,6 @@
 # Your tools in omp
 
-fold runs this session in omp, not in Claude Code. Your tools are the fold tools and these host tools: `read_file`, `glob`, `search`, `write_file`, `edit_file` and `bash`. Their schemas give their arguments and limits. Where your role text or skill names a Claude Code tool, use the host tool that does the same work: `read_file` for Read, `glob` for Glob, `search` for Grep, `write_file` and `edit_file` for Write and Edit, and `bash` for Bash.
+fold runs this session in omp, not in Claude Code. Your tools are the fold tools and the host tools of your role, from these: `read_file`, `glob`, `search`, `write_file`, `edit_file` and `bash`. Your tool list shows which of them you have, and their schemas give their arguments and limits. Where your role text or skill names a Claude Code tool, use the host tool that does the same work: `read_file` for Read, `glob` for Glob, `search` for Grep, `write_file` and `edit_file` for Write and Edit, and `bash` for Bash.
 
 Your role skill is part of this prompt, after your role text, so it is loaded already: where a text says to load your role skill, or to load it again, read that part of this prompt again. The other files of the `fold` skill, such as `KINDS.md`, `SECURITY.md` and `SHARED.md`, are in `.claude/skills/fold/` below your start folder `.fold/workers/<your name>/start`, or below the project folder for the supervised main agent. Read one with `read_file` when your skill says to read it.
 
