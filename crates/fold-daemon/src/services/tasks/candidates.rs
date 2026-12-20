@@ -18,7 +18,7 @@ use fold_store::{SqliteConnection, Store, StoreError, WriteTx, agents, projects,
 use serde_json::json;
 
 use super::dependencies::add_edge_in_tx;
-use super::plans::{PlanGate, insert_plan_in_tx};
+use super::plans::{PlanGate, insert_plan_in_tx, set_plan_models};
 use super::{ReviewAll, TaskError, TaskService, area_labels, drafts, recompute};
 use crate::services::agents::{starter_in, starter_of};
 use crate::services::events::EventBuffer;
@@ -522,7 +522,8 @@ impl TaskService {
                     if !latest.as_ref().is_some_and(|p| p.source_draft.as_deref() == Some(name) && p.decision.is_none()) {
                         require_unfrozen(tx, name).await?;
                     }
-                    (plan, BTreeMap::new(), Some(name.to_owned()))
+                    let models = plans::draft_models(tx.conn(), row.id).await?;
+                    (plan, models, Some(name.to_owned()))
                 }
             };
             let count = plan.len();
@@ -1072,11 +1073,7 @@ async fn publish(
         now,
     )
     .await?;
-    for (key, id) in &created {
-        if let Some(model) = models.get(key) {
-            tasks::set_model(tx, *id, Some(model), now).await?;
-        }
-    }
+    set_plan_models(tx, &created, &models, now).await?;
     if let Some(name) = &candidate.source_draft {
         let draft = plans::find_plan(tx.conn(), name)
             .await?

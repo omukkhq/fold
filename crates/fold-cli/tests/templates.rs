@@ -494,7 +494,7 @@ const FOLD_ERROR_CODES: [&str; 252] = [
 const PENDING_ERROR_CODES: [&str; 1] = ["too_large"];
 
 /// The `invalid_request` reasons that have a name.
-const INVALID_REQUEST_REASONS: [&str; 56] = [
+const INVALID_REQUEST_REASONS: [&str; 55] = [
     "self_dependency",
     "checklist_origin",
     "linked_item",
@@ -516,7 +516,6 @@ const INVALID_REQUEST_REASONS: [&str; 56] = [
     "folder_held",
     "shared_path",
     "not_an_ask",
-    "model_in_draft",
     "fixes_mismatch",
     "queued_start_overlaps",
     "queued_start_ended",
@@ -2040,7 +2039,6 @@ fn the_templates_describe_the_model_and_advisor_rules() {
     for text in [
         "`define_area(name, label, instructions?, model?, advisor?, mcp?, deny_commands?)`",
         "clear_advisor?",
-        "reason `model_in_draft`, so publish the draft, then call `update_task` with `model`",
         "A running lead keeps its model until its next restart or resume: to change it, call `stop_worker` for it, then `start_worker` with `model`",
     ] {
         assert!(main.contains(text), "{text}");
@@ -2049,7 +2047,6 @@ fn the_templates_describe_the_model_and_advisor_rules() {
     for row in ["| `task_models_differ` |", "| `worker_exists` |"] {
         assert!(errors.contains(row), "{row}");
     }
-    assert!(errors.contains("With `model_in_draft` from `create_task_plan`"));
     for file in skill_files() {
         assert!(!file.1.contains("first model"), "{}", file.0);
     }

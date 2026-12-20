@@ -1597,7 +1597,7 @@ async fn a_task_model_is_set_shown_changed_and_cleared_and_a_bad_name_is_refused
 }
 
 #[tokio::test]
-async fn a_plan_sets_each_task_model_and_a_draft_with_a_model_is_refused_whole() {
+async fn a_plan_and_a_draft_plan_set_each_task_model_and_refuse_a_bad_one_whole() {
     let fx = Fixture::new().await;
     let lead = fx.connect("lead").await;
     give_role(fx.project.store(), "lead", Role::AreaLead, None).await;
@@ -1630,22 +1630,87 @@ async fn a_plan_sets_each_task_model_and_a_draft_with_a_model_is_refused_whole()
             .is_none()
     );
 
-    let draft = err(&lead, "create_task_plan", json!({"draft": "later", "tasks": [
+    let refused = err(&lead, "create_task_plan", json!({"draft": "later", "tasks": [
         {"key": "c", "title": "C", "description": "Check C", "labels": ["work"]},
-        {"key": "d", "title": "D", "description": "Check D", "labels": ["work"], "model": "opus"}
+        {"key": "d", "title": "D", "description": "Check D", "labels": ["work"], "model": "two words"}
     ]}))
     .await;
-    assert_eq!(draft["code"], "invalid_request");
-    assert_eq!(draft["details"]["reason"], "model_in_draft");
-    assert_eq!(draft["details"]["key"], "d");
-    assert_eq!(draft["details"]["position"], 2);
     assert_eq!(
-        draft["hint"],
-        "publish the draft, then call update_task with model"
+        refused, bad,
+        "a draft part refuses a bad model as a plan does"
     );
     assert_eq!(
         err(&lead, "get_task_plan", json!({"name": "later"})).await["code"],
         "not_found"
     );
+
+    ok(&lead, "create_task_plan", json!({"draft": "later", "tasks": [
+        {"key": "c", "title": "C", "description": "Check C", "labels": ["work"]},
+        {"key": "d", "title": "D", "description": "Check D", "labels": ["work"], "model": "opus", "needs": ["e"]}
+    ]}))
+    .await;
+    ok(&lead, "create_task_plan", json!({"draft": "later", "tasks": [
+        {"key": "e", "title": "E", "description": "Check E", "labels": ["work"], "model": "haiku"}
+    ]}))
+    .await;
+    let draft = ok(&lead, "get_task_plan", json!({"name": "later"})).await;
+    let models: Vec<(Value, Value)> = draft["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| {
+            (
+                task["key"].clone(),
+                task.get("model").cloned().unwrap_or(Value::Null),
+            )
+        })
+        .collect();
+    assert_eq!(
+        models,
+        [
+            (json!("c"), Value::Null),
+            (json!("d"), json!("opus")),
+            (json!("e"), json!("haiku"))
+        ]
+    );
+    let dry = ok(
+        &lead,
+        "publish_task_plan",
+        json!({"draft": "later", "dry_run": true}),
+    )
+    .await;
+    assert_eq!(dry["ready"], true, "{dry}");
     assert_eq!(fx.tasks.graph(true).await.unwrap().tasks.len(), 2);
+
+    let published = ok(
+        &lead,
+        "publish_task_plan",
+        json!({
+            "draft": "later", "summary": "Check C, D and E", "approval": "Yes, publish it"
+        }),
+    )
+    .await;
+    let ids: BTreeMap<String, String> = published["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| {
+            (
+                task["key"].as_str().unwrap().to_owned(),
+                task["id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(
+        ok(&lead, "get_task", json!({"id": ids["c"]}))
+            .await
+            .get("model")
+            .is_none()
+    );
+    for (key, model) in [("d", "opus"), ("e", "haiku")] {
+        assert_eq!(
+            ok(&lead, "get_task", json!({"id": ids[key]})).await["model"],
+            model
+        );
+    }
 }

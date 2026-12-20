@@ -317,7 +317,7 @@ pub struct PlannedTaskInput {
     /// True marks the task as a feature parent: its acceptance is a whole user flow, so after every child is Done it waits for a passed flow test (record_flow_test) before it is Done. Only the main agent, a human or the lead of the task's area may set it. A draft keeps the mark until publication, and publish_task_plan checks who may set it.
     #[serde(default)]
     pub feature: bool,
-    /// The Claude Code model of the task's task worker, such as opus, for work whose complexity needs another model than the area's: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model. Not in a draft: a plan with draft and a task with model is refused with invalid_request (details.reason model_in_draft); publish the draft, then call update_task with model.
+    /// The Claude Code model of the task's task worker, such as opus, for work whose complexity needs another model than the area's: a name without spaces. Reviewers keep their own model. Leave it out to follow the area, role and default model.
     #[serde(default)]
     pub model: Option<String>,
     /// Files or folders the task is expected to change, relative to the project root, such as crates/fold-core/src/tasks or web/src/board.ts; a folder covers what is inside it. At most 20. Optional. start_worker compares them with the live work and warns of an overlap; they never block, order or lock work. Not in a draft (details.reason expected_paths_in_draft): publish the draft, then call update_task with expected_paths.
@@ -1287,7 +1287,7 @@ async fn create_task_plan(
     if let Some(draft) = input.draft {
         let part = server
             .tasks
-            .add_to_draft(actor, &draft, &plan)
+            .add_to_draft(actor, &draft, &plan, &models)
             .await
             .map_err(from_task)?;
         let mut value = json!({"draft": draft, "added": part.added, "total": part.total});
@@ -1317,7 +1317,7 @@ fn plan_registry(server: &FoldServer) -> Option<&fold_store::Store> {
         .and_then(crate::services::reviews::ReviewService::registry)
 }
 
-/// The model of each planned task that names one, by its key, each checked with `check_model`. A draft keeps no model, so a draft part with a model is refused whole.
+/// The model of each planned task that names one, by its key, each checked with `check_model`. A draft part with expected paths is refused whole.
 fn planned_models(
     tasks: &[PlannedTaskInput],
     draft: bool,
@@ -1339,18 +1339,6 @@ fn planned_models(
         let Some(model) = &task.model else {
             continue;
         };
-        if draft {
-            return Err(FoldError::new(
-                codes::INVALID_REQUEST,
-                "a task of a draft plan takes no model",
-            )
-            .with_details([
-                ("reason", json!("model_in_draft")),
-                ("key", json!(task.key)),
-                ("position", json!(index + 1)),
-            ])
-            .with_hint("publish the draft, then call update_task with model"));
-        }
         check_model(model)?;
         models.insert(task.key.clone(), model.clone());
     }
@@ -1487,7 +1475,10 @@ async fn get_task_plan(
         value["approval"] = json!(approval);
     }
     value["tasks"] = match &detail.content {
-        PlanContent::Draft(tasks) => tasks.iter().map(draft_task_json).collect(),
+        PlanContent::Draft { tasks, models } => tasks
+            .iter()
+            .map(|task| draft_task_json(task, models.get(&task.key)))
+            .collect(),
         PlanContent::Published(tasks) => tasks
             .iter()
             .map(|(key, id)| json!({"key": key, "id": id}))
@@ -1496,8 +1487,8 @@ async fn get_task_plan(
     Ok(value)
 }
 
-/// A planned task of a draft in short form: an empty list or a missing parent is left out.
-fn draft_task_json(task: &PlannedTask) -> Value {
+/// A planned task of a draft in short form: an empty list, a missing parent or a missing model is left out.
+fn draft_task_json(task: &PlannedTask, model: Option<&String>) -> Value {
     let mut value = json!({"key": task.key, "title": task.title.as_str()});
     let reference = |reference: &PlanRef| match reference {
         PlanRef::Existing(id) => id.to_string(),
@@ -1517,6 +1508,9 @@ fn draft_task_json(task: &PlannedTask) -> Value {
     }
     if task.feature {
         value["feature"] = json!(true);
+    }
+    if let Some(model) = model {
+        value["model"] = json!(model);
     }
     value
 }
