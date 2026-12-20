@@ -64,7 +64,7 @@ pub fn check_transfer(facts: &TransferFacts) -> Result<(MilestoneId, u32), FoldE
             FoldError::new(codes::TASK_CLOSED, format!("{task} is archived"))
                 .with_detail("task", json!(task))
                 .with_hint(
-                    "an archived task belongs to no milestone's open work; restore it first",
+                    "an archived task stays out of every milestone; create a new task for the work that is still wanted",
                 ),
         );
     }
@@ -189,6 +189,23 @@ mod tests {
             assert_eq!(error.code(), codes::INVALID_REQUEST);
             assert_eq!(error.details().unwrap()["field"], "approval");
         }
+    }
+
+    /// fold has no restore for an archived task, so the step of a person and of main is a new task.
+    #[test]
+    fn an_archived_task_names_a_new_task_as_the_step() {
+        let error = check_transfer(&TransferFacts {
+            archived: true,
+            ..facts()
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), codes::TASK_CLOSED);
+        assert_eq!(
+            error.hint(),
+            Some(
+                "an archived task stays out of every milestone; create a new task for the work that is still wanted"
+            )
+        );
     }
 
     #[test]
