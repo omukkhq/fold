@@ -204,8 +204,7 @@ def config(args):
     if others:
         text += '\n[accounts]\n' + ''.join(f'"{key}" = "{name}"\n' for key, name in others.items())
     for role, (_, runtime, model) in routes(args).items():
-        text += (f'\n[roles.{role}]\nruntime = "{runtime}"\nmodel = "{model}"\n'
-                 'advisor_enabled = false\n')
+        text += f'\n[roles.{role}]\nruntime = "{runtime}"\nmodel = "{model}"\n'
         if runtime == 'claude':
             text += 'mcp = ["fold"]\n'
     return text

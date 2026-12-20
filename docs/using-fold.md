@@ -16,7 +16,7 @@ To run a project on a server where nobody runs `fld claude`, set `supervised = t
 
 In a supervised project, choose **Message main** in **Messages** to start a conversation without a task. Each reply stays in its thread. A saved message is not a reply, a plan decision or permission to resume work. If the project is paused or a person stopped main, use the project or agent controls to resume it.
 
-To disable advice for a supervised role, set `advisor_enabled = false` under its section, such as `[roles.reviewer]`, in `.fold/config.toml`. Omit `advisor` in that section. The setting overrides an area's advisor on the next launch or resume. It does not change the worker model or the settings of your terminal session.
+fold gives no worker an advisor. A `.fold/config.toml` that still has `advisor` or `advisor_enabled` under a role section opens as before, and the keys have no effect; `fld doctor` names them so you can delete them.
 
 ## Draft a goal
 
