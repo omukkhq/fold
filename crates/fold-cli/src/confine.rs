@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::future::Future;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -209,9 +210,10 @@ pub async fn run(
     let marker = call_marker(&call);
     let timeout = spec.timeout;
     let limit = spec.output_limit;
-    let (command, confinement, file, before) = tokio::task::spawn_blocking(move || {
-        prepare(&spec, &call)
-            .map(|(command, confinement, file)| (command, confinement, file, sweep::children()))
+    let (command, confinement, path, file, before) = tokio::task::spawn_blocking(move || {
+        prepare(&spec, &call).map(|(command, confinement, path, file)| {
+            (command, confinement, path, file, sweep::children())
+        })
     })
     .await??;
     sweep::become_subreaper().map_err(ConfineError::Prepare)?;
@@ -251,7 +253,7 @@ pub async fn run(
         })
         .await?;
     }
-    let output = tokio::task::spawn_blocking(move || read_output(&file, limit))
+    let output = tokio::task::spawn_blocking(move || read_output(file, &path, limit))
         .await?
         .map_err(ConfineError::Output)?;
     Ok(ShellOutcome {
@@ -354,10 +356,26 @@ fn ended(status: ExitStatus) -> Ended {
 }
 
 /// The command, ready to spawn, with its output file: the file is opened here, so the confined command writes to it through the descriptor it inherits.
-fn prepare(spec: &ShellRun, call: &str) -> Result<(Command, Confinement, PathBuf), ConfineError> {
+/// The command, how far it is confined, and the file of its output with the path of that file. The private temporary folder is writable for every command, so a command can leave a link under the name of a later command's output: the runner, which is not confined, removes what is there and makes the file new, never through a link, and reads the output back through the same handle.
+fn prepare(
+    spec: &ShellRun,
+    call: &str,
+) -> Result<(Command, Confinement, PathBuf, File), ConfineError> {
     std::fs::create_dir_all(&spec.tmp).map_err(ConfineError::Prepare)?;
     let path = spec.tmp.join(format!("shell-{call}.out"));
-    let file = File::create(&path).map_err(ConfineError::Prepare)?;
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(ConfineError::Prepare(error)),
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(ConfineError::Prepare)?;
+    let output = file.try_clone().map_err(ConfineError::Prepare)?;
     let stdout = file.try_clone().map_err(ConfineError::Prepare)?;
     let mut command = Command::new("sh");
     command
@@ -388,12 +406,12 @@ fn prepare(spec: &ShellRun, call: &str) -> Result<(Command, Confinement, PathBuf
             command.pre_exec(restrict);
         }
     }
-    Ok((command, confinement, path))
+    Ok((command, confinement, path, output))
 }
 
-/// The output in `path`, whole when it fits `limit` bytes, else its first and last halves cut at character boundaries.
-fn read_output(path: &Path, limit: usize) -> io::Result<Output> {
-    let mut file = File::open(path)?;
+/// The output in `file`, whole when it fits `limit` bytes, else its first and last halves cut at character boundaries. `path` is where the file is.
+fn read_output(mut file: File, path: &Path, limit: usize) -> io::Result<Output> {
+    file.seek(SeekFrom::Start(0))?;
     let total = file.metadata()?.len();
     let limit = u64::try_from(limit).unwrap_or(u64::MAX);
     if total <= limit {

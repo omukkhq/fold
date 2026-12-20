@@ -287,6 +287,8 @@ struct Inner {
     timeouts: Mutex<StopTimeouts>,
     running: Mutex<HashMap<AgentName, Running>>,
     generation: AtomicU64,
+    /// The part of an omp worker's run tag that sets this supervisor's tags apart (see [`omp::run_space`]).
+    run_space: String,
     requests: AtomicU64,
     watch: Mutex<Option<JoinHandle<()>>>,
     /// The workers whose new session is under way, from a lead's hand-off refresh or a restart that a human or the main agent asked for, so two requests start one session.
@@ -407,6 +409,7 @@ impl Supervisor {
                 timeouts: Mutex::new(StopTimeouts::default()),
                 running: Mutex::new(HashMap::new()),
                 generation: AtomicU64::new(0),
+                run_space: omp::run_space(),
                 requests: AtomicU64::new(0),
                 watch: Mutex::new(None),
                 refreshing: Mutex::new(HashSet::new()),

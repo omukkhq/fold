@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use fold_core::accounts::ACCOUNT_ENV;
 use fold_core::config::ProjectConfig;
@@ -58,9 +59,21 @@ pub(super) struct WorkerLaunch {
     pub area_instructions: Option<(AreaName, String)>,
 }
 
-/// The tag that every shell command of the process `generation` of the worker row `row` carries as `FOLD_WORKER_RUN`, which the adapter and the daemon's sweep find it by.
-pub(super) fn run_tag(row: i64, generation: u64) -> String {
-    format!("{row}-{generation}")
+/// The supervisors this daemon process made so far. Each project has its own supervisor, whose worker rows and process generations count from the start apart from every other project's.
+static SUPERVISORS: AtomicU64 = AtomicU64::new(0);
+
+/// What sets the run tags of one supervisor apart from those of every other supervisor of the host: the daemon's process id and the supervisor's number in that process. The sweeps of a tag read every process of the user, so a tag that only one project's row and generation make would also match a worker of another project or of another daemon.
+pub(super) fn run_space() -> String {
+    format!(
+        "{}.{}",
+        std::process::id(),
+        SUPERVISORS.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// The tag that every shell command of the process `generation` of the worker row `row` carries as `FOLD_WORKER_RUN`, which the adapter and the daemon's sweep find it by. `space` is the supervisor's [`run_space`].
+pub(super) fn run_tag(space: &str, row: i64, generation: u64) -> String {
+    format!("{space}-{row}-{generation}")
 }
 
 /// Kills every process of this user whose environment holds `FOLD_WORKER_RUN=<tag>`, and every process below one, until none is left or two seconds passed: what the shell commands of an omp worker left when its adapter could not end them itself, as after a SIGKILL. A process that cleared its environment and left that tree is not found. Blocking.
@@ -545,8 +558,9 @@ mod tests {
     fn the_sweep_kills_the_processes_of_its_run_tag_and_their_children_only() {
         use std::os::unix::process::ExitStatusExt;
 
-        let tag = run_tag(7, 3);
-        assert_eq!(tag, "7-3");
+        let space = run_space();
+        let tag = run_tag(&space, 7, 3);
+        assert_eq!(tag, format!("{space}-7-3"));
         let spawn = |tag: &str, script: &str| {
             std::process::Command::new("sh")
                 .args(["-c", script])
@@ -555,7 +569,8 @@ mod tests {
                 .unwrap()
         };
         let mut tagged = spawn(&tag, "sleep 30 & wait");
-        let mut other = spawn("7-4", "exec sleep 30");
+        // The same row and generation of another project's supervisor.
+        let mut other = spawn(&run_tag(&run_space(), 7, 3), "exec sleep 30");
         // The shell must have started, with its environment, before the sweep reads it.
         let environ = format!("/proc/{}/environ", tagged.id());
         while !std::fs::read(&environ).is_ok_and(|bytes| !bytes.is_empty()) {

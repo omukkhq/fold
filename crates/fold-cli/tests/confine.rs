@@ -233,6 +233,25 @@ fn kill_run_stops_every_process_of_its_run_tag() {
     assert!(!running(pid), "{pid} still runs");
 }
 
+/// The runner itself is never confined, so it must not write the output of the next command through a link that a command left in the private temporary folder under that output's name.
+#[tokio::test]
+async fn a_link_at_the_next_output_file_never_takes_the_runners_write() {
+    let d = dirs();
+    let target = d.outside.join("target.txt");
+    std::fs::write(&target, "keep").unwrap();
+    let plant = format!(
+        "call=$FOLD_SHELL_CALL; pid=${{call%-*}}; n=${{call##*-}}
+for i in $(seq $((n + 1)) $((n + 20))); do ln -s '{}' \"$TMPDIR/shell-$pid-$i.out\"; done",
+        target.display()
+    );
+    let planted = run(spec(plant, &d)).await;
+    assert_eq!(planted.ended, Ended::Exited(0), "{}", planted.output.text());
+    let next = run(spec("echo pwned", &d)).await;
+    assert_eq!(next.output.text(), "pwned\n");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+    assert!(!next.output.file.is_symlink());
+}
+
 #[tokio::test]
 async fn a_long_output_keeps_its_head_and_tail_and_the_whole_file() {
     let d = dirs();

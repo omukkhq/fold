@@ -293,7 +293,7 @@ impl Supervisor {
         let prepared = match (openai.as_ref(), seat) {
             (Some(binding), Some(seat)) => {
                 let worker = (seat == omp::Seat::TaskWorker).then(|| omp::WorkerLaunch {
-                    run_tag: omp::run_tag(row.id, generation),
+                    run_tag: omp::run_tag(&self.inner.run_space, row.id, generation),
                     deny: settings.deny_commands.clone(),
                     area_instructions,
                 });

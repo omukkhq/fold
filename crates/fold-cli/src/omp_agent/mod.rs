@@ -180,7 +180,7 @@ pub(crate) struct Args {
     /// The reviewer's version of the proposal
     #[arg(long, required_if_eq("seat", "reviewer"))]
     version: Option<u32>,
-    /// `<row>-<generation>`, which every shell command of the worker carries as `FOLD_WORKER_RUN`
+    /// The tag of this process of the worker, unique on the host, which every shell command of the worker carries as `FOLD_WORKER_RUN`
     #[arg(long, required_if_eq("seat", "task-worker"))]
     run_tag: Option<String>,
     /// The file of the role's prompt, which the daemon composed for this launch
