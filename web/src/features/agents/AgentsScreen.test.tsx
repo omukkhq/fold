@@ -79,6 +79,7 @@ const team = workerList({
     {
       role: "area_lead",
       runtime: "claude",
+      runtime_choices: ["claude"],
       cache_ttl: "1h",
       effort: null,
       model: null,
@@ -86,6 +87,7 @@ const team = workerList({
     {
       role: "review_lead",
       runtime: "claude",
+      runtime_choices: ["claude"],
       cache_ttl: "1h",
       effort: null,
       model: null,
@@ -389,6 +391,7 @@ describe("AgentsScreen", () => {
         {
           role: "reviewer",
           runtime: "omp",
+          runtime_choices: ["claude", "omp"],
           model: astra,
           cache_ttl: "1h",
           effort: null,
@@ -470,6 +473,7 @@ describe("AgentsScreen", () => {
           {
             role: "area_lead",
             runtime: "claude",
+            runtime_choices: ["claude"],
             model: "opus",
             cache_ttl: "1h",
             effort: null,

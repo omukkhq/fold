@@ -10,7 +10,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { keys } from "@/api/keys";
-import type { WorkerList } from "@/api/workers";
+import type { RoleEntry, WorkerList } from "@/api/workers";
 import { liveStatusStore } from "@/live/status";
 import { errorReply, stubFetch } from "@/test/stubFetch";
 import { providerAccount, workerList, workerProcess } from "@/test/workers";
@@ -37,10 +37,11 @@ afterEach(() => {
 const reviewer = {
   role: "reviewer",
   runtime: "claude",
+  runtime_choices: ["claude", "omp"],
   model: "sonnet",
   cache_ttl: "1h",
   effort: null,
-} as const;
+} satisfies RoleEntry;
 const original = workerList({
   account: { account: "work-a", accounts: ["work-a"] },
   providers: [
@@ -51,6 +52,7 @@ const original = workerList({
     {
       role: "main",
       runtime: "claude",
+      runtime_choices: ["claude"],
       model: null,
       cache_ttl: "1h",
       effort: null,
@@ -58,6 +60,7 @@ const original = workerList({
     {
       role: "task_worker",
       runtime: "claude",
+      runtime_choices: ["claude"],
       model: "opus",
       cache_ttl: "1h",
       effort: null,

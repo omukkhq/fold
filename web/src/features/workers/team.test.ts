@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoardCard, TaskStatus } from "@/api/board";
+import type { RoleEntry } from "@/api/workers";
 import { agent, worker, workspace } from "@/test/agents";
 import { boardCard } from "@/test/payloads";
 import {
@@ -263,6 +264,7 @@ describe("steps", () => {
       {
         role: "area_lead",
         runtime: "claude",
+        runtime_choices: ["claude"],
         cache_ttl: "1h",
         effort: null,
         model: "opus",
@@ -270,11 +272,12 @@ describe("steps", () => {
       {
         role: "task_worker",
         runtime: "claude",
+        runtime_choices: ["claude"],
         cache_ttl: "5m",
         effort: null,
         model: null,
       },
-    ] as const;
+    ] satisfies RoleEntry[];
     expect(roleModel(roles, "area_lead")).toBe("opus");
     expect(roleModel(roles, "task_worker")).toBeNull();
     expect(roleModel(roles, "review_lead")).toBeNull();
@@ -527,6 +530,7 @@ describe("steps", () => {
           {
             role: "reviewer",
             runtime: "omp",
+            runtime_choices: ["claude", "omp"],
             model: "openai-codex/gpt-6.3-astra",
             cache_ttl: "1h",
             effort: null,
@@ -582,6 +586,7 @@ describe("steps", () => {
           {
             role: "reviewer",
             runtime: "claude",
+            runtime_choices: ["claude", "omp"],
             model: "opus",
             cache_ttl: "1h",
             effort: null,

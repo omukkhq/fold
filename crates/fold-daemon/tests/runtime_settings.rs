@@ -91,6 +91,40 @@ fn change(role: &str, model: &str) -> Value {
 }
 
 #[tokio::test]
+async fn each_role_offers_the_runtimes_that_fold_supports_for_it() {
+    let (_accounts, dir) = accounts_with_two(&ManualClock::new());
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    let want = |rows: &Value| {
+        for role_of in Role::ALL {
+            let choices: Vec<Value> = Runtime::ALL
+                .into_iter()
+                .filter(|runtime| runtime.supports(role_of))
+                .map(|runtime| json!(runtime.as_str()))
+                .collect();
+            assert_eq!(
+                role(rows, role_of.as_str())["runtime_choices"],
+                Value::Array(choices),
+                "{role_of}"
+            );
+        }
+    };
+    let view = listed(&harness).await;
+    want(&view["roles"]);
+    let (status, saved) = harness
+        .http(
+            Method::PUT,
+            SETTINGS,
+            Some(&json!({"roles": [change("task_worker", "sonnet")], "confirm_provider_change": false})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    want(&saved);
+}
+
+#[tokio::test]
 async fn competing_account_choices_save_once_and_never_switch_the_other_provider() {
     let clock = ManualClock::new();
     let (_accounts, dir) = accounts_with_two(&clock);

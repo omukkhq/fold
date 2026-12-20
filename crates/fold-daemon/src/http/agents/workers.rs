@@ -628,7 +628,9 @@ pub struct SetWorkerLimitsBody {
 pub struct RoleEntry {
     pub role: WorkerRole,
     pub runtime: WorkerRuntime,
-    /// A conflicting reviewer setting that must be resolved before enabling omp.
+    /// The runtimes a person can choose for the role, from fold's support of each runtime for it; a saved runtime outside them is still `runtime`.
+    pub runtime_choices: Vec<WorkerRuntime>,
+    /// A conflicting setting of the role that must be resolved before enabling omp.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omp_blocked: Option<&'static str>,
     /// An unsupported legacy model is not disclosed or editable here.
@@ -662,11 +664,16 @@ fn role_entries(config: &ProjectConfig) -> Vec<RoleEntry> {
             RoleEntry {
                 role: role.into(),
                 runtime: runtime.into(),
+                runtime_choices: Runtime::ALL
+                    .into_iter()
+                    .filter(|choice| choice.supports(role))
+                    .map(Into::into)
+                    .collect(),
                 cache_ttl: cache_ttl.as_str().to_owned(),
                 model: model.filter(|_| !model_unavailable).map(str::to_owned),
                 model_unavailable,
                 effort: section.and_then(|section| section.effort).map(Into::into),
-                omp_blocked: if role == Role::Reviewer {
+                omp_blocked: if Runtime::Omp.supports(role) {
                     section.and_then(RoleConfig::omp_blocked)
                 } else {
                     None

@@ -133,6 +133,17 @@ impl Runtime {
         }
     }
 
+    /// Whether a worker of `role` can run on this runtime. Every gate of a runtime by role reads this one answer, the config check, the Settings choices and the API, so a role moves to omp by changing it alone once its seat works.
+    pub fn supports(self, role: Role) -> bool {
+        match self {
+            Self::Claude => true,
+            Self::Omp => match role {
+                Role::Reviewer => true,
+                Role::TaskWorker | Role::AreaLead | Role::ReviewLead | Role::Main => false,
+            },
+        }
+    }
+
     /// The provider whose account a launch of `model` on this runtime uses: Anthropic for every Claude Code model, the selector's provider for omp. `None` for an omp role without a model of the `provider/id` form.
     pub fn provider_of(self, model: Option<&str>) -> Option<&str> {
         match self {
@@ -190,7 +201,7 @@ impl Runtime {
         overrides: impl IntoIterator<Item = Option<&'a str>>,
         allowed: fn(Self, &str) -> bool,
     ) -> Result<(), FoldError> {
-        if self == Self::Omp && role != Role::Reviewer {
+        if !self.supports(role) {
             return Err(refused(
                 &format!("roles.{role}.runtime"),
                 "must be \"claude\"; only a reviewer can run with omp",
@@ -653,14 +664,16 @@ impl ProjectConfig {
         let config: Self = table.try_into().map_err(|error: toml::de::Error| {
             invalid("config.toml is not valid", error.message())
         })?;
-        if let Some(reviewer) = config.roles.get(Role::Reviewer.as_str())
-            && reviewer.runtime == Some(Runtime::Omp)
-            && let Some((key, reason)) = reviewer.omp_conflict()
-        {
-            return Err(refused(
-                &format!("roles.reviewer.{key}"),
-                &format!("conflicts with omp: {reason}"),
-            ));
+        for role in Role::ALL {
+            if let Some(section) = config.roles.get(role.as_str())
+                && section.runtime == Some(Runtime::Omp)
+                && let Some((key, reason)) = section.omp_conflict()
+            {
+                return Err(refused(
+                    &format!("roles.{role}.{key}"),
+                    &format!("conflicts with omp: {reason}"),
+                ));
+            }
         }
         Ok(config)
     }
@@ -1315,6 +1328,29 @@ mod tests {
             ProjectConfig::from_toml(&toml::to_string(&config).unwrap()).unwrap(),
             config
         );
+    }
+
+    #[test]
+    fn only_a_reviewer_runs_on_omp_and_every_role_on_claude_code() {
+        for role in Role::ALL {
+            assert!(Runtime::Claude.supports(role), "{role}");
+            assert_eq!(
+                Runtime::Omp.supports(role),
+                role == Role::Reviewer,
+                "{role}"
+            );
+            assert_eq!(
+                Runtime::Omp.check_models(role, Some(ASTRA), []).is_ok(),
+                Runtime::Omp.supports(role),
+                "{role}"
+            );
+            assert!(
+                Runtime::Claude
+                    .check_models(role, Some("sonnet"), [])
+                    .is_ok(),
+                "{role}"
+            );
+        }
     }
 
     #[test]

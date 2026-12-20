@@ -40,6 +40,20 @@ export function modelEntry(
   return { required: entry?.requires_model ?? false };
 }
 
+/** The runtimes a role's select offers: those the daemon lists for the role, with a saved runtime outside them kept so the select never hides the saved choice. */
+export function runtimeOptions(
+  entry: Pick<RoleEntry, "runtime" | "runtime_choices">,
+): WorkerRuntime[] {
+  return entry.runtime_choices.includes(entry.runtime)
+    ? entry.runtime_choices
+    : [...entry.runtime_choices, entry.runtime];
+}
+
+/** Whether any role can choose omp, so the models omp lists are worth loading. */
+export function offersOmp(roles: readonly RoleEntry[]): boolean {
+  return roles.some((entry) => entry.runtime_choices.includes("omp"));
+}
+
 export interface ModelOption {
   value: string;
   label: string;
@@ -190,7 +204,8 @@ export function blockedRole(
   if (entry.role === "main" && !list.main_supervised)
     return "Main uses your personal session.";
   if (runtime === "omp") {
-    if (entry.role !== "reviewer") return "Only reviewers support omp.";
+    if (!entry.runtime_choices.includes("omp"))
+      return "Only reviewers support omp.";
     if (entry.omp_blocked) return entry.omp_blocked;
   }
   return loginBlock(list, runtime, model);

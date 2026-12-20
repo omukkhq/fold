@@ -9412,10 +9412,12 @@ export interface components {
             model: string | null;
             /** @description An unsupported legacy model is not disclosed or editable here. */
             model_unavailable?: boolean;
-            /** @description A conflicting reviewer setting that must be resolved before enabling omp. */
+            /** @description A conflicting setting of the role that must be resolved before enabling omp. */
             omp_blocked?: string | null;
             role: components["schemas"]["WorkerRole"];
             runtime: components["schemas"]["WorkerRuntime"];
+            /** @description The runtimes a person can choose for the role, from fold's support of each runtime for it; a saved runtime outside them is still `runtime`. */
+            runtime_choices: components["schemas"]["WorkerRuntime"][];
         };
         RoleSettingsChange: {
             effort?: components["schemas"]["WorkerEffort"] | null;
