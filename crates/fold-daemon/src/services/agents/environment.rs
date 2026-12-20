@@ -83,9 +83,9 @@ const FOLD_SET: [&str; 4] = [
     "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",
 ];
 
-/// The variables that decide which daemon, socket and configuration a worker's `fld mcp` reaches. A worker keeps the daemon's own, set or not, so it always reaches the daemon that started it.
+/// The variables that decide which daemon, socket and configuration a worker's `fld mcp` reaches. A worker keeps the daemon's own, set or not, and gets the socket the daemon serves as [`fold_core::layout::SOCKET_ENV`], so it always reaches the daemon that started it.
 const DAEMON_ROUTE: [&str; 4] = [
-    "FOLD_SOCKET",
+    fold_core::layout::SOCKET_ENV,
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",

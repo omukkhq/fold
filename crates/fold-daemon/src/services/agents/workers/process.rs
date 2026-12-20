@@ -126,6 +126,19 @@ impl Launcher {
         self
     }
 
+    /// The launcher whose workers reach the daemon at `socket`, the one it serves: it replaces any [`fold_core::layout::SOCKET_ENV`] of the environment, which `fld mcp`, `fld hook` and an omp worker's adapter take before `daemon.toml` and the runtime folder. A relative path is made absolute, since a worker starts in another folder.
+    #[must_use]
+    pub fn with_socket(mut self, socket: &Path) -> Self {
+        let socket = std::path::absolute(socket).unwrap_or_else(|_| socket.to_owned());
+        self.env
+            .retain(|(key, _)| key != fold_core::layout::SOCKET_ENV);
+        self.env.push((
+            fold_core::layout::SOCKET_ENV.to_owned(),
+            socket.to_string_lossy().into_owned(),
+        ));
+        self
+    }
+
     /// The launcher with `fold` set to the daemon's own binary when it names none. The path is read once, at the daemon's start: an installer that replaces fld while the daemon runs leaves the running binary's link as `<path> (deleted)`, and the path without that suffix names the newly installed fld.
     #[must_use]
     pub fn with_own_binary(mut self) -> Self {

@@ -344,6 +344,7 @@ impl Supervisor {
             "XDG_DATA_HOME",
             "XDG_RUNTIME_DIR",
             "FOLD_HOME",
+            fold_core::layout::SOCKET_ENV,
         ] {
             if let Some(value) = launcher
                 .env

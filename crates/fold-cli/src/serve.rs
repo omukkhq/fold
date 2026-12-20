@@ -22,8 +22,7 @@ use fold_daemon::{Daemon, DaemonConfig, DaemonError, SystemClock, shutdown_signa
 use serde::Deserialize;
 use thiserror::Error;
 
-/// The variable through which `fld claude --socket` hands its socket to the session's `fld mcp` and hooks.
-pub(crate) const SOCKET_ENV: &str = "FOLD_SOCKET";
+pub(crate) const SOCKET_ENV: &str = fold_core::layout::SOCKET_ENV;
 
 pub(crate) const DEFAULT_LISTEN: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 7420);

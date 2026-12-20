@@ -57,7 +57,10 @@ impl Tools {
         let agent = AgentName::parse(launch.agent).map_err(|_| Error)?;
         let paths = ProjectPaths::new(&root);
         let tmp = paths.worker_dir(&agent).join("tmp");
-        let socket = crate::serve::socket_path(None, &crate::serve::Dirs::from_env())
+        let flag = std::env::var_os(crate::serve::SOCKET_ENV)
+            .filter(|socket| !socket.is_empty())
+            .map(PathBuf::from);
+        let socket = crate::serve::socket_path(flag.as_deref(), &crate::serve::Dirs::from_env())
             .ok()
             .flatten()
             .ok_or(Error)?;

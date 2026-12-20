@@ -168,6 +168,9 @@ impl ProjectPaths {
 /// The environment variable that names the agent of a fold Claude Code session: `fld claude` sets it for the main agent, the worker supervisor for each worker, and `fld mcp` and `fld hook` read it.
 pub const AGENT_ENV: &str = "FOLD_AGENT";
 
+/// The environment variable that names the daemon's socket for `fld mcp`, `fld hook` and an omp worker's adapter: `fld claude --socket` sets it for its session, and the daemon sets it for every worker to the socket it serves, so a worker reaches the daemon that started it and never one on the default path.
+pub const SOCKET_ENV: &str = "FOLD_SOCKET";
+
 /// The environment variable that names the start folder of a supervised worker whose shell fold confines (see [`ProjectPaths::worker_start_dir`]); `fld hook` refuses that worker's shell commands that would run in the project folder outside a workspace.
 pub const START_DIR_ENV: &str = "FOLD_START_DIR";
 
