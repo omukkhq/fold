@@ -56,7 +56,6 @@ const launched = {
   native: true,
   running: true,
   model: "sonnet",
-  advisor: "opus",
   effort: "medium",
 } satisfies NonNullable<WorkerProcess["route"]>;
 
@@ -285,7 +284,6 @@ describe("AgentsScreen", () => {
       "Running on work-a (Claude Code)",
       "Runtime Claude Code",
       "Launch model sonnet",
-      "Advisor opus",
       "Effort medium (set by fold)",
       "Model override haiku",
       "Sign-in Separate profile",
@@ -1120,10 +1118,9 @@ describe("AgentsScreen", () => {
       panel.getByText("Cost reports: 36 of 40 · Token reports: 39 of 40"),
     ).toBeTruthy();
     expect(
-      panel.getByText(
-        /Advisor: Breakdown unavailable · Native subagent: Breakdown unavailable/,
-      ),
+      panel.getByText(/^Native subagent: Breakdown unavailable/),
     ).toBeTruthy();
+    expect(panel.queryByText(/Advisor:/)).toBeNull();
     const runtimes = panel.getByRole("list", { name: "Usage by runtime" });
     expect(within(runtimes).getByText("Unknown runtime")).toBeTruthy();
     expect(
@@ -1171,7 +1168,7 @@ describe("AgentsScreen", () => {
               cost_micro_usd: null,
               cost_reports: 0,
               tokens: zero,
-              advisor: helper("measured", { reports: entry.turns }),
+              subagent: helper("measured", { reports: entry.turns }),
             })),
           },
         },
@@ -1187,7 +1184,7 @@ describe("AgentsScreen", () => {
     const runtimes = screen.getByRole("list", { name: "Usage by runtime" });
     expect(
       within(runtimes).getByText("omp").closest("li")?.textContent,
-    ).toContain("Advisor: 0 calls · 0 tokens · 6 of 6 reports");
+    ).toContain("Native subagent: 0 requests · 0 tokens · 6 of 6 reports");
   });
 
   it("shows the Tokens panel's empty state while no turn reported its tokens", async () => {

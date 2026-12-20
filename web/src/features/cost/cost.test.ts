@@ -27,6 +27,7 @@ import {
   measuredCost,
   measuredTokens,
   modelCallsText,
+  showsAdvisor,
   costChart,
   costTiles,
   tileHoverText,
@@ -611,6 +612,29 @@ describe("reported usage", () => {
     expect(modelCallsText(usageOf([measurement({ turns: 2 })]))).toBe(
       "Unavailable",
     );
+  });
+
+  it("names the advisor only when stored turns made advisor calls", () => {
+    const ruledOut = measurement({
+      turns: 2,
+      advisor: helper("not_applicable"),
+    });
+    expect(showsAdvisor(usageOf([ruledOut]))).toBe(false);
+    expect(
+      showsAdvisor(
+        usageOf([measurement({ advisor: helper("measured", { reports: 1 }) })]),
+      ),
+    ).toBe(false);
+    expect(
+      showsAdvisor(
+        usageOf([
+          ruledOut,
+          measurement({
+            advisor: helper("measured", { reports: 1, calls: 1 }),
+          }),
+        ]),
+      ),
+    ).toBe(true);
   });
 
   it("tells a ruled-out helper from a missing report and keeps unknown parts unknown", () => {

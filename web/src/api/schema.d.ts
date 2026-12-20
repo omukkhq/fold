@@ -3572,11 +3572,6 @@ export interface components {
         /** @description A part of the project that one area lead owns through one task label. */
         AreaEntry: {
             /**
-             * @description The advisor model of the area's lead and task workers; left out when the role's advisor applies.
-             * @example fable
-             */
-            advisor?: string | null;
-            /**
              * @description The Claude Code Bash rules the area's workers and the reviewers of its proposals get as `permissions.deny`, after the project's; null for none.
              * @example [
              *       "Bash(psql:*)"
@@ -4740,8 +4735,6 @@ export interface components {
             decisions: components["schemas"]["DecisionItem"][];
         };
         DefineAreaBody: {
-            /** @description The advisor model of the area's lead and task workers, a name without spaces; leave it out for the role's advisor. */
-            advisor?: string | null;
             /** @description Claude Code Bash rules, such as `Bash(psql:*)`, that the area's workers may never run; leave it out for none. */
             deny_commands?: string[] | null;
             /** @description What every worker of the area must know about its kind of work, at most 8000 characters. */
@@ -5289,7 +5282,7 @@ export interface components {
         /** @enum {string} */
         ExperimentStatus: "running" | "decided";
         /**
-         * @description The launch setting an experiment varies. Only `advisor`, `effort` and `cache_ttl` can start.
+         * @description The launch setting an experiment varies. Only `effort` and `cache_ttl` can start; `advisor` names an experiment that varied the advisor, which fold gives no worker now.
          * @enum {string}
          */
         ExperimentVariable: "advisor" | "effort" | "cache_ttl" | "assignment_summary" | "prompt";
@@ -9713,7 +9706,7 @@ export interface components {
         };
         StartExperimentBody: {
             /**
-             * @description The value to compare with: for `effort` a level or `default`, for `advisor` `on` or `off`, for `cache_ttl` `1h` or `5m`.
+             * @description The value to compare with: for `effort` a level or `default`, for `cache_ttl` `1h` or `5m`.
              * @example high
              */
             control: string;
@@ -10513,6 +10506,7 @@ export interface components {
              * @description UTC milliseconds when the host added `account`, which tells a removed account from a later one of the same name; null for `default` and without a recorded binding.
              */
             account_added_at: number | null;
+            /** @description The advisor's calls that stored turns recorded. fold gives no worker an advisor, so a new turn records none and a turn of a launch that turned the advisor tool off reads as `not_applicable`. */
             advisor: components["schemas"]["HelperReport"];
             /** @description The area the cost view counts the turns for: null for the review lead, the reviewers and the main agent, which serve every area. */
             area: string | null;
@@ -10665,10 +10659,6 @@ export interface components {
         };
         /** @description A change of an area's profile; a field left out and not cleared stays as it is. */
         UpdateAreaBody: {
-            /** @description The new advisor model, a name without spaces. */
-            advisor?: string | null;
-            /** @description True gives the area's workers the role's advisor again. */
-            clear_advisor?: boolean;
             /** @description True removes the area's denied commands. */
             clear_deny_commands?: boolean;
             /** @description True removes the instructions. */
@@ -10827,7 +10817,7 @@ export interface components {
             claude?: string | null;
             /** @description The absolute path of the `git` on that `PATH`; null when it holds none. */
             git?: string | null;
-            /** @description The version of the `claude` that the daemon read when it started, in the form of `version`; workers start with the advisor only when it is new enough. Null when the daemon read none. It differs from `version` after `claude` was updated and the daemon was not restarted. */
+            /** @description The version of the `claude` that the daemon read when it started, in the form of `version`; fold passes a role's effort only when it is new enough. Null when the daemon read none. It differs from `version` after `claude` was updated and the daemon was not restarted. */
             launch_version?: string | null;
             shell_problem?: components["schemas"]["ShellProblemKind"] | null;
             /** @description The sorted names of the variables of the workers' environment that decide how Claude Code signs in, such as `HOME`, `CLAUDE_CONFIG_DIR` and `ANTHROPIC_API_KEY`. */
@@ -11079,7 +11069,6 @@ export interface components {
         WorkerRouteEntry: {
             /** @description The account name at launch. A worker can finish a turn on a different account from the project's selection. */
             account: string;
-            advisor?: string | null;
             effort?: components["schemas"]["WorkerEffort"] | null;
             model?: string | null;
             /** @description Whether this launch used a named native login binding. */

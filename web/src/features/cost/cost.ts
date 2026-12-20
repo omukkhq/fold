@@ -120,6 +120,11 @@ function modelsText(models: Map<string, number>): string {
     .join(", ");
 }
 
+/** Whether the cost view names the advisor: only when stored turns made advisor calls. fold gives no worker an advisor, so only turns from before have any, and they still explain their part of the cost. */
+export function showsAdvisor(usage: Pick<Usage, "advisor">): boolean {
+  return usage.advisor.calls > 0;
+}
+
 /** A helper's line: none when every turn's runtime or launch runs without it, unavailable without a measured turn, else its calls, tokens, models, own cost and coverage. Unknown tokens and dollars read as unknown, never as zero. */
 export function helperText(
   helper: Usage["advisor"],
