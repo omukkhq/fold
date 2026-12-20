@@ -3379,9 +3379,9 @@ fn the_handoff_denied_row_names_who_writes_a_note_and_a_step_for_each_refused_ca
     assert!(!row.contains("send yourself"), "{row}");
 }
 
-/// The flow test of a feature parent is a rare procedure of the main agent: its file reads on its own, gives the subagent's prompt, and only the main skill names it, with when to read it.
+/// The flow test of a feature parent is a rare procedure of the main agent: its file reads on its own, gives the test's prompt, and only the main skill names it, with when to read it.
 #[test]
-fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() {
+fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_tests_prompt() {
     assert_eq!(ON_DEMAND_FILES[14], ".claude/skills/fold/FLOW_TEST.md");
     let flow = skill_text(ON_DEMAND_FILES[14]);
     let heading = "## Flow test\n";
@@ -3408,7 +3408,9 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
         "\"#T-12 is ready to test. Every child is Done. Call create_main_copy and work only in that copy. Start the preview with `docker compose up -d`. Seed it with `make seed`. Open it at http://localhost:8080. Run the whole user flow, then call record_flow_test with its copy and origin, the result and the evidence.\"",
         "the notice says so in place of the commands",
         "The notice comes again when a fix child is Done after a failed test.",
-        "Give the test to a Claude Code subagent, not to a fold worker: make no task for it and start no worker.",
+        "3. Never give the test to a fold worker: make no task for it and start no worker.",
+        "When your runtime offers subagents, as Claude Code does, give the prompt to a subagent.",
+        "When your runtime has no subagents, follow the filled-in prompt yourself as your own instructions, and write its report before step 4. Your shell then runs in the project folder, never with the copy as its folder, so run each command from there as `cd '<path>' && <one command>`.",
         "Read `down`, the command that stops the stack, from the `[preview]` section of main's `fold-checks.toml`; the notice does not give it.",
         "Record the result with `record_flow_test(task, copy, origin, passed, evidence)`.",
         "not empty and at most 20000 characters",
@@ -3419,10 +3421,10 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
         "Create a fix task under the parent with `create_task_plan` and `parent`",
         "reopen the Done child at fault with `reopen_task`",
         "`invalid_request` with `details.reason` `evidence_empty` or `evidence_too_long`",
-        "### The subagent's prompt\n\n```text\n",
+        "### The test's prompt\n\n```text\n",
         "Test one user flow of this app in a browser, once, and report the result. Change no file of the project.",
         "5. Report: passed or failed and the revision <revision>, then each step with what you did and what you saw.",
-        "2. Make the copy of main with `create_main_copy` before you start the subagent. The stack runs only in a separate copy of main at one fixed revision (other integrations continue during the test), never in the project folder or in the main workspace.",
+        "2. Make the copy of main with `create_main_copy` before you start the test. The stack runs only in a separate copy of main at one fixed revision (other integrations continue during the test), never in the project folder or in the main workspace.",
         "Keep `copy`, the name such as `r812-1`, and `origin`, the opaque test reference, together from this exact call.",
         "The result also gives `path`, its absolute folder, `revision`, the revision of main that it holds, and `holds`",
         "no other ignored file, such as installed dependencies, so the `up` command must install the dependencies.",
@@ -3439,7 +3441,7 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
         "1. Start the stack with: cd '<path>' && <up>",
         "2. Seed it with: cd '<path>' && <seed>.",
         "4. Stop the stack with: cd '<path>' && <down>. Run this step also when an earlier step failed.",
-        "When `[preview]` has a `down` command, remove the copy only after it ran there: when the report does not show that the subagent ran it, run it in the copy yourself first.",
+        "When `[preview]` has a `down` command, remove the copy only after it ran there: when the report does not show that the test ran it, run it in the copy yourself first.",
     ] {
         assert_eq!(flow.matches(rule).count(), 1, "{rule}");
     }
@@ -3447,6 +3449,7 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
         "Write down that revision",
         "`evidence` names the revision of the copy that the subagent tested",
         "so the copy stays at the revision it started with",
+        "Claude Code subagent",
     ] {
         assert!(!flow.contains(old), "{old}");
     }
@@ -3465,7 +3468,7 @@ fn the_main_skill_plans_feature_parents_a_local_first_run_and_starts_leads_last(
         "Start no lead until the docs, the plan and the checks are complete: the plan is published, and its docs and `fold-checks.toml` are on main.",
         "never write text in `start_worker` instructions, an area profile or a task description that tells a lead or a worker not to ask the humans, or to ask you instead.",
         "When fold says a feature is ready to test, read `.claude/skills/fold/FLOW_TEST.md` first and follow it",
-        "make a copy of main with `create_main_copy`, then give the test to a Claude Code subagent, not a fold worker; it starts the stack from `[preview]` in that copy",
+        "make a copy of main with `create_main_copy`, then give the test to a subagent when your runtime offers them, as Claude Code does, or run it yourself when it does not, never to a fold worker; the test starts the stack from `[preview]` in that copy",
         "Record its result with `record_flow_test`, then remove the copy with `remove_main_copy`, also after a failed test. After a failed test, create fix tasks under the parent, or reopen the child at fault with the user's words.",
         "`reopen_task(task, user_words, defect?, how_found?, evidence?, description?)`",
         "A human task that was marked Done by mistake takes only `task` and `user_words`.",
