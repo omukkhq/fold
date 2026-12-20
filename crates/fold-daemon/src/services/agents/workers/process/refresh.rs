@@ -24,7 +24,7 @@ use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
 
-/// The last error of an omp task worker that fold stops by [`Supervisor::stop_opened_full`].
+/// The last error of an omp worker that fold stops by [`Supervisor::stop_opened_full`].
 const OPENED_FULL: &str = "The new session that fold started for this worker's full context began past its hand-off point, so another new session would too. Raise the role's handoff_at or choose a model with a larger context window, then restart the worker in a new session.";
 
 /// Whether an omp task worker's session ends for a new one: its newest turn stopped because its context no longer fits the model, or its context reached the hand-off point `at` in the model's `window`, the window default for a task worker. omp compacts nothing, so a session past that point only fills. A session whose context fold never measured, such as a new one whose first request was already too long, keeps its stop for a person, since a new session would stop the same way.
@@ -118,6 +118,20 @@ impl Supervisor {
         if !row.role.is_long_lived() || row.state == WorkerState::Stopping {
             return Ok(false);
         }
+        // omp compacts nothing, so an omp lead's session past its hand-off point only fills. A turn that no longer fits the model leaves no room for a note, so the lead goes on in a fresh session with the fold summary alone; a fresh session that began past the point stops for a person, since every next one would begin the same way.
+        if row.planned_runtime == Runtime::Omp && row.state.is_running() {
+            let (window, at) = self.handoff_point(&row, windows).await?;
+            if opening.is_some_and(|opening| handoff_due(opening, window, at))
+                && self.started_by_handoff(row.id).await?
+            {
+                self.stop_opened_full(&row).await?;
+                return Ok(false);
+            }
+            if row.stop == Some(TurnStop::ContextExhausted) && row.context_tokens > 0 {
+                self.refresh_soon(agent);
+                return Ok(false);
+            }
+        }
         let mut conn = self
             .inner
             .store
@@ -158,7 +172,7 @@ impl Supervisor {
         Ok(false)
     }
 
-    /// The model's window and the role's `handoff_at` that set an omp task worker's hand-off point: the window of the turn's model, else the one fold last saw for the row's model.
+    /// The model's window and the role's `handoff_at` that set an omp worker's hand-off point: the window of the turn's model, else the one fold last saw for the row's model.
     async fn handoff_point(
         &self,
         row: &WorkerProcessRow,
@@ -197,7 +211,7 @@ impl Supervisor {
             .is_some_and(|session| session.reason == SessionEnd::Handoff))
     }
 
-    /// Stops the omp task worker of `row` for a person, as a turn whose context no longer fits the model stops, when the session that fold started for a full context was past its hand-off point already as its first turn began: every new session would begin the same way. A stop the turn made itself stays as it is.
+    /// Stops the omp worker of `row` for a person, as a turn whose context no longer fits the model stops, when the session that fold started for a full context was past its hand-off point already as its first turn began: every new session would begin the same way. A stop the turn made itself stays as it is.
     async fn stop_opened_full(&self, row: &WorkerProcessRow) -> Result<(), AgentError> {
         if row.stop == Some(TurnStop::ContextExhausted) {
             return Ok(());
@@ -218,7 +232,7 @@ impl Supervisor {
                 Ok::<_, AgentError>(())
             })
             .await?;
-        tracing::warn!(agent = %row.agent, "an omp task worker's new session began past its hand-off point");
+        tracing::warn!(agent = %row.agent, "an omp worker's new session began past its hand-off point");
         Ok(())
     }
 

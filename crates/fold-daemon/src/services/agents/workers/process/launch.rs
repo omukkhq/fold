@@ -172,7 +172,7 @@ impl Supervisor {
                     .await
                     .ok()
                     .map(|pin| (omp::Seat::Reviewer, Some(pin))),
-                Some(omp::Seat::TaskWorker) => Some((omp::Seat::TaskWorker, None)),
+                Some(seat @ (omp::Seat::TaskWorker | omp::Seat::AreaLead)) => Some((seat, None)),
                 None => None,
             };
             let Some((seat, pin)) = pinned else {
@@ -288,11 +288,11 @@ impl Supervisor {
             .iter()
             .map(|(name, hash)| (name.clone(), hash.clone()))
             .collect();
-        // Known before the spawn, so an omp task worker's shell commands carry the tag of this very process.
+        // Known before the spawn, so the shell commands of an omp task worker or area lead carry the tag of this very process.
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let prepared = match (openai.as_ref(), seat) {
             (Some(binding), Some(seat)) => {
-                let worker = (seat == omp::Seat::TaskWorker).then(|| omp::WorkerLaunch {
+                let worker = (seat != omp::Seat::Reviewer).then(|| omp::WorkerLaunch {
                     run_tag: omp::run_tag(&self.inner.run_space, row.id, generation),
                     deny: settings.deny_commands.clone(),
                     area_instructions,

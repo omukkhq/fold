@@ -393,7 +393,7 @@ async fn write_files(
     .map_err(|_| FilesError::Io)?
 }
 
-/// The files of an omp task worker's launch: the role's launch prompt, which the adapter puts first in omp's prompt, and the start folder its shell commands run in.
+/// The files of the launch of an omp task worker or area lead: the role's launch prompt, which the adapter puts first in omp's prompt, and the start folder its shell commands run in.
 pub(super) struct OmpWorkerFiles {
     pub launch_prompt: PathBuf,
     pub start: PathBuf,
@@ -401,7 +401,7 @@ pub(super) struct OmpWorkerFiles {
     pub fingerprint: String,
 }
 
-/// Writes the launch prompt of an omp task worker into its folder, composed as [`write_files`] composes a Claude Code worker's, and fills its start folder as for a Claude Code worker, with the folder of the workspaces in place. Blocking work runs on a blocking thread.
+/// Writes the launch prompt of an omp task worker or area lead into its folder, composed as [`write_files`] composes a Claude Code worker's, and fills its start folder as for a Claude Code worker, with the folder of the workspaces in place. Blocking work runs on a blocking thread.
 pub(super) async fn omp_worker_files(
     paths: &ProjectPaths,
     agent: &AgentName,

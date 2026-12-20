@@ -24,11 +24,12 @@ pub(super) struct ReviewPin {
     pub claim: i64,
 }
 
-/// The role an omp worker serves: a reviewer or a task worker.
+/// The role an omp worker serves: a reviewer, a task worker or an area lead.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Seat {
     Reviewer,
     TaskWorker,
+    AreaLead,
 }
 
 impl Seat {
@@ -36,12 +37,22 @@ impl Seat {
         match role {
             Role::Reviewer => Some(Self::Reviewer),
             Role::TaskWorker => Some(Self::TaskWorker),
-            _ => None,
+            Role::AreaLead => Some(Self::AreaLead),
+            Role::ReviewLead | Role::Main => None,
+        }
+    }
+
+    /// The seat's name on the adapter's command line.
+    fn arg(self) -> &'static str {
+        match self {
+            Self::Reviewer => "reviewer",
+            Self::TaskWorker => "task-worker",
+            Self::AreaLead => "area-lead",
         }
     }
 }
 
-/// One omp launch. `model` is the resolved model, which the route records and the process's first frame must report; a request can override the role's planned model. A reviewer's launch carries its review pin, a task worker's its [`WorkerLaunch`].
+/// One omp launch. `model` is the resolved model, which the route records and the process's first frame must report; a request can override the role's planned model. A reviewer's launch carries its review pin; that of a task worker or an area lead its [`WorkerLaunch`].
 pub(super) struct OmpLaunch<'a> {
     pub seat: Seat,
     pub review: Option<ReviewPin>,
@@ -52,7 +63,7 @@ pub(super) struct OmpLaunch<'a> {
     pub effort: Option<fold_core::effort::Effort>,
 }
 
-/// What a task worker's launch adds: the tag of its shell commands, the role's denied commands and the area's instructions for its launch prompt.
+/// What the launch of a task worker or an area lead adds: the tag of its shell commands, the role's denied commands and the area's instructions for its launch prompt.
 pub(super) struct WorkerLaunch {
     pub run_tag: String,
     pub deny: Vec<String>,
@@ -236,10 +247,10 @@ impl Supervisor {
         )
     }
 
-    /// Whether an omp launch of `row` has what its seat needs now: a reviewer its review pin, a task worker nothing more than its row.
+    /// Whether an omp launch of `row` has what its seat needs now: a reviewer its review pin, a task worker or an area lead nothing more than its row.
     pub(super) async fn seat_ready(&self, row: &WorkerProcessRow) -> Result<(), AgentError> {
         match Seat::of(row.role) {
-            Some(Seat::TaskWorker) => Ok(()),
+            Some(Seat::TaskWorker | Seat::AreaLead) => Ok(()),
             _ => self.pin(row).await.map(drop),
         }
     }
@@ -298,10 +309,10 @@ impl Supervisor {
         let model = model.ok_or(FilesError::Io)?.to_owned();
         let review = match seat {
             Seat::Reviewer => Some(review.ok_or(FilesError::Io)?),
-            Seat::TaskWorker => None,
+            Seat::TaskWorker | Seat::AreaLead => None,
         };
         let worker = match (seat, worker) {
-            (Seat::TaskWorker, Some(worker)) => {
+            (Seat::TaskWorker | Seat::AreaLead, Some(worker)) => {
                 let files = claude::omp_worker_files(
                     &self.inner.paths,
                     &row.agent,
@@ -311,7 +322,7 @@ impl Supervisor {
                 .await?;
                 Some((worker, files))
             }
-            (Seat::TaskWorker, None) => return Err(FilesError::Io),
+            (Seat::TaskWorker | Seat::AreaLead, None) => return Err(FilesError::Io),
             (Seat::Reviewer, _) => None,
         };
         let fold = launcher.fold.clone();
@@ -323,7 +334,7 @@ impl Supervisor {
         .ok_or(FilesError::FldMissing)?;
         let mut command = Command::new(program);
         if let Some((_, files)) = &worker {
-            // A task worker's shell commands get the adapter's environment, so it is the environment a Claude Code worker's shell gets; omp itself gets only its isolated login.
+            // The shell commands of a task worker or an area lead get the adapter's environment, so it is the environment a Claude Code worker's shell gets; omp itself gets only its isolated login.
             remove_daemon_context(&mut command);
             command
                 .envs(launcher.env.iter().map(|(key, value)| (key, value)))
@@ -374,7 +385,7 @@ impl Supervisor {
             }
             (None, Some((worker, files))) => {
                 command
-                    .args(["--seat", "task-worker", "--run-tag"])
+                    .args(["--seat", seat.arg(), "--run-tag"])
                     .arg(&worker.run_tag)
                     .arg("--launch-prompt")
                     .arg(&files.launch_prompt);
@@ -420,7 +431,7 @@ impl Supervisor {
 
     pub(super) async fn omp_turn(&self, process: &Process, text: String) -> Option<String> {
         let Some(pin) = process.review.as_ref() else {
-            // A task worker takes each turn as Claude Code does: its adapter runs them in order.
+            // A task worker or an area lead takes each turn as Claude Code does: its adapter runs them in order.
             return line(&Request::Turn {
                 text: &text,
                 version: None,
@@ -524,7 +535,7 @@ enum Request<'a> {
     Init,
     Turn {
         text: &'a str,
-        /// A reviewer's version; a task worker's turn has none.
+        /// A reviewer's version; the turn of every other seat has none.
         #[serde(skip_serializing_if = "Option::is_none")]
         version: Option<u32>,
     },
@@ -582,6 +593,24 @@ mod tests {
         assert_eq!(other.try_wait().unwrap(), None);
         other.kill().unwrap();
         other.wait().unwrap();
+    }
+
+    #[test]
+    fn a_reviewer_a_task_worker_and_an_area_lead_each_have_their_adapter_seat() {
+        let seats: Vec<Option<&str>> = Role::ALL
+            .into_iter()
+            .map(|role| Seat::of(role).map(Seat::arg))
+            .collect();
+        let expected: Vec<Option<&str>> = Role::ALL
+            .into_iter()
+            .map(|role| match role {
+                Role::Reviewer => Some("reviewer"),
+                Role::TaskWorker => Some("task-worker"),
+                Role::AreaLead => Some("area-lead"),
+                Role::ReviewLead | Role::Main => None,
+            })
+            .collect();
+        assert_eq!(seats, expected);
     }
 
     #[test]

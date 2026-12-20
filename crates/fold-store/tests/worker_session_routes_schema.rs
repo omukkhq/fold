@@ -596,11 +596,14 @@ async fn an_omp_reviewer_takes_a_model_of_any_provider_but_the_schema_still_need
             .unwrap_err();
         assert!(error.to_string().contains("CHECK"), "{statement}: {error}");
     }
-    // A task worker runs on omp as a reviewer does.
+    // A task worker and an area lead run on omp as a reviewer does.
     store
         .write(async |tx| {
             sqlx::raw_sql(
-                "UPDATE worker_processes SET planned_runtime = 'omp', planned_model = 'x' WHERE id = 1",
+                "UPDATE worker_processes SET planned_runtime = 'omp', planned_model = 'x' WHERE id = 1;
+                 INSERT INTO agents (id, name, created_at) VALUES (4, 'web-lead', 0);
+                 INSERT INTO worker_processes (id, agent_id, role, area_id, session_id, state, started_by, started_at, planned_runtime, planned_model)
+                 VALUES (4, 4, 'area_lead', 11, 's4', 'starting', 'main', 10, 'omp', 'x');",
             )
             .execute(tx.conn())
             .await?;
