@@ -393,6 +393,56 @@ async fn write_files(
     .map_err(|_| FilesError::Io)?
 }
 
+/// The files of an omp task worker's launch: the role's launch prompt, which the adapter puts first in omp's prompt, and the start folder its shell commands run in.
+pub(super) struct OmpWorkerFiles {
+    pub launch_prompt: PathBuf,
+    pub start: PathBuf,
+    /// The blake3 of the launch prompt's text, as 64 hex digits.
+    pub fingerprint: String,
+}
+
+/// Writes the launch prompt of an omp task worker into its folder, composed as [`write_files`] composes a Claude Code worker's, and fills its start folder as for a Claude Code worker, with the folder of the workspaces in place. Blocking work runs on a blocking thread.
+pub(super) async fn omp_worker_files(
+    paths: &ProjectPaths,
+    agent: &AgentName,
+    role: Role,
+    area_instructions: Option<(AreaName, String)>,
+) -> Result<OmpWorkerFiles, FilesError> {
+    let dir = paths.worker_dir(agent);
+    let fold_dir = paths.fold_dir();
+    let override_prompt = paths.role_prompt(role);
+    let root = paths.root().to_owned();
+    let start = paths.worker_start_dir(agent);
+    let workspaces = paths.root().join(WS_DIR);
+    tokio::task::spawn_blocking(move || {
+        use fold_vcs::platform::write_new_file;
+        fold_vcs::platform::real_dir_below(&fold_dir, &dir)?;
+        fold_vcs::platform::create_dir_below(&fold_dir, &workspaces)?;
+        fill_start_dir(&root, &start)?;
+        let own_text = if override_prompt.is_file() {
+            Some(std::fs::read_to_string(&override_prompt)?)
+        } else {
+            None
+        };
+        let text = fold_core::roles::launch_prompt(
+            role,
+            own_text.as_deref(),
+            area_instructions
+                .as_ref()
+                .map(|(area, instructions)| (area, instructions.as_str())),
+        );
+        let launch_prompt = dir.join("omp-launch.md");
+        write_new_file(&launch_prompt, text.as_bytes(), PRIVATE_FILE_MODE)?;
+        Ok(OmpWorkerFiles {
+            launch_prompt,
+            start,
+            fingerprint: blake3::hash(text.as_bytes()).to_hex().to_string(),
+        })
+    })
+    .await
+    .map_err(|_| FilesError::Io)?
+}
+
 /// The program of a role whose model is `fold-dev-stub`: in a build for development whose project holds [`super::DEV_STUB_DIR`] as a real folder, never a symlink, the fld binary of the worker's MCP server as `fld dev stub`, which runs the agent's script from that folder through the same tools; else Claude Code, which the launch then refuses. A role with any other model always runs Claude Code. Blocking.
 #[cfg(feature = "dev-launcher")]
 fn worker_program(

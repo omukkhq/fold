@@ -8,7 +8,7 @@ use fold_core::events::types;
 use fold_core::experiments::Setting;
 use fold_core::roles::{
     CLAUDE_NOT_FOUND, FLD_MISSING, model_of_tasks, needs_restart, needs_update_note, reload_note,
-    resolve_model,
+    resolve_model, restart_hint,
 };
 use fold_core::tool_schemas::changed_tools;
 use fold_core::{AgentName, EventActor, FoldError, NewEvent, Role, WorkerState, codes};
@@ -172,6 +172,7 @@ impl Supervisor {
                     .await
                     .ok()
                     .map(|pin| (omp::Seat::Reviewer, Some(pin))),
+                Some(omp::Seat::TaskWorker) => Some((omp::Seat::TaskWorker, None)),
                 None => None,
             };
             let Some((seat, pin)) = pinned else {
@@ -186,7 +187,7 @@ impl Supervisor {
                 Ok(binding) => binding,
                 Err(error) => {
                     let code = super::super::code_of(&error);
-                    tracing::warn!(agent = %row.agent, code, "the omp login of a reviewer is not available");
+                    tracing::warn!(agent = %row.agent, code, "the omp login of a worker is not available");
                     self.fail(row.id, &row.agent, code).await?;
                     return Ok(None);
                 }
@@ -287,11 +288,19 @@ impl Supervisor {
             .iter()
             .map(|(name, hash)| (name.clone(), hash.clone()))
             .collect();
+        // Known before the spawn, so an omp task worker's shell commands carry the tag of this very process.
+        let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let prepared = match (openai.as_ref(), seat) {
             (Some(binding), Some(seat)) => {
+                let worker = (seat == omp::Seat::TaskWorker).then(|| omp::WorkerLaunch {
+                    run_tag: omp::run_tag(row.id, generation),
+                    deny: settings.deny_commands.clone(),
+                    area_instructions,
+                });
                 let launch = omp::OmpLaunch {
                     seat,
                     review,
+                    worker,
                     model,
                     session: session_id,
                     resume,
@@ -299,7 +308,6 @@ impl Supervisor {
                 };
                 self.omp_command(&launcher, binding, destination, row, launch)
                     .await
-                    .map(|command| (command, None))
             }
             _ if runtime == Runtime::Claude => {
                 let launch = claude::Launch {
@@ -366,7 +374,6 @@ impl Supervisor {
             return Ok(None);
         };
         let pid = child.id();
-        let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let (input, inputs) = mpsc::unbounded_channel();
         let (exit, exited) = watch::channel(false);
         let detached = Arc::new(AtomicBool::new(false));
@@ -687,7 +694,7 @@ impl Supervisor {
         Ok(Some((session, context)))
     }
 
-    /// Records a worker whose process could not start. A row that another start replaced, or that has ended already, is left as it is. A worker that failed before its first turn gives its claims back, unless it failed because it cannot reach fold: then it keeps them, as in a pause, for the daemon start that resumes it.
+    /// Records a worker whose process could not start. A row that another start replaced, or that has ended already, is left as it is. A worker that failed before its first turn gives its claims back, unless it failed because it cannot reach fold: then it keeps them, as in a pause, for the daemon start that resumes it. An omp worker also keeps them when its failure shows Needs you, such as its login, an omp too old, a model omp does not list or a changed destination: the person's step resumes it on its own work.
     pub(super) async fn fail(
         &self,
         id: i64,
@@ -726,7 +733,7 @@ impl Supervisor {
                 buffer.append(tx, &event, now).await?;
                 if current.turns == 0
                     && !needs_restart(reason)
-                    && current.planned_runtime != Runtime::Omp
+                    && !(current.planned_runtime == Runtime::Omp && restart_hint(reason).is_some())
                 {
                     give_back_claims(tx, &mut buffer, &current, now).await?;
                 }

@@ -683,7 +683,8 @@ impl AgentService {
         };
         let config = load_config(supervisor.paths()).await?;
         let role_config = config.role(role);
-        if role_config.runtime == fold_core::config::Runtime::Omp
+        if role == Role::Reviewer
+            && role_config.runtime == fold_core::config::Runtime::Omp
             && (request.plan.is_some() || request.proposals.len() != 1)
         {
             return Err(FoldError::new(

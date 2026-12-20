@@ -72,6 +72,11 @@ impl Supervisor {
                 }
             }
         };
+        // An omp worker's adapter ends what its shell commands started; when it could not, such as after a SIGKILL, the processes that still carry the run's tag end here.
+        if process.runtime == Runtime::Omp {
+            let tag = super::omp::run_tag(process.id, process.generation);
+            let _ = tokio::task::spawn_blocking(move || super::omp::kill_tagged(&tag)).await;
+        }
         self.inner
             .tool_windows
             .close_all(&process.agent, file_clock_now());
