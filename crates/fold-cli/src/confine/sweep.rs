@@ -45,6 +45,8 @@ mod linux {
                 })
                 .map(|(pid, _)| *pid)
                 .collect();
+            // Before the descendants: a runner that carries the marker itself would otherwise take in its own children, tokio's among them.
+            found.remove(&me);
             loop {
                 let below: Vec<i32> = table
                     .iter()
@@ -56,7 +58,6 @@ mod linux {
                 }
                 found.extend(below);
             }
-            found.remove(&me);
             for pid in &found {
                 if let Some(pid) = Pid::from_raw(*pid) {
                     let _ = kill_process(pid, Signal::KILL);

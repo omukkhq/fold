@@ -3,7 +3,7 @@ const RESERVED_WORDS: [&str; 11] = [
     "!", "{", "}", "if", "then", "else", "elif", "do", "while", "until", "time",
 ];
 
-/// The first of `rules`, the Claude Code rules of [`super::check_deny_rules`], that denies `command`; `None` lets it run. A host shell tool runs the same rules that Claude Code's `permissions.deny` applies to a Claude Code worker. `command` is split into its simple commands at `;`, `&`, `|`, newlines, parentheses, `$(` and backquotes, also inside double quotes, and each is matched on its own, so `cd ws && psql` is denied by `Bash(psql:*)`. A simple command is matched by its words with quotes removed and single spaces between, without leading variable assignments and reserved words, and again with its first word cut to the file name when that word is a path. `Bash(<prefix>:*)` and `Bash(<prefix> *)` deny the prefix alone or followed by a space; any other `*` matches any text; a rule without `*` denies only that exact command. The split reads the common forms, not the whole shell language: the OS sandbox is the boundary, and the rules only stop the commands a project names.
+/// The first of `rules`, the Claude Code rules of [`super::check_deny_rules`], that denies `command`; `None` lets it run. A host shell tool runs the same rules that Claude Code's `permissions.deny` applies to a Claude Code worker. `command` is split into its simple commands at `;`, `&`, `|`, newlines, parentheses, `$(` and backquotes, also inside double quotes, and each is matched on its own, so `cd ws && psql` is denied by `Bash(psql:*)`. A simple command is matched by its words with quotes removed and single spaces between, without leading variable assignments and reserved words, again with its first word cut to the file name when that word is a path, and when that word is `env`, again without `env` and the assignments and options after it. `Bash(<prefix>:*)` and `Bash(<prefix> *)` deny the prefix alone or followed by a space; any other `*` matches any text; a rule without `*` denies only that exact command. The split reads the common forms, not the whole shell language: the OS sandbox is the boundary, and the rules only stop the commands a project names.
 pub fn denied_command<'a>(rules: &'a [String], command: &str) -> Option<&'a str> {
     let commands: Vec<String> = simple_commands(command)
         .into_iter()
@@ -59,13 +59,31 @@ fn glob(pattern: &str, text: &str) -> bool {
     pattern[p..].iter().all(|c| *c == '*')
 }
 
-/// The texts a simple command is matched by: its words, and with a path as its first word, the same words with that word cut to its file name.
+/// The texts a simple command is matched by: its words, with a path as its first word the same words with that word cut to its file name, and after an `env` first word the command that `env` runs.
 fn match_forms(words: &[String]) -> Vec<String> {
     let start = words
         .iter()
         .position(|word| !is_assignment(word) && !RESERVED_WORDS.contains(&word.as_str()))
         .unwrap_or(words.len());
-    let Some((first, rest)) = words[start..].split_first() else {
+    let words = &words[start..];
+    let mut forms = command_forms(words);
+    if words
+        .first()
+        .is_some_and(|first| first.rsplit('/').next() == Some("env"))
+    {
+        let run = words
+            .iter()
+            .skip(1)
+            .position(|word| !is_assignment(word) && !word.starts_with('-'))
+            .map_or(words.len(), |at| at + 1);
+        forms.extend(command_forms(&words[run..]));
+    }
+    forms
+}
+
+/// `words` joined, and with a path as the first word, joined again with that word cut to its file name.
+fn command_forms(words: &[String]) -> Vec<String> {
+    let Some((first, rest)) = words.split_first() else {
         return Vec::new();
     };
     let join = |first: &str| {
@@ -90,6 +108,13 @@ fn is_assignment(word: &str) -> bool {
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     })
+}
+
+/// A construct whose closing character ends a substitution or subshell; a substitution remembers whether it opened inside double quotes, which hold again after it.
+enum Open {
+    Subshell,
+    Dollar { was_double: bool },
+    Backtick { was_double: bool },
 }
 
 #[derive(Default)]
@@ -123,6 +148,7 @@ fn simple_commands(command: &str) -> Vec<Vec<String>> {
     let mut split = Splitter::default();
     let mut chars = command.chars().peekable();
     let (mut single, mut double) = (false, false);
+    let mut open: Vec<Open> = Vec::new();
     while let Some(c) = chars.next() {
         if single {
             if c == '\'' {
@@ -140,13 +166,15 @@ fn simple_commands(command: &str) -> Vec<Vec<String>> {
                         split.push(next);
                     }
                 }
-                // A substitution inside double quotes runs a command too; the split leaves the quotes there.
+                // A substitution inside double quotes runs a command too; the quotes hold again once it closes.
                 '`' => {
+                    open.push(Open::Backtick { was_double: true });
                     double = false;
                     split.end_command();
                 }
                 '$' if chars.peek() == Some(&'(') => {
                     chars.next();
+                    open.push(Open::Dollar { was_double: true });
                     double = false;
                     split.end_command();
                 }
@@ -175,9 +203,36 @@ fn simple_commands(command: &str) -> Vec<Vec<String>> {
                 }
                 split.end_command();
             }
-            ';' | '&' | '|' | '\n' | '(' | ')' | '`' => split.end_command(),
+            ';' | '&' | '|' | '\n' => split.end_command(),
+            '(' => {
+                open.push(Open::Subshell);
+                split.end_command();
+            }
+            ')' => {
+                match open.last() {
+                    Some(Open::Dollar { was_double }) => {
+                        double = *was_double;
+                        open.pop();
+                    }
+                    Some(Open::Subshell) => {
+                        open.pop();
+                    }
+                    Some(Open::Backtick { .. }) | None => {}
+                }
+                split.end_command();
+            }
+            '`' => {
+                if let Some(Open::Backtick { was_double }) = open.last() {
+                    double = *was_double;
+                    open.pop();
+                } else {
+                    open.push(Open::Backtick { was_double: false });
+                }
+                split.end_command();
+            }
             '$' if chars.peek() == Some(&'(') => {
                 chars.next();
+                open.push(Open::Dollar { was_double: false });
                 split.end_command();
             }
             c if c.is_whitespace() => split.end_word(),
@@ -247,6 +302,13 @@ mod tests {
             "'psql' -h prod",
             "p\"sql\" -h prod",
             "ps\\ql",
+            "echo \"$(date)\"; psql",
+            "x=\"`id`\" && psql",
+            "echo \"$(echo \"x\")\" | psql",
+            "echo \"a $(b) c\" `true` && psql",
+            "env PGHOST=prod psql -h x",
+            "env -i PGHOST=prod /usr/bin/psql",
+            "/usr/bin/env psql",
         ] {
             assert_eq!(
                 denied_command(&rules, command),
@@ -261,6 +323,9 @@ mod tests {
             "ls # psql",
             "x=psql",
             "./psql-docs.sh",
+            "echo \"$(date) ; psql\"",
+            "echo \"`date` | psql\"",
+            "env X=psql true",
         ] {
             assert_eq!(denied_command(&rules, command), None, "{command}");
         }
