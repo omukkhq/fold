@@ -96,7 +96,7 @@ async fn acceptance_118_an_omp_area_lead_starts_a_claude_code_task_worker_and_ge
     let detail = get(&run.api, &format!("/proposals/{proposal}")).await;
     assert_eq!(detail["summary"]["author"], "builder");
 
-    // The lead's tools: its shell runs in its start folder, it reads the project folder, and fold refuses the project folder to its shell and its writes with the reasons a Claude Code lead's hook gives.
+    // The lead's tools: its shell runs in its start folder and it reads the project folder, and fold refuses the project folder to its shell with the reason a Claude Code lead's hook gives. The fake omp checks that a lead gets no tool that writes a file.
     let log = run.log();
     assert_eq!(log["lead_shell"], "exit status 0\nlead\n");
     assert!(
@@ -108,10 +108,6 @@ async fn acceptance_118_an_omp_area_lead_starts_a_claude_code_task_worker_and_ge
     assert!(
         log["lead_read"].as_str().unwrap().contains("[[check]]"),
         "{log}"
-    );
-    assert_eq!(
-        log["lead_write"],
-        "the project folder is fold main and changes only through integration; edit the file in your own workspace under .fold/ws/"
     );
     // The lead's omp reaches fold only through its adapter's private client: on its own connection it can act neither as the lead nor as another agent.
     assert_eq!(log["as_self"], "worker_peer_refused");

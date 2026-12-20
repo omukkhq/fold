@@ -12,12 +12,13 @@ use fold_store::{SqliteConnection, StoreError, tasks};
 use super::{AgentError, AgentService, SessionContext, Supervisor, peers};
 use crate::services::tasks::task_in_main_area;
 
+/// The refusal of a connection that is not the running session of the agent it acts as, of any role and runtime. Every refused caller has the same step: the fold tools of its own session.
 pub(crate) fn wrong_session() -> FoldError {
     FoldError::new(
         codes::WORKER_PEER_REFUSED,
-        "this connection is not the running reviewer session",
+        "this connection is not the running session of that agent",
     )
-    .with_hint("use the fold tools of the reviewer that the review lead started")
+    .with_hint("use the fold tools in your own session's tool list")
 }
 
 fn not_assigned() -> FoldError {

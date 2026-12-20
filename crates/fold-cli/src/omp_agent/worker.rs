@@ -22,10 +22,10 @@ use super::{files, prompt, shell};
 
 /// The longest a fold tool call of a task worker or an area lead may take: long enough for the slowest command, such as recording a large workspace.
 const CALL_LIMIT: Duration = Duration::from_secs(10 * 60);
-/// The longest `wait_for_events` call: its longest wait, 1500 seconds, and a minute more. An area lead spends most of its turns in this wait, and it starts with the one-hour prompt cache, so fold never cuts the wait short to 270 seconds.
+/// The longest `wait_for_events` call: its longest wait, 1500 seconds, and a minute more. An area lead spends most of its turns in this wait, which runs the whole 1500 seconds under the one-hour prompt cache that a lead's role has by default.
 const WAIT_LIMIT: Duration = Duration::from_secs(1500 + 60);
 
-/// The tools of the seat of a task worker or an area lead: the daemon's fold tools that its role uses, the file tools and the shell, all bound to the worker's own workspaces, which the daemon gives again for each call. An area lead holds no workspace in its usual work, so its file tools read the project folder and its skill copies and write nowhere, and its shell runs in its start folder.
+/// The tools of the seat of a task worker or an area lead: the daemon's fold tools that its role uses, the file tools and the shell, all bound to the worker's own workspaces, which the daemon gives again for each call. An area lead writes no code, so it gets no file tool that writes; it holds no workspace in its usual work, so it reads the project folder and its skill copies, and its shell runs in its start folder.
 pub(super) struct Tools {
     role: Role,
     fold: Connection,
@@ -103,13 +103,17 @@ impl Tools {
 
     pub(super) fn definitions(&self) -> Vec<Value> {
         let mut definitions = fold_tools::definitions(&self.tools);
-        definitions.extend(files::definitions());
+        definitions.extend(files::definitions().into_iter().filter(|definition| {
+            definition["name"]
+                .as_str()
+                .is_some_and(|name| has_file_tool(self.role, name))
+        }));
         definitions.push(shell::definition());
         definitions
     }
 
     pub(super) async fn call(&mut self, name: &str, args: Value) -> Result<Value, Error> {
-        if files::offers(name) || name == shell::BASH {
+        if has_file_tool(self.role, name) || name == shell::BASH {
             let own = match self.own().await {
                 Ok(own) => own,
                 Err(refusal) => return Ok(refusal),
@@ -202,6 +206,12 @@ impl Tools {
         }
         Ok(own)
     }
+}
+
+/// Whether a worker of `role` has the file tool `name`. An area lead plans and starts the workers who write the code, so it only reads and searches.
+fn has_file_tool(role: Role, name: &str) -> bool {
+    files::offers(name)
+        && (role != Role::AreaLead || !matches!(name, files::WRITE_FILE | files::EDIT_FILE))
 }
 
 /// Whether the call of `name` with `args` is one of the consequential acts of a worker of `role`, so its login is checked before the call too: a task worker's proposal, an area lead's plan or worker start, and a question to the humans. A plain message is not.
@@ -371,6 +381,19 @@ mod tests {
                 "complete_task"
             ]
         );
+    }
+
+    #[test]
+    fn an_area_lead_reads_and_searches_files_and_writes_none() {
+        for name in [files::READ_FILE, files::GLOB, files::GREP] {
+            assert!(has_file_tool(Role::AreaLead, name), "{name}");
+            assert!(has_file_tool(Role::TaskWorker, name), "{name}");
+        }
+        for name in [files::WRITE_FILE, files::EDIT_FILE] {
+            assert!(!has_file_tool(Role::AreaLead, name), "{name}");
+            assert!(has_file_tool(Role::TaskWorker, name), "{name}");
+        }
+        assert!(!has_file_tool(Role::TaskWorker, shell::BASH));
     }
 
     #[test]
