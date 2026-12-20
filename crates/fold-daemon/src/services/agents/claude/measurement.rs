@@ -93,6 +93,8 @@ pub(crate) struct Helpers {
     pub(crate) advisor: Option<Vec<HelperModel>>,
     /// The subagent requests seen in the turn by model, without tokens; `None` when the turn's requests are not all known, `Some` of nothing for a turn that provably ran no subagent.
     pub(crate) subagent: Option<Vec<HelperModel>>,
+    /// The requests of the worker's own model in the turn, the result's `num_turns`; `None` when the turn did not end in a success that a model answered.
+    pub(crate) model_calls: Option<u64>,
 }
 
 /// Measures the helpers of one turn. The advisor comes from the result's own iterations, never from a difference of totals. Subagent requests are counted from their frames, which carry no stop reason and only preliminary output counts, so a subagent's model and requests are recorded, its tokens never. A background subagent's requests can straddle a result, and the frames between that result and the next turn's start belong to no turn, so both turns leave the subagent unknown.
@@ -103,6 +105,8 @@ pub(crate) struct TurnUsage {
     incomplete: bool,
     /// The previous result left a subagent running; it outlives [`TurnUsage::clear`].
     straddled: bool,
+    /// A caller frame of the turn came from Claude Code itself, not the model, such as an API error or a usage limit, so the result's `num_turns` counts a request no model answered.
+    synthetic: bool,
     /// The caller's requests of the turn so far; [`TurnUsage::take_context`] takes it at the turn's result.
     context: Option<TurnContext>,
 }
@@ -138,11 +142,15 @@ impl TurnUsage {
     fn clear(&mut self) {
         self.nested.clear();
         self.incomplete = false;
+        self.synthetic = false;
     }
 
     fn record(&mut self, assistant: &AssistantMessage) {
         let message = &assistant.message;
         let Some(parent) = assistant.parent_tool_use_id.as_deref() else {
+            if message.model.as_deref().is_some_and(|m| m.starts_with('<')) {
+                self.synthetic = true;
+            }
             return;
         };
         if message.model.as_deref().is_some_and(|m| m.starts_with('<')) {
@@ -194,7 +202,13 @@ impl TurnUsage {
             subagent.sort_by(|left, right| left.model.cmp(&right.model));
             subagent
         });
-        Helpers { advisor, subagent }
+        let model_calls = (complete && !self.synthetic && result.num_turns > 0)
+            .then_some(u64::from(result.num_turns));
+        Helpers {
+            advisor,
+            subagent,
+            model_calls,
+        }
     }
 }
 
@@ -249,11 +263,14 @@ mod tests {
             for helpers in results(fixture) {
                 // Each recorded result counts no subagent and none still running, so a completed turn provably ran none; an interrupted one proves nothing.
                 let subagent = (fixture != "interrupt").then(Vec::new);
+                // Each completed turn made two requests; an interrupted turn's count is no count of answered requests.
+                let model_calls = (fixture != "interrupt").then_some(2);
                 assert_eq!(
                     helpers,
                     Helpers {
                         advisor: None,
                         subagent,
+                        model_calls,
                     },
                     "{fixture}"
                 );
@@ -265,6 +282,7 @@ mod tests {
             vec![Helpers {
                 advisor: Some(Vec::new()),
                 subagent: Some(Vec::new()),
+                model_calls: Some(1),
             }]
         );
     }
@@ -297,16 +315,44 @@ mod tests {
     fn a_background_subagent_leaves_every_turn_it_straddles_unknown() {
         let [first, second, handback] = results("subagent_background").try_into().unwrap();
         // Two requests, but the iterations list only the last one.
-        assert_eq!(first, Helpers::default());
+        assert_eq!(
+            first,
+            Helpers {
+                model_calls: Some(2),
+                ..Helpers::default()
+            }
+        );
         // One of the subagent's requests came before this result and three after it, while `subagent_stats` still counted it running.
         assert_eq!(
             second,
             Helpers {
                 advisor: Some(Vec::new()),
                 subagent: None,
+                model_calls: Some(1),
             }
         );
-        assert_eq!(handback, Helpers::default());
+        assert_eq!(
+            handback,
+            Helpers {
+                model_calls: Some(2),
+                ..Helpers::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_turn_no_model_answered_counts_no_model_calls() {
+        // Claude Code reports a success of one turn for an API error or a usage limit, with a caller frame it wrote itself.
+        for fixture in ["network_error", "usage_limit", "synthetic_error"] {
+            let [helpers] = results(fixture).try_into().unwrap();
+            assert_eq!(helpers.model_calls, None, "{fixture}");
+        }
+        let mut turn = TurnUsage::default();
+        feed(&mut turn, assistant("a", None, "<synthetic>"));
+        assert_eq!(feed(&mut turn, result(usage(1))).model_calls, None);
+        // The next turn's count stands on its own frames.
+        feed(&mut turn, assistant("b", None, "claude-haiku-5-5"));
+        assert_eq!(feed(&mut turn, result(usage(1))).model_calls, Some(1));
     }
 
     fn usage(output: u64) -> Value {
@@ -417,6 +463,7 @@ mod tests {
                     named("claude-haiku-5-5", 2),
                     named("claude-sonnet-5-5", 1)
                 ]),
+                model_calls: Some(1),
             }
         );
 

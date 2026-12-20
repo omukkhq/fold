@@ -103,6 +103,15 @@ export function measuredTokens(
   return usage.tokenReports < usage.turns ? `${amount} (partial)` : amount;
 }
 
+/** The requests of the workers' own models, partial when some turns did not report them; unavailable, never 0, when no turn did. */
+export function modelCallsText(
+  usage: Pick<Usage, "modelCalls" | "callReports" | "turns">,
+): string {
+  if (usage.callReports === 0) return "Unavailable";
+  const amount = usage.modelCalls.toLocaleString("en-US");
+  return usage.callReports < usage.turns ? `${amount} (partial)` : amount;
+}
+
 /** `claude-opus-5-5 ×2, unnamed model ×1`: the calls by model, the most first. */
 function modelsText(models: Map<string, number>): string {
   return Array.from(models)

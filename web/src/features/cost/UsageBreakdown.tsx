@@ -7,7 +7,13 @@ import {
 } from "@/components/segments/segmentStyles";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
-import { fixesText, helperText, measuredCost, measuredTokens } from "./cost";
+import {
+  fixesText,
+  helperText,
+  measuredCost,
+  measuredTokens,
+  modelCallsText,
+} from "./cost";
 import {
   coverageText,
   type Group,
@@ -94,7 +100,8 @@ export function UsageBreakdown({
                 {href ? <Id href={href}>{label}</Id> : label}
               </span>
               <span className="text-text-2 tabular-nums">
-                Tokens: {measuredTokens(usage.tokens, usage)} · Cost:{" "}
+                Tokens: {measuredTokens(usage.tokens, usage)} · Model calls:{" "}
+                {modelCallsText(usage)} · Cost:{" "}
                 <strong className="font-semibold text-text">
                   {measuredCost(usage.cost, usage)}
                 </strong>

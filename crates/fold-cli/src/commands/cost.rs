@@ -387,20 +387,48 @@ fn tokens_reported(report: &Value, belongs: impl Fn(&Value) -> bool) -> Result<b
     Ok(reports > 0 || turns == 0)
 }
 
-/// The line of the range's tokens: all of them, then the cache reads and writes, the output and the input the cache did not hold; unavailable when no turn reported its usage.
+/// The line of the range's tokens: all of them, then the cache reads and writes, the output and the input the cache did not hold, then the model calls when a turn reported them; unavailable when no turn reported its usage.
 fn tokens_line(report: &Value) -> Result<String, RemoteError> {
     if !tokens_reported(report, |_| true)? {
         return Ok("TOKENS  unavailable: no turn reported its usage".to_owned());
     }
     let tokens = &report["total"]["tokens"];
-    Ok(format!(
+    let mut line = format!(
         "TOKENS  {} · {} cache read · {} cache write · {} output · {} input",
         tokens_text(number(tokens, "total")?),
         tokens_text(number(tokens, "cache_read")?),
         tokens_text(number(tokens, "cache_write")?),
         tokens_text(number(tokens, "output")?),
         tokens_text(number(tokens, "input")?)
-    ))
+    );
+    if let Some(calls) = calls_text(report)? {
+        line.push_str(" · ");
+        line.push_str(&calls);
+    }
+    Ok(line)
+}
+
+/// The requests the workers' own models made in the turns that reported them, with how many turns those are when others did not; `None` when no turn reported them, which is unknown, not zero.
+fn calls_text(report: &Value) -> Result<Option<String>, RemoteError> {
+    let (mut calls, mut reports, mut turns) = (0_u64, 0_u64, 0_u64);
+    for row in list(report, "measurements")? {
+        reports = reports.saturating_add(number(row, "call_reports")?);
+        turns = turns.saturating_add(number(row, "turns")?);
+        calls = calls.saturating_add(row["model_calls"].as_u64().unwrap_or(0));
+    }
+    if reports == 0 {
+        return Ok(None);
+    }
+    let noun = if calls == 1 {
+        "model call"
+    } else {
+        "model calls"
+    };
+    Ok(Some(if reports < turns {
+        format!("{calls} {noun} in {reports} of {}", turns_text(turns))
+    } else {
+        format!("{calls} {noun}")
+    }))
 }
 
 fn number(value: &Value, key: &str) -> Result<u64, RemoteError> {
@@ -2822,6 +2850,25 @@ mod tests {
             row["milestone"] = json!(milestone);
         }
         row
+    }
+
+    #[test]
+    fn the_tokens_line_counts_the_model_calls_of_the_turns_that_reported_them() {
+        let mut body = report(0);
+        let row = |turns: u64, calls: Value, reports: u64| json!({"turns": turns, "token_reports": turns, "model_calls": calls, "call_reports": reports});
+        body["measurements"] = json!([row(3, json!(7), 3), row(2, json!(5), 2)]);
+        assert_eq!(
+            tokens_line(&body).unwrap(),
+            "TOKENS  13.3k · 12.0k cache read · 1.2k cache write · 120 output · 12 input · 12 model calls"
+        );
+        body["measurements"] = json!([row(3, json!(1), 1), row(2, Value::Null, 0)]);
+        assert!(
+            tokens_line(&body)
+                .unwrap()
+                .ends_with(" · 12 input · 1 model call in 1 of 5 turns")
+        );
+        body["measurements"] = json!([row(2, Value::Null, 0)]);
+        assert!(tokens_line(&body).unwrap().ends_with(" · 12 input"));
     }
 
     #[test]

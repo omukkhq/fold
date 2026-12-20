@@ -34,6 +34,7 @@ pub(super) fn decode(
             .filter(|models| models.is_empty())
             .map(|_| HelperUsage::default());
         totals.subagent_models = helpers.subagent.unwrap_or_default();
+        totals.model_calls = helpers.model_calls;
     }
     Ok((session, output))
 }

@@ -1124,7 +1124,9 @@ describe("AgentsScreen", () => {
     expect(within(runtimes).getByText("Unknown runtime")).toBeTruthy();
     expect(
       within(runtimes).getByText("omp").closest("li")?.textContent,
-    ).toContain("Tokens: 300.0k (partial) · Cost: $1.50 (partial)");
+    ).toContain(
+      "Tokens: 300.0k (partial) · Model calls: Unavailable · Cost: $1.50 (partial)",
+    );
     await userEvent.click(panel.getByRole("button", { name: "Milestone" }));
     expect(
       panel.getByRole("link", { name: /G-2 v3 · MS-5/ }).getAttribute("href"),

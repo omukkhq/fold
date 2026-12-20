@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worker_turns (\n               worker_process_id, role, area_id, task_id, proposal_id, model, cost_micro_usd,\n               input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, failed, interrupted,\n               created_at, launch_id, owner_task_number, version_id, phase, cost_reported, tokens_reported,\n               advisor_calls, advisor_input, advisor_output, advisor_read, advisor_write,\n               subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write,\n               thinking_tokens, rework_cause, first_context_tokens, peak_context_tokens,\n               cache_write_5m_tokens, cache_write_1h_tokens, owner_via_task_number, owner_adoption_task_number,\n               owner_via_adoption_task_number, owner_move_id, owner_via_move_id, model_calls\n           )\n           SELECT w.id, w.role, w.area_id, w.turn_task_id, b.proposal_id, w.model, ?2, ?3, ?4, ?5, ?6, ?7,\n                  ?21 OR (?7 AND w.state NOT IN ('starting', 'working', 'idle')), ?8,\n                  (SELECT r.id FROM worker_session_routes r\n                   WHERE r.worker_process_id = w.id AND r.session_id = w.session_id\n                     AND r.started_at = w.started_at AND r.pid IS w.pid\n                   ORDER BY r.id DESC LIMIT 1),\n                  ?27, v.id,\n                  CASE WHEN b.proposal_id IS NOT NULL THEN 'review'\n                       WHEN w.turn_task_id IS NULL THEN 'shared'\n                       WHEN v.id IS NOT NULL THEN 'rework'\n                       ELSE 'build' END,\n                  ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22,\n                  CASE WHEN b.proposal_id IS NOT NULL OR w.turn_task_id IS NULL THEN NULL\n                       WHEN v.id IS NOT NULL THEN w.turn_rework_cause END,\n                  ?23, ?24, ?25, ?26, ?28, ?29, ?30, ?31, ?32, ?33\n           FROM worker_processes w\n           JOIN worker_turn_subjects b ON b.id = w.id\n           LEFT JOIN proposal_versions v ON v.id = w.turn_version_id\n             AND (v.proposal_id = b.proposal_id OR w.turn_task_id IS NOT NULL)\n           WHERE w.id = ?1\n           RETURNING id AS \"id!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_turns",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 33
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4e11c64e7c92d38b82d8fdabc7766280c0d003fdde07a7c72b2b1d6096fa9740"
+}

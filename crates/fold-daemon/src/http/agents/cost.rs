@@ -519,6 +519,11 @@ pub struct TurnMeasurement {
     pub tokens: TokenCounts,
     /// Usage reports out of `turns`. For historical data only nonzero usage is identifiable.
     pub token_reports: u64,
+    /// The requests the worker's own model made in the turns of `call_reports`; null when no turn reported them. Advisor and subagent requests are counted in `advisor` and `subagent`.
+    #[schema(required = true)]
+    pub model_calls: Option<u64>,
+    /// Turns out of `turns` that reported their model calls: an interrupted, failed or synthetic turn, an omp turn and a turn recorded before fold counted them report none.
+    pub call_reports: u64,
     pub advisor: HelperReport,
     /// Native subagents: their requests by model, never their tokens.
     pub subagent: HelperReport,
@@ -571,6 +576,8 @@ impl From<TurnGroup> for TurnMeasurement {
             cost_reports: coverage.cost_reports,
             tokens: group.tokens.into(),
             token_reports: coverage.token_reports,
+            model_calls: (coverage.call_reports > 0).then_some(coverage.model_calls),
+            call_reports: coverage.call_reports,
             advisor: HelperReport::new(coverage.advisor, helpers.advisor),
             subagent: HelperReport::new(coverage.subagent, helpers.subagent),
         }
@@ -1147,6 +1154,17 @@ mod tests {
             (Some("P-3"), None),
             "a version of another proposal is not paired with P-3"
         );
+    }
+
+    #[test]
+    fn model_calls_are_unknown_until_a_turn_reports_them() {
+        let row = TurnMeasurement::from(reviewer_group(3));
+        assert_eq!((row.model_calls, row.call_reports), (None, 0));
+        let mut group = reviewer_group(3);
+        group.coverage.call_reports = 1;
+        group.coverage.model_calls = 4;
+        let row = TurnMeasurement::from(group);
+        assert_eq!((row.model_calls, row.call_reports), (Some(4), 1));
     }
 
     #[test]

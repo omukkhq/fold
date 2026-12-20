@@ -55,6 +55,7 @@ pub(super) async fn insert_turn(
     });
     let write_5m = cache_writes.map(|split| db_count(split.five_minutes));
     let write_1h = cache_writes.map(|split| db_count(split.one_hour));
+    let model_calls = totals.model_calls.filter(|calls| *calls > 0).map(db_count);
     let owner = turn_owner(tx, id).await?;
     let owned = |inherited: bool, source: &str| {
         owner
@@ -88,7 +89,7 @@ pub(super) async fn insert_turn(
                subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write,
                thinking_tokens, rework_cause, first_context_tokens, peak_context_tokens,
                cache_write_5m_tokens, cache_write_1h_tokens, owner_via_task_number, owner_adoption_task_number,
-               owner_via_adoption_task_number, owner_move_id, owner_via_move_id
+               owner_via_adoption_task_number, owner_move_id, owner_via_move_id, model_calls
            )
            SELECT w.id, w.role, w.area_id, w.turn_task_id, b.proposal_id, w.model, ?2, ?3, ?4, ?5, ?6, ?7,
                   ?21 OR (?7 AND w.state NOT IN ('starting', 'working', 'idle')), ?8,
@@ -104,7 +105,7 @@ pub(super) async fn insert_turn(
                   ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22,
                   CASE WHEN b.proposal_id IS NOT NULL OR w.turn_task_id IS NULL THEN NULL
                        WHEN v.id IS NOT NULL THEN w.turn_rework_cause END,
-                  ?23, ?24, ?25, ?26, ?28, ?29, ?30, ?31, ?32
+                  ?23, ?24, ?25, ?26, ?28, ?29, ?30, ?31, ?32, ?33
            FROM worker_processes w
            JOIN worker_turn_subjects b ON b.id = w.id
            LEFT JOIN proposal_versions v ON v.id = w.turn_version_id
@@ -142,7 +143,8 @@ pub(super) async fn insert_turn(
         adoption,
         via_adoption,
         moved,
-        via_moved
+        via_moved,
+        model_calls
     )
     .fetch_optional(tx.conn())
     .await?;
@@ -458,6 +460,8 @@ async fn read_cost_groups(
                   SUM((1 - x.interrupted) * COALESCE(x.tokens_reported,
                       x.input_tokens > 0 OR x.output_tokens > 0 OR x.cache_read_tokens > 0 OR x.cache_write_tokens > 0))
                       AS "token_reports!: i64",
+                  COUNT(x.model_calls) FILTER (WHERE NOT x.interrupted) AS "call_reports!: i64",
+                  SUM(IFNULL(x.model_calls, 0) * (1 - x.interrupted)) AS "model_calls!: i64",
                   COUNT(x.advisor_calls) FILTER (WHERE NOT x.interrupted) AS "advisors!: i64",
                   SUM(IFNULL(x.advisor_calls, 0) * (1 - x.interrupted)) AS "advisor_calls!: i64",
                   SUM(IFNULL(x.advisor_input, 0) * (1 - x.interrupted)) AS "advisor_input!: i64",
@@ -656,6 +660,8 @@ async fn read_cost_groups(
                     interrupted: count(row.interrupted, "worker_turns.interrupted")?,
                     cost_reports: count(row.cost_reports, "worker_turns.cost_reported")?,
                     token_reports: count(row.token_reports, "worker_turns.tokens_reported")?,
+                    call_reports: count(row.call_reports, "worker_turns.model_calls")?,
+                    model_calls: count(row.model_calls, "worker_turns.model_calls")?,
                     advisor: HelperStatus::of(
                         helper_reports(
                             row.advisors,

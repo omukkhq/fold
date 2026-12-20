@@ -366,6 +366,9 @@ pub struct TurnCoverage {
     pub interrupted: u64,
     pub cost_reports: u64,
     pub token_reports: u64,
+    /// The turns that reported how many requests the worker's own model made; `model_calls` adds up those requests.
+    pub call_reports: u64,
+    pub model_calls: u64,
     pub advisor: HelperStatus,
     pub subagent: HelperStatus,
 }

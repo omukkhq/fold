@@ -67,6 +67,9 @@ export interface Coverage {
 export interface Usage extends Coverage {
   cost: number;
   tokens: number;
+  /** The requests of the workers' own models in the `callReports` turns that reported them. */
+  modelCalls: number;
+  callReports: number;
   advisor: Helper;
   subagent: Helper;
 }
@@ -79,6 +82,8 @@ function emptyUsage(): Usage {
     costReports: 0,
     tokens: 0,
     tokenReports: 0,
+    modelCalls: 0,
+    callReports: 0,
     advisor: emptyHelper(),
     subagent: emptyHelper(),
   };
@@ -142,6 +147,8 @@ function add(usage: Usage, row: Measurement) {
   addCoverage(usage, row);
   usage.cost += row.cost_micro_usd ?? 0;
   usage.tokens += row.tokens.total;
+  usage.modelCalls += row.model_calls ?? 0;
+  usage.callReports += row.call_reports;
   for (const key of HELPERS) addHelper(usage[key], row[key], row.turns);
 }
 

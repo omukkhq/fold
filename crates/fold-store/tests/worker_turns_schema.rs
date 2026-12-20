@@ -134,6 +134,59 @@ async fn historical_zeroes_and_launches_are_not_guessed_during_upgrade() {
 }
 
 #[tokio::test]
+async fn a_group_adds_up_the_model_calls_of_the_turns_that_reported_them() {
+    let (_dir, store) = seeded().await;
+    let lead = process(&store, 1, Role::AreaLead, Some(21)).await;
+    for (millis, model_calls) in [
+        (1_000_i64, Some(3)),
+        (2_000, None),
+        (3_000, Some(2)),
+        (4_000, Some(0)),
+    ] {
+        store
+            .write(async |tx| {
+                agents::mark_worker_working(tx, lead).await?;
+                agents::record_turn(
+                    tx,
+                    lead,
+                    TurnTotals {
+                        reported_micro_usd: millis.unsigned_abs(),
+                        cost_reported: true,
+                        tokens_reported: true,
+                        model_calls,
+                        ..TurnTotals::default()
+                    },
+                    at(millis),
+                )
+                .await
+            })
+            .await
+            .unwrap();
+    }
+    let stored = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT model_calls FROM worker_turns WHERE worker_process_id = ? ORDER BY id",
+    )
+    .bind(lead)
+    .fetch_all(store.read())
+    .await
+    .unwrap();
+    // A count of no request is no count of answered requests.
+    assert_eq!(stored, [Some(3), None, Some(2), None]);
+    let groups = agents::cost_groups(store.read(), None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].turns, 4);
+    assert_eq!(
+        (
+            groups[0].coverage.call_reports,
+            groups[0].coverage.model_calls
+        ),
+        (2, 5)
+    );
+}
+
+#[tokio::test]
 async fn each_turn_appends_the_cost_it_added_and_the_row_keeps_its_totals() {
     let (_dir, store) = seeded().await;
     let lead = process(&store, 1, Role::AreaLead, Some(21)).await;

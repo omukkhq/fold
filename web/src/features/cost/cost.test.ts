@@ -26,6 +26,7 @@ import {
   helperText,
   measuredCost,
   measuredTokens,
+  modelCallsText,
   costChart,
   costTiles,
   tileHoverText,
@@ -590,6 +591,25 @@ describe("reported usage", () => {
     );
     expect(helperText(usage.subagent, usage.turns, "request")).toBe(
       "0 requests · 0 tokens · 2 of 2 reports",
+    );
+  });
+
+  it("adds up the model calls of the turns that reported them, and none is unavailable, not 0", () => {
+    const usage = usageOf([
+      measurement({ turns: 3, model_calls: 7, call_reports: 3 }),
+      measurement({ turns: 2, model_calls: 1_200, call_reports: 1 }),
+      measurement({ turns: 1 }),
+    ]);
+    expect(usage.modelCalls).toBe(1_207);
+    expect(usage.callReports).toBe(4);
+    expect(modelCallsText(usage)).toBe("1,207 (partial)");
+    expect(
+      modelCallsText(
+        usageOf([measurement({ turns: 2, model_calls: 5, call_reports: 2 })]),
+      ),
+    ).toBe("5");
+    expect(modelCallsText(usageOf([measurement({ turns: 2 })]))).toBe(
+      "Unavailable",
     );
   });
 

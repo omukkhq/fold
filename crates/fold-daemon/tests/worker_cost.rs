@@ -151,6 +151,9 @@ async fn a_stopped_and_resumed_task_worker_keeps_every_turn_in_the_project_and_t
     assert_eq!(build["area"], "web");
     assert_eq!(build["cost_reports"], build["turns"]);
     assert_eq!(build["token_reports"], build["turns"]);
+    // The first turn's result counts two requests of the model and the resumed turn's one.
+    assert_eq!(build["call_reports"], build["turns"]);
+    assert_eq!(build["model_calls"], 3);
     assert!(build["goal"].is_null());
     assert_eq!(build["advisor"]["calls"], 0);
     // Only one of these two captured turns has a complete iteration report.

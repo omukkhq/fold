@@ -60,6 +60,8 @@ export function measurement(over: Partial<Measurement> = {}): Measurement {
     cost_reports: over.cost_micro_usd === null ? 0 : turns,
     tokens: tokens(0),
     token_reports: turns,
+    model_calls: null,
+    call_reports: 0,
     advisor: helper("unavailable"),
     subagent: helper("unavailable"),
     rework_cause: null,

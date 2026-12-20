@@ -10516,6 +10516,11 @@ export interface components {
             area: string | null;
             /**
              * Format: int64
+             * @description Turns out of `turns` that reported their model calls: an interrupted, failed or synthetic turn, an omp turn and a turn recorded before fold counted them report none.
+             */
+            call_reports: number;
+            /**
+             * Format: int64
              * @description Reported API-price equivalent subtotal; null without a report. Not billed spend.
              */
             cost_micro_usd: number | null;
@@ -10539,6 +10544,11 @@ export interface components {
             milestone: string | null;
             /** @description The worker's model at the end of the turn, as the runtime reported it. */
             model: string | null;
+            /**
+             * Format: int64
+             * @description The requests the worker's own model made in the turns of `call_reports`; null when no turn reported them. Advisor and subagent requests are counted in `advisor` and `subagent`.
+             */
+            model_calls: number | null;
             /** @description The part of the task's cost, the same split as the task's build and review amounts. A shared turn is `build`. */
             part: components["schemas"]["CostPartKind"];
             phase: components["schemas"]["CostPhase"];
