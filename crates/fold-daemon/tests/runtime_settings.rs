@@ -403,7 +403,7 @@ async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_lo
     .await;
     request["confirm_provider_change"] = json!(true);
     refused(&request, codes::INVALID_CONFIG).await;
-    // Every role but main supports omp, and the person's own main session takes no role settings at all.
+    // The person's own main session takes no role settings at all; only the supervised main runs on omp.
     request["roles"][0]["role"] = json!("main");
     refused(&request, codes::MAIN_NOT_SUPERVISED).await;
     request["roles"][0]["role"] = json!("reviewer");

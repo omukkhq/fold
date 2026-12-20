@@ -11,6 +11,7 @@ use fold_cli::claude_user::{self, UserFiles};
 use fold_cli::daemon_client::{self, ClientError, DaemonClient, Response};
 use fold_cli::main_reload::{Current, Loaded, main_hooks, reload_due};
 use fold_core::accounts::{ACCOUNT_ENV, AccountName, OAUTH_TOKEN_ENV};
+use fold_core::config::Runtime;
 use fold_core::layout::{MAIN_SINCE_NOTE_FILE, MCP_COMMAND, START_DIR_ENV, session_settings};
 use fold_core::roles::Role;
 use fold_core::transcript::{claude_config_dir, is_session_id};
@@ -171,6 +172,7 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
     // Resolve the selection before starting a daemon or asking another window to hand off. An unreadable selection is not a request for the default login.
     let project = runtime.block_on(load_config(&paths))?;
     not_supervised(&project)?;
+    not_on_omp(&project)?;
     let account = project
         .account
         .as_ref()
@@ -977,6 +979,18 @@ fn not_supervised(config: &ProjectConfig) -> Result<(), ClaudeError> {
         code: codes::MAIN_SUPERVISED.to_owned(),
         message: "fold runs the main agent of this project as a supervised worker, so `fld claude` starts no second one".to_owned(),
         hint: Some("talk to the main agent in the fold web app; to run it here instead, set supervised = false under [main] in .fold/config.toml and stop the supervised main on the Agents screen".to_owned()),
+    })
+}
+
+/// Refuses before `claude` starts when the main role runs on omp: only the supervised main that fold starts runs there, and the user's own session is a Claude Code session. Reached only when [`not_supervised`] let the start through, so the project runs its main agent in a terminal.
+fn not_on_omp(config: &ProjectConfig) -> Result<(), ClaudeError> {
+    if config.role(Role::Main).runtime != Runtime::Omp {
+        return Ok(());
+    }
+    Err(ClaudeError::Refused {
+        code: codes::INVALID_CONFIG.to_owned(),
+        message: "the main role runs on omp, which only a supervised main does, so `fld claude` starts no Claude Code session as the main agent".to_owned(),
+        hint: Some("set supervised = true under [main] in .fold/config.toml to have fold run the main agent on omp, or set runtime = \"claude\" under [roles.main] to run it here".to_owned()),
     })
 }
 
@@ -2032,6 +2046,31 @@ mod tests {
                 .hint()
                 .is_some_and(|hint| hint.contains("supervised = false under [main]")),
             "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_interactive_main_never_starts_on_omp() {
+        assert!(not_on_omp(&ProjectConfig::default()).is_ok());
+        let claude =
+            ProjectConfig::from_toml("[roles.main]\nruntime = \"claude\"\nmodel = \"opus\"\n")
+                .unwrap();
+        assert!(not_on_omp(&claude).is_ok());
+        let omp = ProjectConfig::from_toml(
+            "[roles.main]\nruntime = \"omp\"\nmodel = \"openai-codex/gpt-6.3-astra\"\n",
+        )
+        .unwrap();
+        let refused = not_on_omp(&omp).unwrap_err();
+        assert_eq!(refused.code(), Some(codes::INVALID_CONFIG));
+        assert!(
+            refused.to_string().contains("only a supervised main"),
+            "{refused}"
+        );
+        let hint = refused.hint().unwrap_or_default();
+        assert!(hint.contains("supervised = true under [main]"), "{hint}");
+        assert!(
+            hint.contains("runtime = \"claude\" under [roles.main]"),
+            "{hint}"
         );
     }
 

@@ -328,7 +328,7 @@ describe("agentModel", () => {
         { ...reviewer, role: "main", runtime_choices: ["claude"] },
         "omp",
       ),
-    ).toBe("Main does not support omp.");
+    ).toBe("This role does not support omp.");
     expect(
       blockedRole(list(), { ...reviewer, omp_blocked: "Remove it." }, "omp"),
     ).toBe("Remove it.");

@@ -139,13 +139,16 @@ impl Runtime {
         }
     }
 
-    /// Whether a worker of `role` can run on this runtime. Every gate of a runtime by role reads this one answer, the config check, the Settings choices and the API, so a role moves to omp by changing it alone once its seat works.
+    /// Whether a worker of `role` can run on this runtime. Every gate of a runtime by role reads this one answer, the config check, the Settings choices and the API, so a role moves to omp by changing it alone once its seat works. The main agent runs on omp only as the supervised main, which this answer cannot tell from the user's own session: `fld claude` refuses a main whose role runs on omp.
     pub fn supports(self, role: Role) -> bool {
         match self {
             Self::Claude => true,
             Self::Omp => match role {
-                Role::Reviewer | Role::TaskWorker | Role::AreaLead | Role::ReviewLead => true,
-                Role::Main => false,
+                Role::Reviewer
+                | Role::TaskWorker
+                | Role::AreaLead
+                | Role::ReviewLead
+                | Role::Main => true,
             },
         }
     }
@@ -210,7 +213,7 @@ impl Runtime {
         if !self.supports(role) {
             return Err(refused(
                 &format!("roles.{role}.runtime"),
-                "must be \"claude\"; every role but main can run with omp",
+                "must be \"claude\", the one runtime of this role",
             ));
         }
         let problem = match self {
@@ -1323,10 +1326,10 @@ mod tests {
     }
 
     #[test]
-    fn every_role_but_main_runs_on_omp_and_every_role_on_claude_code() {
+    fn every_role_runs_on_omp_and_on_claude_code() {
         for role in Role::ALL {
             assert!(Runtime::Claude.supports(role), "{role}");
-            assert_eq!(Runtime::Omp.supports(role), role != Role::Main, "{role}");
+            assert!(Runtime::Omp.supports(role), "{role}");
             assert_eq!(
                 Runtime::Omp.check_models(role, Some(ASTRA), []).is_ok(),
                 Runtime::Omp.supports(role),
@@ -1342,20 +1345,13 @@ mod tests {
     }
 
     #[test]
-    fn omp_rejects_every_other_role_even_with_the_right_model() {
+    fn every_role_takes_omp_with_the_right_model() {
         for role in Role::ALL {
-            if role != Role::Main {
-                continue;
-            }
-            let error = ProjectConfig::from_toml(&format!(
+            let config = ProjectConfig::from_toml(&format!(
                 "[roles.{role}]\nruntime = 'omp'\nmodel = '{ASTRA}'"
             ))
-            .unwrap_err();
-            assert_eq!(error.code(), codes::INVALID_CONFIG);
-            assert_eq!(
-                error.details().unwrap()["key"],
-                format!("roles.{role}.runtime")
-            );
+            .unwrap();
+            assert_eq!(config.role(role).runtime, Runtime::Omp, "{role}");
         }
     }
 
@@ -1458,7 +1454,7 @@ mod tests {
         assert!(
             Runtime::Omp
                 .check_launch_models(Role::Main, Some(ASTRA), [])
-                .is_err()
+                .is_ok()
         );
     }
 

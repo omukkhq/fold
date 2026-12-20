@@ -279,6 +279,11 @@ def refused(name, arguments):
     assert error, (name, text)
     return json.loads(text)['error']['message']
 
+def refused_hint(name, arguments):
+    text, error = host(name, arguments)
+    assert error, (name, text)
+    return json.loads(text)['error']['hint']
+
 def shell(command, cwd):
     text, error = host('bash', dict(command=command, cwd=cwd))
     assert not error, text
@@ -469,13 +474,68 @@ def lead_work(message):
     assistant('stop', dict(type='text', text='Done.'))
     return 'completed'
 
+def as_human(path, body):
+    # A person's own decision asked from main's process tree on fold's socket, past the host tools: the status and the error code.
+    import socket
+    data = json.dumps(body)
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.connect(str(home / 'run/fold/fold.sock'))
+        connection.sendall(('POST ' + path + ' HTTP/1.1\r\nhost: fold\r\nconnection: close\r\nx-fold-human: dev\r\n'
+                            'content-type: application/json\r\ncontent-length: ' + str(len(data)) + '\r\n\r\n' + data).encode())
+        answer = b''
+        while True:
+            chunk = connection.recv(65536)
+            if not chunk:
+                break
+            answer += chunk
+    head, _, payload = answer.decode().partition('\r\n\r\n')
+    start, end = payload.find('{'), payload.rfind('}')
+    code = json.loads(payload[start:end + 1])['error']['code'] if start >= 0 else ''
+    return head.split()[1] + ' ' + code
+
+def direct_change():
+    # The supervised main plans, starts a lead and brings a change of its main workspace onto main.
+    record('main_read', host('read_file', dict(path=str(root / 'fold-checks.toml')))[0])
+    record('main_write', refused('write_file', dict(path=str(root / 'greeting.txt'), content='x')))
+    record('main_shell', host('bash', dict(command='pwd'))[0])
+    record('main_denied', refused('bash', dict(command='psql -c 1')))
+    plan = fold('create_task_plan', dict(
+        candidate=dict(name='greet', expected_version=0, request_key='greet-0', summary='Greet the readers.'),
+        tasks=[dict(key='readers', title='Greet the readers', description='Write a greeting for the readers.',
+                    labels=['web'])]))
+    record('plan', plan['state'])
+    record('human_plan', as_human('/api/v1/projects/app/main/plans/greet/versions/1/decision',
+                                  dict(action='approve_and_publish', expected_human='dev')))
+    record('human_token', as_human('/api/v1/tokens', dict(human='dev')))
+    fold('start_worker', dict(role='area_lead', area='web', name='web-lead'))
+    record('before_open', refused_hint('write_file', dict(path=str(root / '.fold/ws/main/greeting.txt'), content='x')))
+    opened = fold('open_main_workspace', {})
+    ws = str(root / opened['path'])
+    assert 'wrote' in host('write_file', dict(path=ws + '/greeting.txt', content='Hello, fold!\n'))[0]
+    record('main_ws_shell', shell('cat greeting.txt', ws))
+    changes = fold('record_changes', dict(ws=opened['workspace'], message='Greet fold'))
+    record('submitted', fold('submit_main_change', dict(changeset=changes['changeset'], message='Greet fold'))['result'])
+    record('after_submit', refused_hint('write_file', dict(path=ws + '/late.txt', content='x')))
+
+def main_work(message):
+    assert message.startswith('fold:\n'), message
+    try:
+        if not (home / 'main-started').exists():
+            (home / 'main-started').write_text(session)
+            direct_change()
+    except Aborted:
+        return 'aborted'
+    assistant('stop', dict(type='text', text='Done.'))
+    return 'completed'
+
 if worker:
     prompt = Path(option('--append-system-prompt')).read_text()
     root = Path(re.search(r'The project folder, fold main, is `([^`]+)`', prompt).group(1))
     assert root.is_absolute() and '# Your folders' in prompt
-# A lead's prompt starts with its role's launch prompt.
+# A lead's or the main agent's prompt starts with its role's launch prompt.
 review_lead = worker and prompt.startswith('# Review lead')
 lead = review_lead or (worker and prompt.startswith('# Area lead'))
+main_seat = worker and prompt.startswith('# Main agent')
 
 send('ready', protocolVersion=1, supportedProtocolVersions=[1, 2],
      maxFrameBytes=1 << 20, maxReassembledFrameBytes=64 << 20)
@@ -502,7 +562,14 @@ while True:
     elif cmd == 'set_host_tools':
         tools = req['tools']
         names = [t['name'] for t in tools]
-        if review_lead:
+        if main_seat:
+            assert {'read_file', 'glob', 'grep', 'write_file', 'edit_file', 'bash', 'create_task_plan',
+                    'start_worker', 'open_main_workspace', 'record_changes', 'submit_main_change',
+                    'change_shared_file', 'wait_for_events', 'write_handoff', 'get_inbox', 'send_message'} <= set(names), names
+            assert not {'register_agent', 'task', 'eval', 'lsp'} & set(names), names
+            bash = next(t for t in tools if t['name'] == 'bash')
+            assert 'It runs in the project folder' in bash['description'], bash
+        elif review_lead:
             assert {'read_file', 'glob', 'grep', 'bash', 'list_proposals', 'start_worker',
                     'wait_for_events', 'write_handoff', 'get_inbox', 'send_message',
                     'acknowledge_message'} <= set(names), names
@@ -544,7 +611,7 @@ while True:
             prompts.write(json.dumps(dict(session=session, resumed=resumed, process=os.getpid(),
                                           message=req['message'])) + '\n')
         respond(req, agentInvoked=True)
-        status = lead_work(req['message']) if lead else work(req['message'])
+        status = main_work(req['message']) if main_seat else lead_work(req['message']) if lead else work(req['message'])
         if status == 'error':
             send('prompt_result', id=req['id'], agentInvoked=True, status=status,
                  error='prompt is too long: 250000 tokens > 200000 maximum')
@@ -1498,6 +1565,44 @@ pub(crate) async fn reviewed(
         )
         .await;
     (run, proposal)
+}
+
+/// The config of a project whose main role runs on omp, with `supervised` under `[main]`, and whose other roles run on `fld dev stub`.
+fn main_config(supervised: bool) -> String {
+    format!(
+        r#"
+account = "writer"
+deny_commands = ["Bash(psql:*)"]
+[main]
+supervised = {supervised}
+[accounts]
+openai-codex = "checker"
+[roles.main]
+runtime = "omp"
+model = "openai-codex/gpt-review-test"
+[roles.area_lead]
+model = "fold-dev-stub"
+[roles.review_lead]
+model = "fold-dev-stub"
+[roles.reviewer]
+model = "fold-dev-stub"
+[roles.task_worker]
+model = "fold-dev-stub"
+"#
+    )
+}
+
+/// A host and project where fold runs the main agent `main` on omp, with the fake omp's main mode: once the project's interactive main session, which made the area `web` and its task, has ended, fold starts the supervised main, which reads and writes files, plans, asks for a person's decisions from its process tree, starts the area lead `web-lead` (`fld dev stub`, which does nothing) and brings a change of its main workspace onto main.
+pub(crate) async fn supervising_main() -> Building {
+    let mut run = project("main", &[], &main_config(true), CHECKS).await;
+    script(&run.root, "web-lead", &json!([]));
+    run.main.close().await;
+    run
+}
+
+/// A host and project whose main role runs on omp while the main agent is the user's own session, which `fld claude` starts.
+pub(crate) async fn interactive_omp_main() -> Building {
+    project("main", &[], &main_config(false), CHECKS).await
 }
 
 /// A host with the fake omp in `mode` and `files`, and a project with `config`, `checks` as its fold-checks.toml, the area `web` and one task of it, where nothing runs yet.

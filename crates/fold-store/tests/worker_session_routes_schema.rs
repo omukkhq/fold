@@ -462,7 +462,7 @@ async fn assignment_pin_survives_restart_before_launch_and_native_session_rollov
 #[tokio::test]
 async fn only_an_explicit_native_astra_reviewer_or_task_worker_can_launch_omp() {
     let (_dir, store) = seeded().await;
-    // Every role but main runs on omp.
+    // Every role runs on omp, the supervised main too.
     store
         .write(async |tx| {
             sqlx::raw_sql(
@@ -476,8 +476,11 @@ async fn only_an_explicit_native_astra_reviewer_or_task_worker_can_launch_omp() 
         })
         .await
         .unwrap();
+    store
+        .write(async |tx| routes::plan(tx, 5, Runtime::Omp, Some(ASTRA)).await)
+        .await
+        .unwrap();
     for (worker, runtime, model) in [
-        (5, Runtime::Omp, Some(ASTRA)),
         (3, Runtime::Claude, Some(ASTRA)),
         (3, Runtime::Omp, None),
         (3, Runtime::Omp, Some("sonnet")),
@@ -612,7 +615,7 @@ async fn an_omp_reviewer_takes_a_model_of_any_provider_but_the_schema_still_need
         .unwrap();
     for statement in [
         "UPDATE worker_processes SET planned_model = NULL WHERE id = 3",
-        "UPDATE worker_processes SET planned_runtime = 'omp', planned_model = 'x' WHERE id = 5",
+        "UPDATE worker_processes SET planned_runtime = 'omp' WHERE id = 5",
     ] {
         let error = store
             .write(async |tx| {
@@ -623,11 +626,11 @@ async fn an_omp_reviewer_takes_a_model_of_any_provider_but_the_schema_still_need
             .unwrap_err();
         assert!(error.to_string().contains("CHECK"), "{statement}: {error}");
     }
-    // A task worker, an area lead and the review lead run on omp as a reviewer does.
+    // A task worker, an area lead, the review lead and the supervised main run on omp as a reviewer does.
     store
         .write(async |tx| {
             sqlx::raw_sql(
-                "UPDATE worker_processes SET planned_runtime = 'omp', planned_model = 'x' WHERE id IN (1, 2);
+                "UPDATE worker_processes SET planned_runtime = 'omp', planned_model = 'x' WHERE id IN (1, 2, 5);
                  INSERT INTO agents (id, name, created_at) VALUES (4, 'web-lead', 0);
                  INSERT INTO worker_processes (id, agent_id, role, area_id, session_id, state, started_by, started_at, planned_runtime, planned_model)
                  VALUES (4, 4, 'area_lead', 11, 's4', 'starting', 'main', 10, 'omp', 'x');",

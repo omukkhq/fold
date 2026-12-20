@@ -205,7 +205,7 @@ export function blockedRole(
     return "Main uses your personal session.";
   if (runtime === "omp") {
     if (!entry.runtime_choices.includes("omp"))
-      return "Main does not support omp.";
+      return "This role does not support omp.";
     if (entry.omp_blocked) return entry.omp_blocked;
   }
   return loginBlock(list, runtime, model);

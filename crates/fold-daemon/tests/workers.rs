@@ -1201,7 +1201,7 @@ async fn a_human_defines_areas_and_starts_and_stops_leads_over_http() {
             {"role": "review_lead", "runtime": "claude", "runtime_choices": ["claude", "omp"], "cache_ttl": "1h", "model": null, "effort": null},
             {"role": "task_worker", "runtime": "claude", "runtime_choices": ["claude", "omp"], "cache_ttl": "5m", "model": null, "effort": null},
             {"role": "reviewer", "runtime": "claude", "runtime_choices": ["claude", "omp"], "cache_ttl": "5m", "model": null, "effort": null},
-            {"role": "main", "runtime": "claude", "runtime_choices": ["claude"], "cache_ttl": "1h", "model": null, "effort": null},
+            {"role": "main", "runtime": "claude", "runtime_choices": ["claude", "omp"], "cache_ttl": "1h", "model": null, "effort": null},
         ])
     );
     let config = std::path::Path::new(harness.root()).join(".fold/config.toml");

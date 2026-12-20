@@ -63,6 +63,11 @@ impl Session {
         assert!(!failed, "{tool}: {body}");
         body
     }
+
+    /// Ends the session, as a closed terminal ends `fld claude`'s.
+    pub async fn close(&mut self) {
+        self.0.close().await.unwrap();
+    }
 }
 
 /// Writes `stdin` to the child and closes it. A hook may exit before it reads its input, as `fld hook` does without `FOLD_AGENT`, so a broken pipe is accepted; any other write error fails the test.
