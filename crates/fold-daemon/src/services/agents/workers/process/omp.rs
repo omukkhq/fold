@@ -24,13 +24,14 @@ pub(super) struct ReviewPin {
     pub claim: i64,
 }
 
-/// The role an omp worker serves: a reviewer, a task worker, an area lead or the review lead.
+/// The role an omp worker serves: a reviewer, a task worker, an area lead, the review lead or the supervised main.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Seat {
     Reviewer,
     TaskWorker,
     AreaLead,
     ReviewLead,
+    Main,
 }
 
 impl Seat {
@@ -40,7 +41,7 @@ impl Seat {
             Role::TaskWorker => Some(Self::TaskWorker),
             Role::AreaLead => Some(Self::AreaLead),
             Role::ReviewLead => Some(Self::ReviewLead),
-            Role::Main => None,
+            Role::Main => Some(Self::Main),
         }
     }
 
@@ -56,6 +57,7 @@ impl Seat {
             Self::TaskWorker => "task-worker",
             Self::AreaLead => "area-lead",
             Self::ReviewLead => "review-lead",
+            Self::Main => "main",
         }
     }
 }
@@ -342,9 +344,17 @@ impl Supervisor {
         command
             .envs(launcher.env.iter().map(|(key, value)| (key, value)))
             .env_remove(AGENT_TAGS_ENV)
-            .env_remove(ACCOUNT_ENV)
-            .env(START_DIR_ENV, &files.start);
-        confine_git(&mut command, &self.inner.paths.fold_dir());
+            .env_remove(ACCOUNT_ENV);
+        // The supervised main works in the project folder, the human's own repository, without a start folder, as a Claude Code supervised main does; only a worker apart from it is kept out of that repository.
+        match &files.start {
+            Some(start) => {
+                command.env(START_DIR_ENV, start);
+                confine_git(&mut command, &self.inner.paths.fold_dir());
+            }
+            None => {
+                command.env_remove(START_DIR_ENV);
+            }
+        }
         for key in [
             "PATH",
             "HOME",
@@ -593,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reviewer_a_task_worker_and_each_lead_have_their_adapter_seat() {
+    fn every_role_has_its_adapter_seat() {
         let seats: Vec<Option<&str>> = Role::ALL
             .into_iter()
             .map(|role| Seat::of(role).map(Seat::arg))
@@ -605,7 +615,7 @@ mod tests {
                 Role::TaskWorker => Some("task-worker"),
                 Role::AreaLead => Some("area-lead"),
                 Role::ReviewLead => Some("review-lead"),
-                Role::Main => None,
+                Role::Main => Some("main"),
             })
             .collect();
         assert_eq!(seats, expected);

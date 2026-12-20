@@ -393,15 +393,15 @@ async fn write_files(
     .map_err(|_| FilesError::Io)?
 }
 
-/// The files of the launch of an omp worker: the role's launch prompt, which the adapter puts first in omp's prompt, and the start folder its shell commands run in. A reviewer's prompt is the adapter's own, so its launch has no launch prompt.
+/// The files of the launch of an omp worker: the role's launch prompt, which the adapter puts first in omp's prompt, and the start folder its shell commands run in. A reviewer's prompt is the adapter's own, so its launch has no launch prompt. The supervised main works in the project folder, so its launch has no start folder.
 pub(super) struct OmpWorkerFiles {
     pub launch_prompt: Option<PathBuf>,
-    pub start: PathBuf,
+    pub start: Option<PathBuf>,
     /// The blake3 of the launch prompt's text, as 64 hex digits.
     pub fingerprint: Option<String>,
 }
 
-/// Fills the start folder of an omp worker as for a Claude Code worker, with the folder of the workspaces in place, and with `prompt` writes its launch prompt into its folder, composed as [`write_files`] composes a Claude Code worker's. Blocking work runs on a blocking thread.
+/// Fills the start folder of an omp worker that starts apart from the project folder as for a Claude Code worker, with the folder of the workspaces in place, and with `prompt` writes its launch prompt into its folder, composed as [`write_files`] composes a Claude Code worker's. Blocking work runs on a blocking thread.
 pub(super) async fn omp_worker_files(
     paths: &ProjectPaths,
     agent: &AgentName,
@@ -413,13 +413,15 @@ pub(super) async fn omp_worker_files(
     let fold_dir = paths.fold_dir();
     let override_prompt = paths.role_prompt(role);
     let root = paths.root().to_owned();
-    let start = paths.worker_start_dir(agent);
+    let start = starts_apart(role).then(|| paths.worker_start_dir(agent));
     let workspaces = paths.root().join(WS_DIR);
     tokio::task::spawn_blocking(move || {
         use fold_vcs::platform::write_new_file;
         fold_vcs::platform::real_dir_below(&fold_dir, &dir)?;
         fold_vcs::platform::create_dir_below(&fold_dir, &workspaces)?;
-        fill_start_dir(&root, &start)?;
+        if let Some(start) = &start {
+            fill_start_dir(&root, start)?;
+        }
         if !prompt {
             return Ok(OmpWorkerFiles {
                 launch_prompt: None,

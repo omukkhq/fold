@@ -637,7 +637,7 @@ impl Supervisor {
         }
     }
 
-    /// Creates the supervised main and starts it in a new session: the agent that holds the `main` tag, else the agent `main` with the tag, gets a worker process of role `main`, in one transaction with `worker.started`.
+    /// Creates the supervised main and starts it in a new session: the agent that holds the `main` tag, else the agent `main` with the tag, gets a worker process of role `main` on the runtime of its role's settings, in one transaction with `worker.started`.
     async fn start_main(&self, turn: Option<String>) -> Result<(), AgentError> {
         let config = load_config(&self.inner.paths).await?;
         if let Some(refusal) = self.main_refusal(&config) {
@@ -670,7 +670,7 @@ impl Supervisor {
                     },
                 )
                 .await?;
-                agents::routes::plan(tx, worker, fold_core::config::Runtime::Claude, model).await?;
+                agents::routes::plan(tx, worker, main_config.runtime, model).await?;
                 let event = NewEvent::new(types::WORKER_STARTED, by.clone())?.data(json!({
                     "agent": agent.as_str(),
                     "role": Role::Main.as_str(),
