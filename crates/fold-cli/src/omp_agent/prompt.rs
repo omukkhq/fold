@@ -181,10 +181,9 @@ mod tests {
         for file in ["KINDS.md", "SECURITY.md", "SHARED.md"] {
             assert!(OMP_TOOL_NOTE.contains(&format!("`{file}`")), "{file}");
         }
-        assert!(
-            OMP_TOOL_NOTE
-                .contains("`.claude/skills/fold/` below `.fold/workers/<your name>/start`")
-        );
+        assert!(OMP_TOOL_NOTE.contains(
+            "`.claude/skills/fold/` below your start folder `.fold/workers/<your name>/start`"
+        ));
     }
 
     #[test]
