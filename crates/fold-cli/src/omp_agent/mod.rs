@@ -19,6 +19,14 @@ use crate::{init::host_paths, output, serve::Dirs};
 use rpc::{Route, Rpc, Turn, Usage};
 
 mod fold_tools;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the omp seats of task workers, leads and the supervised main write their prompt here once they launch"
+    )
+)]
+mod prompt;
 mod review;
 mod rpc;
 

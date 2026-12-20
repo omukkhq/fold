@@ -2769,7 +2769,7 @@ fn the_skills_carry_the_rules_on_asks_and_work_flow() {
         let skill = role_skill(role);
         for rule in [
             one_command,
-            "with the Read, Grep and Glob tools",
+            "with its file tools (the Read, Grep and Glob tools in Claude Code)",
             search_first,
             standards,
         ] {
@@ -3091,7 +3091,7 @@ fn the_templates_describe_the_deny_of_a_waited_permission_question() {
         "The event is `{}` with actor `{fold}` and `timed_out: true`, and the HTTP API gives the question's `answered_by` as `{fold}`.",
         types::WORKER_PERMISSION_ANSWERED.as_str()
     )));
-    let denied = "When fold denies a call because nobody answered its permission question in `permission_wait_minutes`, never repeat it: use single commands of that form without `$( )` or redirects, Read and Grep, or go on without it.";
+    let denied = "When fold denies a call because nobody answered its permission question in `permission_wait_minutes`, never repeat it: use single commands of that form without `$( )` or redirects, the file tools, or go on without it.";
     for role in Role::ALL {
         assert_eq!(role_skill(role).matches(denied).count(), 1, "{role}");
     }

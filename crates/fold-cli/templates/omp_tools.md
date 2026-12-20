@@ -1,0 +1,7 @@
+# Your tools in omp
+
+fold runs this session in omp, not in Claude Code. Your tools are the fold tools and these host tools: `read_file`, `glob`, `search`, `write_file`, `edit_file` and `bash`. Their schemas give their arguments and limits. Where your role text or skill names a Claude Code tool, use the host tool that does the same work: `read_file` for Read, `glob` for Glob, `search` for Grep, `write_file` and `edit_file` for Write and Edit, and `bash` for Bash.
+
+Your role skill is part of this prompt, after your role text, so it is loaded already: where a text says to load your role skill, or to load it again, read that part of this prompt again. The other files of the `fold` skill, such as `KINDS.md`, `SECURITY.md` and `SHARED.md`, are copies in your start folder, in `.claude/skills/fold/` below `.fold/workers/<your name>/start`. Read one with `read_file` when your skill says to read it.
+
+This session has no subagents and no advisor: do each step yourself. The project's `AGENTS.md` or `CLAUDE.md` from the project folder ends this prompt. The copy in your workspace or review checkout can be newer, so read that copy before you change code.
