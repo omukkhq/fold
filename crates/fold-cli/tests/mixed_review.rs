@@ -234,7 +234,8 @@ def fix_review(message):
         fixes=[dict(path='greeting.txt', reason='The task greets fold, not world.')],
         intent=dict(summary='Greet fold.', parts=[dict(name='Greeting', does='Say hello to fold.',
                                                       files=['greeting.txt'])])))
-    record('fixed', fixed['version'])
+    # A fix that fold's proposal checks gate answers with their run, and fold makes the version once they pass.
+    record('fixed', fixed.get('version', fixed.get('checks')))
     # The fix ends the turn: fold gives the fixed version in a turn of its own.
     record('after_fix', tool('submit_review', dict(target, verdict='approve', body='Done.'), denied=True)['error']['hint'])
     assistant('stop', dict(type='text', text='Fixed.'))
@@ -573,7 +574,7 @@ runtime = "omp"
 model = "openai-codex/gpt-review-test"
 "#;
 
-const CHECKS: &str = r#"[[check]]
+pub(crate) const CHECKS: &str = r#"[[check]]
 name = "greeting"
 stage = "proposal"
 run = "test -s greeting.txt"
@@ -1331,7 +1332,7 @@ pub(crate) async fn building(mode: &str) -> Building {
 
 /// [`building`] with `files` written into the host folder first, each as `(name, text)`, for the fake omp to read.
 pub(crate) async fn building_with(mode: &str, files: &[(&str, &str)]) -> Building {
-    let run = project(mode, files, WORKER_CONFIG).await;
+    let run = project(mode, files, WORKER_CONFIG, CHECKS).await;
     script(
         &run.root,
         "build-lead",
@@ -1366,7 +1367,7 @@ model = "fold-dev-stub"
 
 /// A host and project whose main agent has just started the omp area lead `web-lead` of the area `web`, with the fake omp's lead `mode`: `lead` starts the Claude Code task worker `builder` on the task and holds its first turn until the test writes `lead-go`, `lead-handoff` only reads its inbox and writes the hand-off note fold asks for, `lead-refull` does the same while every session's requests fill the context, and `lead-overflow` ends its first turn with a request that no longer fits the model. `files` are written into the host folder first, each as `(name, text)`.
 pub(crate) async fn leading(mode: &str, files: &[(&str, &str)]) -> Building {
-    let run = project(mode, files, LEAD_CONFIG).await;
+    let run = project(mode, files, LEAD_CONFIG, CHECKS).await;
     fs::write(run.home.join("lead-task"), &run.task).unwrap();
     script(
         &run.root,
@@ -1390,8 +1391,110 @@ pub(crate) async fn leading(mode: &str, files: &[(&str, &str)]) -> Building {
     run
 }
 
-/// A host with the fake omp in `mode` and `files`, and a project with `config`, the area `web` and one task of it, where nothing runs yet.
-async fn project(mode: &str, files: &[(&str, &str)], config: &str) -> Building {
+/// The config of a project whose review lead runs on omp, and whose reviewers run on `reviewer`, the runtime and model lines of their role.
+fn review_lead_config(reviewer: &str) -> String {
+    format!(
+        r#"
+account = "writer"
+[accounts]
+openai-codex = "checker"
+[roles.area_lead]
+model = "fold-dev-stub"
+[roles.review_lead]
+runtime = "omp"
+model = "openai-codex/gpt-review-test"
+[roles.reviewer]
+{reviewer}
+[roles.task_worker]
+model = "fold-dev-stub"
+"#
+    )
+}
+
+/// The omp reviewer's runtime and model lines for [`review_lead_config`].
+pub(crate) const OMP_REVIEWER: &str = "runtime = \"omp\"\nmodel = \"openai-codex/gpt-review-test\"";
+/// A Claude Code reviewer's model line for [`review_lead_config`].
+pub(crate) const CLAUDE_REVIEWER: &str = "model = \"fold-dev-stub\"";
+
+/// Checks without a proposal stage, so a reviewer's fix becomes the next version at once.
+pub(crate) const INTEGRATION_CHECKS: &str = r#"[[check]]
+name = "recipient"
+stage = "integration"
+run = "read -r line < greeting.txt && [ \"$line\" = 'Hello, fold!' ]"
+"#;
+
+/// A host and project where the main agent has started the omp review lead `review-lead` with the fake omp's lead `mode`, as [`leading`] starts an area lead, and nothing else runs.
+pub(crate) async fn reviewing_lead(mode: &str, files: &[(&str, &str)]) -> Building {
+    let run = project(
+        mode,
+        files,
+        &review_lead_config(CLAUDE_REVIEWER),
+        INTEGRATION_CHECKS,
+    )
+    .await;
+    run.main
+        .ok(
+            "start_worker",
+            json!({"role": "review_lead", "name": "review-lead"}),
+        )
+        .await;
+    run
+}
+
+/// A host and project where the Claude Code task worker `builder`, which the Claude Code lead `build-lead` started, has opened a proposal that writes `greeting` to greeting.txt, and the main agent has then started the omp review lead `review-lead` in the fake omp's mode `review-lead`: it gives the proposal to the reviewer `inspector`, which runs on `reviewer` ([`OMP_REVIEWER`] or [`CLAUDE_REVIEWER`]). An omp inspector fixes the greeting to name fold in its review checkout and approves its fix; `inspector_script` is the steps of a Claude Code one. `checks` is the project's fold-checks.toml, whose integration check passes when the greeting names fold. Returns the run and the proposal.
+pub(crate) async fn reviewed(
+    reviewer: &str,
+    greeting: &str,
+    inspector_script: &Value,
+    checks: &str,
+) -> (Building, String) {
+    let run = project("review-lead", &[], &review_lead_config(reviewer), checks).await;
+    script(
+        &run.root,
+        "build-lead",
+        &json!([{"steps": [{"call": {"tool": "start_worker", "arguments": {
+            "role": "task_worker", "name": "builder", "tasks": [&run.task]
+        }}}]}]),
+    );
+    script(
+        &run.root,
+        "builder",
+        &json!([{"steps": [
+            {"call": {"tool": "create_workspace", "arguments": {"task": &run.task}, "save": {"ws": "/workspace", "dir": "/path"}}},
+            {"write": {"path": "${dir}/greeting.txt", "text": format!("{greeting}\n")}},
+            {"call": {"tool": "record_changes", "arguments": {"ws": "${ws}", "message": "Add the greeting"}}},
+            {"call": {"tool": "create_proposal", "arguments": {"task": &run.task, "title": "Add greeting", "intent": {
+                "summary": "Greet in greeting.txt.",
+                "parts": [{"name": "Greeting", "does": "Write the greeting.", "files": ["greeting.txt"]}]
+            }, "evidence": "Greeting file added."}}}
+        ]}]),
+    );
+    script(&run.root, "inspector", inspector_script);
+    run.main
+        .ok(
+            "start_worker",
+            json!({"role": "area_lead", "area": "web", "name": "build-lead"}),
+        )
+        .await;
+    let proposal = eventually(WAIT, async || {
+        let task = get(&run.api, &format!("/tasks/{}", run.task)).await;
+        task["proposal"]["id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(task)
+    })
+    .await;
+    run.main
+        .ok(
+            "start_worker",
+            json!({"role": "review_lead", "name": "review-lead"}),
+        )
+        .await;
+    (run, proposal)
+}
+
+/// A host with the fake omp in `mode` and `files`, and a project with `config`, `checks` as its fold-checks.toml, the area `web` and one task of it, where nothing runs yet.
+async fn project(mode: &str, files: &[(&str, &str)], config: &str, checks: &str) -> Building {
     let dir = TempDir::new().unwrap();
     let home = dir.path().canonicalize().unwrap();
     for path in ["bin", "app", "run", "config/fold"] {
@@ -1446,7 +1549,7 @@ async fn project(mode: &str, files: &[(&str, &str)], config: &str) -> Building {
     let socket = home.join("run/fold/fold.sock");
     let daemon = serve(&home).await;
     let root = home.join("app");
-    fs::write(root.join("fold-checks.toml"), CHECKS).unwrap();
+    fs::write(root.join("fold-checks.toml"), checks).unwrap();
     let init = fld(&home).current_dir(&root).arg("init").output().unwrap();
     assert!(init.status.success(), "{init:?}");
     fs::write(root.join(".fold/config.toml"), config).unwrap();
@@ -1817,11 +1920,19 @@ async fn an_omp_task_worker_whose_context_fills_goes_on_in_a_new_session() {
 /// omp compacts nothing, so an omp area lead whose context reaches its hand-off point, in the window that omp's catalog lists for its model, is asked for a note as a Claude Code lead is, and goes on in a new session whose first turn holds the note.
 #[tokio::test]
 async fn an_omp_area_lead_hands_off_into_a_new_session_with_its_note() {
-    let run = leading(
-        "lead-handoff",
-        &[("omp-window", "1000"), ("omp-scale", "450")],
-    )
-    .await;
+    let files = [("omp-window", "1000"), ("omp-scale", "450")];
+    hands_off(leading("lead-handoff", &files).await, "web-lead").await;
+}
+
+/// The omp review lead hands off as an omp area lead does.
+#[tokio::test]
+async fn the_omp_review_lead_hands_off_into_a_new_session_with_its_note() {
+    let files = [("omp-window", "1000"), ("omp-scale", "450")];
+    hands_off(reviewing_lead("lead-handoff", &files).await, "review-lead").await;
+}
+
+/// The omp lead `name` of `run` hands off at its hand-off point into a new session whose first turn holds its note.
+async fn hands_off(run: Building, name: &str) {
     let prompts = eventually(WAIT, async || {
         let errors = run.errors();
         assert!(errors.is_empty(), "{errors}");
@@ -1859,7 +1970,7 @@ async fn an_omp_area_lead_hands_off_into_a_new_session_with_its_note() {
         "{message}"
     );
     let view = get(&run.api, "/workers").await;
-    let lead = worker(&view, "web-lead");
+    let lead = worker(&view, name);
     assert_eq!(lead["session_id"], fresh["session"], "{lead}");
     assert_eq!(lead["route"]["runtime"], "omp");
     assert_ne!(lead["state"], "failed", "{lead}");
@@ -1868,7 +1979,25 @@ async fn an_omp_area_lead_hands_off_into_a_new_session_with_its_note() {
 /// An omp area lead whose request no longer fits the model has no room left for a note, so it goes on in a new session that fold starts with the fold summary alone; it waits for no person.
 #[tokio::test]
 async fn an_omp_area_lead_whose_context_overflows_goes_on_in_a_new_session() {
-    let run = leading("lead-overflow", &[("overflow", "")]).await;
+    overflows(
+        leading("lead-overflow", &[("overflow", "")]).await,
+        "web-lead",
+    )
+    .await;
+}
+
+/// The omp review lead goes on in a new session when its request no longer fits the model, as an omp area lead does.
+#[tokio::test]
+async fn the_omp_review_leads_context_overflows_into_a_new_session() {
+    overflows(
+        reviewing_lead("lead-overflow", &[("overflow", "")]).await,
+        "review-lead",
+    )
+    .await;
+}
+
+/// The omp lead `name` of `run`, whose first request no longer fits the model, goes on in a new session with the fold summary alone.
+async fn overflows(run: Building, name: &str) {
     let prompts = eventually(WAIT, async || {
         let errors = run.errors();
         assert!(errors.is_empty(), "{errors}");
@@ -1893,7 +2022,7 @@ async fn an_omp_area_lead_whose_context_overflows_goes_on_in_a_new_session() {
         "{message}"
     );
     let view = get(&run.api, "/workers").await;
-    let lead = worker(&view, "web-lead");
+    let lead = worker(&view, name);
     assert_eq!(lead["session_id"], second["session"], "{lead}");
     assert_ne!(lead["state"], "failed", "{lead}");
 }

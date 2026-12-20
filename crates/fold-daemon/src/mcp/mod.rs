@@ -273,7 +273,10 @@ impl FoldServer {
                     &bound
                 }
             };
-            let review = guard.map(|guard| (guard, tool != reviews::SUBMIT_REVIEW));
+            // A committed fix made the next version, or runs its checks, so the version its guard bound is no longer the pending one: the call passed its guard before it ran, and its stamp is not checked again.
+            let review = guard
+                .filter(|_| tool != reviews::SUBMIT_REVIEW_FIX)
+                .map(|guard| (guard, tool != reviews::SUBMIT_REVIEW));
             if let Err(error) = self
                 .agents
                 .record_authorized_call(&after, worker, tool, None, review)

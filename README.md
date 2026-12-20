@@ -120,7 +120,7 @@ These are off by default. Turn them on in **Settings → Agents**, or as each it
 
 - **Compact team** (`fld team-mode compact`). The main agent can start the task worker of a small task whose area has no lead. A reviewer still reviews it, and the main agent cannot approve it.
 - **Knowledge** (`fld knowledge on`). Agents record observations and propose project rules with their sources. A person verifies, rejects, retires, supersedes or corrects each entry, and a rule applies only after a person verifies it.
-- **omp reviewer.** Set `runtime = "omp"` under `[roles.reviewer]` to review single proposals with [omp](docs/accounts.md#omp-reviewers-on-any-provider) 19.8.2 or later, on a model of any provider omp lists. The omp reviewer reads the proposal and its diffs and sends its decision; it does not run commands, edit a checkout or review a batch.
+- **omp roles.** Set `runtime = "omp"` under `[roles.<role>]` to run that role with [omp](docs/accounts.md#omp-roles-on-any-provider) 19.8.2 or later, on a model of any provider omp lists; every role but main can. The omp reviewer reviews single proposals: it reads the proposal and its diffs, can fix them in its own review checkout, and sends its decision; it does not run commands or review a batch.
 
 ## Back up and upgrade
 

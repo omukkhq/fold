@@ -144,8 +144,8 @@ impl Runtime {
         match self {
             Self::Claude => true,
             Self::Omp => match role {
-                Role::Reviewer | Role::TaskWorker | Role::AreaLead => true,
-                Role::ReviewLead | Role::Main => false,
+                Role::Reviewer | Role::TaskWorker | Role::AreaLead | Role::ReviewLead => true,
+                Role::Main => false,
             },
         }
     }
@@ -210,7 +210,7 @@ impl Runtime {
         if !self.supports(role) {
             return Err(refused(
                 &format!("roles.{role}.runtime"),
-                "must be \"claude\"; only a reviewer, a task worker or an area lead can run with omp",
+                "must be \"claude\"; every role but main can run with omp",
             ));
         }
         let problem = match self {
@@ -1323,14 +1323,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_reviewer_a_task_worker_or_an_area_lead_runs_on_omp_and_every_role_on_claude_code() {
+    fn every_role_but_main_runs_on_omp_and_every_role_on_claude_code() {
         for role in Role::ALL {
             assert!(Runtime::Claude.supports(role), "{role}");
-            assert_eq!(
-                Runtime::Omp.supports(role),
-                matches!(role, Role::Reviewer | Role::TaskWorker | Role::AreaLead),
-                "{role}"
-            );
+            assert_eq!(Runtime::Omp.supports(role), role != Role::Main, "{role}");
             assert_eq!(
                 Runtime::Omp.check_models(role, Some(ASTRA), []).is_ok(),
                 Runtime::Omp.supports(role),
@@ -1348,7 +1344,7 @@ mod tests {
     #[test]
     fn omp_rejects_every_other_role_even_with_the_right_model() {
         for role in Role::ALL {
-            if matches!(role, Role::Reviewer | Role::TaskWorker | Role::AreaLead) {
+            if role != Role::Main {
                 continue;
             }
             let error = ProjectConfig::from_toml(&format!(
@@ -1461,7 +1457,7 @@ mod tests {
         }
         assert!(
             Runtime::Omp
-                .check_launch_models(Role::ReviewLead, Some(ASTRA), [])
+                .check_launch_models(Role::Main, Some(ASTRA), [])
                 .is_err()
         );
     }
