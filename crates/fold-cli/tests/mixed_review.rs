@@ -367,10 +367,67 @@ def work(message):
     assistant('stop', dict(type='text', text='Done.'))
     return 'completed'
 
+def inbox():
+    # Every message the lead's inbox gives, with the session that read it, and each acknowledged.
+    found = fold('get_inbox', {})['messages']
+    with (home / 'lead-inbox').open('a') as seen:
+        for message in found:
+            seen.write(json.dumps(dict(session=session, body=message['body'])) + '\n')
+    if found:
+        fold('acknowledge_message', dict(ids=[message['id'] for message in found]))
+
+def handshake(name):
+    # A connection of omp's own to fold's socket that names an agent, past the host tools.
+    import socket
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.connect(str(home / 'run/fold/fold.sock'))
+        hello = dict(fold=1, cwd=str(root), pid=os.getpid(), agent=name)
+        connection.sendall((json.dumps(hello) + '\n').encode())
+        answer = json.loads(connection.makefile().readline())
+    return 'accepted' if answer['ok'] else answer['error']['code']
+
+def lead_work(message):
+    assert message.startswith('fold:\n'), message
+    mode = (home / 'worker-mode').read_text().strip()
+    try:
+        if 'Call write_handoff now' in message:
+            fold('write_handoff', dict(text='Lead note: the greeting task waits for its worker.'))
+            # The next session's requests no longer fill the context.
+            (home / 'omp-scale').unlink(missing_ok=True)
+        else:
+            inbox()
+        if mode == 'lead-overflow' and (home / 'overflow').exists():
+            (home / 'overflow').unlink()
+            global count
+            count += 1
+            send('message_end', message=dict(role='assistant', provider=provider, model=model,
+                 usage=usage(1), stopReason='error', content=[],
+                 errorMessage='prompt is too long: 250000 tokens > 200000 maximum'))
+            return 'error'
+        if mode == 'lead' and not (home / 'lead-started').exists():
+            (home / 'lead-started').write_text(session)
+            record('lead_shell', host('bash', dict(command='echo lead'))[0])
+            record('lead_main_shell', refused('bash', dict(command='touch x', cwd=str(root))))
+            record('lead_read', host('read_file', dict(path=str(root / 'fold-checks.toml')))[0])
+            record('lead_write', refused('write_file', dict(path=str(root / 'x.txt'), content='x')))
+            record('as_self', handshake('web-lead'))
+            record('as_other', handshake('builder'))
+            task = (home / 'lead-task').read_text().strip()
+            fold('start_worker', dict(role='task_worker', name='builder', tasks=[task]))
+            # Hold the turn open until a message has come for the lead.
+            (home / 'lead-busy').write_text(session)
+            wait_for('lead-go')
+    except Aborted:
+        return 'aborted'
+    assistant('stop', dict(type='text', text='Done.'))
+    return 'completed'
+
 if worker:
     prompt = Path(option('--append-system-prompt')).read_text()
     root = Path(re.search(r'The project folder, fold main, is `([^`]+)`', prompt).group(1))
     assert root.is_absolute() and '# Your folders' in prompt
+# An area lead's prompt starts with its role's launch prompt.
+lead = worker and prompt.startswith('# Area lead')
 
 send('ready', protocolVersion=1, supportedProtocolVersions=[1, 2],
      maxFrameBytes=1 << 20, maxReassembledFrameBytes=64 << 20)
@@ -397,7 +454,12 @@ while True:
     elif cmd == 'set_host_tools':
         tools = req['tools']
         names = [t['name'] for t in tools]
-        if worker:
+        if lead:
+            assert {'read_file', 'glob', 'write_file', 'edit_file', 'bash', 'create_task_plan',
+                    'start_worker', 'wait_for_events', 'write_handoff', 'get_inbox', 'send_message',
+                    'acknowledge_message'} <= set(names), names
+            assert not {'register_agent', 'create_proposal', 'task', 'eval', 'lsp'} & set(names), names
+        elif worker:
             assert {'read_file', 'glob', 'grep', 'write_file', 'edit_file', 'bash', 'create_workspace',
                     'record_changes', 'run_checks', 'wait_for_events', 'create_proposal',
                     'update_proposal', 'get_task'} <= set(names), names
@@ -425,7 +487,7 @@ while True:
             prompts.write(json.dumps(dict(session=session, resumed=resumed, process=os.getpid(),
                                           message=req['message'])) + '\n')
         respond(req, agentInvoked=True)
-        status = work(req['message'])
+        status = lead_work(req['message']) if lead else work(req['message'])
         if status == 'error':
             send('prompt_result', id=req['id'], agentInvoked=True, status=status,
                  error='prompt is too long: 250000 tokens > 200000 maximum')
@@ -1218,6 +1280,67 @@ pub(crate) async fn building(mode: &str) -> Building {
 
 /// [`building`] with `files` written into the host folder first, each as `(name, text)`, for the fake omp to read.
 pub(crate) async fn building_with(mode: &str, files: &[(&str, &str)]) -> Building {
+    let run = project(mode, files, WORKER_CONFIG).await;
+    script(
+        &run.root,
+        "build-lead",
+        &json!([{"steps": [{"call": {"tool": "start_worker", "arguments": {
+            "role": "task_worker", "name": "builder", "tasks": [&run.task]
+        }}}]}]),
+    );
+    run.main
+        .ok(
+            "start_worker",
+            json!({"role": "area_lead", "area": "web", "name": "build-lead"}),
+        )
+        .await;
+    run
+}
+
+const LEAD_CONFIG: &str = r#"
+account = "writer"
+deny_commands = ["Bash(psql:*)"]
+[accounts]
+openai-codex = "checker"
+[roles.area_lead]
+runtime = "omp"
+model = "openai-codex/gpt-review-test"
+[roles.review_lead]
+model = "fold-dev-stub"
+[roles.reviewer]
+model = "fold-dev-stub"
+[roles.task_worker]
+model = "fold-dev-stub"
+"#;
+
+/// A host and project whose main agent has just started the omp area lead `web-lead` of the area `web`, with the fake omp's lead `mode`: `lead` starts the Claude Code task worker `builder` on the task and holds its first turn until the test writes `lead-go`, `lead-handoff` only reads its inbox and writes the hand-off note fold asks for, and `lead-overflow` ends its first turn with a request that no longer fits the model. `files` are written into the host folder first, each as `(name, text)`.
+pub(crate) async fn leading(mode: &str, files: &[(&str, &str)]) -> Building {
+    let run = project(mode, files, LEAD_CONFIG).await;
+    fs::write(run.home.join("lead-task"), &run.task).unwrap();
+    script(
+        &run.root,
+        "builder",
+        &json!([{"steps": [
+            {"call": {"tool": "create_workspace", "arguments": {"task": &run.task}, "save": {"ws": "/workspace", "dir": "/path"}}},
+            {"write": {"path": "${dir}/greeting.txt", "text": "Hello, fold!\n"}},
+            {"call": {"tool": "record_changes", "arguments": {"ws": "${ws}", "message": "Greet fold"}}},
+            {"call": {"tool": "create_proposal", "arguments": {"task": &run.task, "title": "Add greeting", "intent": {
+                "summary": "Greet fold.",
+                "parts": [{"name": "Greeting", "does": "Say hello to fold.", "files": ["greeting.txt"]}]
+            }, "evidence": "Greeting file added."}}}
+        ]}]),
+    );
+    run.main
+        .ok(
+            "start_worker",
+            json!({"role": "area_lead", "area": "web", "name": "web-lead"}),
+        )
+        .await;
+    run
+}
+
+/// A host with the fake omp in `mode` and `files`, and a project with `config`, the area `web` and one task of it, where nothing runs yet.
+async fn project(mode: &str, files: &[(&str, &str)], config: &str) -> Building {
     let dir = TempDir::new().unwrap();
     let home = dir.path().canonicalize().unwrap();
     for path in ["bin", "app", "run", "config/fold"] {
@@ -1275,7 +1398,7 @@ pub(crate) async fn building_with(mode: &str, files: &[(&str, &str)]) -> Buildin
     fs::write(root.join("fold-checks.toml"), CHECKS).unwrap();
     let init = fld(&home).current_dir(&root).arg("init").output().unwrap();
     assert!(init.status.success(), "{init:?}");
-    fs::write(root.join(".fold/config.toml"), WORKER_CONFIG).unwrap();
+    fs::write(root.join(".fold/config.toml"), config).unwrap();
     fs::create_dir(root.join(".fold/dev-stub")).unwrap();
     let main = Session::connect_main(&socket, &root, "main").await;
     let api = DaemonClient::new(ClientConfig::running(socket), Some("dev".to_owned()));
@@ -1285,18 +1408,6 @@ pub(crate) async fn building_with(mode: &str, files: &[(&str, &str)]) -> Buildin
         .await;
     let task = main.ok("create_task", json!({"title": "Greet fold", "description": "Write Hello, fold! to greeting.txt.", "labels": ["web"]})).await;
     let task = task["id"].as_str().unwrap().to_owned();
-    script(
-        &root,
-        "build-lead",
-        &json!([{"steps": [{"call": {"tool": "start_worker", "arguments": {
-            "role": "task_worker", "name": "builder", "tasks": [&task]
-        }}}]}]),
-    );
-    main.ok(
-        "start_worker",
-        json!({"role": "area_lead", "area": "web", "name": "build-lead"}),
-    )
-    .await;
     Building {
         _daemon: daemon,
         _dir: dir,
@@ -1650,4 +1761,88 @@ async fn an_omp_task_worker_whose_context_fills_goes_on_in_a_new_session() {
         assert_eq!(builder["session_id"], second["session"], "{mode}");
         assert_ne!(builder["state"], "failed", "{mode}: {builder}");
     }
+}
+
+/// omp compacts nothing, so an omp area lead whose context reaches its hand-off point, in the window that omp's catalog lists for its model, is asked for a note as a Claude Code lead is, and goes on in a new session whose first turn holds the note.
+#[tokio::test]
+async fn an_omp_area_lead_hands_off_into_a_new_session_with_its_note() {
+    let run = leading(
+        "lead-handoff",
+        &[("omp-window", "1000"), ("omp-scale", "450")],
+    )
+    .await;
+    let prompts = eventually(WAIT, async || {
+        let errors = run.errors();
+        assert!(errors.is_empty(), "{errors}");
+        let prompts: Vec<Value> = fs::read_to_string(run.home.join("prompts"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let fresh = prompts
+            .iter()
+            .any(|turn| turn["session"] != prompts[0]["session"]);
+        if fresh { Ok(prompts) } else { Err(prompts) }
+    })
+    .await;
+    let first = &prompts[0];
+    let asked = prompts
+        .iter()
+        .position(|turn| {
+            turn["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("Call write_handoff now"))
+        })
+        .unwrap_or_else(|| panic!("{prompts:?}"));
+    assert_eq!(prompts[asked]["session"], first["session"], "{prompts:?}");
+    let fresh = prompts
+        .iter()
+        .find(|turn| turn["session"] != first["session"])
+        .unwrap();
+    assert_eq!(fresh["resumed"], false);
+    let message = fresh["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "Your hand-off note from your last session:\nLead note: the greeting task waits for its worker."
+        ),
+        "{message}"
+    );
+    let view = get(&run.api, "/workers").await;
+    let lead = worker(&view, "web-lead");
+    assert_eq!(lead["session_id"], fresh["session"], "{lead}");
+    assert_eq!(lead["route"]["runtime"], "omp");
+    assert_ne!(lead["state"], "failed", "{lead}");
+}
+
+/// An omp area lead whose request no longer fits the model has no room left for a note, so it goes on in a new session that fold starts with the fold summary alone; it waits for no person.
+#[tokio::test]
+async fn an_omp_area_lead_whose_context_overflows_goes_on_in_a_new_session() {
+    let run = leading("lead-overflow", &[("overflow", "")]).await;
+    let prompts = eventually(WAIT, async || {
+        let errors = run.errors();
+        assert!(errors.is_empty(), "{errors}");
+        let prompts: Vec<Value> = fs::read_to_string(run.home.join("prompts"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        if prompts.len() >= 2 {
+            Ok(prompts)
+        } else {
+            Err(prompts)
+        }
+    })
+    .await;
+    let (first, second) = (&prompts[0], &prompts[1]);
+    assert_ne!(first["session"], second["session"], "{prompts:?}");
+    assert_eq!(second["resumed"], false);
+    let message = second["message"].as_str().unwrap();
+    assert!(
+        message.contains("Your last session wrote no hand-off note."),
+        "{message}"
+    );
+    let view = get(&run.api, "/workers").await;
+    let lead = worker(&view, "web-lead");
+    assert_eq!(lead["session_id"], second["session"], "{lead}");
+    assert_ne!(lead["state"], "failed", "{lead}");
 }
