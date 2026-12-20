@@ -548,40 +548,25 @@ impl Native {
 
     /// `event` with the model's context window, and without a cost when omp knows no price for the model.
     fn priced(&self, mut event: Event) -> Event {
-        if let Event::Finished { context_window, .. } = &mut event {
+        if let Event::Finished {
+            context_window,
+            total_usd,
+            baseline_usd,
+            ..
+        } = &mut event
+        {
             *context_window = self.window;
+            if !self.priced {
+                *total_usd = None;
+                *baseline_usd = None;
+            }
         }
-        match event {
-            Event::Finished {
-                input,
-                output,
-                cache_read,
-                cache_write,
-                tokens_reported,
-                error,
-                retry_after_ms,
-                resets_at,
-                context_tokens,
-                opening_context_tokens,
-                context_window,
-                ..
-            } if !self.priced => Event::Finished {
-                input,
-                output,
-                cache_read,
-                cache_write,
-                total_usd: None,
-                baseline_usd: None,
-                tokens_reported,
-                error,
-                retry_after_ms,
-                resets_at,
-                context_tokens,
-                opening_context_tokens,
-                context_window,
-            },
-            other => other,
-        }
+        event
+    }
+
+    /// The turn as its responses reported it, on top of the session's total as the turn began, for a turn that ends without settled counters.
+    fn partial(&self, turn: &Turn, error: &str) -> Event {
+        self.priced(turn.partial(Some(&self.usage), error))
     }
 
     async fn dispatch(&mut self, args: &Args, seat: &mut Seat, turn: &mut Turn) -> Result<()> {
@@ -673,7 +658,7 @@ impl Native {
         .await
         {
             Ok(Ok(confirmed)) => self.priced(confirmed),
-            _ => turn.partial(reason),
+            _ => self.partial(turn, reason),
         }
     }
 
@@ -741,7 +726,7 @@ async fn serve(
                     {
                         return Err(Failure::Protocol);
                     }
-                    emit(Turn::default().partial("login"))?;
+                    emit(Turn::default().partial(None, "login"))?;
                     pending = rx.recv().await;
                     deadline = Instant::now() + STARTUP;
                     if !matches!(pending, Some(Input::Turn { .. })) {
@@ -773,7 +758,7 @@ async fn serve(
             Err(Failure::Login | Failure::Rejected("login")) if turn.prompted() => {
                 child.interrupt(&args.session_id, turn, "login").await
             }
-            Err(Failure::Login | Failure::Rejected("login")) => turn.partial("login"),
+            Err(Failure::Login | Failure::Rejected("login")) => child.partial(turn, "login"),
             other => other?,
         };
         let login =
@@ -839,14 +824,16 @@ async fn supervise(args: &Args) -> io::Result<()> {
             Err(Failure::Rejected(why)) => why,
             _ => "failed",
         };
-        // An interrupt can land after the last paid tool call. Use the settled native counters if available, otherwise report only observed messages, with no dollar estimate.
+        // An interrupt can land after the last paid tool call. Use the settled native counters if available, otherwise report the responses the turn saw, a refused one included: their tokens, and their cost when each of them gave one.
         let event = if result.is_ok()
             && let Some(child) = &mut native
         {
             aborted = true;
             child.interrupt(&args.session_id, turn, error).await
+        } else if let Some(child) = &native {
+            child.partial(turn, error)
         } else {
-            turn.partial(error)
+            turn.partial(None, error)
         };
         emit(event)?;
     }

@@ -522,7 +522,7 @@ pub struct TurnMeasurement {
     /// The requests the worker's own model made in the turns of `call_reports`; null when no turn reported them. Advisor and subagent requests are counted in `advisor` and `subagent`.
     #[schema(required = true)]
     pub model_calls: Option<u64>,
-    /// Turns out of `turns` that reported their model calls: an interrupted, failed or synthetic turn, an omp turn and a turn recorded before fold counted them report none.
+    /// Turns out of `turns` that reported their model calls: an interrupted, failed or synthetic Claude Code turn and a turn recorded before fold counted them report none. An omp turn reports the responses of the model that it saw, a failed one too.
     pub call_reports: u64,
     /// The advisor's calls that stored turns recorded. fold gives no worker an advisor, so a new turn records none and a turn of a launch that turned the advisor tool off reads as `not_applicable`.
     pub advisor: HelperReport,

@@ -95,6 +95,7 @@ pub(in crate::services::agents::workers) fn decode(
             context_tokens,
             opening_context_tokens,
             context_window,
+            model_calls,
         } => {
             let reached = input != 0 || output != 0 || cache_read != 0 || cache_write != 0;
             let resets_at = resets_at
@@ -129,6 +130,7 @@ pub(in crate::services::agents::workers) fn decode(
                 output_tokens: output,
                 cache_read_tokens: cache_read,
                 cache_write_tokens: cache_write,
+                model_calls,
                 failed: error.is_some(),
                 waited: error.as_ref().is_some_and(|err| err.wait.is_some()),
                 ..TurnTotals::default()
@@ -228,6 +230,7 @@ mod tests {
             context_tokens: Some(35),
             opening_context_tokens: Some(20),
             context_window: Some(200),
+            model_calls: Some(4),
         };
         let (_, effect) = decode(
             &serde_json::to_string(&event).unwrap(),
@@ -250,6 +253,7 @@ mod tests {
         assert_eq!(windows, [("openai-codex/gpt-6.4".to_owned(), 200)]);
         assert!(totals.tokens_reported && totals.waited && totals.failed);
         assert!(!totals.cost_reported);
+        assert_eq!(totals.model_calls, Some(4));
         assert_eq!(
             (
                 totals.input_tokens,
@@ -285,6 +289,7 @@ mod tests {
             context_tokens: None,
             opening_context_tokens: None,
             context_window: None,
+            model_calls: None,
         };
         let (_, effect) =
             decode(&serde_json::to_string(&event).unwrap(), false, None, now).unwrap();

@@ -50,6 +50,9 @@ pub enum WorkerEvent {
         /// The model's context window as omp's catalog lists it; absent when it lists none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_window: Option<u64>,
+        /// The responses of the model that the turn saw, one for each assistant message omp ended; absent when it saw none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_calls: Option<u64>,
     },
     Lost,
     RegistrationFailed,

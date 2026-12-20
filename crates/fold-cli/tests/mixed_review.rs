@@ -128,7 +128,8 @@ def receive():
 scale = int((home / 'omp-scale').read_text()) if (home / 'omp-scale').exists() else 1
 
 def usage(n):
-    return dict(input=2*n*scale, output=n, cacheRead=0, cacheWrite=0)
+    # Each response costs a synthetic $0.001, as the session's totals count it.
+    return dict(input=2*n*scale, output=n, cacheRead=0, cacheWrite=0, cost=dict(total=n/1000))
 
 def assistant(reason, block):
     global count
@@ -305,10 +306,21 @@ def boundary(task):
     shell("setsid env -i /bin/sh -c 'sleep 3; echo late > stopped.txt' > /dev/null 2>&1 & sleep 600", ws)
 
 def foreign():
-    # A call to a native omp tool, which the worker's omp never has.
+    # A call to a tool the worker's omp does not offer, such as its native eval: omp answers it itself, as omp 19.8.6 does, and sends no host request.
     call = 'call-' + str(count)
     assistant('toolUse', dict(type='toolCall', id=call, name='eval', arguments=dict(code='1')))
     send('tool_execution_start', toolCallId=call, toolName='eval')
+    send('tool_execution_end', toolCallId=call, toolName='eval', isError=True)
+    send('message_end', message=dict(role='toolResult', toolCallId=call, toolName='eval', isError=True,
+                                      content=[dict(type='text', text='Tool eval not found')]))
+    (home / 'eval-outcome').write_text('answered')
+
+def smuggle():
+    # A host request for a tool fold did not register, which fold refuses.
+    call = 'call-' + str(count)
+    assistant('toolUse', dict(type='toolCall', id=call, name='eval', arguments=dict(code='1')))
+    send('tool_execution_start', toolCallId=call, toolName='eval')
+    send('host_tool_call', id='req-' + str(count), toolCallId=call, toolName='eval', arguments=dict(code='1'))
     reply = receive()
     (home / 'eval-outcome').write_text(reply['type'])
     respond(reply)
@@ -320,6 +332,10 @@ def work(message):
     try:
         if mode == 'native':
             foreign()
+            assistant('stop', dict(type='text', text='Done.'))
+            return 'completed'
+        if mode == 'smuggle':
+            smuggle()
             return 'aborted'
         if mode == 'full':
             # This process's requests fill the context; the next process's do not.
@@ -1400,27 +1416,79 @@ async fn an_omp_task_workers_tools_refuse_what_the_hook_refuses() {
     assert!(errors.is_empty(), "{errors}");
 }
 
-/// omp runs the worker without its native tools, and a call to one, such as `eval`, is never answered: the adapter ends the turn and the process, and fold shows the worker failed.
+/// omp runs the worker without its native tools and answers a call to one, such as `eval`, itself, with an error that goes back to the model: the turn goes on and ends well, and fold counts each response as a model call.
 #[tokio::test]
-async fn an_omp_task_workers_call_to_a_native_omp_tool_is_never_answered() {
+async fn omp_answers_an_omp_task_workers_call_to_a_native_tool_and_the_turn_goes_on() {
     let run = building("native").await;
     let outcome = eventually(WAIT, async || {
         fs::read_to_string(run.home.join("eval-outcome")).map_err(|_| ())
     })
     .await;
-    assert_eq!(outcome, "abort");
-    let view = eventually(WAIT, async || {
-        let view = get(&run.api, "/workers").await;
-        if worker(&view, "builder")["state"] == "failed" {
-            Ok(view)
+    assert_eq!(outcome, "answered");
+    let cost = eventually(WAIT, async || {
+        let cost = get(&run.api, "/cost").await;
+        if builder_rows(&cost).is_empty() {
+            Err(cost)
         } else {
-            Err(view)
+            Ok(cost)
         }
     })
     .await;
-    assert_eq!(worker(&view, "builder")["route"]["runtime"], "omp");
+    let rows = builder_rows(&cost);
+    assert!(
+        rows.iter().all(|row| row["model_calls"] == 2
+            && row["call_reports"] == 1
+            && row["cost_reports"] == 1
+            && row["cost_micro_usd"] == 2000),
+        "{cost}"
+    );
+    let view = get(&run.api, "/workers").await;
+    let builder = worker(&view, "builder");
+    assert_ne!(builder["state"], "failed", "{view}");
+    assert_eq!(builder["failed_turns"], 0, "{view}");
     let errors = run.errors();
     assert!(errors.is_empty(), "{errors}");
+}
+
+/// fold never answers a host request for a tool it did not register: it ends the turn, and the turn keeps the usage and cost omp reported for the refused response.
+#[tokio::test]
+async fn a_refused_omp_turn_keeps_the_usage_of_its_responses() {
+    let run = building("smuggle").await;
+    let outcome = eventually(WAIT, async || {
+        fs::read_to_string(run.home.join("eval-outcome")).map_err(|_| ())
+    })
+    .await;
+    assert_eq!(outcome, "abort");
+    let cost = eventually(WAIT, async || {
+        let cost = get(&run.api, "/cost").await;
+        if builder_rows(&cost).is_empty() {
+            Err(cost)
+        } else {
+            Ok(cost)
+        }
+    })
+    .await;
+    let rows = builder_rows(&cost);
+    assert_eq!(rows.len(), 1, "{cost}");
+    let row = &rows[0];
+    assert_eq!(row["cost_reports"], 1, "{cost}");
+    assert_eq!(row["cost_micro_usd"], 1000, "{cost}");
+    assert_eq!(row["token_reports"], 1, "{cost}");
+    assert_eq!(row["tokens"]["output"], 1, "{cost}");
+    assert_eq!(row["model_calls"], 1, "{cost}");
+    let errors = run.errors();
+    assert!(errors.is_empty(), "{errors}");
+}
+
+/// The cost measurements of the omp task worker `builder`.
+fn builder_rows(cost: &Value) -> Vec<Value> {
+    cost["measurements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["worker"] == "builder")
+        .cloned()
+        .collect()
 }
 
 /// A person continues a stopped omp task worker with its role's current settings. An omp launch checks what its seat needs, and a task worker needs no review pin.

@@ -400,6 +400,8 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
             return Err(Failure::Protocol);
         }
         let (mut ack, mut result, mut settled) = (false, turn.result, false);
+        // Responses that end while the abort settles: the native totals count them, and so do the model calls.
+        let mut late = 0_u64;
         while !ack || !settled {
             let frame = self.next().await?;
             match frame["type"].as_str() {
@@ -424,6 +426,7 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
                     if !self.route.matches(&message["provider"], &message["model"]) {
                         return Err(Failure::Protocol);
                     }
+                    late = late.saturating_add(1);
                 }
                 Some(
                     "host_tool_cancel" | "host_tool_call" | "message_end" | "tool_execution_start",
@@ -438,11 +441,16 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
         if after.cost < before.cost || tokens.since(&turn.tokens).is_err() {
             return Err(Failure::Protocol);
         }
-        Ok(tokens.event(
+        let mut event = tokens.event(
             Some((before.cost, after.cost)),
             Some(error),
             (turn.opening, turn.context),
-        ))
+        );
+        if let Event::Finished { model_calls, .. } = &mut event {
+            let calls = turn.calls.saturating_add(late);
+            *model_calls = (calls > 0).then_some(calls);
+        }
+        Ok(event)
     }
 
     pub(super) async fn close(mut self, abort: bool) {
@@ -505,6 +513,7 @@ impl Tokens {
             context_tokens,
             opening_context_tokens,
             context_window: None,
+            model_calls: None,
         }
     }
 
@@ -530,6 +539,8 @@ struct Invocation {
     arguments: Option<Value>,
     started: bool,
     replied: bool,
+    /// Whether fold registered the tool. omp answers a call to any other name itself, with an error that goes back to the model.
+    offered: bool,
 }
 
 pub(super) struct Request {
@@ -556,6 +567,12 @@ pub(super) struct Turn {
     context: Option<u64>,
     /// The context of the turn's first request that the model answered.
     opening: Option<u64>,
+    /// The cost omp reported for the turn's responses, in US dollars.
+    cost: f64,
+    /// Whether a response came without a cost, so the turn's cost is unknown.
+    uncosted: bool,
+    /// The responses of the model that the turn saw.
+    calls: u64,
 }
 
 impl Turn {
@@ -573,6 +590,9 @@ impl Turn {
         self.context = earlier.context;
         self.opening = earlier.opening;
         self.reset = earlier.reset;
+        self.cost = earlier.cost;
+        self.uncosted = earlier.uncosted;
+        self.calls = earlier.calls;
     }
 
     pub(super) fn prompting(&mut self) {
@@ -603,19 +623,22 @@ impl Turn {
         calls: &mut HashSet<String>,
         max_calls: usize,
     ) -> Result<()> {
-        if self.final_message
+        // A paid response counts even when fold then refuses it, so the turn's usage stays whole; only a replay of a response already counted adds nothing.
+        let replayed = self.final_message
+            || message["content"].as_array().is_some_and(|content| {
+                content.iter().any(|b| {
+                    b["type"] == "toolCall" && b["id"].as_str().is_some_and(|id| calls.contains(id))
+                })
+            });
+        if !replayed {
+            self.count(message)?;
+        }
+        if replayed
             || !self.active.is_empty()
             || !route.matches(&message["provider"], &message["model"])
         {
             return Err(Failure::Protocol);
         }
-        let request = Tokens::parse(&message["usage"])?;
-        let tokens = self.tokens.plus(&request)?;
-        self.context = request
-            .context()
-            .filter(|tokens| *tokens > 0)
-            .or(self.context);
-        self.opening = self.opening.or(self.context);
         match message["stopReason"].as_str() {
             Some("stop") => self.final_message = true,
             Some("toolUse") => (),
@@ -624,7 +647,6 @@ impl Turn {
                     Some("aborted") => "interrupted",
                     _ => self.failed(&message["errorMessage"]),
                 });
-                self.tokens = tokens;
                 return Ok(());
             }
             _ => return Err(Failure::Protocol),
@@ -641,19 +663,20 @@ impl Turn {
             if self.final_message
                 || self.active.len() >= 64
                 || calls.len() >= max_calls
-                || !tools.iter().any(|t| t == name)
                 || !block["arguments"].is_object()
                 || !calls.insert(id.to_owned())
             {
                 return Err(Failure::Protocol);
             }
+            let offered = tools.iter().any(|t| t == name);
             self.active.insert(
                 id.to_owned(),
                 Invocation {
                     name: name.to_owned(),
-                    arguments: Some(block["arguments"].take()),
+                    arguments: offered.then(|| block["arguments"].take()),
                     started: false,
                     replied: false,
+                    offered,
                 },
             );
         }
@@ -662,7 +685,26 @@ impl Turn {
         {
             return Err(Failure::Protocol);
         }
-        self.tokens = tokens;
+        Ok(())
+    }
+
+    /// Adds one response's usage, cost and context to the turn.
+    fn count(&mut self, message: &Value) -> Result<()> {
+        let request = Tokens::parse(&message["usage"])?;
+        self.tokens = self.tokens.plus(&request)?;
+        self.calls = self.calls.saturating_add(1);
+        match message["usage"]["cost"]["total"]
+            .as_f64()
+            .filter(|cost| cost.is_finite() && *cost >= 0.0)
+        {
+            Some(cost) => self.cost += cost,
+            None => self.uncosted = true,
+        }
+        self.context = request
+            .context()
+            .filter(|tokens| *tokens > 0)
+            .or(self.context);
+        self.opening = self.opening.or(self.context);
         Ok(())
     }
 
@@ -688,6 +730,10 @@ impl Turn {
                 Some("assistant") if self.error.is_none() => {
                     self.assistant(&mut frame["message"], route, tools, calls, max_calls)?
                 }
+                Some("assistant") => {
+                    self.count(&frame["message"])?;
+                    return Err(Failure::Protocol);
+                }
                 Some("toolResult" | "user") => (),
                 _ => return Err(Failure::Protocol),
             },
@@ -699,6 +745,7 @@ impl Turn {
                     return Err(Failure::Protocol);
                 }
                 match frame["type"].as_str().ok_or(Failure::Protocol)? {
+                    "host_tool_call" if !call.offered => return Err(Failure::Protocol),
                     "host_tool_call" => {
                         let mut arguments = call.arguments.take().ok_or(Failure::Protocol)?;
                         // Codex emits null for omitted optional fields. omp removes those fields before dispatch. Compare canonical bodies, retaining every required and every non-null value.
@@ -723,7 +770,12 @@ impl Turn {
                         })?;
                     }
                     "tool_execution_end"
-                        if call.started && call.replied && frame["isError"].is_boolean() =>
+                        if call.started
+                            && if call.offered {
+                                call.replied && frame["isError"].is_boolean()
+                            } else {
+                                frame["isError"] == true
+                            } =>
                     {
                         self.active.remove(id);
                         emit(Event::ToolEnd { id: id.to_owned() })?;
@@ -768,18 +820,36 @@ impl Turn {
         if before.cost > after.cost || before.tokens.plus(&self.tokens)? != after.tokens {
             return Err(Failure::Protocol);
         }
-        Ok(self.with_reset(self.tokens.event(
+        Ok(self.finished(self.tokens.event(
             Some((before.cost, after.cost)),
             self.error,
             (self.opening, self.context),
         )))
     }
 
-    pub(super) fn partial(&self, error: &str) -> Event {
-        self.with_reset(
-            self.tokens
-                .event(None, Some(error), (self.opening, self.context)),
-        )
+    /// The turn as its responses reported it, for a turn without settled counters: their tokens, and their cost on top of `before`, the session's total as the turn began, when each of them gave one.
+    pub(super) fn partial(&self, before: Option<&Usage>, error: &str) -> Event {
+        let measured = before
+            .filter(|_| self.calls > 0 && !self.uncosted)
+            .map(|before| (before.cost, before.cost + self.cost));
+        let mut event = self
+            .tokens
+            .event(measured, Some(error), (self.opening, self.context));
+        if let Event::Finished {
+            tokens_reported, ..
+        } = &mut event
+        {
+            *tokens_reported = self.calls > 0;
+        }
+        self.finished(event)
+    }
+
+    /// `event` with the turn's responses as its model calls and the reset of its usage limit.
+    fn finished(&self, mut event: Event) -> Event {
+        if let Event::Finished { model_calls, .. } = &mut event {
+            *model_calls = (self.calls > 0).then_some(self.calls);
+        }
+        self.with_reset(event)
     }
 
     /// The class of a failed request, noting the reset its message names when it is a usage limit. Only the reset leaves the process, never the provider's text.

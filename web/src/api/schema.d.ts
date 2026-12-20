@@ -10512,7 +10512,7 @@ export interface components {
             area: string | null;
             /**
              * Format: int64
-             * @description Turns out of `turns` that reported their model calls: an interrupted, failed or synthetic turn, an omp turn and a turn recorded before fold counted them report none.
+             * @description Turns out of `turns` that reported their model calls: an interrupted, failed or synthetic Claude Code turn and a turn recorded before fold counted them report none. An omp turn reports the responses of the model that it saw, a failed one too.
              */
             call_reports: number;
             /**

@@ -269,9 +269,10 @@ async fn replaying_a_finished_call_does_not_inflate_partial_usage() {
         rpc.receive(&mut turn).await,
         Err(Failure::Protocol)
     ));
-    let partial = json!(turn.partial("failed"));
+    let partial = json!(turn.partial(None, "failed"));
     assert_eq!(partial["input"], 9);
-    assert_eq!(partial["tokens_reported"], false);
+    assert_eq!(partial["model_calls"], 1);
+    assert_eq!(partial["tokens_reported"], true);
     assert!(partial["total_usd"].is_null());
 }
 
@@ -445,7 +446,7 @@ fn provider_failure_is_sanitized_and_awaits_settlement() {
         let failure = json!({"type":"prompt_result","id":"p","agentInvoked":true,"status":"error","error":{"httpStatus":status,"message":"private contents"}});
         assert!(!receive(&mut turn, vec![message("error", json!([])), failure]).unwrap());
         assert!(receive(&mut turn, vec![json!({"type":"session_settled"})]).unwrap());
-        let event = json!(turn.partial(turn.error.unwrap()));
+        let event = json!(turn.partial(None, turn.error.unwrap()));
         assert_eq!(event["error"], reason);
         assert!(!event.to_string().contains("private contents"));
     }
@@ -457,7 +458,7 @@ fn failed_turn(error: Value) -> Value {
     let failure =
         json!({"type":"prompt_result","id":"p","agentInvoked":true,"status":"error","error":error});
     assert!(!receive(&mut turn, vec![message("error", json!([])), failure]).unwrap());
-    json!(turn.partial(turn.error.unwrap()))
+    json!(turn.partial(None, turn.error.unwrap()))
 }
 
 #[test]
@@ -744,4 +745,81 @@ async fn an_effort_is_set_on_the_opened_session_and_must_be_the_level_omp_report
         .await
         .unwrap();
     assert!(!String::from_utf8(plain.input).unwrap().contains("thinking"));
+}
+
+/// `message` with the cost omp reports for the response.
+fn costed(stop: &str, content: Value, total: f64) -> Value {
+    let mut frame = message(stop, content);
+    frame["message"]["usage"]["cost"] = json!({"total": total});
+    frame
+}
+
+#[test]
+fn a_refused_response_keeps_its_usage_and_cost_in_the_turn() {
+    let call = json!([{"type":"toolCall","name":"get_proposal","id":"a","arguments":{"id":"P-1"}}]);
+    let mut turn = Turn::new("p".into());
+    let mut other = costed("toolUse", call, 0.002);
+    other["message"]["model"] = json!("gpt-other");
+    let first = costed(
+        "toolUse",
+        json!([{"type":"toolCall","name":"get_proposal","id":"b","arguments":{"id":"P-1"}}]),
+        0.001,
+    );
+    assert!(receive(&mut turn, vec![first, other]).is_err());
+    let before = Usage {
+        tokens: Tokens::default(),
+        cost: 0.5,
+    };
+    let event = json!(turn.partial(Some(&before), "failed"));
+    assert_eq!(event["input"], 18);
+    assert_eq!(event["model_calls"], 2);
+    assert_eq!(event["tokens_reported"], true);
+    assert_eq!(event["baseline_usd"], 0.5);
+    assert!(
+        (event["total_usd"].as_f64().unwrap() - 0.503).abs() < 1e-9,
+        "{event}"
+    );
+    // A response without a cost leaves the turn's cost unknown, never zero.
+    let mut turn = Turn::new("p".into());
+    let mut late = message("stop", json!([{"type":"text","text":"done"}]));
+    late["message"]["model"] = json!("gpt-other");
+    assert!(receive(&mut turn, vec![late]).is_err());
+    let event = json!(turn.partial(Some(&before), "failed"));
+    assert_eq!(event["tokens_reported"], true);
+    assert!(event["total_usd"].is_null());
+}
+
+#[test]
+fn omp_answers_a_tool_it_does_not_offer_and_the_turn_goes_on() {
+    let unknown = json!([{"type":"toolCall","name":"eval","id":"e","arguments":{"code":"1"}}]);
+    let answered = vec![
+        message("toolUse", unknown.clone()),
+        json!({"type":"tool_execution_start","toolCallId":"e","toolName":"eval"}),
+        json!({"type":"tool_execution_end","toolCallId":"e","toolName":"eval","isError":true}),
+        json!({"type":"message_end","message":{"role":"toolResult","toolName":"eval","isError":true,"content":[{"type":"text","text":"Tool eval not found"}]}}),
+        message("stop", json!([{"type":"text","text":"done"}])),
+        json!({"type":"prompt_result","id":"p","agentInvoked":true,"status":"completed"}),
+        json!({"type":"session_settled"}),
+    ];
+    let mut turn = Turn::new("p".into());
+    assert!(receive(&mut turn, answered).unwrap());
+    assert!(turn.error.is_none() && turn.queue.is_empty() && turn.active.is_empty());
+    assert_eq!(turn.calls, 2);
+    // fold never runs a tool it did not register, and omp never runs one as a success.
+    for refused in [
+        json!({"type":"host_tool_call","id":"h","toolCallId":"e","toolName":"eval","arguments":{"code":"1"}}),
+        json!({"type":"tool_execution_end","toolCallId":"e","toolName":"eval","isError":false}),
+    ] {
+        let mut turn = Turn::new("p".into());
+        let mut frames = vec![
+            message("toolUse", unknown.clone()),
+            json!({"type":"tool_execution_start","toolCallId":"e","toolName":"eval"}),
+        ];
+        frames.push(refused.clone());
+        assert!(
+            matches!(receive(&mut turn, frames), Err(Failure::Protocol)),
+            "{refused}"
+        );
+        assert!(turn.queue.is_empty());
+    }
 }
