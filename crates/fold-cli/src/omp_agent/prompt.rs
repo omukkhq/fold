@@ -44,7 +44,7 @@ pub(super) fn compose(
 fn folders(root: &Path, start: &Path) -> String {
     let root = root.display();
     format!(
-        "# Your folders\n\nThe project folder, fold main, is `{root}`; you only read it. Your start folder is `{start}`. Your workspaces are below `{root}/{WS_DIR}/`: fold's results, such as those of create_workspace and get_workspace, give a workspace's path relative to the project folder, so the workspace `{WS_DIR}/t-12` is `{root}/{WS_DIR}/t-12`. Give every path of `read_file`, `glob`, `search`, `write_file` and `edit_file`, and the `cwd` of `bash`, as an absolute path.\n",
+        "# Your folders\n\nThe project folder, fold main, is `{root}`; you only read it. Your start folder is `{start}`. Your workspaces are below `{root}/{WS_DIR}/`: fold's results, such as those of create_workspace and get_workspace, give a workspace's path relative to the project folder, so the workspace `{WS_DIR}/t-12` is `{root}/{WS_DIR}/t-12`. Give every path of `read_file`, `glob`, `grep`, `write_file` and `edit_file`, and the `cwd` of `bash`, as an absolute path.\n",
         start = start.display()
     )
 }
@@ -202,7 +202,7 @@ mod tests {
         for tool in [
             "read_file",
             "glob",
-            "search",
+            "grep",
             "write_file",
             "edit_file",
             "bash",

@@ -24,7 +24,7 @@ use crate::guard::{self, Operation, Request};
 
 pub(super) const READ_FILE: &str = "read_file";
 pub(super) const GLOB: &str = "glob";
-pub(super) const SEARCH: &str = "search";
+pub(super) const GREP: &str = "grep";
 pub(super) const WRITE_FILE: &str = "write_file";
 pub(super) const EDIT_FILE: &str = "edit_file";
 
@@ -36,15 +36,15 @@ const FILE_LIMIT: u64 = 8 << 20;
 const LINES: usize = 2000;
 /// The characters of one line that `read_file` shows.
 const LINE_CHARS: usize = 2000;
-/// The characters of one matching line that `search` shows.
+/// The characters of one matching line that `grep` shows.
 const MATCH_CHARS: usize = 300;
 /// The most paths `glob` lists.
 const PATHS: usize = 1000;
-/// The most lines `search` gives.
+/// The most lines `grep` gives.
 const MATCHES: usize = 500;
-/// The most entries one `glob` or `search` walks, so a call on a large folder ends.
+/// The most entries one `glob` or `grep` walks, so a call on a large folder ends.
 const VISITS: usize = 100_000;
-/// The largest compiled regular expression `search` accepts.
+/// The largest compiled regular expression `grep` accepts.
 const REGEX_SIZE: usize = 1 << 20;
 const ANSWER: Duration = Duration::from_secs(2);
 
@@ -88,7 +88,7 @@ pub(super) async fn post(socket: PathBuf, route: &str, body: Value) -> Result<Va
 
 /// Whether `name` is one of the file tools.
 pub(super) fn offers(name: &str) -> bool {
-    [READ_FILE, GLOB, SEARCH, WRITE_FILE, EDIT_FILE].contains(&name)
+    [READ_FILE, GLOB, GREP, WRITE_FILE, EDIT_FILE].contains(&name)
 }
 
 /// The host tool definitions omp registers for the file tools.
@@ -112,7 +112,7 @@ pub(super) fn definitions() -> Vec<Value> {
             }, "required":["pattern"], "additionalProperties":false}),
         ),
         (
-            SEARCH,
+            GREP,
             "Search file contents for a regular expression and give each matching line as path:line:text. Files that .gitignore leaves out, binary files, symbolic links and .fold/ are skipped.",
             json!({"type":"object", "properties":{
                 "pattern":{"type":"string", "description":"Regular expression (Rust regex syntax)."},
@@ -235,7 +235,7 @@ fn handle(
     let result = match name {
         READ_FILE => arguments(args).and_then(|args| read(scope, &own, &args)),
         GLOB => arguments(args).and_then(|args| glob(scope, &own, &args)),
-        SEARCH => arguments(args).and_then(|args| search(scope, &own, &args)),
+        GREP => arguments(args).and_then(|args| search(scope, &own, &args)),
         WRITE_FILE => arguments(args).and_then(|args| write(scope, &own, ask, &args)),
         EDIT_FILE => arguments(args).and_then(|args| edit(scope, &own, ask, &args)),
         _ => Err(FoldError::new(codes::INVALID_REQUEST, "no such file tool")
@@ -1086,7 +1086,7 @@ mod tests {
             codes::INVALID_PATH
         );
 
-        let found = text(&fixture.call(SEARCH, json!({"pattern": "fn t\\w+"})));
+        let found = text(&fixture.call(GREP, json!({"pattern": "fn t\\w+"})));
         assert_eq!(
             found,
             format!(
@@ -1095,7 +1095,7 @@ mod tests {
             )
         );
         let found = text(&fixture.call(
-            SEARCH,
+            GREP,
             json!({"pattern": "secret|main_fn|other", "path": fixture.path("")}),
         ));
         assert_eq!(
@@ -1103,12 +1103,12 @@ mod tests {
             format!("{}:1:pub fn main_fn() {{}}\n", fixture.path("src/lib.rs"))
         );
         let file = text(&fixture.call(
-            SEARCH,
+            GREP,
             json!({"pattern": "one", "path": fixture.path(".fold/ws/t-1/src/lib.rs")}),
         ));
         assert!(file.ends_with(":1:fn one() {}\n"), "{file}");
         assert_eq!(
-            error(&fixture.call(SEARCH, json!({"pattern": "("})))["code"],
+            error(&fixture.call(GREP, json!({"pattern": "("})))["code"],
             codes::INVALID_REQUEST
         );
     }

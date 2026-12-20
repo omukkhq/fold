@@ -382,7 +382,7 @@ while True:
         tools = req['tools']
         names = [t['name'] for t in tools]
         if worker:
-            assert {'read_file', 'glob', 'search', 'write_file', 'edit_file', 'bash', 'create_workspace',
+            assert {'read_file', 'glob', 'grep', 'write_file', 'edit_file', 'bash', 'create_workspace',
                     'record_changes', 'run_checks', 'wait_for_events', 'create_proposal',
                     'update_proposal', 'get_task'} <= set(names), names
             assert not {'register_agent', 'task', 'eval', 'lsp'} & set(names), names
@@ -392,7 +392,8 @@ while True:
             assert all('reviewer_session' not in t['parameters']['properties'] for t in tools)
         respond(req, toolNames=names)
     elif cmd == 'get_state':
-        respond(req, sessionId=session, dumpTools=tools, isSettled=True,
+        # omp 19.8.6 takes the active tool name `search` as its own `grep`, so a host tool named search never becomes active.
+        respond(req, sessionId=session, dumpTools=[t for t in tools if t['name'] != 'search'], isSettled=True,
                 hasPendingAsyncWork=False, queuedMessageCount=0, autoCompactionEnabled=False,
                 model=dict(provider=provider, id=model, api='openai-codex-responses',
                            baseUrl='https://chatgpt.com/backend-api'))
