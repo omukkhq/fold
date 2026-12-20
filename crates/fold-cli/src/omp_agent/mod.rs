@@ -28,8 +28,10 @@ mod shell;
 mod worker;
 
 const STARTUP: Duration = Duration::from_secs(24);
-/// The longest turn of a reviewer. The turn of a task worker or a lead has no limit of its own: each of its shell commands and fold calls has one.
+/// The most of its own time the model of a reviewer's turn may take. The time of its tool calls does not count, since each call has a limit of its own, such as a checkout that waits for its setup or a test run in its shell. The turn of a task worker or a lead has no limit of its own.
 const TURN: Duration = Duration::from_secs(15 * 60);
+/// The longest turn of a reviewer, its tool calls included, so even a turn that calls its slow tools again and again ends.
+const TURN_MOST: Duration = Duration::from_secs(2 * 60 * 60);
 /// The most tool calls one process of a reviewer answers.
 const REVIEW_CALLS: usize = 1024;
 /// The most tool calls one process of a task worker or a lead answers, enough for a long build or a long watch in one session.
@@ -68,19 +70,22 @@ impl Seat {
     async fn connect(args: &Args) -> Result<Self, fold_tools::Error> {
         match (args.seat.worker_role(), &args.proposal, args.version) {
             (None, Some(proposal), Some(version)) => {
-                review::Tools::connect(&args.agent, &args.session_id, proposal, version)
+                let shell = review::Shell {
+                    run_tag: &args.run_tag,
+                    deny: &args.deny_commands,
+                };
+                review::Tools::connect(&args.agent, &args.session_id, proposal, version, shell)
                     .await
                     .map(|tools| Self::Reviewer(Box::new(tools)))
             }
             (Some(role), None, None) => {
-                let (Some(run_tag), Some(launch_prompt)) = (&args.run_tag, &args.launch_prompt)
-                else {
+                let Some(launch_prompt) = &args.launch_prompt else {
                     return Err(fold_tools::Error);
                 };
                 let launch = worker::Launch {
                     role,
                     agent: &args.agent,
-                    run_tag,
+                    run_tag: &args.run_tag,
                     launch_prompt,
                     deny: &args.deny_commands,
                 };
@@ -168,11 +173,11 @@ impl Seat {
         }
     }
 
-    /// The longest turn of the seat.
-    fn turn_limit(&self) -> Duration {
+    /// The clock of a new turn of the seat.
+    fn turn_clock(&self) -> TurnClock {
         match self {
-            Self::Reviewer(_) => TURN,
-            Self::Worker(..) => Duration::MAX,
+            Self::Reviewer(_) => TurnClock::new(Instant::now(), TURN, TURN_MOST),
+            Self::Worker(..) => TurnClock::new(Instant::now(), Duration::MAX, Duration::MAX),
         }
     }
 
@@ -197,8 +202,8 @@ pub(crate) struct Args {
     #[arg(long, required_if_eq("seat", "reviewer"))]
     version: Option<u32>,
     /// The tag of this process of the worker, unique on the host, which every shell command of the worker carries as `FOLD_WORKER_RUN`
-    #[arg(long, required_if_eq_any([("seat", "task-worker"), ("seat", "area-lead"), ("seat", "review-lead")]))]
-    run_tag: Option<String>,
+    #[arg(long)]
+    run_tag: String,
     /// The file of the role's prompt, which the daemon composed for this launch
     #[arg(long, required_if_eq_any([("seat", "task-worker"), ("seat", "area-lead"), ("seat", "review-lead")]))]
     launch_prompt: Option<PathBuf>,
@@ -585,7 +590,13 @@ impl Native {
         self.priced(turn.partial(Some(&self.usage), error))
     }
 
-    async fn dispatch(&mut self, args: &Args, seat: &mut Seat, turn: &mut Turn) -> Result<()> {
+    async fn dispatch(
+        &mut self,
+        args: &Args,
+        seat: &mut Seat,
+        turn: &mut Turn,
+        clock: &TurnClock,
+    ) -> Result<()> {
         loop {
             let Some(request) = turn.request() else {
                 if self.rpc.receive(turn).await? {
@@ -611,15 +622,18 @@ impl Native {
                 Ok::<_, Failure>(result)
             };
             tokio::pin!(call);
+            clock.call_started(Instant::now());
             let result = loop {
                 tokio::select! {
                     biased;
                     frame = self.rpc.receive(turn) => if frame? || turn.error.is_some() {
                         return Err(Failure::Rejected("interrupted"));
                     },
-                    result = &mut call => break result?,
+                    result = &mut call => break result,
                 }
             };
+            clock.call_ended(Instant::now());
+            let result = result?;
             self.rpc.reply(turn, request.id, result).await?;
             turn.replied(&request.call)?;
         }
@@ -632,6 +646,7 @@ impl Native {
         version: Option<u32>,
         text: String,
         turn: &mut Turn,
+        clock: &TurnClock,
     ) -> Result<Event> {
         // Refresh both forms of authority for each queued turn, never for a guessed next version.
         self.rpc.state(&args.session_id).await?;
@@ -642,7 +657,7 @@ impl Native {
         turn.prompting();
         *turn = self.rpc.prompt(message).await?;
         emit(Event::Started)?;
-        self.dispatch(args, seat, turn).await?;
+        self.dispatch(args, seat, turn, clock).await?;
         // Messages that came during the turn keep it going once, as Claude Code's Stop hook keeps a turn going at most once; the daemon sees one turn.
         if turn.error.is_none()
             && let Some((reason, carried)) = seat.unread().await
@@ -656,7 +671,7 @@ impl Native {
             if let Some(body) = carried {
                 seat.delivered(body).await;
             }
-            self.dispatch(args, seat, turn).await?;
+            self.dispatch(args, seat, turn, clock).await?;
         }
         turn.require_resolution(seat.completed());
         self.rpc.state(&args.session_id).await?;
@@ -766,10 +781,11 @@ async fn serve(
             return Err(Failure::Protocol);
         };
         let turn = active.insert(Turn::default());
-        let limit = seat.turn_limit();
-        let outcome = match timeout(limit, child.run_turn(args, &mut seat, version, text, turn))
+        let clock = seat.turn_clock();
+        let outcome = match clock
+            .within(child.run_turn(args, &mut seat, version, text, turn, &clock))
             .await
-            .map_err(|_| Failure::Rejected("interrupted"))?
+            .ok_or(Failure::Rejected("interrupted"))?
         {
             Err(Failure::Login | Failure::Rejected("login")) if turn.prompted() => {
                 child.interrupt(&args.session_id, turn, "login").await
@@ -795,17 +811,88 @@ async fn serve(
     }
 }
 
+/// The time limits of one turn: the model's own time, which a tool call does not use, and the whole turn.
+struct TurnClock {
+    start: Instant,
+    model: Duration,
+    most: Duration,
+    calls: std::sync::Mutex<Calls>,
+}
+
+#[derive(Default)]
+struct Calls {
+    /// The time of the tool calls that ended.
+    ended: Duration,
+    /// When the tool call that runs now started.
+    running: Option<Instant>,
+}
+
+impl TurnClock {
+    fn new(start: Instant, model: Duration, most: Duration) -> Self {
+        Self {
+            start,
+            model,
+            most,
+            calls: std::sync::Mutex::default(),
+        }
+    }
+
+    fn call_started(&self, now: Instant) {
+        if let Ok(mut calls) = self.calls.lock() {
+            calls.running = Some(now);
+        }
+    }
+
+    fn call_ended(&self, now: Instant) {
+        if let Ok(mut calls) = self.calls.lock()
+            && let Some(started) = calls.running.take()
+        {
+            calls.ended += now.saturating_duration_since(started);
+        }
+    }
+
+    /// When the turn ends at the latest, seen at `now`: once the model used its own time, or once the whole turn took the most it may; `None` without a limit. A tool call that runs moves the model's end on with the time it takes.
+    fn deadline(&self, now: Instant) -> Option<Instant> {
+        let calls = self.calls.lock().ok()?;
+        let running = calls.running.map_or(Duration::ZERO, |started| {
+            now.saturating_duration_since(started)
+        });
+        let model = self
+            .model
+            .checked_add(calls.ended)
+            .and_then(|limit| limit.checked_add(running))
+            .unwrap_or(Duration::MAX);
+        self.start.checked_add(model.min(self.most))
+    }
+
+    /// The output of `turn`, or `None` when the turn passed its deadline first. While a tool call runs, the deadline moves on with it, so the clock looks again at most once a second.
+    async fn within<T>(&self, turn: impl Future<Output = T>) -> Option<T> {
+        tokio::pin!(turn);
+        loop {
+            let Some(deadline) = self.deadline(Instant::now()) else {
+                return Some(turn.await);
+            };
+            let wake = deadline.max(Instant::now() + Duration::from_secs(1));
+            tokio::select! {
+                output = &mut turn => return Some(output),
+                () = tokio::time::sleep_until(wake) => {
+                    if self.deadline(Instant::now()).is_some_and(|end| end <= Instant::now()) {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(crate) async fn run(args: Args) -> io::Result<()> {
     // Before any child starts, so no shell command inherits a descriptor of the process that started the adapter.
-    if args.seat != SeatKind::Reviewer {
-        fold_cli::shell_run::close_inherited_on_exec();
-    }
+    fold_cli::shell_run::close_inherited_on_exec();
     omp::pin_program();
     let result = supervise(&args).await;
     // Nothing that the worker's commands started outlives it, also what cleared its environment and came back to this process.
-    if let Some(tag) = args.run_tag.clone() {
-        let _ = tokio::task::spawn_blocking(move || fold_cli::shell_run::end_run(&tag)).await;
-    }
+    let tag = args.run_tag.clone();
+    let _ = tokio::task::spawn_blocking(move || fold_cli::shell_run::end_run(&tag)).await;
     result
 }
 
@@ -920,6 +1007,40 @@ mod tests {
                 Ok(Input::Turn { version: None, .. })
             ));
         }
+    }
+
+    #[test]
+    fn a_reviewers_tool_calls_do_not_use_the_models_time_but_the_whole_turn_has_its_limit() {
+        let start = Instant::now();
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        let clock = TurnClock::new(start, minutes(15), minutes(120));
+        assert_eq!(clock.deadline(start), Some(start + minutes(15)));
+        // A checkout that waits ten minutes for its setup.
+        clock.call_started(start + minutes(5));
+        assert_eq!(
+            clock.deadline(start + minutes(14)),
+            Some(start + minutes(24))
+        );
+        clock.call_ended(start + minutes(15));
+        assert_eq!(
+            clock.deadline(start + minutes(16)),
+            Some(start + minutes(25))
+        );
+        // A test run that ends after the model's own time would have ended.
+        clock.call_started(start + minutes(20));
+        clock.call_ended(start + minutes(30));
+        assert_eq!(
+            clock.deadline(start + minutes(30)),
+            Some(start + minutes(35))
+        );
+        // Tool calls without end still end with the whole turn.
+        clock.call_started(start + minutes(31));
+        assert_eq!(
+            clock.deadline(start + minutes(200)),
+            Some(start + minutes(120))
+        );
+        let unlimited = TurnClock::new(start, Duration::MAX, Duration::MAX);
+        assert_eq!(unlimited.deadline(start + minutes(5)), None);
     }
 
     #[test]

@@ -288,15 +288,15 @@ impl Supervisor {
             .iter()
             .map(|(name, hash)| (name.clone(), hash.clone()))
             .collect();
-        // Known before the spawn, so the shell commands of every omp seat but the reviewer's carry the tag of this very process.
+        // Known before the spawn, so the shell commands of an omp worker carry the tag of this very process.
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let prepared = match (openai.as_ref(), seat) {
             (Some(binding), Some(seat)) => {
-                let worker = (!seat.pinned()).then(|| omp::WorkerLaunch {
+                let worker = omp::WorkerLaunch {
                     run_tag: omp::run_tag(&self.inner.run_space, row.id, generation),
                     deny: settings.deny_commands.clone(),
                     area_instructions,
-                });
+                };
                 let launch = omp::OmpLaunch {
                     seat,
                     review,

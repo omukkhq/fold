@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-// The supervised omp review lead runs on the real `fld omp-agent` adapter and the scripted omp of `mixed_review`. It gives a Claude Code task worker's proposal (`fld dev stub`) to a reviewer that it starts: an omp reviewer, which fixes the proposal in its own review checkout, sends the fix with `submit_review_fix` and approves the fixed version in fold's next turn, whether the fix becomes that version at once or after fold's proposal checks pass; or a Claude Code reviewer (`fld dev stub`), which approves it. The omp reviewer's file tools refuse a batch checkout and the project folder with the reasons Claude Code's hook gives. `mixed_review::the_omp_review_lead_hands_off_into_a_new_session_with_its_note` and `mixed_review::the_omp_review_leads_context_overflows_into_a_new_session` hold the review lead's hand-off.
+// The supervised omp review lead runs on the real `fld omp-agent` adapter and the scripted omp of `mixed_review`. It gives a Claude Code task worker's proposal (`fld dev stub`) to a reviewer that it starts: an omp reviewer, which fixes the proposal in its own review checkout, runs the narrow test of its fix there with its shell, sends the fix with `submit_review_fix` and approves the fixed version in fold's next turn, whether the fix becomes that version at once or after fold's proposal checks pass; or a Claude Code reviewer (`fld dev stub`), which approves it. The omp reviewer's file tools refuse a batch checkout and the project folder with the reasons Claude Code's hook gives, and its shell runs only in its checkout or its start folder. `mixed_review::the_omp_review_lead_hands_off_into_a_new_session_with_its_note` and `mixed_review::the_omp_review_leads_context_overflows_into_a_new_session` hold the review lead's hand-off.
 
 use std::fs;
 
@@ -64,6 +64,22 @@ async fn acceptance_119_an_omp_reviewer_fixes_the_proposal_in_its_own_checkout_a
     assert_eq!(
         log["main_edit"],
         "the project folder is fold main and changes only through integration; edit the file in your own workspace under .fold/ws/"
+    );
+    assert_eq!(log["checkout_shell"], "exit status 0\nHello, fold!\n");
+    let start = run.root.join(".fold/workers/inspector/start");
+    assert_eq!(
+        log["start_shell"],
+        format!("exit status 0\n{}\n", start.display())
+    );
+    assert!(
+        log["main_shell"].as_str().unwrap().starts_with(
+            "fold runs your shell commands only in your own workspaces or in your start folder "
+        ),
+        "{log}"
+    );
+    assert_eq!(
+        log["shell_after_fix"],
+        "stop after sending a fix: fold gives you the fixed version in a new turn"
     );
     let errors = run.errors();
     assert!(errors.is_empty(), "{errors}");

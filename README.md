@@ -120,7 +120,7 @@ These are off by default. Turn them on in **Settings → Agents**, or as each it
 
 - **Compact team** (`fld team-mode compact`). The main agent can start the task worker of a small task whose area has no lead. A reviewer still reviews it, and the main agent cannot approve it.
 - **Knowledge** (`fld knowledge on`). Agents record observations and propose project rules with their sources. A person verifies, rejects, retires, supersedes or corrects each entry, and a rule applies only after a person verifies it.
-- **omp roles.** Set `runtime = "omp"` under `[roles.<role>]` to run that role with [omp](docs/accounts.md#omp-roles-on-any-provider) 19.8.2 or later, on a model of any provider omp lists; every role but main can. The omp reviewer reviews single proposals: it reads the proposal and its diffs, can fix them in its own review checkout, and sends its decision; it does not run commands or review a batch.
+- **omp roles.** Set `runtime = "omp"` under `[roles.<role>]` to run that role with [omp](docs/accounts.md#omp-roles-on-any-provider) 19.8.2 or later, on a model of any provider omp lists; every role but main can. The omp reviewer reviews single proposals: it reads the proposal and its diffs, can fix them in its own review checkout and run the narrow tests of its fix there, and sends its decision; it does not review a batch.
 
 ## Back up and upgrade
 
@@ -137,7 +137,7 @@ These are off by default. Turn them on in **Settings → Agents**, or as each it
 | [How fold works](docs/how-it-works.md) | Plan, build, review, integrate and test; workspaces and worker folders |
 | [Change files yourself](docs/your-changes.md) | Record your own edits, ignored files and shared files |
 | [Work with Git](docs/git.md) | Git on a project, remotes, push and pull |
-| [Use several Claude subscriptions](docs/accounts.md) | Named accounts, native logins, omp reviewers and account switches |
+| [Use several Claude subscriptions](docs/accounts.md) | Named accounts, native logins, omp roles and account switches |
 | [Get notices](docs/notifications.md) | Webhooks, Slack and Discord |
 | [Back up and restore](docs/backup.md) | What to back up, a consistent backup, restore and rehearsal |
 | [Commands](docs/commands.md) | Every `fld` command |

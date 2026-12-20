@@ -44,7 +44,7 @@ impl Seat {
         }
     }
 
-    /// Whether the seat reviews one pinned proposal version. Every other seat works with the fold, file and shell tools of its role and gets a [`WorkerLaunch`].
+    /// Whether the seat reviews one pinned proposal version, with the prompt of the adapter. Every other seat works with the fold tools of its role and the launch prompt of its role.
     pub(super) fn pinned(self) -> bool {
         self == Self::Reviewer
     }
@@ -60,18 +60,18 @@ impl Seat {
     }
 }
 
-/// One omp launch. `model` is the resolved model, which the route records and the process's first frame must report; a request can override the role's planned model. A reviewer's launch carries its review pin; that of every other seat its [`WorkerLaunch`].
+/// One omp launch. `model` is the resolved model, which the route records and the process's first frame must report; a request can override the role's planned model. A reviewer's launch carries its review pin; every launch carries its [`WorkerLaunch`].
 pub(super) struct OmpLaunch<'a> {
     pub seat: Seat,
     pub review: Option<ReviewPin>,
-    pub worker: Option<WorkerLaunch>,
+    pub worker: WorkerLaunch,
     pub model: Option<&'a str>,
     pub session: &'a str,
     pub resume: bool,
     pub effort: Option<fold_core::effort::Effort>,
 }
 
-/// What the launch of every seat but the reviewer's adds: the tag of its shell commands, the role's denied commands and the area's instructions for its launch prompt.
+/// What the launch of every seat adds for its shell: the tag of its shell commands, the role's denied commands and the area's instructions for its launch prompt, which a reviewer's launch has none of.
 pub(super) struct WorkerLaunch {
     pub run_tag: String,
     pub deny: Vec<String>,
@@ -320,20 +320,15 @@ impl Supervisor {
         } else {
             None
         };
-        let worker = match (seat.pinned(), worker) {
-            (false, Some(worker)) => {
-                let files = claude::omp_worker_files(
-                    &self.inner.paths,
-                    &row.agent,
-                    row.role,
-                    worker.area_instructions.clone(),
-                )
-                .await?;
-                Some((worker, files))
-            }
-            (false, None) => return Err(FilesError::Io),
-            (true, _) => None,
-        };
+        // A reviewer's prompt is the adapter's own, so only every other seat gets a launch prompt.
+        let files = claude::omp_worker_files(
+            &self.inner.paths,
+            &row.agent,
+            row.role,
+            !seat.pinned(),
+            worker.area_instructions.clone(),
+        )
+        .await?;
         let fold = launcher.fold.clone();
         let program = tokio::task::spawn_blocking(move || {
             fold.or_else(own_binary).filter(|path| path.is_file())
@@ -342,19 +337,14 @@ impl Supervisor {
         .map_err(|_| FilesError::Io)?
         .ok_or(FilesError::FldMissing)?;
         let mut command = Command::new(program);
-        if let Some((_, files)) = &worker {
-            // The shell commands of every seat but the reviewer's get the adapter's environment, so it is the environment a Claude Code worker's shell gets; omp itself gets only its isolated login.
-            remove_daemon_context(&mut command);
-            command
-                .envs(launcher.env.iter().map(|(key, value)| (key, value)))
-                .env_remove(AGENT_TAGS_ENV)
-                .env_remove(ACCOUNT_ENV)
-                .env(START_DIR_ENV, &files.start);
-            confine_git(&mut command, &self.inner.paths.fold_dir());
-        } else {
-            // A reviewer's adapter is a private fold client, not the model process. Only it inherits the socket location and the worker's project directory.
-            command.env_clear();
-        }
+        // The shell commands of every seat get the adapter's environment, so it is the environment a Claude Code worker's shell gets; omp itself gets only its isolated login.
+        remove_daemon_context(&mut command);
+        command
+            .envs(launcher.env.iter().map(|(key, value)| (key, value)))
+            .env_remove(AGENT_TAGS_ENV)
+            .env_remove(ACCOUNT_ENV)
+            .env(START_DIR_ENV, &files.start);
+        confine_git(&mut command, &self.inner.paths.fold_dir());
         for key in [
             "PATH",
             "HOME",
@@ -383,28 +373,26 @@ impl Supervisor {
             .arg("omp-agent")
             .arg("--agent")
             .arg(row.agent.as_str());
-        let fingerprint = match (review, worker) {
-            (Some(review), _) => {
+        command
+            .args(["--seat", seat.arg(), "--run-tag"])
+            .arg(&worker.run_tag);
+        for rule in &worker.deny {
+            command.arg("--deny-command").arg(rule);
+        }
+        match (review, &files.launch_prompt) {
+            (Some(review), None) => {
                 command
-                    .args(["--seat", "reviewer", "--proposal"])
+                    .arg("--proposal")
                     .arg(review.proposal.to_string())
                     .arg("--version")
                     .arg(review.version.to_string());
-                None
             }
-            (None, Some((worker, files))) => {
-                command
-                    .args(["--seat", seat.arg(), "--run-tag"])
-                    .arg(&worker.run_tag)
-                    .arg("--launch-prompt")
-                    .arg(&files.launch_prompt);
-                for rule in &worker.deny {
-                    command.arg("--deny-command").arg(rule);
-                }
-                Some(files.fingerprint)
+            (None, Some(launch_prompt)) => {
+                command.arg("--launch-prompt").arg(launch_prompt);
             }
-            (None, None) => return Err(FilesError::Io),
-        };
+            _ => return Err(FilesError::Io),
+        }
+        let fingerprint = files.fingerprint;
         command
             .arg("--model")
             .arg(model)

@@ -230,7 +230,11 @@ def fix_review(message):
     record('checkout_read', host('read_file', dict(path=checkout + '/greeting.txt'))[0])
     text, error = host('edit_file', dict(path=checkout + '/greeting.txt', old='world', new='fold'))
     assert not error, text
-    fixed = tool('submit_review_fix', dict(target, checks='No command run: fold runs the checks.',
+    # The narrow test of the fix runs in the checkout; the shell runs nowhere else but the start folder.
+    record('checkout_shell', shell('cat greeting.txt', checkout))
+    record('start_shell', host('bash', dict(command='pwd'))[0])
+    record('main_shell', refused('bash', dict(command='touch x', cwd=str(app))))
+    fixed = tool('submit_review_fix', dict(target, checks='cat greeting.txt: Hello, fold!',
         fixes=[dict(path='greeting.txt', reason='The task greets fold, not world.')],
         intent=dict(summary='Greet fold.', parts=[dict(name='Greeting', does='Say hello to fold.',
                                                       files=['greeting.txt'])])))
@@ -238,6 +242,9 @@ def fix_review(message):
     record('fixed', fixed.get('version', fixed.get('checks')))
     # The fix ends the turn: fold gives the fixed version in a turn of its own.
     record('after_fix', tool('submit_review', dict(target, verdict='approve', body='Done.'), denied=True)['error']['hint'])
+    text, error = host('bash', dict(command='true', cwd=checkout))
+    assert error, text
+    record('shell_after_fix', json.loads(text)['error']['hint'])
     assistant('stop', dict(type='text', text='Fixed.'))
     return 'completed'
 
@@ -516,7 +523,7 @@ while True:
             assert set(names) == {'get_proposal', 'get_proposal_diff', 'create_review_checkout',
                                   'submit_review_fix', 'submit_review', 'get_inbox', 'send_message',
                                   'acknowledge_message', 'read_file', 'glob', 'grep', 'write_file',
-                                  'edit_file'}, names
+                                  'edit_file', 'bash'}, names
             assert all('reviewer_session' not in t['parameters']['properties'] for t in tools)
         respond(req, toolNames=names)
     elif cmd == 'get_state':

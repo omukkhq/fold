@@ -393,19 +393,20 @@ async fn write_files(
     .map_err(|_| FilesError::Io)?
 }
 
-/// The files of the launch of an omp task worker or lead: the role's launch prompt, which the adapter puts first in omp's prompt, and the start folder its shell commands run in.
+/// The files of the launch of an omp worker: the role's launch prompt, which the adapter puts first in omp's prompt, and the start folder its shell commands run in. A reviewer's prompt is the adapter's own, so its launch has no launch prompt.
 pub(super) struct OmpWorkerFiles {
-    pub launch_prompt: PathBuf,
+    pub launch_prompt: Option<PathBuf>,
     pub start: PathBuf,
     /// The blake3 of the launch prompt's text, as 64 hex digits.
-    pub fingerprint: String,
+    pub fingerprint: Option<String>,
 }
 
-/// Writes the launch prompt of an omp task worker or lead into its folder, composed as [`write_files`] composes a Claude Code worker's, and fills its start folder as for a Claude Code worker, with the folder of the workspaces in place. Blocking work runs on a blocking thread.
+/// Fills the start folder of an omp worker as for a Claude Code worker, with the folder of the workspaces in place, and with `prompt` writes its launch prompt into its folder, composed as [`write_files`] composes a Claude Code worker's. Blocking work runs on a blocking thread.
 pub(super) async fn omp_worker_files(
     paths: &ProjectPaths,
     agent: &AgentName,
     role: Role,
+    prompt: bool,
     area_instructions: Option<(AreaName, String)>,
 ) -> Result<OmpWorkerFiles, FilesError> {
     let dir = paths.worker_dir(agent);
@@ -419,6 +420,13 @@ pub(super) async fn omp_worker_files(
         fold_vcs::platform::real_dir_below(&fold_dir, &dir)?;
         fold_vcs::platform::create_dir_below(&fold_dir, &workspaces)?;
         fill_start_dir(&root, &start)?;
+        if !prompt {
+            return Ok(OmpWorkerFiles {
+                launch_prompt: None,
+                start,
+                fingerprint: None,
+            });
+        }
         let own_text = if override_prompt.is_file() {
             Some(std::fs::read_to_string(&override_prompt)?)
         } else {
@@ -434,9 +442,9 @@ pub(super) async fn omp_worker_files(
         let launch_prompt = dir.join("omp-launch.md");
         write_new_file(&launch_prompt, text.as_bytes(), PRIVATE_FILE_MODE)?;
         Ok(OmpWorkerFiles {
-            launch_prompt,
+            launch_prompt: Some(launch_prompt),
             start,
-            fingerprint: blake3::hash(text.as_bytes()).to_hex().to_string(),
+            fingerprint: Some(blake3::hash(text.as_bytes()).to_hex().to_string()),
         })
     })
     .await
