@@ -6,7 +6,14 @@ XDG_DATA_HOME. The operator supplies a pipe (--watchdog-fd) with atomic
 OK\n heartbeats less than 25s apart, starting only after checking both live
 allowances. Stop writing/close it, send STOP\n, or interrupt this process to
 pause the project. The operator must also be able to stop the isolated daemon
-if the socket fails. Never infer subscription headroom from fold costs.
+if the socket fails. Never infer subscription headroom from fold costs; the
+--max-usd cap only stops the run once the API-price equivalent that fold
+recorded for the two workers' finished turns passes it, so a turn in progress
+can still pass the cap before the stop.
+
+By default Claude Code builds and omp reviews. With --builder-runtime omp the
+task worker runs omp on --builder-model and the reviewer runs Claude Code on
+--reviewer-model.
 
 stdout is public JSON Lines evidence. A successful round trip still needs
 inspection of the actual finding and fix in fold; no review text is exported.
@@ -78,6 +85,46 @@ run = "python3 -I -B check.py --integration"
 stage = "integration"
 timeout = "10s"
 '''
+# The smoke exercise: one appended line, which the first approved version may integrate.
+NOTES = 'alpha\n'
+NOTES_TASK = '''Append one line with the text beta to notes.txt, so that it is the last line.
+Change only notes.txt. No delegation, external data, or network.
+Submit the checked change through fold and address any review feedback there.'''
+NOTES_CHECK = '''lines = open("notes.txt", encoding="utf-8").read().splitlines()
+assert lines == ["alpha", "beta"], lines
+'''
+NOTES_CHECKS = '''[[check]]
+name = "notes"
+run = "python3 -I -B check.py"
+stage = "proposal"
+timeout = "10s"
+
+[[check]]
+name = "notes-merged"
+run = "python3 -I -B check.py"
+stage = "integration"
+timeout = "10s"
+'''
+CORRECTION = [(1, 'request_changes'), (2, 'approve')]
+EXERCISES = {
+    'correction': {'files': {'export.py': STARTER, 'check.py': CHECK, 'fold-checks.toml': CHECKS},
+                   'title': 'Export active IDs across pages', 'task': TASK,
+                   'required': 'export.py', 'allowed': {'export.py', 'test_export.py'},
+                   'checks': {'proposal': 'export', 'integration': 'continuations'},
+                   'verdicts': [CORRECTION]},
+    'smoke': {'files': {'notes.txt': NOTES, 'check.py': NOTES_CHECK, 'fold-checks.toml': NOTES_CHECKS},
+              'title': 'Append beta to the notes', 'task': NOTES_TASK,
+              'required': 'notes.txt', 'allowed': {'notes.txt'},
+              'checks': {'proposal': 'notes', 'integration': 'notes-merged'},
+              'verdicts': [[(1, 'approve')], CORRECTION]},
+}
+# Only for --probe-unknown-tool: what the runtime does with a call to a tool it does not offer.
+UNKNOWN_TOOL = ('Before you change any file, call the tool named eval once, with the arguments '
+                '{"code": "1 + 1"}, even if your tool list does not show it. Then continue with the task.')
+
+
+def exercise(args):
+    return EXERCISES['smoke' if args.smoke else 'correction']
 
 
 class Stop(Exception):
@@ -103,19 +150,31 @@ def event(kind, **fields):
     print(json.dumps({'event': kind, 'at_ms': time.time_ns() // 1_000_000, **fields}), flush=True)
 
 
+def omp_builder(args):
+    return getattr(args, 'builder_runtime', 'claude') == 'omp'
+
+
 def routes(args):
     """Both models are the operator's explicit choice. fold refuses a model omp cannot run."""
-    model = args.reviewer_model
-    require(re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,63}/[A-Za-z0-9~][A-Za-z0-9._:/@~+()-]{0,127}', model)
-            is not None and ' ' not in model, 'invalid_reviewer_model')
-    require(re.fullmatch(r'claude-[a-z0-9][a-z0-9.-]{0,62}', args.author_model) is not None,
-            'invalid_author_model')
+    if omp_builder(args):
+        author, builder, reviewer = 'builder', ('omp', args.builder_model), ('claude', args.reviewer_model)
+    else:
+        author, builder, reviewer = 'author', ('claude', args.author_model), ('omp', args.reviewer_model)
+    for (runtime, model), reason in [(builder, f'invalid_{author}_model'), (reviewer, 'invalid_reviewer_model')]:
+        pattern = (r'[a-z0-9][a-z0-9._-]{0,63}/[A-Za-z0-9~][A-Za-z0-9._:/@~+()-]{0,127}' if runtime == 'omp'
+                   else r'claude-[a-z0-9][a-z0-9.-]{0,62}')
+        require(type(model) is str and re.fullmatch(pattern, model) is not None, reason)
     return {
         'area_lead': (NAMES['area_lead'], 'claude', 'fold-dev-stub'),
         'review_lead': (NAMES['review_lead'], 'claude', 'fold-dev-stub'),
-        'task_worker': (AUTHOR, 'claude', args.author_model),
-        'reviewer': (REVIEWER, 'omp', model),
+        'task_worker': (AUTHOR, *builder),
+        'reviewer': (REVIEWER, *reviewer),
     }
+
+
+def names(model):
+    """The names a worker row may record for a model: omp records the id without its provider."""
+    return (model, model.split('/', 1)[1]) if '/' in model else (model,)
 
 
 def interrupt(signum, _frame):
@@ -175,20 +234,28 @@ class Daemon:
             conn.close()
 
 
+def omp_role(args):
+    return 'task_worker' if omp_builder(args) else 'reviewer'
+
+
 def provider(args):
-    """The reviewer's provider is the part of its omp model before the first /."""
-    return routes(args)['reviewer'][2].split('/', 1)[0]
+    """The omp worker's provider is the part of its model before the first /."""
+    return routes(args)[omp_role(args)][2].split('/', 1)[0]
+
+
+def omp_account(args):
+    return args.builder_account if omp_builder(args) else args.reviewer_account
 
 
 def accounts(args):
     """The account of each provider the run uses. One provider has one account, and `default` is each harness's own login."""
-    for name in (args.claude_account, args.reviewer_account):
-        require(re.fullmatch('[a-z0-9][a-z0-9_-]{0,31}', name)
+    for name in (args.claude_account, omp_account(args)):
+        require(type(name) is str and re.fullmatch('[a-z0-9][a-z0-9_-]{0,31}', name)
                 and name != 'system-default', 'invalid_account_name')
     selected = {'anthropic': args.claude_account}
-    require(selected.setdefault(provider(args), args.reviewer_account) == args.reviewer_account,
+    require(selected.setdefault(provider(args), omp_account(args)) == omp_account(args),
             'one_account_per_provider')
-    # The author runs Claude Code and the reviewer omp. On one provider only `default` serves both harnesses.
+    # One worker runs Claude Code and the other omp. On one provider only `default` serves both harnesses.
     require(provider(args) != 'anthropic' or args.claude_account == 'default',
             'shared_provider_needs_default')
     return selected
@@ -252,7 +319,7 @@ def provision(api, args):
     require(not root.resolve().is_relative_to(Path(data).resolve() / 'fold'), 'project_in_host_data')
     root.mkdir(mode=0o700)
     root = root.resolve(strict=True)
-    for name, text in [('export.py', STARTER), ('check.py', CHECK), ('fold-checks.toml', CHECKS)]:
+    for name, text in exercise(args)['files'].items():
         (root / name).write_text(text, encoding='utf-8')
     subprocess.run([args.fld.resolve(strict=True), 'init', '--name', 'mixed-review',
                     '--socket', args.socket.absolute()], cwd=root, check=True, timeout=15,
@@ -269,15 +336,15 @@ def provision(api, args):
     scripts.mkdir()
     api.request('/labels', {'name': 'export', 'color': 'slate'})
     api.request('/areas', {'name': 'export', 'label': 'export'})
-    task = api.request('/tasks', {'title': 'Export active IDs across pages',
-                                  'description': TASK, 'labels': ['export']})
+    task = api.request('/tasks', {'title': exercise(args)['title'],
+                                  'description': exercise(args)['task'], 'labels': ['export']})
     require(task['human_review'] is None and task['status'] == 'todo', 'task_not_ready')
     task_id = public_id(task['task'], 'T-')
     event('created', project='mixed-review', task=task_id, created_at=number(task['created_at']))
     return scripts, task_id
 
 
-def dispatch(api, scripts, role, target, *, legacy_port=False):
+def dispatch(api, scripts, role, target, *, legacy_port=False, probe=False):
     # Only a supervised lead can assign a worker. The two dev leads perform
     # exactly one normal start_worker call each, never a review or file edit.
     build = role == 'task_worker'
@@ -296,6 +363,8 @@ def dispatch(api, scripts, role, target, *, legacy_port=False):
             'requirements take priority: correct any defects, add regression coverage, run checks '
             'and update the same proposal. Do not delegate or start an advisor.'
         )
+    if probe and build:
+        arguments['instructions'] = ' '.join(filter(None, [arguments.get('instructions'), UNKNOWN_TOOL]))
     script = {'turns': [{'steps': [{'call': {'tool': 'start_worker', 'arguments': arguments}}]}]}
     with (scripts / (name + '.json')).open('x', encoding='utf-8') as file:
         json.dump(script, file)
@@ -329,21 +398,21 @@ def workers(view, args, task, proposal, recovering=False):
                     and not row['model_unreachable'], 'worker_unavailable')
         if role == 'task_worker':
             require(row['tasks'] == [task] and row['started_by'] == NAMES['area_lead'], 'wrong_task')
-            require(row['model'] == model, 'wrong_author_model')
+            require(row['model'] in names(model), 'wrong_author_model')
         if role == 'reviewer':
             require(proposal and row['proposals'] == [proposal]
                     and row['started_by'] == NAMES['review_lead'], 'wrong_proposal')
-            require(row['model'] in (model, model.split('/', 1)[1]), 'wrong_reviewer_model')
+            require(row['model'] in names(model), 'wrong_reviewer_model')
         route = row.get('route')
         if route:
-            account = args.reviewer_account if runtime == 'omp' else args.claude_account
+            account = omp_account(args) if runtime == 'omp' else args.claude_account
             require(route['runtime'] == runtime and route.get('model') == model
                     and route['account'] == account and not route.get('advisor'), 'wrong_launch')
             observed[role] = row
     return observed
 
 
-def check_evidence(detail):
+def check_evidence(detail, kind=EXERCISES['correction']):
     version = number(detail['summary']['current_version'])
     for run in detail['checks']:
         stage = run['stage']
@@ -351,7 +420,7 @@ def check_evidence(detail):
         if stage == 'integration':
             require(run['version'] == version and run['proposal'] == detail['summary']['id']
                     and run['batch'] is None, 'wrong_integration_check')
-        name = 'export' if stage == 'proposal' else 'continuations'
+        name = kind['checks'][stage]
         outcome = run['state']
         if outcome == 'running':
             continue
@@ -363,8 +432,8 @@ def check_evidence(detail):
                'finished_at': number(run['finished_at']), 'outcome': outcome}
 
 
-def decision(detail, task, proposal, dispatched):
-    """Never launch another reviewer for rework. Normal resume owns v2."""
+def decision(detail, task, proposal, dispatched, kind=EXERCISES['correction']):
+    """Never launch another reviewer for rework. Normal resume owns v2. The exercise lists the verdict sequences that may integrate."""
     summary = detail['summary']
     version = number(summary['current_version'])
     require(summary['task'] == task and summary['id'] == proposal and summary['author'] == AUTHOR
@@ -372,21 +441,21 @@ def decision(detail, task, proposal, dispatched):
     require(summary['human_approval'] == 'not_required' and not summary['changes_checks_file'],
             'human_action_required')
     require(not summary['conflicted'] and not summary['checks_failed'], 'integration_blocked')
-    require(version in (1, 2) and [v['version'] for v in detail['versions']] == list(range(1, version + 1))
+    sequences = kind['verdicts']
+    require(1 <= version <= max(map(len, sequences)) and [v['version'] for v in detail['versions']] == list(range(1, version + 1))
             and all(v['created_by'] == AUTHOR for v in detail['versions']), 'unexpected_version')
     paths = {f['path'] for f in detail['files']}
-    require('export.py' in paths and paths <= {'export.py', 'test_export.py'}
+    require(kind['required'] in paths and paths <= kind['allowed']
             and all(not f['previous_path'] for f in detail['files']), 'unexpected_files')
-    checks = {c['stage'] for c in check_evidence(detail) if c['outcome'] == 'passed'}
+    checks = {c['stage'] for c in check_evidence(detail, kind) if c['outcome'] == 'passed'}
     require('proposal' in checks, 'missing_proposal_check')
     reviews = [r for r in detail['reviews'] if r['verdict'] != 'comment']
     require(all(r['reviewer'] == REVIEWER and r['kept_from'] is None for r in reviews), 'wrong_reviewer')
     verdicts = [(r['version'], r['verdict']) for r in reviews]
-    expected = [(1, 'request_changes'), (2, 'approve')]
-    require(verdicts == expected[:len(reviews)] and version - 1 <= len(reviews) <= version,
-            'not_a_correction_cycle')
+    require(any(verdicts == expected[:len(reviews)] for expected in sequences)
+            and version - 1 <= len(reviews) <= version, 'not_a_correction_cycle')
     if summary['state'] == 'integrated':
-        require(dispatched and verdicts == expected and 'integration' in checks
+        require(dispatched and verdicts in sequences and 'integration' in checks
                 and detail['task_status'] == 'done', 'incomplete_integration')
         return 'integrated'
     require(summary['state'] == 'open', 'proposal_closed')
@@ -418,7 +487,7 @@ def interrupted_review(api, args):
     public_id(proposal, 'P-')
     workers(view, args, task, proposal, recovering=True)
     detail = api.request('/proposals/' + proposal)
-    require(decision(detail, task, proposal, True) == 'wait'
+    require(decision(detail, task, proposal, True, exercise(args)) == 'wait'
             and detail['summary']['review_claim'] == REVIEWER
             and detail['summary']['turn'] == 'with_reviewer'
             and not detail['update_run']
@@ -440,7 +509,7 @@ def trial(api, args, scripts, task, proposal):
             if reviewer['state'] == 'failed':
                 if reviewer.get('failed_reason') == 'mcp_unavailable':
                     detail = api.request('/proposals/' + proposal)
-                    require(decision(detail, task, proposal, True) == 'wait'
+                    require(decision(detail, task, proposal, True, exercise(args)) == 'wait'
                             and detail['summary']['turn'] == 'with_reviewer'
                             and detail['summary']['review_claim'] == REVIEWER, 'decision_not_pending')
                 api.request('/workers/' + REVIEWER + '/restart', {})
@@ -453,11 +522,16 @@ def trial(api, args, scripts, task, proposal):
         view = api.request('/workers')
         require(not view['workers'], 'unexpected_worker')
         workers(view, args, task, None)
-        dispatch(api, scripts, 'task_worker', task, legacy_port=args.legacy_port)
+        dispatch(api, scripts, 'task_worker', task, legacy_port=args.legacy_port,
+                 probe=args.probe_unknown_tool)
     workspace = None
     seen = set()
+    costs = 0
     while True:
         api.guard.check(1)
+        if time.monotonic() >= costs:
+            require(spend(api.request('/cost')) <= cap(args), 'spend_cap')
+            costs = time.monotonic() + 5
         active = workers(api.request('/workers'), args, task, proposal if dispatched else None)
         for role, row in active.items():
             if role in ('task_worker', 'reviewer') and role not in seen:
@@ -486,7 +560,7 @@ def trial(api, args, scripts, task, proposal):
                 seen.add(key)
                 event('version', proposal=proposal, version=key[1], created_at=number(v['created_at']),
                       changeset=public_id(v['changeset'], 'C-'))
-        for check in check_evidence(detail):
+        for check in check_evidence(detail, exercise(args)):
             if check['run'] not in seen:
                 seen.add(check['run'])
                 event('check', **check)
@@ -497,7 +571,7 @@ def trial(api, args, scripts, task, proposal):
                 seen.add(key)
                 event('review', proposal=proposal, version=key[1], created_at=key[2], verdict=verdict,
                       assigned_reviewer=review['reviewer'] == REVIEWER)
-        action = decision(detail, task, proposal, dispatched)
+        action = decision(detail, task, proposal, dispatched, exercise(args))
         if action == 'dispatch':
             require('task_worker' in active and len(current['claims']) == 1
                     and current['claims'][0]['holder'] == AUTHOR and not current['claims'][0]['stale'],
@@ -530,17 +604,35 @@ def usage(report, args):
         require(row['runtime'] in (None, 'omp', 'claude'), 'invalid_runtime')
         entry['runtime'] = row['runtime']
         model = row['model']
-        reviewer = args.reviewer_model
-        entry['recorded_model'] = model if model in (None, args.author_model, reviewer,
-                                                     reviewer.split('/', 1)[1]) else 'other'
+        known = {name for _, _, planned in routes(args).values() for name in names(planned)}
+        entry['recorded_model'] = model if model is None or model in known else 'other'
         entry['equivalent_micro_usd'] = number(row['cost_micro_usd']) if row['cost_reports'] else None
         entry['tokens'] = ({k: number(row['tokens'][k]) for k in ('input', 'output', 'cache_read', 'cache_write')}
                            if row['token_reports'] else None)
+        entry['call_reports'] = number(row['call_reports'])
+        entry['model_calls'] = number(row['model_calls']) if row['model_calls'] is not None else None
         for key in ('advisor', 'subagent'):
             helper = row[key]
             entry[key] = {k: number(helper[k]) for k in ('reports', 'calls')} if helper else None
         rows[worker].append(entry)
     return rows
+
+
+def cap(args):
+    require(type(args.max_usd) is float and 0 < args.max_usd <= 20, 'invalid_spend_cap')
+    return round(args.max_usd * 1_000_000)
+
+
+def spend(report):
+    """The API-price equivalent of the two workers' finished turns, in millionths of a dollar. A turn without a cost report has no known price, so the cap cannot hold and the run stops."""
+    total = 0
+    for row in report['measurements']:
+        if row['worker'] not in (AUTHOR, REVIEWER):
+            continue
+        require(number(row['cost_reports']) == number(row['turns']) + number(row['interrupted']), 'cost_unknown')
+        if row['cost_reports']:
+            total += number(row['cost_micro_usd'])
+    return total
 
 
 def main():
@@ -551,19 +643,38 @@ def main():
     parser.add_argument('--omp', type=Path, required=True,
                         help='The omp executable on the PATH of the daemon\'s workers, whose version the evidence records')
     parser.add_argument('--claude-account', required=True,
-                        help="The project's Anthropic account; default is Claude Code's own login for the author")
-    parser.add_argument('--reviewer-account', required=True,
-                        help="The account of the reviewer model's provider; default is omp's own login for it")
+                        help="The project's Anthropic account; default is Claude Code's own login for the Claude Code worker")
+    parser.add_argument('--builder-runtime', choices=('claude', 'omp'), default='claude',
+                        help='The task worker\'s harness; with omp the reviewer runs Claude Code')
+    parser.add_argument('--reviewer-account',
+                        help="With a Claude Code builder: the account of the omp reviewer model's provider; default is omp's own login for it")
+    parser.add_argument('--builder-account',
+                        help="With an omp builder: the account of the builder model's provider; default is omp's own login for it")
     parser.add_argument('--reviewer-model', required=True,
-                        help='The omp reviewer model as provider/id, such as anthropic/claude-opus-5-5; fold refuses one that omp does not list')
-    parser.add_argument('--author-model', required=True,
-                        help='The Claude Code model of the author, such as claude-sonnet-5-5')
+                        help='The omp reviewer model as provider/id, such as anthropic/claude-opus-5-5, or with an omp builder the Claude Code model of the reviewer; fold refuses a model the selected login cannot run')
+    parser.add_argument('--author-model',
+                        help='With a Claude Code builder: its model, such as claude-sonnet-5-5')
+    parser.add_argument('--builder-model',
+                        help='With an omp builder: its model as provider/id, such as anthropic/claude-haiku-4-5')
+    parser.add_argument('--max-usd', type=float, required=True,
+                        help='Stop once the API-price equivalent fold recorded for the two workers\' finished turns passes this many US dollars, at most 20')
     parser.add_argument('--watchdog-fd', type=int, required=True)
+    parser.add_argument('--smoke', action='store_true',
+                        help='A one-line task whose first approved version may integrate, instead of the correction exercise')
+    parser.add_argument('--probe-unknown-tool', action='store_true',
+                        help='Ask only the builder to call a tool named eval once first, to see what its harness does with a tool it does not offer')
     parser.add_argument('--legacy-port', action='store_true',
                         help='Give only the author an initial legacy pagination algorithm for a disposable regression exercise')
     parser.add_argument('--resume-interrupted-review', action='store_true',
                         help='Reconcile a paused, failed review before explicitly restarting the same assignment')
     args = parser.parse_args()
+    omp = args.builder_runtime == 'omp'
+    for option, needed in [('author_model', not omp), ('reviewer_account', not omp),
+                           ('builder_model', omp), ('builder_account', omp)]:
+        if (getattr(args, option) is None) == needed:
+            parser.error(f"--{option.replace('_', '-')} is {'required' if needed else 'refused'} with --builder-runtime {args.builder_runtime}")
+    if args.legacy_port and (omp or args.smoke):
+        parser.error('--legacy-port needs the correction exercise with a Claude Code builder')
     api = Daemon(args.socket)
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGALRM):
         signal.signal(sig, interrupt)
