@@ -463,7 +463,7 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
     let errors = fs::read_to_string(home.join("rpc.errors")).unwrap();
     assert!(errors.is_empty(), "{errors}");
 
-    // No lost messages: each message to the author and the reviewer is stored once, whatever the pause, the restarts and the switches did, and each one sent while its worker ran was delivered and read. fold does not forward its own notices to a stopped worker, so the integration notice stays unread in the inbox of both, which stopped before it.
+    // No lost messages: each message to the author and the reviewer is stored once, whatever the pause, the restarts and the switches did. A notice whose turn never reached the model goes back to the inbox, so a check notice to the author is either delivered and read, or, when the author stopped before its turn reached the model, undelivered, unread and still in its inbox. fold does not forward its own notices to a stopped worker, so the integration notice stays unread in the inbox of both, which stopped before it.
     workers_until(&run.api, |view| {
         [AUTHOR, REVIEWER]
             .iter()
@@ -472,23 +472,26 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
     .await;
     let task = &run.task;
     let integrated = format!("{proposal} for {task} is integrated into main as r2.");
+    let rows = inbox(&home).await;
+    let stored: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|(name, body, _, _)| (name.as_str(), body.as_str()))
+        .collect();
+    let checked = [1, 2]
+        .map(|n| format!("fold made {proposal} v{n} for {task}: its checks passed (cr-{n})."));
     assert_eq!(
-        inbox(&home).await,
+        stored,
         [
-            (
-                AUTHOR.to_owned(),
-                format!("fold made {proposal} v1 for {task}: its checks passed (cr-1)."),
-                true,
-                true
-            ),
-            (
-                AUTHOR.to_owned(),
-                format!("fold made {proposal} v2 for {task}: its checks passed (cr-2)."),
-                true,
-                true
-            ),
-            (AUTHOR.to_owned(), integrated.clone(), false, false),
-            (REVIEWER.to_owned(), integrated, false, false),
+            (AUTHOR, checked[0].as_str()),
+            (AUTHOR, checked[1].as_str()),
+            (AUTHOR, integrated.as_str()),
+            (REVIEWER, integrated.as_str()),
         ]
     );
+    for (_, body, delivered, read) in &rows[..2] {
+        assert_eq!(delivered, read, "{body}: {rows:?}");
+    }
+    for (_, body, delivered, read) in &rows[2..] {
+        assert!(!delivered && !read, "{body}: {rows:?}");
+    }
 }
