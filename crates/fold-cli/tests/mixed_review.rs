@@ -1182,7 +1182,7 @@ model = "openai-codex/gpt-review-test"
 "#;
 
 /// The programs the omp task worker's shell commands run: its PATH, like fld's here, is the host's `bin` alone.
-const SHELL_PROGRAMS: [&str; 7] = ["sh", "cat", "ln", "setsid", "env", "sleep", "python3"];
+const SHELL_PROGRAMS: [&str; 6] = ["sh", "cat", "ln", "setsid", "env", "sleep"];
 
 /// A host and project whose area lead has just started the omp task worker `builder` on the task, with the fake omp's worker `mode`: `build` makes and revises the greeting, `boundary` tries the calls fold must refuse.
 pub(crate) struct Building {
