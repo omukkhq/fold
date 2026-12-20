@@ -68,14 +68,14 @@ function BoardLink({
   value,
   milestone,
 }: Detail & { milestone?: string }) {
-  const { goal, version } = value.summary;
+  const { goal } = value.summary;
   return (
     <Link
       className={LINK}
       to="/p/$slug/board"
       params={{ slug }}
-      search={{ goal, goalVersion: version, milestone }}
-      aria-label={`Open filtered board for ${goal} v${String(version)}${milestone ? ` · ${milestone}` : ""}`}
+      search={{ goal, milestone }}
+      aria-label={`Open filtered board for ${goal}${milestone ? ` · ${milestone}` : ""}`}
     >
       Open filtered board
     </Link>

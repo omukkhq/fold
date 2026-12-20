@@ -9,7 +9,7 @@ export interface CardLink {
   href: string;
 }
 
-/** The shortcuts of a goal's card beside its title, which opens the goal: the board filtered to the active version's work, its cost, and, while the active version's terms are proposed and not granted, the tab where a person reads and grants them. A goal without an active version has no work or terms yet. */
+/** The shortcuts of a goal's card beside its title, which opens the goal: the board filtered to the goal's work, its cost, and, while the active version's terms are proposed and not granted, the tab where a person reads and grants them. A goal without an active version has no work or terms yet. */
 export function goalCardLinks(
   slug: string,
   { goal, review }: GoalVersion["summary"],
@@ -20,11 +20,8 @@ export function goalCardLinks(
   const links: CardLink[] = [
     {
       label: "View board",
-      name: `View board for ${goal} v${String(active)}`,
-      href: withQuery(projectPath(slug, "board"), {
-        goal,
-        goalVersion: String(active),
-      }),
+      name: `View board for ${goal}`,
+      href: withQuery(projectPath(slug, "board"), { goal }),
     },
     {
       label: "Cost",

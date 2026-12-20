@@ -1404,9 +1404,9 @@ describe("goal verification", () => {
     await screen.findByRole("heading", { name: "Store edits" });
     expect(
       screen
-        .getByRole("link", { name: /Open filtered board for G-7 v3 · MS-2/ })
+        .getByRole("link", { name: /Open filtered board for G-7 · MS-2/ })
         .getAttribute("href"),
-    ).toBe("/p/demo/board?goal=G-7&goalVersion=3&milestone=MS-2");
+    ).toBe("/p/demo/board?goal=G-7&milestone=MS-2");
     expect(
       screen.getByRole("link", { name: "Back to G-7 v3" }).getAttribute("href"),
     ).toBe("/p/demo/goals/G-7?version=3&tab=milestones");
@@ -1997,9 +1997,9 @@ describe("goal verification", () => {
     await screen.findByText(/Stale proof/);
     expect(
       screen
-        .getByRole("link", { name: "Open filtered board for G-7 v1" })
+        .getByRole("link", { name: "Open filtered board for G-7" })
         .getAttribute("href"),
-    ).toBe("/p/demo/board?goal=G-7&goalVersion=1");
+    ).toBe("/p/demo/board?goal=G-7");
     await click("Inspect proof for restart");
     expect(screen.getByText(entry.note)).toBeTruthy();
     expect(
@@ -2013,9 +2013,9 @@ describe("goal verification", () => {
     await screen.findByRole("heading", { name: "Store edits" });
     expect(
       screen
-        .getByRole("link", { name: /Open filtered board for G-7 v1 · MS-2/ })
+        .getByRole("link", { name: /Open filtered board for G-7 · MS-2/ })
         .getAttribute("href"),
-    ).toBe("/p/demo/board?goal=G-7&goalVersion=1&milestone=MS-2");
+    ).toBe("/p/demo/board?goal=G-7&milestone=MS-2");
     const tasks = within(
       screen.getByRole("group", { name: "Owned tasks for MS-2" }),
     );
@@ -2175,7 +2175,7 @@ describe("goal tabs", () => {
         .getAllByRole("link")
         .map((link) => [link.textContent, link.getAttribute("href")]),
     ).toEqual([
-      ["View board", "/p/demo/board?goal=G-7&goalVersion=1"],
+      ["View board", "/p/demo/board?goal=G-7"],
       ["Cost", "/p/demo/goals/G-7?tab=cost"],
     ]);
     expect(
