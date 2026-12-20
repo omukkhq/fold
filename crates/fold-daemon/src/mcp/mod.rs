@@ -273,7 +273,7 @@ impl FoldServer {
                     &bound
                 }
             };
-            // A committed fix made the next version, or runs its checks, so the version its guard bound is no longer the pending one: the call passed its guard before it ran, and its stamp is not checked again.
+            // A committed fix made the next version, so the version its guard bound is no longer the pending one: the fix's write checked the guard, and its stamp is not checked again.
             let review = guard
                 .filter(|_| tool != reviews::SUBMIT_REVIEW_FIX)
                 .map(|guard| (guard, tool != reviews::SUBMIT_REVIEW));

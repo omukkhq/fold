@@ -1398,7 +1398,7 @@ async fn submit_review_fix(
 ) -> Result<Value, FoldError> {
     let input: SubmitReviewFixInput = parse(arguments)?;
     let proposal = proposal_id(&input.id)?;
-    server
+    let guard = server
         .bind_review(
             input.reviewer_session.as_deref(),
             Some(proposal),
@@ -1414,8 +1414,8 @@ async fn submit_review_fix(
         })
         .collect();
     let fixed = reviews
-        .submit_review_fix(
-            actor,
+        .submit_authorized_review_fix(
+            (actor, guard.as_deref()),
             proposal,
             input.version,
             &fixes,
