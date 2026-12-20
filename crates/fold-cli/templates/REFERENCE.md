@@ -190,7 +190,7 @@ The model of a worker is, at each start, restart and resume, the first of these 
 4. `model` of `[roles.<role>]` in `.fold/config.toml`.
 5. fold's default: `claude-sonnet-5-5` for a task worker, `claude-opus-5-5` for a reviewer, an area lead and the review lead. The supervised main has no default and runs with Claude Code's own model.
 
-fold gives no worker an advisor. Each Claude Code worker that fold starts runs with `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, so the user's own Claude Code settings cannot give it one either; the supervised main and the interactive `fld claude` session keep the user's own settings. The keys `advisor` and `advisor_enabled` of an older `[roles.<role>]` section have no effect: the file still opens, and `fld doctor` names them in one `ignored config keys` warning so you can delete them. Advisor use that turns recorded before stays in the cost history.
+fold gives no worker an advisor. Each Claude Code worker that fold starts runs with `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, so the user's own Claude Code settings cannot give it one either; the supervised main and the interactive `fld claude` session keep the user's own settings. The keys `advisor` and `advisor_enabled` of a `[roles.<role>]` section have no effect: the file opens, and `fld doctor` names them in one `ignored config keys` warning so you can delete them. The cost history shows the advisor calls that stored turns hold.
 
 ```text
 create_label(name: "design")

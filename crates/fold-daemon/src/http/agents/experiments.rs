@@ -25,7 +25,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(decide_experiment))
 }
 
-/// The launch setting an experiment varies. Only `effort` and `cache_ttl` can start; `advisor` names an experiment that varied the advisor, which fold gives no worker now.
+/// The launch setting an experiment varies. Only `effort` and `cache_ttl` can start; `advisor` names a stored experiment on the advisor, which reads and reports but cannot start, since fold gives no worker an advisor.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExperimentVariable {

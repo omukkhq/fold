@@ -555,7 +555,7 @@ async fn a_goals_cost_holds_its_tasks_turns_and_the_project_attributes_them() {
     assert_eq!(invalid["error"]["code"], "invalid_id");
 }
 
-/// A turn fold recorded while it gave workers an advisor, read as the project stored it: a session's total rose from $2.00 to $2.40 in a turn that consulted an advisor on its own model for $0.10. The turn cost $0.40, of which $0.10 is the advisor's, and the total is $2.40, never $2.50. New turns store no advisor counts, so only a direct insert makes such a turn.
+/// A stored turn with advisor calls, read as the project holds it: a session's total rose from $2.00 to $2.40 in a turn that consulted an advisor on its own model for $0.10. The turn cost $0.40, of which $0.10 is the advisor's, and the total is $2.40, never $2.50. New turns store no advisor counts, so only a direct insert makes such a turn.
 #[tokio::test]
 async fn a_stored_advisor_turn_of_40_cents_keeps_its_10_cents_of_advisor_inside_the_total() {
     let harness = Harness::start_without_roles().await;

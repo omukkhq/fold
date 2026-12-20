@@ -1,6 +1,6 @@
 # Check what Claude Code reports about cost
 
-fold measures the cost of a supervised Claude Code worker from the stream-json lines that Claude Code writes on stdout. It never reads transcript files for cost. This page records what **Claude Code 2.1.352** writes for each model and for subagents, and how fold uses each field. The recorded lines are the fixtures in `crates/fold-daemon/tests/fixtures/claude/` whose `system/init` line names `claude_code_version` 2.1.352: `advisor_consult`, `advisor_resume` and `subagent_background`. The first two record a turn that consulted an advisor and its resume; fold gives no worker an advisor and starts each worker with `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, so they serve as recorded turns of two models. The probe that records them replaces every path, account, process id and UUID, and keeps only names and numbers of the metering lines.
+fold measures the cost of a supervised Claude Code worker from the stream-json lines that Claude Code writes on stdout. It never reads transcript files for cost. This page records what **Claude Code 2.1.352** writes for each model and for subagents, and how fold uses each field. The recorded lines are the fixtures in `crates/fold-daemon/tests/fixtures/claude/` whose `system/init` line names `claude_code_version` 2.1.352: `advisor_consult`, `advisor_resume` and `subagent_background`. The first two record a turn that consulted an advisor and its resume; fold gives no worker an advisor and starts each Claude Code worker but the supervised main with `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, so they serve as recorded turns of two models. The probe that records them replaces every path, account, process id and UUID, and keeps only names and numbers of the metering lines.
 
 ## Observed fields
 
@@ -10,7 +10,7 @@ fold measures the cost of a supervised Claude Code worker from the stream-json l
 
 **Result `usage`** counts only the caller's own requests. In `advisor_consult` the caller's `input_tokens` is 4 while the advisor read 31,914 input tokens.
 
-**Result `usage.iterations`** lists the requests of the turn, and fold does not read it. Turns that fold recorded while it gave workers an advisor keep the advisor counts it read from this list, and the cost history shows them.
+**Result `usage.iterations`** lists the requests of the turn, and fold does not read it. The advisor counts that stored turns hold came from this list, and the cost history shows them.
 
 **Result `modelUsage`** holds each model's counts and `costUSD` for the whole session. A resumed process restores the rows of the models that the session used before, such as the advisor's model, with fewer keys (no `canonicalModel`, `costBasis` or `provider`). fold reads it only for each model's context window.
 

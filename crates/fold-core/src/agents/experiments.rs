@@ -8,7 +8,7 @@ use crate::tasks::define_names;
 use crate::time::Timestamp;
 
 define_names!(
-    /// The launch setting an experiment varies. fold applies `effort` and `cache_ttl` to a single launch; `assignment_summary` and `prompt` are named so their results can be stored once a launch can carry them, and `advisor` so that the experiments a project ran on it still read, since fold gives no worker an advisor.
+    /// The launch setting an experiment varies. fold applies `effort` and `cache_ttl` to a single launch; `assignment_summary` and `prompt` are named so their results can be stored once a launch can carry them, and `advisor` so that a stored experiment on the advisor reads and reports, though none can start, since fold gives no worker an advisor.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Variable {
         Advisor = "advisor",

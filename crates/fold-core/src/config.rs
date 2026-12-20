@@ -53,7 +53,7 @@ pub struct ProjectConfig {
     /// The rules every Claude Code worker gets as `permissions.deny`, before the lists of its areas; each passes [`crate::roles::check_deny_rules`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deny_commands: Vec<String>,
-    /// The keys the file still has that fold reads past without effect, such as `roles.task_worker.advisor`, by role and then key; `fld doctor` names them so a person can delete them.
+    /// The keys of the file that fold reads past without effect, such as `roles.task_worker.advisor`, by role and then key; `fld doctor` names them so a person can delete them.
     #[serde(skip)]
     pub ignored_keys: Vec<String>,
 }

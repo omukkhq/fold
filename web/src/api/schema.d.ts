@@ -5282,7 +5282,7 @@ export interface components {
         /** @enum {string} */
         ExperimentStatus: "running" | "decided";
         /**
-         * @description The launch setting an experiment varies. Only `effort` and `cache_ttl` can start; `advisor` names an experiment that varied the advisor, which fold gives no worker now.
+         * @description The launch setting an experiment varies. Only `effort` and `cache_ttl` can start; `advisor` names a stored experiment on the advisor, which reads and reports but cannot start, since fold gives no worker an advisor.
          * @enum {string}
          */
         ExperimentVariable: "advisor" | "effort" | "cache_ttl" | "assignment_summary" | "prompt";

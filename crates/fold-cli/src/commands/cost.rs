@@ -1236,7 +1236,7 @@ impl AdvisorSum {
     }
 }
 
-/// The advisor by caller model: its models, consultations, tokens, the equivalent of its own model when separable, and how many turns reported it. Only callers whose stored turns made advisor calls are listed, since fold gives no worker an advisor and only older turns have any.
+/// The advisor by caller model: its models, consultations, tokens, the equivalent of its own model when separable, and how many turns reported it. Only callers whose stored turns made advisor calls are listed, since fold gives no worker an advisor and records no advisor call for a new turn.
 fn by_advisor(report: &Value) -> Result<Vec<String>, RemoteError> {
     let mut callers: Vec<(String, AdvisorSum)> = Vec::new();
     for row in list(report, "measurements")? {

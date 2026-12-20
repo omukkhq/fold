@@ -112,7 +112,7 @@ At a usage limit, a worker waits for the reset and **Needs you** offers **Switch
 
 fold records the cost and tokens of each supervised worker's turns from what its runtime reports, and each turn has one cost owner, fixed when fold records it. The **Cost** tab of the **Agents** screen and `fld cost` show the totals by role, area, model, task and goal, and `fld cost --goal` adds a goal's verified criteria and elapsed time. An amount that no turn reported shows as unavailable, never as $0.00. Your own `fld claude` main session is not counted.
 
-To tune a role, `fld cost --context` shows each role's context size and cache use, `fld doctor context` shows what each role reads at the start of a session, and `fld experiment` compares two values of the task workers' or reviewers' effort or cache lifetime on real tasks. Each role's model, advisor and effort are set under `[roles.<role>]` in `.fold/config.toml`, and an area can choose its own model and advisor.
+To tune a role, `fld cost --context` shows each role's context size and cache use, `fld doctor context` shows what each role reads at the start of a session, and `fld experiment` compares two values of the task workers' or reviewers' effort or cache lifetime on real tasks. Each role's model and effort are set under `[roles.<role>]` in `.fold/config.toml`, and an area can choose its own model.
 
 ## Opt-in features
 

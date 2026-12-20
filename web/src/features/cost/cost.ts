@@ -120,7 +120,7 @@ function modelsText(models: Map<string, number>): string {
     .join(", ");
 }
 
-/** Whether the cost view names the advisor: only when stored turns made advisor calls. fold gives no worker an advisor, so only turns from before have any, and they still explain their part of the cost. */
+/** Whether the cost view names the advisor: only when stored turns made advisor calls. fold gives no worker an advisor and records no advisor call for a new turn, so only stored turns that hold advisor calls show it, to explain their part of the cost. */
 export function showsAdvisor(usage: Pick<Usage, "advisor">): boolean {
   return usage.advisor.calls > 0;
 }
