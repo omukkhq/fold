@@ -87,7 +87,7 @@ export function transferFailure(error: unknown): string {
     return "No confirmation arrived. Retry the identical request to find out whether the task moved.";
   switch (apiErrorCode(error)) {
     case "task_closed":
-      return "The task is done or archived, so it stays with its milestone. Reopen or restore it first.";
+      return "The task is done or archived, so it stays with its milestone. Reopen a done task first; for an archived task, create a new task for the work that is still wanted.";
     case "task_not_found":
       return "No task has this id. Check the id on the board.";
     case "invalid_request":

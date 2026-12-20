@@ -114,6 +114,9 @@ describe("transferFailure", () => {
         new ApiError(code, "daemon text", reason ? { reason } : {}),
       );
     expect(text("task_closed")).toMatch(/done or archived/);
+    expect(text("task_closed")).toMatch(/Reopen a done task first/);
+    expect(text("task_closed")).toMatch(/create a new task/);
+    expect(text("task_closed")).not.toMatch(/restore/);
     expect(text("task_not_found")).toMatch(/No task has this id/);
     expect(text("invalid_request", "not_owned")).toMatch(/Adopt it/);
     expect(text("invalid_request", "same_milestone")).toMatch(
