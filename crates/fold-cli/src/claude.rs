@@ -37,21 +37,21 @@ pub(crate) const PENDING_RESUME_ENV: &str = "FOLD_PENDING_RESUME";
 pub struct ClaudeArgs {
     /// The agent name of the session, which is also its Claude Code name
     #[arg(long, default_value = MAIN_TAG)]
-    name: String,
+    pub(crate) name: String,
     /// Unix socket of the daemon; overrides daemon.toml (default $XDG_RUNTIME_DIR/fold/fold.sock)
     #[arg(long, env = serve::SOCKET_ENV)]
-    socket: Option<PathBuf>,
+    pub(crate) socket: Option<PathBuf>,
     /// Keep the agent's live main sessions connected next to the new one; without it, the new session takes them over
     #[arg(long)]
-    keep_others: bool,
-    /// Arguments for claude itself, after `--`. A named native login accepts a prompt, --model, --effort, --permission-mode and --verbose
+    pub(crate) keep_others: bool,
+    /// Arguments for claude itself, after `--`, or for omp with `fld new omp`. A named native login accepts a prompt, --model, --effort, --permission-mode and --verbose; omp accepts a prompt, --model and --thinking
     #[arg(last = true)]
-    claude_args: Vec<OsString>,
+    pub(crate) claude_args: Vec<OsString>,
 }
 
 #[derive(Args, Debug)]
 pub struct NewArgs {
-    /// What to start; `claude` is the only one and the default
+    /// What to start: `claude`, the default, or `omp` for a project whose main role runs on omp
     #[arg(value_enum)]
     target: Option<NewTarget>,
     #[command(flatten)]
@@ -62,6 +62,8 @@ pub struct NewArgs {
 pub enum NewTarget {
     /// A new Claude Code session as the main agent
     Claude,
+    /// A new omp session as the main agent, in the person's own omp window
+    Omp,
 }
 
 /// Which Claude Code session the main agent gets.
@@ -105,6 +107,8 @@ pub enum ClaudeError {
     Prompt(io::Error),
     #[error("cannot run claude: {0}")]
     Exec(io::Error),
+    #[error("cannot run omp: {0}")]
+    OmpExec(io::Error),
 }
 
 impl ClaudeError {
@@ -120,7 +124,8 @@ impl ClaudeError {
             | Self::Client(_)
             | Self::Record(_)
             | Self::Prompt(_)
-            | Self::Exec(_) => None,
+            | Self::Exec(_)
+            | Self::OmpExec(_) => None,
         }
     }
 
@@ -135,7 +140,11 @@ impl ClaudeError {
             Self::Exec(error) if error.kind() == io::ErrorKind::NotFound => {
                 Some("install Claude Code, so that claude is on your PATH")
             }
+            Self::OmpExec(error) if error.kind() == io::ErrorKind::NotFound => {
+                Some("install omp, so that omp is on your PATH")
+            }
             Self::Exec(_)
+            | Self::OmpExec(_)
             | Self::Config(_)
             | Self::Project(_)
             | Self::Cwd(_)
@@ -147,15 +156,26 @@ impl ClaudeError {
     }
 }
 
-/// `fld new` and `fld new claude`: [`run`] with a new session.
+/// `fld new` and `fld new claude`: [`run`] with a new session; `fld new omp`: [`crate::omp_main::run`] with a new session.
 pub fn run_new(args: &NewArgs, dirs: &Dirs) -> Result<(), ClaudeError> {
     match args.target {
-        None | Some(NewTarget::Claude) => run(&args.claude, Session::New, dirs),
+        None | Some(NewTarget::Claude) => run_as(&args.claude, Session::New, dirs, "fld new omp"),
+        Some(NewTarget::Omp) => crate::omp_main::run(&(&args.claude).into(), Session::New, dirs),
     }
 }
 
 /// Starts the daemon when it is not running, then replaces this process with the user's own `claude`, an interactive session in the project root that is the main agent. `FOLD_AGENT` and `--name` give the session its agent name and its messaging socket, and `FOLD_AGENT_TAGS` makes `fld mcp` register it with the `main` tag. The main agent prompt is appended to the session's system prompt on every start and resume, because a system prompt flag holds only for the `claude` run that gets it. fold chooses the id of every new session and records it, so that [`Session::Continue`] resumes the session `fld` started and never one the user started without it, which `claude --continue` could pick. It offers once to add fold to the user's Claude Code configuration, and a session of a user without that setup gets fold's server, permission and hooks as flags; every session gets the main agent's own hooks, which move the session record at each prompt, repeat the reload note until the session loads its skill and give a compaction the newest hand-off note, by `--settings` unless the user's own arguments pass one; it writes no project settings, and only the files of fold's skills that differ from this binary's. Before it takes over a live main session, it asks that session for its hand-off note and waits for the daemon's answer. Before it resumes a session, it warns for each live process that still has that session open. Its last request records its own process with the daemon as a personal main session; `claude` keeps that pid, so no command that the session runs decides as the person. It returns only when it could not start `claude`.
 pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeError> {
+    run_as(args, session, dirs, "fld omp")
+}
+
+/// [`run`], whose refusal of a main role on omp names `omp_command`, the command that starts the same session on omp.
+fn run_as(
+    args: &ClaudeArgs,
+    session: Session,
+    dirs: &Dirs,
+    omp_command: &str,
+) -> Result<(), ClaudeError> {
     let agent = AgentName::parse(&args.name).map_err(FoldError::from)?;
     let host = host_paths(dirs)?;
     let cwd = std::env::current_dir()
@@ -172,7 +192,7 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
     // Resolve the selection before starting a daemon or asking another window to hand off. An unreadable selection is not a request for the default login.
     let project = runtime.block_on(load_config(&paths))?;
     not_supervised(&project)?;
-    not_on_omp(&project)?;
+    not_on_omp(&project, omp_command)?;
     let account = project
         .account
         .as_ref()
@@ -211,7 +231,7 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
             let agents = client.request(Method::GET, &path, None).await?;
             main_is_free(&agents, &agent)?;
             if !args.keep_others
-                && let Some(line) = takeover_line(&agents, &agent)
+                && let Some(line) = takeover_line(&agents, &agent, "fld claude")
             {
                 let _ = crate::output::line(&mut io::stdout(), &line);
                 ask_for_handoff(
@@ -347,7 +367,7 @@ pub fn run(args: &ClaudeArgs, session: Session, dirs: &Dirs) -> Result<(), Claud
 const MAIN_SESSION_PATH: &str = "/api/v1/hooks/main-session";
 
 /// Records this process, which `exec` turns into `claude` with the same pid and start time, as a personal main session, so that no command in the session's Bash decides as the person. A daemon that cannot record it stops the start, as every other refusal before `claude` starts does: a main session that the daemon does not know would let its Bash decide for the person.
-async fn register_main_session(client: &DaemonClient) -> Result<(), ClaudeError> {
+pub(crate) async fn register_main_session(client: &DaemonClient) -> Result<(), ClaudeError> {
     let response = client
         .request(Method::POST, MAIN_SESSION_PATH, None)
         .await?;
@@ -869,6 +889,10 @@ fn command(
         .args(extra)
         .current_dir(root)
         .env_remove(START_DIR_ENV)
+        .env_remove(crate::mcp::OMP_INBOX_ENV)
+        .env_remove(crate::mcp::OMP_INBOX_KEY_ENV)
+        .env_remove(crate::omp_main::HOST_DIRS_ENV)
+        .env_remove(crate::omp_main::EXTENSION_VERSION_ENV)
         .env(INTERACTIVE_ROOT_ENV, root)
         .env(claude_files::AGENT_ENV, agent.as_str())
         .env(claude_files::AGENT_TAGS_ENV, MAIN_TAG);
@@ -954,7 +978,7 @@ impl OwnSetup {
 }
 
 /// The daemon's refusal of `response` as the error `fld claude` stops with.
-fn accepted(response: &Response) -> Result<(), ClaudeError> {
+pub(crate) fn accepted(response: &Response) -> Result<(), ClaudeError> {
     if response.is_success() {
         return Ok(());
     }
@@ -971,7 +995,7 @@ fn accepted(response: &Response) -> Result<(), ClaudeError> {
 }
 
 /// Refuses before `claude` starts when the project has fold run its main agent as a supervised worker, so no second main agent runs beside it.
-fn not_supervised(config: &ProjectConfig) -> Result<(), ClaudeError> {
+pub(crate) fn not_supervised(config: &ProjectConfig) -> Result<(), ClaudeError> {
     if !config.main.supervised {
         return Ok(());
     }
@@ -982,20 +1006,20 @@ fn not_supervised(config: &ProjectConfig) -> Result<(), ClaudeError> {
     })
 }
 
-/// Refuses before `claude` starts when the main role runs on omp: only the supervised main that fold starts runs there, and the user's own session is a Claude Code session. Reached only when [`not_supervised`] let the start through, so the project runs its main agent in a terminal.
-fn not_on_omp(config: &ProjectConfig) -> Result<(), ClaudeError> {
+/// Refuses before `claude` starts when the main role runs on omp: the person's own main window on omp is the one that `omp_command` starts. Reached only when [`not_supervised`] let the start through, so the project runs its main agent in a terminal.
+fn not_on_omp(config: &ProjectConfig, omp_command: &str) -> Result<(), ClaudeError> {
     if config.role(Role::Main).runtime != Runtime::Omp {
         return Ok(());
     }
     Err(ClaudeError::Refused {
         code: codes::INVALID_CONFIG.to_owned(),
-        message: "the main role runs on omp, which only a supervised main does, so `fld claude` starts no Claude Code session as the main agent".to_owned(),
-        hint: Some("set supervised = true under [main] in .fold/config.toml to have fold run the main agent on omp, or set runtime = \"claude\" under [roles.main] to run it here".to_owned()),
+        message: "the main role runs on omp, so `fld claude` starts no Claude Code session as the main agent".to_owned(),
+        hint: Some(format!("run `{omp_command}` to start the main agent in your own omp window, or set runtime = \"claude\" under [roles.main] in .fold/config.toml to run it in Claude Code")),
     })
 }
 
 /// Refuses before `claude` starts when another agent already has the `main` tag, which the session's adapter would get at its handshake.
-fn main_is_free(response: &Response, agent: &AgentName) -> Result<(), ClaudeError> {
+pub(crate) fn main_is_free(response: &Response, agent: &AgentName) -> Result<(), ClaudeError> {
     accepted(response)?;
     let holder = response.body["agents"]
         .as_array()
@@ -1034,7 +1058,7 @@ fn handoff_wait_line() -> String {
 }
 
 /// Before a takeover of the live main session of `agent` in the project at `root`: prints [`handoff_wait_line`] to `out`, posts [`HANDOFF_REQUEST_PATH`] through `request` and waits for the daemon's answer at most [`HANDOFF_REQUEST_TIMEOUT`]. Every answer, a refusal, an error and the timeout end the wait the same way, and the takeover goes on, so it returns nothing.
-async fn ask_for_handoff(
+pub(crate) async fn ask_for_handoff(
     out: &mut impl io::Write,
     root: &Path,
     agent: &AgentName,
@@ -1049,8 +1073,12 @@ async fn ask_for_handoff(
     .await;
 }
 
-/// The line `fld claude` prints before it starts a session that takes over the live sessions of `agent` in the daemon's agent list `response`; `None` when the agent has none. The daemon closes them when the new session's adapter connects.
-fn takeover_line(response: &Response, agent: &AgentName) -> Option<String> {
+/// The line `fld claude` and `fld omp`, named `command`, print before they start a session that takes over the live sessions of `agent` in the daemon's agent list `response`; `None` when the agent has none. The daemon closes them when the new session's adapter connects, or when the new omp window starts.
+pub(crate) fn takeover_line(
+    response: &Response,
+    agent: &AgentName,
+    command: &str,
+) -> Option<String> {
     let live = response.body["agents"]
         .as_array()
         .into_iter()
@@ -1064,7 +1092,7 @@ fn takeover_line(response: &Response, agent: &AgentName) -> Option<String> {
         (format!("the {live} live main sessions"), "all of them")
     };
     Some(format!(
-        "this session takes over {sessions} of {agent}, whose fold tools stop; to keep {kept} connected, run `fld claude --keep-others`"
+        "this session takes over {sessions} of {agent}, whose fold tools stop; to keep {kept} connected, run `{command} --keep-others`"
     ))
 }
 
@@ -1113,6 +1141,10 @@ mod tests {
         let rest = parse_new(&["--", "claude"]).unwrap();
         assert_eq!(rest.target, None);
         assert_eq!(rest.claude.claude_args, ["claude"]);
+        let omp = parse_new(&["omp", "--keep-others", "--", "--model", "x/y"]).unwrap();
+        assert_eq!(omp.target, Some(NewTarget::Omp));
+        assert!(omp.claude.keep_others);
+        assert_eq!(omp.claude.claude_args, ["--model", "x/y"]);
         assert!(parse_new(&["codex"]).is_err());
     }
 
@@ -1958,24 +1990,24 @@ mod tests {
                 {"name": "main", "tags": ["main"], "sessions": sessions},
             ]}),
         };
-        assert_eq!(takeover_line(&agents(0), &agent), None);
+        assert_eq!(takeover_line(&agents(0), &agent, "fld claude"), None);
         assert_eq!(
-            takeover_line(&agents(1), &agent).as_deref(),
+            takeover_line(&agents(1), &agent, "fld claude").as_deref(),
             Some(
                 "this session takes over the live main session of main, whose fold tools stop; to keep both connected, run `fld claude --keep-others`"
             )
         );
         assert_eq!(
-            takeover_line(&agents(2), &agent).as_deref(),
+            takeover_line(&agents(2), &agent, "fld omp").as_deref(),
             Some(
-                "this session takes over the 2 live main sessions of main, whose fold tools stop; to keep all of them connected, run `fld claude --keep-others`"
+                "this session takes over the 2 live main sessions of main, whose fold tools stop; to keep all of them connected, run `fld omp --keep-others`"
             )
         );
         let none = Response {
             status: 200,
             body: json!({"agents": []}),
         };
-        assert_eq!(takeover_line(&none, &agent), None);
+        assert_eq!(takeover_line(&none, &agent, "fld claude"), None);
     }
 
     #[test]
@@ -2050,27 +2082,30 @@ mod tests {
     }
 
     #[test]
-    fn an_interactive_main_never_starts_on_omp() {
-        assert!(not_on_omp(&ProjectConfig::default()).is_ok());
+    fn a_main_on_omp_points_the_person_at_fld_omp() {
+        assert!(not_on_omp(&ProjectConfig::default(), "fld omp").is_ok());
         let claude =
             ProjectConfig::from_toml("[roles.main]\nruntime = \"claude\"\nmodel = \"opus\"\n")
                 .unwrap();
-        assert!(not_on_omp(&claude).is_ok());
+        assert!(not_on_omp(&claude, "fld omp").is_ok());
         let omp = ProjectConfig::from_toml(
             "[roles.main]\nruntime = \"omp\"\nmodel = \"openai-codex/gpt-6.3-astra\"\n",
         )
         .unwrap();
-        let refused = not_on_omp(&omp).unwrap_err();
+        let refused = not_on_omp(&omp, "fld omp").unwrap_err();
         assert_eq!(refused.code(), Some(codes::INVALID_CONFIG));
-        assert!(
-            refused.to_string().contains("only a supervised main"),
-            "{refused}"
-        );
+        assert!(refused.to_string().contains("runs on omp"), "{refused}");
         let hint = refused.hint().unwrap_or_default();
-        assert!(hint.contains("supervised = true under [main]"), "{hint}");
+        assert!(hint.starts_with("run `fld omp` to start"), "{hint}");
         assert!(
             hint.contains("runtime = \"claude\" under [roles.main]"),
             "{hint}"
+        );
+        let new = not_on_omp(&omp, "fld new omp").unwrap_err();
+        assert!(
+            new.hint()
+                .unwrap_or_default()
+                .starts_with("run `fld new omp` to start")
         );
     }
 

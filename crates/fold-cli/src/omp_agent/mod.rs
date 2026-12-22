@@ -27,6 +27,8 @@ mod rpc;
 mod shell;
 mod worker;
 
+pub(crate) use prompt::skill_body;
+
 const STARTUP: Duration = Duration::from_secs(24);
 /// The most of its own time the model of a reviewer's turn may take. The time of its tool calls does not count, since each call has a limit of its own, such as a checkout that waits for its setup or a test run in its shell. The turn of a task worker, a lead or the supervised main has no limit of its own.
 const TURN: Duration = Duration::from_secs(15 * 60);
@@ -452,7 +454,7 @@ async fn check_version(binding: &Binding, cwd: &Path) -> Result<()> {
 const MIN_OMP: (u32, u32, u32) = (19, 8, 2);
 
 /// The version that `omp --version` prints, `omp/MAJOR.MINOR.PATCH` and a newline, and nothing else: a pre-release suffix or any other byte is refused.
-fn parse_version(bytes: &[u8]) -> Option<(u32, u32, u32)> {
+pub(crate) fn parse_version(bytes: &[u8]) -> Option<(u32, u32, u32)> {
     let text = std::str::from_utf8(bytes).ok()?;
     let mut parts = text.strip_prefix("omp/")?.strip_suffix('\n')?.split('.');
     let mut number = || {

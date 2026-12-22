@@ -11,6 +11,7 @@ mod init;
 mod mcp;
 mod news;
 mod omp_agent;
+mod omp_main;
 mod output;
 mod platform;
 mod restart;
@@ -56,7 +57,9 @@ enum Command {
     Gc(commands::gc::GcArgs),
     /// Start the daemon when needed, then continue the project's main agent: the Claude Code session that fld started last, or a new one
     Claude(claude::ClaudeArgs),
-    /// Start the daemon when needed, then a new Claude Code session as the project's main agent; fld new claude is the same
+    /// Start the daemon when needed, then continue the project's main agent in your own omp window, for a project whose main role runs on omp: the omp session that fld omp started last, or a new one
+    Omp(omp_main::OmpArgs),
+    /// Start the daemon when needed, then a new Claude Code session as the project's main agent; fld new claude is the same, and fld new omp starts a new omp window as fld omp does
     New(claude::NewArgs),
     /// Subscribe an email address to fold release news; the address goes once to Omukk and fld does not keep it
     Subscribe(news::SubscribeArgs),
@@ -173,6 +176,7 @@ fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
         Command::Setup(_) => ("setup", None),
         Command::Gc(_) => ("gc", None),
         Command::Claude(_) => ("claude", None),
+        Command::Omp(_) => ("omp", None),
         Command::New(_) => ("new", None),
         Command::Token(_) => ("token", None),
         Command::Account(args) => ("account", args.project()),
@@ -238,6 +242,10 @@ fn run_as(
         .map_err(Failure::Gc),
         Some(Command::Claude(args)) => {
             claude::run(&args, claude::Session::Continue, &serve::Dirs::from_env())
+                .map_err(Failure::Claude)
+        }
+        Some(Command::Omp(args)) => {
+            omp_main::run(&args, claude::Session::Continue, &serve::Dirs::from_env())
                 .map_err(Failure::Claude)
         }
         Some(Command::New(args)) => {
@@ -414,6 +422,7 @@ fn failure_message(error: &(impl Coded + 'static)) -> anyhow::Error {
 }
 
 fn main() -> anyhow::Result<()> {
+    omp_main::restore_host_dirs();
     // Not locked here: `fld mcp` writes stdout from a tokio blocking thread, which would wait forever for a lock that this thread holds.
     match run(std::env::args_os(), &mut io::stdout()) {
         Ok(()) => Ok(()),
@@ -637,6 +646,7 @@ mod tests {
             "setup",
             "gc",
             "claude",
+            "omp",
             "new",
             "pause",
             "resume",

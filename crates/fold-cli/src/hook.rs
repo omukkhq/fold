@@ -25,6 +25,8 @@ use crate::serve::{self, Dirs};
 use crate::shared_project;
 use crate::{claude, output, since_note};
 
+mod omp;
+
 /// How long `fld hook session-start` waits for a daemon it starts.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a hook waits for the daemon's answer, and every hook but `session-start` for the socket.
@@ -42,11 +44,11 @@ pub struct HookArgs {
 
 #[derive(Subcommand, Debug)]
 enum HookCommand {
-    /// Claude Code SessionStart hook: give the session its fold context, starting the daemon when needed; the main agent's session that fld claude starts gets the stored hand-off note from .fold/main-handoff.md when the daemon is not reachable
+    /// Claude Code SessionStart hook: give the session its fold context, starting the daemon when needed; the main agent's session that fld claude starts gets the stored hand-off note from .fold/main-handoff.md when the daemon is not reachable. With --runtime omp, the session start of the omp main window that fld omp starts, which also takes the main role over from the agent's other windows
     SessionStart(HookOptions),
     /// Claude Code Stop hook: keep the turn going once while the agent has unread fold messages from others, where a message it sent to itself does not count
     Stop(HookOptions),
-    /// Claude Code PreToolUse hook for the file tools: refuse an edit of the project folder outside the workspaces in .fold/ws/, and an edit of a review checkout other than the session's own; for a worker in its start folder, also a shell command that would run in the project folder outside the workspaces
+    /// Claude Code PreToolUse hook for the file tools: refuse an edit of the project folder outside the workspaces in .fold/ws/, and an edit of a review checkout other than the session's own; for a worker in its start folder, also a shell command that would run in the project folder outside the workspaces. With --runtime omp, every tool call of the omp main window, which a window that lost the main role may not make
     PreToolUse(HookOptions),
     /// Claude Code UserPromptSubmit hook of the main agent's session that fld claude starts: refuse a prompt in a window that lost the main role to a newer main session, move the session record that fld claude continues to the session of the prompt, and repeat the reload note at each turn until the session loads its skill after an update
     UserPromptSubmit(HookOptions),
@@ -61,6 +63,15 @@ struct HookOptions {
     /// Unix socket of the daemon; overrides daemon.toml (default $XDG_RUNTIME_DIR/fold/fold.sock)
     #[arg(long, env = serve::SOCKET_ENV)]
     socket: Option<PathBuf>,
+    /// The program whose hook this is: `claude`, a Claude Code hook, or `omp`, fold's extension in the omp main window that `fld omp` starts, which sends and reads JSON of its own shape
+    #[arg(long, value_enum, default_value_t = Runtime::Claude)]
+    runtime: Runtime,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum Runtime {
+    Claude,
+    Omp,
 }
 
 /// A hook never fails the session: every failure writes one line naming its code to stderr, and the exit code stays 0. A failed hook writes nothing to stdout, except that the session-start and prompt hooks still give their answer when only the question about the main role failed, and the session-start and pre-compact hooks of the main agent give the stored hand-off note when the daemon is not reachable.
@@ -75,14 +86,28 @@ pub fn run(args: &HookArgs, out: &mut impl Write) {
     let json = |answer: Result<Option<Value>, String>| {
         answer.map(|value| value.map(|value| value.to_string()))
     };
+    let omp = |options: &HookOptions| options.runtime == Runtime::Omp;
     let (name, outcome) = match &args.command {
+        HookCommand::SessionStart(options) if omp(options) => (
+            SESSION_START_HOOK,
+            json(omp::session_start(options, &agent)),
+        ),
         HookCommand::SessionStart(options) => {
             (SESSION_START_HOOK, json(session_start(options, &agent)))
         }
         HookCommand::Stop(options) => (STOP_HOOK, json(stop(options, &agent, &mut carried))),
+        HookCommand::PreToolUse(options) if omp(options) => {
+            ("pre-tool-use", json(omp::pre_tool_use(options, &agent)))
+        }
         HookCommand::PreToolUse(options) => ("pre-tool-use", json(pre_tool_use(options, &agent))),
+        HookCommand::UserPromptSubmit(options) if omp(options) => {
+            (PROMPT_HOOK, json(omp::user_prompt_submit(options, &agent)))
+        }
         HookCommand::UserPromptSubmit(options) => {
             (PROMPT_HOOK, json(user_prompt_submit(options, &agent)))
+        }
+        HookCommand::PreCompact(options) if omp(options) => {
+            (PRE_COMPACT_HOOK, json(omp::pre_compact(options, &agent)))
         }
         HookCommand::PreCompact(options) => (PRE_COMPACT_HOOK, pre_compact(options, &agent)),
         HookCommand::PostToolUse => ("post-tool-use", json(post_tool_use(&agent))),
@@ -462,6 +487,17 @@ fn compact_text(
     let Some((paths, ..)) = main_record(input, agent) else {
         return Ok(None);
     };
+    compaction_note(input, &paths, agent, caller_uid, send)
+}
+
+/// [`compact_text`] for the main session of the project at `paths`.
+fn compaction_note(
+    input: &Value,
+    paths: &ProjectPaths,
+    agent: &str,
+    caller_uid: u32,
+    send: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<Option<String>, String> {
     let cwd = cwd(input)?;
     if other_owner(shared_project::locate_as(Path::new(&cwd), caller_uid)).is_some() {
         return Ok(None);
@@ -470,7 +506,7 @@ fn compact_text(
         Ok(answer) => answer["text"].as_str().map(str::to_owned),
         Err(code) if code == codes::DAEMON_UNREACHABLE || code == codes::RUNTIME_DIR_MISSING => {
             let _ = report_failure(PRE_COMPACT_HOOK, &code);
-            stored_note(&paths)
+            stored_note(paths)
         }
         Err(code) => return Err(code),
     };

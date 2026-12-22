@@ -58,7 +58,7 @@ pub struct AgentEntry {
     /// UTC milliseconds of the newest call of any of the agent's sessions; null before the first.
     #[schema(value_type = Option<i64>, required = true)]
     pub last_call_at: Option<fold_core::Timestamp>,
-    /// How many of the agent's sessions are connected.
+    /// How many of the agent's sessions are connected, with each omp main window that holds the main role before its first fold tool call connects it.
     pub sessions: u64,
     /// The connected sessions, oldest first.
     pub open_sessions: Vec<AgentSession>,

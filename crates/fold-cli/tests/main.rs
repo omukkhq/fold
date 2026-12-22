@@ -30,6 +30,7 @@ mod acceptance_119_an_omp_review_lead_assigns_reviewers_and_an_omp_reviewer_fixe
 mod acceptance_120_a_supervised_omp_main_plans_starts_leads_and_changes_main;
 #[cfg(all(feature = "dev-seed", target_os = "linux"))]
 mod acceptance_121_a_person_moves_workers_between_runtimes_at_a_safe_boundary;
+mod acceptance_122_the_main_window_moves_from_claude_code_to_omp_and_back;
 mod account;
 mod adapter;
 mod agents_section;

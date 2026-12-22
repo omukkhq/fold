@@ -20,6 +20,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(session_start))
         .routes(routes!(main_role))
+        .routes(routes!(main_window))
         .routes(routes!(main_handoff_text))
         .routes(routes!(main_handoff_request))
         .routes(routes!(main_session))
@@ -35,9 +36,9 @@ pub struct SessionStartHook {
     pub cwd: String,
     /// `FOLD_AGENT` of the session.
     pub agent: String,
-    /// `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the session's inbox socket. Used only together with `token`.
+    /// `CLAUDE_CODE_MESSAGING_SOCKET`, or `FOLD_OMP_INBOX` in an omp main window, the absolute path of the session's inbox socket. Used only together with `token`.
     pub socket: Option<String>,
-    /// `CLAUDE_CODE_MESSAGING_TOKEN`. Used only together with `socket`.
+    /// `CLAUDE_CODE_MESSAGING_TOKEN`, or `FOLD_OMP_INBOX_KEY` in an omp main window. Used only together with `socket`.
     pub token: Option<String>,
 }
 
@@ -179,7 +180,7 @@ pub struct MainRoleHook {
     pub cwd: String,
     /// `FOLD_AGENT` of the session.
     pub agent: String,
-    /// `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the window's inbox socket. Claude Code names it after its process, so it tells two windows of one resumed session apart.
+    /// `CLAUDE_CODE_MESSAGING_SOCKET`, or `FOLD_OMP_INBOX` in an omp main window, the absolute path of the window's inbox socket. Each window's process has its own, so it tells two windows of one resumed session apart.
     pub socket: String,
     /// The Claude Code session id of the hook. fold does not use it to decide: after a resume the old and the new window share it.
     #[serde(default)]
@@ -226,6 +227,66 @@ pub async fn main_role(
     Ok(Json(MainRole {
         lost: lost_at.is_some(),
         lost_at,
+    }))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MainWindowHook {
+    /// The window's canonical working directory.
+    pub cwd: String,
+    /// `FOLD_AGENT` of the window.
+    pub agent: String,
+    /// `FOLD_OMP_INBOX`, the absolute path of the inbox socket that fold's omp extension binds for the whole omp process. It tells the window apart from every other window of the agent.
+    pub socket: String,
+    /// `true` when `fld omp --keep-others` started the window: it takes nothing over and connects next to the agent's other live main sessions.
+    #[serde(default)]
+    pub keep_others: bool,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MainWindow {
+    /// A newer main session took the main role over from this window before, so it took nothing over now.
+    pub lost: bool,
+    /// UTC milliseconds of that takeover; `null` when `lost` is `false`.
+    #[schema(value_type = Option<i64>, required = true)]
+    pub lost_at: Option<fold_core::Timestamp>,
+    /// How many live main sessions of other windows this window took over.
+    pub taken_over: u64,
+}
+
+/// The session-start hook of an omp main window that `fld omp` starts. omp starts the window's `fld mcp` only at its first fold tool call, so the window takes the main role here, as a handshake of `fld claude`'s session does: unless `keep_others`, it takes over the agent's live main sessions of other windows, which get the takeover notice and whose reconnects and prompts fold refuses from then on. A window that a newer session already took over takes nothing back. Socket only. A process under a worker names only that worker's own agent, and an agent that fold runs as a worker is refused.
+#[utoipa::path(
+    post,
+    path = "/api/v1/hooks/main-window",
+    operation_id = "hook_main_window",
+    request_body = MainWindowHook,
+    responses(
+        (status = 200, description = "Whether the window holds the main role and what it took over", body = MainWindow),
+        (status = 400, description = "The body, the agent name or the socket path is not valid, or nothing holds the socket (`invalid_push_target`)", body = ErrorEnvelope),
+        (status = 403, description = "`worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as", body = ErrorEnvelope),
+        (status = 404, description = "Not on the socket, or no registered project holds `cwd`", body = ErrorEnvelope),
+        (status = 409, description = "`main_supervised`: fold runs the agent as a worker", body = ErrorEnvelope),
+        (status = 503, description = "The project failed to open", body = ErrorEnvelope),
+        (status = 500, description = "Internal error", body = ErrorEnvelope),
+    )
+)]
+pub async fn main_window(
+    _socket: SocketOnly,
+    State(state): State<AppState>,
+    peer: Option<Extension<SocketPeer>>,
+    ApiJson(request): ApiJson<MainWindowHook>,
+) -> Result<Json<MainWindow>, ApiError> {
+    let agent = AgentName::parse(&request.agent).map_err(FoldError::from)?;
+    let handle = projects::open_for_dir(&state, Path::new(&request.cwd)).await?;
+    peers::require_peer_agent(&state.projects, pid(peer), &handle.slug, &agent).await?;
+    let entry = handle
+        .agents()
+        .enter_main_window(&agent, Path::new(&request.socket), request.keep_others)
+        .await?;
+    Ok(Json(MainWindow {
+        lost: entry.lost_at.is_some(),
+        lost_at: entry.lost_at,
+        taken_over: entry.taken_over,
     }))
 }
 

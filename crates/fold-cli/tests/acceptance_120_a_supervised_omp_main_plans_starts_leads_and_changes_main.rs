@@ -95,7 +95,7 @@ async fn acceptance_120_a_supervised_omp_main_plans_starts_a_lead_and_changes_ma
 }
 
 #[tokio::test]
-async fn acceptance_120_an_interactive_main_never_starts_on_omp() {
+async fn acceptance_120_fld_claude_points_a_main_on_omp_to_fld_omp() {
     let run = interactive_omp_main().await;
     let started = fld(&run.home)
         .current_dir(&run.root)
@@ -106,15 +106,15 @@ async fn acceptance_120_an_interactive_main_never_starts_on_omp() {
     let stderr = String::from_utf8_lossy(&started.stderr);
     assert!(
         stderr.contains(
-            "invalid_config: the main role runs on omp, which only a supervised main does"
+            "invalid_config: the main role runs on omp, so `fld claude` starts no Claude Code session as the main agent"
         ),
         "{stderr}"
     );
     assert!(
-        stderr.contains("hint: set supervised = true under [main] in .fold/config.toml to have fold run the main agent on omp, or set runtime = \"claude\" under [roles.main] to run it here"),
+        stderr.contains("hint: run `fld omp` to start the main agent in your own omp window, or set runtime = \"claude\" under [roles.main] in .fold/config.toml to run it in Claude Code"),
         "{stderr}"
     );
-    // No main agent runs on omp, and the user's own session keeps the main role.
+    // No supervised main starts on omp for it.
     let view = get(&run.api, "/workers").await;
     assert!(
         view["workers"]

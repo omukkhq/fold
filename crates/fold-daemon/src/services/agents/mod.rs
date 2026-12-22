@@ -71,7 +71,8 @@ pub use presence::SeenPresence;
 pub use repeats::RepeatedCall;
 pub use session_files::{SessionFiles, SessionHomes, collect_session_files};
 pub use takeover::{
-    LOST_WINDOW_KEEP, LOST_WINDOWS_KEPT, MainConnection, MainLink, MainSessions, taken_over_notice,
+    LOST_WINDOW_KEEP, LOST_WINDOWS_KEPT, MainConnection, MainLink, MainSessions, MainWindowEntry,
+    taken_over_notice,
 };
 pub use workers::{
     AccountSwitch, DEFAULT_RESUME_GAP, DEFAULT_RESUME_GROUP, GOAL_PAUSE_TURN, Launcher,
@@ -607,7 +608,7 @@ impl AgentService {
         Ok(())
     }
 
-    /// Ends the session. A second call does nothing. `session.ended` is stored only for a session that was bound. When it was the agent's last open session, the agent's push targets registered up to its start are dropped after the commit; a target a newer session registered since stays.
+    /// Ends the session. A second call does nothing. `session.ended` is stored only for a session that was bound. When it was the agent's last open session, the agent's push targets registered up to its start are dropped after the commit; a target a newer session registered since stays. An agent with an omp main window keeps them: the window holds the main role without a connection, and a takeover retires the inbox of the window it replaced with the takeover notice.
     pub async fn end_session(&self, ctx: &SessionContext) -> Result<(), AgentError> {
         let now = self.clock.now();
         let mut buffer = EventBuffer::new();
@@ -641,7 +642,9 @@ impl AgentService {
         if let Some(supervisor) = &self.workers {
             supervisor.leave_interactive_main(ctx.session_id);
         }
-        if let Some((agent, started_at)) = last {
+        if let Some((agent, started_at)) = last
+            && self.main_sessions.window_count(&agent) == 0
+        {
             self.push.clear_registered_by(&agent, started_at).await;
         }
         Ok(())

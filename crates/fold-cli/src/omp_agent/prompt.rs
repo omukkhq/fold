@@ -63,7 +63,7 @@ fn push_part(prompt: &mut String, part: &str) {
 }
 
 /// `skill` without its frontmatter, which names and describes the skill for Claude Code's skill list and means nothing inside a prompt.
-fn skill_body(skill: &str) -> &str {
+pub(crate) fn skill_body(skill: &str) -> &str {
     skill
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))

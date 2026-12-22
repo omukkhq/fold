@@ -120,7 +120,7 @@ These are off by default. Turn them on in **Settings → Agents**, or as each it
 
 - **Compact team** (`fld team-mode compact`). The main agent can start the task worker of a small task whose area has no lead. A reviewer still reviews it, and the main agent cannot approve it.
 - **Knowledge** (`fld knowledge on`). Agents record observations and propose project rules with their sources. A person verifies, rejects, retires, supersedes or corrects each entry, and a rule applies only after a person verifies it.
-- **omp roles.** Set `runtime = "omp"` under `[roles.<role>]` to run that role with [omp](docs/accounts.md#omp-roles-on-any-provider) 19.8.2 or later, on a model of any provider omp lists. Every role can, the main agent only as the supervised main that fold runs: `fld claude` refuses a main role on omp. The omp reviewer reviews single proposals: it reads the proposal and its diffs, can fix them in its own review checkout and run the narrow tests of its fix there, and sends its decision; it does not review a batch.
+- **omp roles.** Set `runtime = "omp"` under `[roles.<role>]` to run that role with [omp](docs/accounts.md#omp-roles-on-any-provider) 19.8.2 or later, on a model of any provider omp lists. Every role can. A main role on omp runs as the supervised main that fold runs, or in your own omp window that `fld omp` starts; `fld claude` then points you to `fld omp`. The omp reviewer reviews single proposals: it reads the proposal and its diffs, can fix them in its own review checkout and run the narrow tests of its fix there, and sends its decision; it does not review a batch.
 
 ## Back up and upgrade
 
@@ -148,6 +148,7 @@ These are off by default. Turn them on in **Settings → Agents**, or as each it
 | --- | --- |
 | `fld claude` | Continue your main agent session, or start one if needed. |
 | `fld new` | Start a fresh main agent session; a running one writes its hand-off note first. |
+| `fld omp` / `fld new omp` | Continue or start the main agent in your own omp window, for a project whose main role runs on omp. |
 | `fld web` | Print a one-time link that signs you in to the web interface. |
 | `fld pause` / `fld resume` | Stop project workers and keep their sessions, then resume them. |
 | `fld goal list` / `fld plan list --pending-only` | See the project's goals and the plans that wait for a decision. |

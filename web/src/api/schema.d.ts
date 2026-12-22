@@ -157,6 +157,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hooks/main-window": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The session-start hook of an omp main window that `fld omp` starts. omp starts the window's `fld mcp` only at its first fold tool call, so the window takes the main role here, as a handshake of `fld claude`'s session does: unless `keep_others`, it takes over the agent's live main sessions of other windows, which get the takeover notice and whose reconnects and prompts fold refuses from then on. A window that a newer session already took over takes nothing back. Socket only. A process under a worker names only that worker's own agent, and an agent that fold runs as a worker is refused. */
+        post: operations["hook_main_window"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hooks/session-start": {
         parameters: {
             query?: never;
@@ -3471,7 +3488,7 @@ export interface components {
             process: components["schemas"]["AgentProcess"] | null;
             /**
              * Format: int64
-             * @description How many of the agent's sessions are connected.
+             * @description How many of the agent's sessions are connected, with each omp main window that holds the main role before its first fold tool call connects it.
              */
             sessions: number;
             /** @description Sorted. */
@@ -6892,7 +6909,7 @@ export interface components {
             cwd: string;
             /** @description The Claude Code session id of the hook. fold does not use it to decide: after a resume the old and the new window share it. */
             session_id?: string | null;
-            /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the window's inbox socket. Claude Code names it after its process, so it tells two windows of one resumed session apart. */
+            /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, or `FOLD_OMP_INBOX` in an omp main window, the absolute path of the window's inbox socket. Each window's process has its own, so it tells two windows of one resumed session apart. */
             socket: string;
         };
         MainSessionRecorded: {
@@ -6914,6 +6931,30 @@ export interface components {
             pending: number;
             reason: string | null;
             state: components["schemas"]["MainState"];
+        };
+        MainWindow: {
+            /** @description A newer main session took the main role over from this window before, so it took nothing over now. */
+            lost: boolean;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of that takeover; `null` when `lost` is `false`.
+             */
+            lost_at: number | null;
+            /**
+             * Format: int64
+             * @description How many live main sessions of other windows this window took over.
+             */
+            taken_over: number;
+        };
+        MainWindowHook: {
+            /** @description `FOLD_AGENT` of the window. */
+            agent: string;
+            /** @description The window's canonical working directory. */
+            cwd: string;
+            /** @description `true` when `fld omp --keep-others` started the window: it takes nothing over and connects next to the agent's other live main sessions. */
+            keep_others?: boolean;
+            /** @description `FOLD_OMP_INBOX`, the absolute path of the inbox socket that fold's omp extension binds for the whole omp process. It tells the window apart from every other window of the agent. */
+            socket: string;
         };
         /** @description The asks a human marks answered: those of one thread, or every ask linked to one task. */
         MarkAnsweredRequest: {
@@ -9493,9 +9534,9 @@ export interface components {
             agent: string;
             /** @description The session's canonical working directory; the project is the registered one whose root holds it. */
             cwd: string;
-            /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the session's inbox socket. Used only together with `token`. */
+            /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, or `FOLD_OMP_INBOX` in an omp main window, the absolute path of the session's inbox socket. Used only together with `token`. */
             socket?: string | null;
-            /** @description `CLAUDE_CODE_MESSAGING_TOKEN`. Used only together with `socket`. */
+            /** @description `CLAUDE_CODE_MESSAGING_TOKEN`, or `FOLD_OMP_INBOX_KEY` in an omp main window. Used only together with `socket`. */
             token?: string | null;
         };
         /** @description What the sign-in screen needs to know. */
@@ -11824,6 +11865,93 @@ export interface operations {
             };
             /** @description Internal error, or the daemon could not read the process that sent the request */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_window: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainWindowHook"];
+            };
+        };
+        responses: {
+            /** @description Whether the window holds the main role and what it took over */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainWindow"];
+                };
+            };
+            /** @description The body, the agent name or the socket path is not valid, or nothing holds the socket (`invalid_push_target`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or no registered project holds `cwd` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `main_supervised`: fold runs the agent as a worker */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

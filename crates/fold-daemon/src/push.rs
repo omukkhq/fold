@@ -93,7 +93,7 @@ pub fn check_socket(socket: &Path) -> Result<(), FoldError> {
 
 fn invalid_target(message: impl Into<String>) -> FoldError {
     FoldError::new(codes::INVALID_PUSH_TARGET, message).with_hint(
-        "send the session's CLAUDE_CODE_MESSAGING_SOCKET and CLAUDE_CODE_MESSAGING_TOKEN",
+        "send the session's inbox socket and token: CLAUDE_CODE_MESSAGING_SOCKET and CLAUDE_CODE_MESSAGING_TOKEN in Claude Code, FOLD_OMP_INBOX and FOLD_OMP_INBOX_KEY in an omp main window",
     )
 }
 

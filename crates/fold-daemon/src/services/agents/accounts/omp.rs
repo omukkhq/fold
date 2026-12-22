@@ -406,8 +406,39 @@ fn isolation_root(profile: Option<&str>) -> Result<PathBuf, FoldError> {
 
 /// Blocking.
 fn isolate(profile: Option<&str>) -> Result<Isolation, FoldError> {
+    isolate_at(isolation_root(profile)?, profile).map(|(isolation, _)| isolation)
+}
+
+/// The folder of fold's own omp settings for the person's main window that `fld omp` starts with the login `profile`, apart from the one of fold's workers: the window gets an MCP server, keybindings and a theme that no worker's omp may read. Its login is the login's own, as a worker's is.
+pub struct MainWindowIsolation {
+    /// HOME of the window's omp.
+    pub home: PathBuf,
+    /// `XDG_DATA_HOME` of the window's omp, which leads omp to the login.
+    pub data: PathBuf,
+    /// `PI_NATIVES_DIR` of the window's omp.
+    pub natives: PathBuf,
+    /// The agent folder that omp reads its user settings and `mcp.json` from: the profile's own for a profile login.
+    pub agent: PathBuf,
+    /// The default profile's agent folder below `home`, whose `keybindings.yml` every profile reads first.
+    pub default_agent: PathBuf,
+}
+
+/// Sets up [`MainWindowIsolation`] for the login `profile`. Blocking.
+pub fn main_window_isolation(profile: Option<&str>) -> Result<MainWindowIsolation, FoldError> {
+    let (isolation, agent) = isolate_at(isolation_root(profile)?.join("main"), profile)?;
+    let default_agent = isolation.home.join(".omp").join("agent");
+    Ok(MainWindowIsolation {
+        home: isolation.home,
+        data: isolation.data,
+        natives: isolation.natives,
+        agent,
+        default_agent,
+    })
+}
+
+/// [`isolate`] in the folder `root`, with the agent folder of its HOME. Blocking.
+fn isolate_at(root: PathBuf, profile: Option<&str>) -> Result<(Isolation, PathBuf), FoldError> {
     let real = home()?;
-    let root = isolation_root(profile)?;
     let home = root.join("home");
     let data = root.join("data");
     let (agent, link, target) = match profile {
@@ -445,11 +476,14 @@ fn isolate(profile: Option<&str>) -> Result<Isolation, FoldError> {
         fold_vcs::atomic::write_atomic_private(&config, SETTINGS).map_err(|e| io_error(&e))?;
     }
     link_to(&link, &target)?;
-    Ok(Isolation {
-        home,
-        data,
-        natives: real.join(".omp").join("natives"),
-    })
+    Ok((
+        Isolation {
+            home,
+            data,
+            natives: real.join(".omp").join("natives"),
+        },
+        agent,
+    ))
 }
 
 /// Makes `link` a symbolic link to `target`. A link to a missing login folder is kept: omp then finds no login there.

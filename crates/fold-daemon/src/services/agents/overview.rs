@@ -37,7 +37,7 @@ pub struct AgentOverview {
     pub presence: Presence,
     /// The newest call of any of the agent's sessions.
     pub last_call_at: Option<Timestamp>,
-    /// How many of the agent's sessions are connected.
+    /// How many of the agent's sessions are connected, with each omp main window that holds the main role before its first fold tool call connects it.
     pub open_session_count: u64,
     /// The connected sessions, oldest first.
     pub open_sessions: Vec<SessionSummary>,
@@ -227,6 +227,14 @@ impl AgentService {
             }
         }
         tx.commit().await.map_err(StoreError::from)?;
+        let mut windows_of: HashMap<i64, u64> = HashMap::new();
+        for row in &rows {
+            if self.main_sessions.window_count(&row.name) > 0 {
+                self.prune_main_windows(&row.name).await;
+                let waiting = self.main_sessions.unconnected_windows(&row.name);
+                windows_of.insert(row.id, u64::try_from(waiting).unwrap_or(u64::MAX));
+            }
+        }
         let stalled = stalled_tasks(self.live.as_ref());
         let mut tags_of: HashMap<i64, Vec<Tag>> = HashMap::new();
         for (agent_id, tag) in tags {
@@ -305,7 +313,9 @@ impl AgentService {
                     presence: presence_of(now, &facts),
                     tags,
                     last_call_at: sessions.newest_call,
-                    open_session_count: u64::try_from(facts.len()).unwrap_or(u64::MAX),
+                    open_session_count: u64::try_from(facts.len())
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(windows_of.remove(&row.id).unwrap_or_default()),
                     open_sessions: open_rows
                         .remove(&row.id)
                         .unwrap_or_default()
