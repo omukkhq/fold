@@ -84,6 +84,43 @@ class Decisions(unittest.TestCase):
         self.assertEqual(trial.decision(corrected, 'T-3', 'P-8', True), 'wait')
         self.assertEqual(trial.decision(integrated(), 'T-3', 'P-8', True), 'integrated')
 
+    def test_a_reviewer_fix_of_v1_integrates_on_its_approval_alone(self):
+        detail = pending()
+        detail['summary'].update(current_version=2, review_claim=trial.REVIEWER)
+        detail['versions'].append({'version': 2, 'created_by': trial.REVIEWER})
+        detail['checks'] = [check('proposal', 'export', 'cr-4')]
+        self.assertEqual(trial.decision(detail, 'T-3', 'P-8', True), 'wait')
+        detail['reviews'].append(review(2, 'approve'))
+        self.assertEqual(trial.decision(detail, 'T-3', 'P-8', True), 'wait')
+        detail['summary'].update(state='integrated', turn=None, review_claim=None)
+        detail['task_status'] = 'done'
+        detail['checks'].append(check('integration', 'continuations', 'cr-5')
+                                | {'proposal': 'P-8', 'version': 2, 'batch': None})
+        self.assertEqual(trial.decision(detail, 'T-3', 'P-8', True), 'integrated')
+        for change in [{'created_by': 'someone'}, {'created_by': trial.REVIEWER, 'version': 3}]:
+            other = pending()
+            other['summary'].update(current_version=2, review_claim=trial.REVIEWER)
+            other['versions'].append({'version': 2, 'created_by': trial.REVIEWER} | change)
+            with self.subTest(change=change), self.assertRaises(trial.Stop):
+                trial.decision(other, 'T-3', 'P-8', True)
+        requested = pending()
+        requested['summary'].update(current_version=2, review_claim=trial.REVIEWER)
+        requested['versions'].append({'version': 2, 'created_by': trial.REVIEWER})
+        requested['reviews'].append(review(1, 'request_changes'))
+        with self.assertRaises(trial.Stop):
+            trial.decision(requested, 'T-3', 'P-8', True)
+
+    def test_claude_codes_dated_release_of_an_alias_is_the_planned_model(self):
+        self.assertTrue(trial.recorded('claude-haiku-4-5-20251001', 'claude-haiku-4-5'))
+        self.assertTrue(trial.recorded('claude-haiku-4-5', 'claude-haiku-4-5'))
+        self.assertTrue(trial.recorded('gpt-6-luna', 'openai-codex/gpt-6-luna'))
+        for row, planned in [('claude-haiku-4-5-x', 'claude-haiku-4-5'),
+                             ('claude-haiku-4-5-20251001', 'claude-haiku-4'),
+                             ('claude-sonnet-5-5-20251001', 'claude-haiku-4-5'),
+                             ('gpt-6-luna-20251001', 'openai-codex/gpt-6-luna'), (None, 'claude-haiku-4-5')]:
+            with self.subTest(row=row, planned=planned):
+                self.assertFalse(trial.recorded(row, planned))
+
     def test_do_not_dispatch_on_a_claim_human_gate_or_update_in_flight(self):
         for field, value in [('review_claim', 'someone'), ('human_approval', 'waiting'),
                              ('turn', 'with_author'), ('task', 'T-4'), ('author', 'someone')]:
@@ -127,6 +164,8 @@ class Decisions(unittest.TestCase):
                   'failed_turns': 0, 'waits_for': None, 'model_unreachable': False,
                   'route': {'model': 'claude-opus-5-5', 'runtime': 'claude', 'account': 'author'}}
         view['workers'] = [worker]
+        self.assertIn('task_worker', trial.workers(view, args, 'T-3', None))
+        view['workers'] = [worker | {'model': 'claude-opus-5-5-20260101'}]
         self.assertIn('task_worker', trial.workers(view, args, 'T-3', None))
         for change in [{'account': 'default'}, {'advisor': 'other'}, {'runtime': 'omp'}]:
             view['workers'] = [worker | {'route': worker['route'] | change}]

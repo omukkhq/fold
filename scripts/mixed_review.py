@@ -177,6 +177,14 @@ def names(model):
     return (model, model.split('/', 1)[1]) if '/' in model else (model,)
 
 
+def recorded(row_model, model):
+    """Whether a worker row's model is the planned `model`: one of its names, or for a Claude Code alias such as claude-haiku-4-5 the dated release Claude Code records, such as claude-haiku-4-5-20251001."""
+    if row_model in names(model):
+        return True
+    return ('/' not in model and type(row_model) is str
+            and re.fullmatch(re.escape(model) + r'-[0-9]{8}', row_model) is not None)
+
+
 def interrupt(signum, _frame):
     raise Stop('time_or_watchdog_limit' if signum == signal.SIGALRM else 'operator_stop')
 
@@ -398,11 +406,11 @@ def workers(view, args, task, proposal, recovering=False):
                     and not row['model_unreachable'], 'worker_unavailable')
         if role == 'task_worker':
             require(row['tasks'] == [task] and row['started_by'] == NAMES['area_lead'], 'wrong_task')
-            require(row['model'] in names(model), 'wrong_author_model')
+            require(recorded(row['model'], model), 'wrong_author_model')
         if role == 'reviewer':
             require(proposal and row['proposals'] == [proposal]
                     and row['started_by'] == NAMES['review_lead'], 'wrong_proposal')
-            require(row['model'] in names(model), 'wrong_reviewer_model')
+            require(recorded(row['model'], model), 'wrong_reviewer_model')
         route = row.get('route')
         if route:
             account = omp_account(args) if runtime == 'omp' else args.claude_account
@@ -433,7 +441,7 @@ def check_evidence(detail, kind=EXERCISES['correction']):
 
 
 def decision(detail, task, proposal, dispatched, kind=EXERCISES['correction']):
-    """Never launch another reviewer for rework. Normal resume owns v2. The exercise lists the verdict sequences that may integrate."""
+    """Never launch another reviewer for rework. Normal resume owns v2. The exercise lists the verdict sequences that may integrate. A reviewer may instead fix v1 itself, as fold lets it: its fixed v2 then integrates on its approval alone."""
     summary = detail['summary']
     version = number(summary['current_version'])
     require(summary['task'] == task and summary['id'] == proposal and summary['author'] == AUTHOR
@@ -441,9 +449,11 @@ def decision(detail, task, proposal, dispatched, kind=EXERCISES['correction']):
     require(summary['human_approval'] == 'not_required' and not summary['changes_checks_file'],
             'human_action_required')
     require(not summary['conflicted'] and not summary['checks_failed'], 'integration_blocked')
-    sequences = kind['verdicts']
-    require(1 <= version <= max(map(len, sequences)) and [v['version'] for v in detail['versions']] == list(range(1, version + 1))
-            and all(v['created_by'] == AUTHOR for v in detail['versions']), 'unexpected_version')
+    authors = [v['created_by'] for v in detail['versions']]
+    fixed = authors[1:] == [REVIEWER]
+    sequences = [[(2, 'approve')]] if fixed else kind['verdicts']
+    require(1 <= version <= max(map(len, kind['verdicts'])) and [v['version'] for v in detail['versions']] == list(range(1, version + 1))
+            and authors[:1] == [AUTHOR] and (fixed or all(a == AUTHOR for a in authors)), 'unexpected_version')
     paths = {f['path'] for f in detail['files']}
     require(kind['required'] in paths and paths <= kind['allowed']
             and all(not f['previous_path'] for f in detail['files']), 'unexpected_files')
@@ -453,7 +463,7 @@ def decision(detail, task, proposal, dispatched, kind=EXERCISES['correction']):
     require(all(r['reviewer'] == REVIEWER and r['kept_from'] is None for r in reviews), 'wrong_reviewer')
     verdicts = [(r['version'], r['verdict']) for r in reviews]
     require(any(verdicts == expected[:len(reviews)] for expected in sequences)
-            and version - 1 <= len(reviews) <= version, 'not_a_correction_cycle')
+            and (len(reviews) <= 1 if fixed else version - 1 <= len(reviews) <= version), 'not_a_correction_cycle')
     if summary['state'] == 'integrated':
         require(dispatched and verdicts in sequences and 'integration' in checks
                 and detail['task_status'] == 'done', 'incomplete_integration')
@@ -604,8 +614,9 @@ def usage(report, args):
         require(row['runtime'] in (None, 'omp', 'claude'), 'invalid_runtime')
         entry['runtime'] = row['runtime']
         model = row['model']
-        known = {name for _, _, planned in routes(args).values() for name in names(planned)}
-        entry['recorded_model'] = model if model is None or model in known else 'other'
+        planned = [route for _, _, route in routes(args).values()]
+        entry['recorded_model'] = (model if model is None or any(recorded(model, route) for route in planned)
+                                   else 'other')
         entry['equivalent_micro_usd'] = number(row['cost_micro_usd']) if row['cost_reports'] else None
         entry['tokens'] = ({k: number(row['tokens'][k]) for k in ('input', 'output', 'cache_read', 'cache_write')}
                            if row['token_reports'] else None)
