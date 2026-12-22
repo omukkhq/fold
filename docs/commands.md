@@ -6,7 +6,7 @@ Run these commands inside your project:
 | --- | --- |
 | `fld claude` | Continue the main agent session in which you sent your last prompt, also one you opened with `/resume`, or start one if needed. |
 | `fld new` | Start a fresh main agent session. fold first asks a running main session to write its hand-off note and waits up to 60 seconds. |
-| `fld omp` | For a project whose main role runs on omp, continue the main agent in your own omp window, or start one if needed. The window takes over the running main session, of Claude Code or omp, after that session writes its hand-off note. |
+| `fld omp` | For a project whose main role runs on omp, continue the main agent in your own omp window, or start one if needed. The window takes over the running main session, of Claude Code or omp, after that session writes its hand-off note. It needs omp 19.8.9 or later. |
 | `fld new omp` | Start a fresh main agent session in your own omp window. |
 | `fld pause` | Stop project workers and keep their sessions. |
 | `fld resume` | Resume workers stopped by a project pause. |

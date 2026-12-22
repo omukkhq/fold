@@ -90,7 +90,7 @@ For work that runs longer than one plan, you or the main agent draft a **goal**:
 
 Approving a goal sets the outcome; it publishes no tasks. Each milestone plan is reviewed as an exact version before its tasks are published. A goal version can also carry **delegation terms**: the operations, areas, models, providers, payers, spending ceiling and external resources within which the main agent may plan. When you approve the version with its delegation, fold publishes a milestone plan that fits the terms without a separate approval, and anything outside them comes to a person. You can approve plan by plan instead, and grant or withdraw the terms later.
 
-A criterion counts as verified only with evidence on an exact revision, such as a check run, a recorded flow test or your attestation. A person can pause, resume or cancel a goal, adopt existing tasks into a milestone, and move a task between milestones. `fld goal`, `fld milestone` and `fld plan` do the same from a terminal; [Commands](docs/commands.md) shows each step.
+A criterion counts as verified only with evidence on an exact revision, such as a check run, a recorded flow test or your attestation. A person can pause, resume or cancel a goal, adopt existing tasks into a milestone, and move a task between milestones. The main agent adopts and moves tasks itself on your word, or while the goal's delegation is granted and the goal is not paused; otherwise an adoption waits for a person. `fld goal`, `fld milestone` and `fld plan` do the same from a terminal; [Commands](docs/commands.md) shows each step.
 
 ## What you decide
 
@@ -112,7 +112,7 @@ At a usage limit, a worker waits for the reset and **Needs you** offers **Switch
 
 fold records the cost and tokens of each supervised worker's turns from what its runtime reports, and each turn has one cost owner, fixed when fold records it. The **Cost** tab of the **Agents** screen and `fld cost` show the totals by role, area, model, task and goal, and `fld cost --goal` adds a goal's verified criteria and elapsed time. An amount that no turn reported shows as unavailable, never as $0.00. Your own `fld claude` or `fld omp` main session is not counted.
 
-To tune a role, `fld cost --context` shows each role's context size and cache use, `fld doctor context` shows what each role reads at the start of a session, and `fld experiment` compares two values of the task workers' or reviewers' effort or cache lifetime on real tasks. Each role's model and effort are set under `[roles.<role>]` in `.fold/config.toml`, and an area can choose its own model.
+To tune a role, `fld cost --context` shows each role's context size and cache use, `fld doctor context` shows what each role reads at the start of a session, and `fld experiment` compares two values of the task workers' or reviewers' effort or cache lifetime on real tasks. Each role's model and effort are set under `[roles.<role>]` in `.fold/config.toml`, and an area can choose its own model. A role that sets no effort runs at fold's default, `medium`, when its model offers that level.
 
 ## Opt-in features
 
@@ -120,7 +120,7 @@ These are off by default. Turn them on in **Settings → Agents**, or as each it
 
 - **Compact team** (`fld team-mode compact`). The main agent can start the task worker of a small task whose area has no lead. A reviewer still reviews it, and the main agent cannot approve it.
 - **Knowledge** (`fld knowledge on`). Agents record observations and propose project rules with their sources. A person verifies, rejects, retires, supersedes or corrects each entry, and a rule applies only after a person verifies it.
-- **omp roles.** Set `runtime = "omp"` under `[roles.<role>]` to run that role with [omp](docs/accounts.md#omp-roles-on-any-provider) 19.8.2 or later, on a model of any provider omp lists. Every role can. A main role on omp runs as the supervised main that fold runs, or in your own omp window that `fld omp` starts; `fld claude` then points you to `fld omp`. The omp reviewer reviews single proposals: it reads the proposal and its diffs, can fix them in its own review checkout and run the narrow tests of its fix there, and sends its decision; it does not review a batch.
+- **omp roles.** Set `runtime = "omp"` under `[roles.<role>]` to run that role with [omp](docs/accounts.md#omp-roles-on-any-provider) 19.8.2 or later, on a model of any provider omp lists. Every role can. `fld omp` needs omp 19.8.9 or later. A main role on omp runs as the supervised main that fold runs, or in your own omp window that `fld omp` starts; `fld claude` then points you to `fld omp`. The omp reviewer reviews single proposals: it reads the proposal and its diffs, can fix them in its own review checkout and run the narrow tests of its fix there, and sends its decision; it does not review a batch.
 
 ## Back up and upgrade
 
