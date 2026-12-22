@@ -770,8 +770,7 @@ pub fn run(args: &OmpArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeEr
     // The pid is this process's, which omp keeps, so a socket at the path is left from an ended process.
     let _ = std::fs::remove_file(&inbox);
     let key = new_session_id()?.replace('-', "");
-    let shell =
-        write_shell_file(&runtime_dir, std::process::id(), &person).map_err(ClaudeError::Prompt)?;
+    let shell = shell_file(&runtime_dir, std::process::id());
     let effort = project.role(Role::Main).effort;
     let mut window = isolated(&omp, &path, &isolation, profile.as_deref());
     window
@@ -834,7 +833,11 @@ pub fn run(args: &OmpArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeEr
         config, human,
     )))?;
     drop(runtime);
-    Err(ClaudeError::OmpExec(window.exec()))
+    // Written last, so a start that fails before omp runs leaves none of the person's environment behind.
+    write_shell_file(&runtime_dir, std::process::id(), &person).map_err(ClaudeError::Prompt)?;
+    let error = window.exec();
+    let _ = std::fs::remove_file(&shell);
+    Err(ClaudeError::OmpExec(error))
 }
 
 /// The omp `program` in the window's isolation: only PATH, fold's HOME and login folders and the login's profile, never a key, provider override or folder of the person's environment.

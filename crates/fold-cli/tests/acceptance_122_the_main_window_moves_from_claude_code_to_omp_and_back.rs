@@ -27,14 +27,14 @@ folder="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^a-zA-Z0
 mkdir -p "$folder" && : > "$folder/$session.jsonl"
 "#;
 
-/// A stand-in for `omp`: it prints its version, the person's theme settings when fold reads them, and otherwise its arguments, its folder, the shell text of its bash tool in hex, and the rest of its environment, one per line.
+/// A stand-in for `omp`: it prints its version, the person's theme settings when fold reads them, and otherwise its arguments, its folder, the text of its bash tool's shell file in hex, and its environment, one per line.
 const FAKE_OMP: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then printf 'omp/19.8.9\n'; exit 0; fi
 if [ "$1" = "config" ]; then printf '{"theme.dark":{"value":"dracula","type":"string"},"compaction.enabled":{"value":false}}\n'; exit 0; fi
 for arg in "$@"; do printf 'arg %s\n' "$arg"; done
 printf 'cwd %s\n' "$(pwd -P)"
-printf 'shell %s\n' "$(printf '%s' "$FOLD_OMP_SHELL" | od -An -v -tx1 | tr -d ' \n')"
-env -u FOLD_OMP_SHELL | sed 's/^/env /'
+printf 'shell %s\n' "$(od -An -v -tx1 < "$FOLD_OMP_SHELL" | tr -d ' \n')"
+env | sed 's/^/env /'
 "#;
 
 fn fake_bin(host: &Host) -> PathBuf {
@@ -166,7 +166,7 @@ async fn claude_hook(host: &Host, name: &str, inbox: &Path, stdin: &Value) -> Ou
 struct Window {
     args: Vec<String>,
     cwd: PathBuf,
-    /// `FOLD_OMP_SHELL`, the person's environment for the agent's shell.
+    /// The text of the file that `FOLD_OMP_SHELL` names: the person's environment for the agent's shell.
     shell: String,
     env: BTreeMap<String, String>,
 }
@@ -338,8 +338,21 @@ async fn acceptance_122_the_main_window_moves_from_claude_code_to_omp_and_back()
         server["mcpServers"]["fold"]["env"]["FOLD_MCP_TOOLS"].is_string(),
         "{server}"
     );
-    // omp keeps fold's HOME, and the agent's shell gets the person's back before each command.
-    assert_eq!(window.env["PI_SHELL_PREFIX"], "eval \"$FOLD_OMP_SHELL\";");
+    // omp keeps fold's HOME, and the agent's shell gets the person's back before each command from a file of the person alone outside the project.
+    let shell_file = PathBuf::from(&window.env["FOLD_OMP_SHELL"]);
+    assert_eq!(
+        window.env["PI_SHELL_PREFIX"],
+        format!(". '{}';", shell_file.display())
+    );
+    assert!(
+        !shell_file.starts_with(&host.root),
+        "{}",
+        shell_file.display()
+    );
+    assert_eq!(
+        std::fs::metadata(&shell_file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     assert!(
         window
             .shell
