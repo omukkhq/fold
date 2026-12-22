@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT worker_process_id AS \"worker!: i64\", session_id, from_runtime, from_model, runtime, model,\n                  requested_at, asked_turns, applied_at\n           FROM worker_runtime_moves ORDER BY worker_process_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "worker!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_runtime_moves",
+            "name": "worker_process_id"
+          }
+        }
+      },
+      {
+        "name": "session_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_runtime_moves",
+            "name": "session_id"
+          }
+        }
+      },
+      {
+        "name": "from_runtime",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_runtime_moves",
+            "name": "from_runtime"
+          }
+        }
+      },
+      {
+        "name": "from_model",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_runtime_moves",
+            "name": "from_model"
+          }
+        }
+      },
+      {
+        "name": "runtime",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_runtime_moves",
+            "name": "runtime"
+          }
+        }
+      },
+      {
+        "name": "model",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "worker_runtime_moves",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "requested_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_runtime_moves",
+            "name": "requested_at"
+          }
+        }
+      },
+      {
+        "name": "asked_turns",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_runtime_moves",
+            "name": "asked_turns"
+          }
+        }
+      },
+      {
+        "name": "applied_at",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_runtime_moves",
+            "name": "applied_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "a12ecf3513c00b52c2a82019c84b01bafb6f2de6f03abacdb153db26774025c8"
+}

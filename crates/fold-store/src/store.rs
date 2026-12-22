@@ -410,7 +410,7 @@ impl Store {
                 Ok(value)
             }
             Err(error) => {
-                // The original error is the one the caller needs; a failed rollback leaves the connection to be reset by the pool.
+                // The original error is the one the caller needs; a failed rollback leaves the connection to the pool, which closes it (see `left_no_transaction`).
                 let _ = tx.tx.rollback().await;
                 Err(error)
             }
@@ -451,6 +451,7 @@ async fn connect_and_migrate(
     first.close().await?;
     let identity = Arc::new(FileIdentity::take(path, database).await?);
     let writer = guarded_pool(&identity, 1, timeouts)
+        .after_release(|conn, _| Box::pin(async move { left_no_transaction(conn).await }))
         .connect_with(connect_options(path, busy_timeout))
         .await
         .map_err(|error| identity.pool_error(error))?;
@@ -459,6 +460,12 @@ async fn connect_and_migrate(
         return Err(error);
     }
     Ok((writer, identity))
+}
+
+/// Whether the writer connection that a write released may serve the next write. On errors such as `SQLITE_FULL` from a full disk, SQLite rolls the transaction back by itself, so the `COMMIT` or `ROLLBACK` that follows fails and sqlx keeps counting a transaction that is gone. Every later `BEGIN` on that connection would then be refused until the daemon restarts, so the pool closes it and opens a new one. The ping waits for the rollback that a dropped transaction queued on the connection.
+async fn left_no_transaction(conn: &mut SqliteConnection) -> Result<bool, sqlx::Error> {
+    conn.ping().await?;
+    Ok(!conn.is_in_transaction())
 }
 
 fn is_busy(error: &StoreError) -> bool {

@@ -1,18 +1,20 @@
 use super::super::resume::session_signal;
-use fold_core::cost::{HelperUsage, helper_total};
+use fold_core::cost::HelperUsage;
 
 use crate::services::agents::claude::{ClaudeMessage, measurement::TurnUsage};
 use crate::services::agents::workers::output::{LineEffect, RowChange, effect_of};
 
+/// `checks_mode` as [`effect_of`] takes it.
 pub(super) fn decode(
     line: &str,
     resumed: bool,
+    checks_mode: bool,
     usage: &mut TurnUsage,
 ) -> Result<(Option<bool>, LineEffect), serde_json::Error> {
     let message = ClaudeMessage::parse(line)?;
     let session = session_signal(&message, resumed);
     let helpers = usage.observe(&message);
-    let mut output = effect_of(message);
+    let mut output = effect_of(message, checks_mode);
     // A frame with no counts is no request the model answered.
     if let RowChange::Context { tokens, .. } = &output.change
         && *tokens > 0
@@ -25,8 +27,6 @@ pub(super) fn decode(
         output.change = RowChange::None;
     } else if let RowChange::TurnEnded { totals, .. } = &mut output.change {
         totals.context = usage.take_context();
-        totals.advisor = helpers.advisor.as_deref().and_then(helper_total);
-        totals.advisor_models = helpers.advisor.unwrap_or_default();
         // Subagent tokens cannot be attributed to the turn, so only its requests by model are kept. A turn that provably ran no subagent records zero, which tells it apart from a turn whose subagents are unknown.
         totals.subagent = helpers
             .subagent
@@ -34,13 +34,14 @@ pub(super) fn decode(
             .filter(|models| models.is_empty())
             .map(|_| HelperUsage::default());
         totals.subagent_models = helpers.subagent.unwrap_or_default();
+        totals.model_calls = helpers.model_calls;
     }
     Ok((session, output))
 }
 
 #[cfg(test)]
 mod tests {
-    use fold_core::cost::{HelperModel, HelperUsage, Tokens, TurnModel};
+    use fold_core::cost::{HelperModel, Tokens, TurnModel};
     use fold_core::stall::CallKind;
     use fold_core::turn_waits::TurnWait;
     use fold_store::agents::TurnTotals;
@@ -53,16 +54,16 @@ mod tests {
     fn lost_sessions_settle_without_charging_a_turn_but_interrupts_count() {
         let lost = r#"{"type":"result","subtype":"error_during_execution","session_id":"s","num_turns":0,"is_error":true}"#;
         let mut usage = TurnUsage::default();
-        let (session, output) = decode(lost, true, &mut usage).unwrap();
+        let (session, output) = decode(lost, true, true, &mut usage).unwrap();
         assert_eq!(session, Some(false));
         assert_eq!(output.activity, Activity::Settled);
         assert_eq!(output.change, RowChange::None);
-        let (session, fresh) = decode(lost, false, &mut usage).unwrap();
+        let (session, fresh) = decode(lost, false, true, &mut usage).unwrap();
         assert_eq!(session, Some(true));
         assert!(matches!(fresh.change, RowChange::TurnEnded { .. }));
 
         let interrupted = r#"{"type":"result","subtype":"error_during_execution","session_id":"s","num_turns":1,"is_error":true,"total_cost_usd":0.00613}"#;
-        let (session, output) = decode(interrupted, true, &mut usage).unwrap();
+        let (session, output) = decode(interrupted, true, true, &mut usage).unwrap();
         assert_eq!(session, Some(true));
         assert_eq!(output.activity, Activity::Settled);
         let RowChange::TurnEnded { totals, .. } = output.change else {
@@ -82,7 +83,7 @@ mod tests {
     #[test]
     fn a_partial_turn_can_wait_without_losing_its_usage() {
         let line = r#"{"type":"result","subtype":"success","session_id":"s","num_turns":1,"is_error":true,"result":"API Error: Can't reach the API server","total_cost_usd":0.00297035,"usage":{"input_tokens":8,"output_tokens":2,"cache_read_input_tokens":55,"cache_creation_input_tokens":12}}"#;
-        let (_, output) = decode(line, true, &mut TurnUsage::default()).unwrap();
+        let (_, output) = decode(line, true, true, &mut TurnUsage::default()).unwrap();
         let RowChange::TurnEnded { totals, error, .. } = output.change else {
             panic!("the wait must end this turn");
         };
@@ -105,26 +106,23 @@ mod tests {
     }
 
     #[test]
-    fn a_model_session_total_is_not_a_turn_or_advisor_total() {
+    fn a_model_session_total_is_not_a_turn_total() {
         let mut usage = TurnUsage::default();
         let assistant = r#"{"type":"assistant","message":{"id":"m","model":"unpriced","usage":{"output_tokens":1}}}"#;
         for _ in 0..2 {
-            decode(assistant, true, &mut usage).unwrap();
+            decode(assistant, true, true, &mut usage).unwrap();
         }
         let line = r#"{"type":"result","subtype":"success","session_id":"s","num_turns":1,"is_error":false,"total_cost_usd":2.4,
             "usage":{"input_tokens":2,"output_tokens":10,"cache_read_input_tokens":6,"cache_creation_input_tokens":0,"iterations":[
                 {"type":"message","input_tokens":2,"output_tokens":10,"cache_read_input_tokens":6,"cache_creation_input_tokens":0},
                 {"type":"advisor_message","input_tokens":1,"output_tokens":2,"cache_read_input_tokens":3,"cache_creation_input_tokens":0}
             ]},"modelUsage":{"unpriced":{"outputTokens":812,"costUSD":2.4}}}"#;
-        let (_, output) = decode(line, true, &mut usage).unwrap();
+        let (_, output) = decode(line, true, true, &mut usage).unwrap();
         let RowChange::TurnEnded { totals, .. } = output.change else {
             panic!("expected metered turn");
         };
         assert_eq!(totals.reported_micro_usd, 2_400_000);
         assert_eq!(totals.output_tokens, 10);
-        let advisor = totals.advisor.unwrap();
-        assert_eq!(advisor.calls, 1);
-        assert_eq!(advisor.tokens.output, 2);
         assert_eq!(totals.subagent, None);
     }
 
@@ -132,7 +130,7 @@ mod tests {
     fn nested_writes_and_all_their_results_are_separate_from_the_public_step() {
         let mut usage = TurnUsage::default();
         let line = r#"{"type":"assistant","parent_tool_use_id":"p","message":{"content":[{"type":"text","text":"private"},{"type":"tool_use","id":"a","name":"Read"},{"type":"tool_use","id":"b","name":"Bash","input":{"command":"private"}}]}}"#;
-        let (session, output) = decode(line, false, &mut usage).unwrap();
+        let (session, output) = decode(line, false, true, &mut usage).unwrap();
         assert_eq!(session, Some(true));
         assert_eq!(
             output.step.data("worker"),
@@ -157,7 +155,7 @@ mod tests {
             }
         );
         let line = r#"{"type":"user","parent_tool_use_id":"p","message":{"content":[{"type":"tool_result","tool_use_id":"b","is_error":true},{"type":"tool_result","tool_use_id":"a"}]}}"#;
-        let (session, output) = decode(line, false, &mut usage).unwrap();
+        let (session, output) = decode(line, false, true, &mut usage).unwrap();
         assert_eq!(session, None);
         assert_eq!(
             output.activity,
@@ -182,7 +180,7 @@ mod tests {
             .unwrap()
             .lines()
             .filter_map(
-                |line| match decode(line, false, &mut usage).unwrap().1.change {
+                |line| match decode(line, false, true, &mut usage).unwrap().1.change {
                     RowChange::TurnEnded { totals, .. } => Some(*totals),
                     _ => None,
                 },
@@ -191,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_consultation_splits_the_turn_by_model_and_names_the_advisor() {
+    fn a_recorded_turn_of_two_models_splits_by_model() {
         let [consult, interrupted] = ended("advisor_consult").try_into().unwrap();
         let opus = |cost, input, output, thinking| TurnModel {
             model: "claude-opus-5-5".to_owned(),
@@ -203,27 +201,7 @@ mod tests {
             },
             thinking_tokens: thinking,
         };
-        let advisor = Tokens {
-            input: 31_914,
-            output: 94,
-            ..Tokens::default()
-        };
-        assert_eq!(
-            consult.advisor,
-            Some(HelperUsage {
-                calls: 1,
-                tokens: advisor,
-            })
-        );
-        assert_eq!(
-            consult.advisor_models,
-            [HelperModel {
-                model: Some("claude-opus-5-5".to_owned()),
-                calls: 1,
-                tokens: Some(advisor),
-            }]
-        );
-        // The caller's own tokens leave the advisor's out; the per-model counts hold both.
+        // The probe's turn consulted an advisor on Opus: the caller's own tokens leave its tokens out, and the per-model counts and dollars hold both.
         assert_eq!(consult.input_tokens, 4);
         assert_eq!(consult.thinking_tokens, Some(0));
         assert_eq!(consult.models.len(), 2);
@@ -234,9 +212,7 @@ mod tests {
             &consult.models,
             consult.reported_micro_usd
         ));
-        // An interrupt measures no advisor, but its per-model counts still cover the turn's cost.
-        assert_eq!(interrupted.advisor, None);
-        assert!(interrupted.advisor_models.is_empty());
+        // An interrupt's per-model counts still cover the turn's cost.
         assert_eq!(interrupted.models.len(), 1);
         assert_eq!(
             interrupted.models[0].cost_micro_usd,
@@ -278,15 +254,6 @@ mod tests {
         // The session's running total grew from the interrupted turn's $0.13371898 of the process before.
         let (added, _) = fold_core::cost::session_turn(resumed.reported_micro_usd, 133_719);
         assert!(fold_core::cost::models_reconcile(&resumed.models, added));
-        assert_eq!(resumed.advisor, Some(HelperUsage::default()));
-    }
-
-    #[test]
-    fn a_launch_without_the_advisor_tool_reports_no_advisor_rows() {
-        let [off] = ended("advisor_off").try_into().unwrap();
-        assert_eq!(off.advisor, None);
-        assert!(off.advisor_models.is_empty());
-        assert_eq!(off.models.len(), 1);
     }
 
     #[test]
@@ -337,7 +304,7 @@ mod tests {
         let mut usage = TurnUsage::default();
         let result = r#"{"type":"result","subtype":"success","session_id":"s","num_turns":0,"is_error":false,"total_cost_usd":0,
             "usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}"#;
-        let (_, output) = decode(result, false, &mut usage).unwrap();
+        let (_, output) = decode(result, false, true, &mut usage).unwrap();
         let RowChange::TurnEnded { totals, .. } = output.change else {
             panic!("the result ends the turn");
         };
@@ -353,13 +320,13 @@ mod tests {
         let mut usage = TurnUsage::default();
         let nested = r#"{"type":"assistant","parent_tool_use_id":"toolu_agent","message":{"id":"msg_nested","model":"claude-haiku-5-5","usage":{"input_tokens":9,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":10}}}"#;
         for _ in 0..2 {
-            decode(nested, false, &mut usage).unwrap();
+            decode(nested, false, true, &mut usage).unwrap();
         }
         let result = r#"{"type":"result","subtype":"success","session_id":"s","num_turns":1,"is_error":false,"total_cost_usd":0.01,
             "usage":{"input_tokens":4,"output_tokens":20,"cache_read_input_tokens":50,"cache_creation_input_tokens":5,"iterations":[
                 {"type":"message","input_tokens":4,"output_tokens":20,"cache_read_input_tokens":50,"cache_creation_input_tokens":5}]},
             "subagent_stats":{"spawned":1,"completed":1,"failed":0,"killed":{}}}"#;
-        let (_, output) = decode(result, false, &mut usage).unwrap();
+        let (_, output) = decode(result, false, true, &mut usage).unwrap();
         let RowChange::TurnEnded { totals, .. } = output.change else {
             panic!("the result ends the turn");
         };

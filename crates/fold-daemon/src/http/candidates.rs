@@ -754,7 +754,7 @@ pub enum GoalHistoryKind {
     PlanReturned,
     Achieved,
     Regression,
-    /// A person moved a task into or out of one of the goal's milestones; `transfer` names both sides.
+    /// A person or the main agent moved a task into or out of one of the goal's milestones; `transfer` names both sides and `actor` who moved it.
     TaskTransferred,
 }
 
@@ -792,7 +792,7 @@ pub struct GoalHistoryPlan {
     pub route: Option<PlanRouteView>,
 }
 
-/// A person's move of a task between milestones, as a goal's history names it.
+/// A move of a task between milestones, by a person or the main agent, as a goal's history names it.
 #[derive(Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
 pub struct GoalHistoryTransfer {
     #[schema(value_type = String, example = "T-4")]

@@ -291,6 +291,10 @@ async fn an_area_lead_starts_task_workers_only_for_tasks_of_its_own_area() {
     for (run, ttl) in [(&lead_run, "1h"), (&task_worker_run, "5m")] {
         assert_eq!(run.env["CLAUDE_CODE_PROMPT_CACHE_TTL"], ttl);
         assert_eq!(run.env["CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL"], ttl);
+        assert_eq!(
+            run.env["FOLD_DAEMON_CHILD"], "1",
+            "a worker's fld never starts a daemon"
+        );
         for name in [
             "FOLD_SERVICE",
             "INVOCATION_ID",
@@ -1197,11 +1201,11 @@ async fn a_human_defines_areas_and_starts_and_stops_leads_over_http() {
     assert_eq!(
         listed["roles"],
         json!([
-            {"role": "area_lead", "runtime": "claude", "cache_ttl": "1h", "model": null, "effort": null},
-            {"role": "review_lead", "runtime": "claude", "cache_ttl": "1h", "model": null, "effort": null},
-            {"role": "task_worker", "runtime": "claude", "cache_ttl": "5m", "model": null, "effort": null},
-            {"role": "reviewer", "runtime": "claude", "cache_ttl": "5m", "model": null, "effort": null},
-            {"role": "main", "runtime": "claude", "cache_ttl": "1h", "model": null, "effort": null},
+            {"role": "area_lead", "runtime": "claude", "runtime_choices": ["claude", "omp"], "cache_ttl": "1h", "model": null, "effort": null},
+            {"role": "review_lead", "runtime": "claude", "runtime_choices": ["claude", "omp"], "cache_ttl": "1h", "model": null, "effort": null},
+            {"role": "task_worker", "runtime": "claude", "runtime_choices": ["claude", "omp"], "cache_ttl": "5m", "model": null, "effort": null},
+            {"role": "reviewer", "runtime": "claude", "runtime_choices": ["claude", "omp"], "cache_ttl": "5m", "model": null, "effort": null},
+            {"role": "main", "runtime": "claude", "runtime_choices": ["claude", "omp"], "cache_ttl": "1h", "model": null, "effort": null},
         ])
     );
     let config = std::path::Path::new(harness.root()).join(".fold/config.toml");
@@ -2227,6 +2231,58 @@ async fn a_task_worker_that_cannot_reach_fold_keeps_its_claim_until_a_daemon_sta
 }
 
 #[tokio::test]
+async fn a_worker_that_claude_code_runs_outside_auto_mode_fails_keeps_its_claim_and_a_daemon_start_resumes_it()
+ {
+    let mut fake = FakeClaude::new("default_mode");
+    let turns = tempfile::TempDir::new().unwrap();
+    let turn = writable_turn(&mut fake, &turns, "default_mode");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    areas(&harness).await;
+    give_role(
+        &harness.handle.store,
+        "backend",
+        Role::AreaLead,
+        Some("web"),
+    )
+    .await;
+    let started = harness
+        .call(
+            "backend",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"]}),
+        )
+        .await;
+    assert_eq!(started["worker"]["name"], "web-worker", "{started}");
+
+    let failed = until_state(&harness, "web-worker", WorkerState::Failed).await;
+    assert_eq!(
+        failed.failed_reason.as_deref(),
+        Some("claude_permission_mode")
+    );
+    assert_eq!(failed.turns, 0, "no edit of the turn waited for a person");
+    let runs = fake.runs_of("web-worker");
+    assert_eq!(runs[0].flag("--permission-mode"), Some("auto"));
+    let questions = fold_store::agents::questions_of_worker(harness.handle.store.read(), failed.id)
+        .await
+        .unwrap();
+    assert!(questions.is_empty(), "{questions:?}");
+    let view = harness.call(MAIN, "get_task", json!({"id": "T-1"})).await;
+    assert_eq!(view["claim"]["holder"], "web-worker", "{view}");
+
+    std::fs::copy(crate::workers_support::fixture("result"), &turn).unwrap();
+    harness.restart().await;
+    let runs = until_runs(&fake, "web-worker", 2, 2).await;
+    assert_eq!(runs[1].flag("--resume"), Some(failed.session_id.as_str()));
+    assert!(
+        runs[1].stdin[1].contains("outside auto mode") && !runs[1].stdin[1].contains("MCP"),
+        "{:?}",
+        runs[1].stdin
+    );
+    until_state(&harness, "web-worker", WorkerState::Idle).await;
+}
+
+#[tokio::test]
 async fn a_daemon_start_during_a_pause_leaves_a_worker_that_could_not_reach_fold_to_the_resume() {
     let mut fake = FakeClaude::new("mcp_failed");
     let turns = tempfile::TempDir::new().unwrap();
@@ -2430,6 +2486,7 @@ async fn a_worker_whose_fold_server_failed_ends_failed_and_asks_for_a_restart() 
             "model_unreachable": false,
             "waits_for": null,
             "parked_by": null,
+            "work_moved_on": false,
         })
     );
     assert_eq!(
@@ -2771,7 +2828,7 @@ async fn a_worker_whose_turns_reach_no_model_shows_the_error_and_asks_a_human() 
         .unwrap();
     assert_eq!(
         process,
-        json!({"state": "idle", "failed_reason": null, "last_error": error, "model_unreachable": true, "waits_for": null, "parked_by": null})
+        json!({"state": "idle", "failed_reason": null, "last_error": error, "model_unreachable": true, "waits_for": null, "parked_by": null, "work_moved_on": false})
     );
 
     nudge().await;

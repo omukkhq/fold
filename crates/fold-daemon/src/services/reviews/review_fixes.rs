@@ -29,6 +29,7 @@ use super::pending_fixes::{fix_pending, tell_reviewer};
 use super::proposals::{ProposalDetail, mark_checks_change, require_open_or, usable_workspace};
 use super::verdicts::require_version;
 use super::{ReviewError, ReviewService};
+use crate::services::agents::reviewer::{ReviewGuard, wrong_session};
 use crate::services::agents::{actor_worker, worker_not_found};
 use crate::services::events::EventBuffer;
 use crate::services::tasks::{recompute, worker_row};
@@ -72,6 +73,20 @@ impl ReviewService {
     pub async fn submit_review_fix(
         &self,
         actor: &Actor,
+        proposal: ProposalId,
+        version: u32,
+        fixes: &[ReviewFix],
+        checks: &str,
+        intent: ProposalIntent,
+    ) -> Result<FixOutcome, ReviewError> {
+        self.submit_authorized_review_fix((actor, None), proposal, version, fixes, checks, intent)
+            .await
+    }
+
+    /// [`ReviewService::submit_review_fix`] with the `guard` of a supervised omp reviewer's call: the write that makes the fix, holds it as pending or starts its checks checks the guard on the writer's snapshot, as a verdict's write does, and an omp worker's fix without one is refused.
+    pub(crate) async fn submit_authorized_review_fix(
+        &self,
+        (actor, guard): (&Actor, Option<&ReviewGuard>),
         proposal: ProposalId,
         version: u32,
         fixes: &[ReviewFix],
@@ -164,7 +179,16 @@ impl ReviewService {
                 drop(fixed);
                 job.fix = Some(fix);
                 return self
-                    .start_fix_run(actor, &row, &checkout, base, tree, &evidence, &intent, job)
+                    .start_fix_run(
+                        (actor, guard),
+                        &row,
+                        &checkout,
+                        base,
+                        tree,
+                        &evidence,
+                        &intent,
+                        job,
+                    )
                     .await;
             }
         };
@@ -186,11 +210,28 @@ impl ReviewService {
         };
         let clock = &*self.clock;
         let mut buffer = EventBuffer::new();
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("review_fix_before_write");
         let written = self
             .store
             .write(async |tx| {
                 let version_at = crate::services::start_ordered_now(tx, clock).await?;
-                fix_in_tx(tx, &mut buffer, &input, version_at).await
+                check_guard(tx, actor, guard, proposal, version).await?;
+                let written = fix_in_tx(tx, &mut buffer, &input, version_at).await?;
+                if let Some(guard) = guard {
+                    guard.check_live()?;
+                }
+                // An omp reviewer reviews one pinned version in each turn, so the fixed version reaches it in a turn that fold's message starts; a Claude Code reviewer goes on in its own turn.
+                if let FixWrite::Made(made) = &written
+                    && agents::routes::is_omp_reviewer(tx.conn(), &reviewer.agent).await?
+                {
+                    let body = format!(
+                        "fold made your review fix of v{} of {proposal} as v{}; review and approve it with submit_review.",
+                        made.from_version, made.version
+                    );
+                    tell_reviewer(tx, &mut buffer, &worker.name, row.task, proposal, &body, version_at).await?;
+                }
+                Ok::<_, ReviewError>(written)
             })
             .await?;
         drop(fixed);
@@ -227,7 +268,7 @@ impl ReviewService {
     )]
     async fn start_fix_run(
         &self,
-        actor: &Actor,
+        (actor, guard): (&Actor, Option<&ReviewGuard>),
         row: &ProposalRow,
         checkout: &WorkspaceRow,
         base: RevisionId,
@@ -245,6 +286,7 @@ impl ReviewService {
         let run = self
             .store
             .write(async |tx| {
+                check_guard(tx, actor, guard, proposal, fix.version).await?;
                 let row = open_to_fix(reviews::get_proposal(tx.conn(), proposal).await?, proposal)?;
                 let holder = reviews::unreleased_review_claim(tx.conn(), proposal).await?;
                 let standing = agents::standing_of(tx.conn(), actor).await?;
@@ -274,7 +316,11 @@ impl ReviewService {
                     },
                     slot: ticket.position(),
                 };
-                insert_proposal_run(tx, &mut buffer, &new, now).await
+                let run = insert_proposal_run(tx, &mut buffer, &new, now).await?;
+                if let Some(guard) = guard {
+                    guard.check_live()?;
+                }
+                Ok::<_, ReviewError>(run)
             })
             .await?;
         ticket.bind(run.id);
@@ -694,6 +740,26 @@ pub(super) async fn fix_in_tx(
         changeset: changeset.id,
         checkpoint: checkpoint.id,
     }))
+}
+
+/// Refuses a fix of `version` whose omp reviewer's `guard` no longer holds on the writer's snapshot, and the fix of an omp worker that comes without a guard.
+async fn check_guard(
+    tx: &mut WriteTx,
+    actor: &Actor,
+    guard: Option<&ReviewGuard>,
+    proposal: ProposalId,
+    version: u32,
+) -> Result<(), ReviewError> {
+    if let Some(guard) = guard {
+        guard
+            .check_decision(tx.conn(), actor, proposal, version)
+            .await?;
+    } else if let Actor::Agent(agent) = actor
+        && agents::routes::is_omp(tx.conn(), &agent.agent).await?
+    {
+        return Err(wrong_session().into());
+    }
+    Ok(())
 }
 
 /// [`require_open_or`] with the next step of a reviewer, which opens no proposal.

@@ -18,6 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
+use fold_core::layout::DAEMON_CHILD_ENV;
 pub use fold_daemon::http::actor::HUMAN_HEADER;
 use fold_daemon::mcp::handshake::{Answer, Hello, HelloOptions, MAX_LINE};
 
@@ -31,8 +32,12 @@ const MAX_BACKOFF: Duration = Duration::from_millis(200);
 pub enum ClientError {
     #[error("cannot tell who you are: set FOLD_HUMAN")]
     HumanUnknown,
-    #[error("no daemon listens on {}", path.display())]
-    NoDaemon { path: PathBuf },
+    #[error("no daemon listens on {}{}", path.display(), if *daemon_child { DAEMON_CHILD_HINT } else { "" })]
+    NoDaemon {
+        path: PathBuf,
+        /// The process runs where a daemon started it (see [`DAEMON_CHILD_ENV`]), so it started none.
+        daemon_child: bool,
+    },
     #[error("the name in FOLD_HUMAN or USER cannot go in a header")]
     HumanInvalid,
     #[error("the daemon did not open {} within 10 seconds", path.display())]
@@ -70,6 +75,22 @@ impl ClientError {
 
 fn io_error(context: &'static str) -> impl FnOnce(io::Error) -> ClientError {
     ClientError::io(context)
+}
+
+/// What an `fld` that a daemon started tells about a daemon that is gone: the worker or the check it runs in cannot start one, and a person can.
+const DAEMON_CHILD_HINT: &str = "; the daemon that started this worker or check has ended, and fold starts no daemon from inside one: ask a person to run `fld restart` in the project folder, which starts the daemon and resumes its workers";
+
+/// Whether this process runs where a daemon started it: in a worker, the supervised main or a check command, or a command one of them runs.
+pub fn daemon_child() -> bool {
+    std::env::var_os(DAEMON_CHILD_ENV).is_some_and(|value| !value.is_empty())
+}
+
+/// The binary a client starts as the daemon: this `fld`, except in a process a daemon started, which never starts one (see [`DAEMON_CHILD_ENV`]).
+pub fn daemon_exe() -> io::Result<Option<PathBuf>> {
+    if daemon_child() {
+        return Ok(None);
+    }
+    std::env::current_exe().map(Some)
 }
 
 /// Where the daemon is, and how to start it when it is not running.
@@ -155,6 +176,7 @@ pub async fn connect(config: &ClientConfig) -> Result<UnixStream, ClientError> {
     let Some(fold_exe) = config.fold_exe.clone() else {
         return Err(ClientError::NoDaemon {
             path: config.socket.clone(),
+            daemon_child: daemon_child(),
         });
     };
     let config = config.clone();
@@ -549,7 +571,24 @@ mod tests {
         };
         let error = request(DaemonClient::new(config("none.sock"), None)).await;
         assert!(matches!(error, ClientError::NoDaemon { .. }), "{error}");
-        assert!(error.to_string().ends_with("none.sock"));
+        // A run inside a fold check carries the daemon's marker, which adds the hint after the path.
+        assert!(error.to_string().contains("none.sock"), "{error}");
+        let child = ClientError::NoDaemon {
+            path: "/run/fold.sock".into(),
+            daemon_child: true,
+        };
+        assert!(
+            child
+                .to_string()
+                .starts_with("no daemon listens on /run/fold.sock; ")
+                && child.to_string().contains("`fld restart`"),
+            "{child}"
+        );
+        let person = ClientError::NoDaemon {
+            path: "/run/fold.sock".into(),
+            daemon_child: false,
+        };
+        assert_eq!(person.to_string(), "no daemon listens on /run/fold.sock");
 
         let _listener =
             std::os::unix::net::UnixListener::bind(dir.path().join("live.sock")).unwrap();

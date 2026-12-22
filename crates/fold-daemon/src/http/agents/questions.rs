@@ -153,6 +153,8 @@ pub enum NeedsYouItemKind {
     CleanupFailed,
     /// The worker `agent` failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. Starting it again fails the same way until the daemon runs the installed fld; `reason` says what the human does. A daemon start resumes the worker once fld is there. The item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read; `reason` says to add the account or choose another, then to message the worker, which resumes it.
     WorkerUnreachable,
+    /// The worker `agent`, which a person moved to another runtime, failed to start on it: `runtime` names that runtime, `from_runtime` and `from_model` the ones it ran before, `title` the failure's code and `reason` what the human does. fold kept its claims, tasks and proposals and never moves it back by itself; its `switch_back` action does on a person's word. The failure's own item, such as a `worker_unreachable`, can wait next to it. The item ends when the worker runs again.
+    RuntimeMoveFailed,
     /// The worker `agent` repeatedly failed before reaching the model; `title` holds its error and `reason` what to check. With a null `agent`, `agents` names the workers waiting for the same provider and account to answer.
     WorkerModelUnreachable,
     /// The worker `agent` failed because the daemon found no `claude` on the `PATH` it gives workers, which it reads from the user's login shell at its start. `reason` says what the human does; a daemon start resumes the worker, and the item ends when the worker runs again.
@@ -242,6 +244,8 @@ pub enum NeedsYouActionKind {
     RunSetupAgain,
     /// Let task workers start despite the failed setup preflight, as `POST /api/v1/projects/{slug}/setup-preflight/override` does.
     LetStartsContinue,
+    /// Set the role of the worker `agent` back to `from_runtime` and `from_model` with `PUT /api/v1/projects/{slug}/agent-settings`, continue the worker with them through `POST /api/v1/projects/{slug}/workers/{name}/apply-settings`, then start it again with `POST /api/v1/projects/{slug}/workers/{name}/restart`.
+    SwitchBack,
 }
 
 /// One action of an item.
@@ -271,6 +275,10 @@ impl From<NeedsYouAction> for NeedsYouActionEntry {
             },
             NeedsYouAction::LetStartsContinue => Self {
                 action: NeedsYouActionKind::LetStartsContinue,
+                account: None,
+            },
+            NeedsYouAction::SwitchBack => Self {
+                action: NeedsYouActionKind::SwitchBack,
                 account: None,
             },
         }
@@ -379,6 +387,14 @@ pub struct NeedsYouEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "omp")]
     pub runtime: Option<super::workers::WorkerRuntime>,
+    /// The runtime a `runtime_move_failed` worker ran before the move; absent for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "claude")]
+    pub from_runtime: Option<super::workers::WorkerRuntime>,
+    /// The model a `runtime_move_failed` worker ran before the move, absent for its role default and for every other kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "sonnet")]
+    pub from_model: Option<String>,
     /// The current project selection for this provider, empty if none. Sent for `usage_limit` and `login_refused`.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "work-b")]
@@ -447,6 +463,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             NeedsYouKind::SetupPreflightFailed => NeedsYouItemKind::SetupPreflightFailed,
             NeedsYouKind::CleanupFailed => NeedsYouItemKind::CleanupFailed,
             NeedsYouKind::WorkerUnreachable => NeedsYouItemKind::WorkerUnreachable,
+            NeedsYouKind::RuntimeMoveFailed => NeedsYouItemKind::RuntimeMoveFailed,
             NeedsYouKind::WorkerModelUnreachable => NeedsYouItemKind::WorkerModelUnreachable,
             NeedsYouKind::ClaudeNotFound => NeedsYouItemKind::ClaudeNotFound,
             NeedsYouKind::NotifyTargetOff => NeedsYouItemKind::NotifyTargetOff,
@@ -507,6 +524,8 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             action: item.action.map(crate::http::tasks::PersonAction::from),
             provider: item.provider,
             runtime: item.runtime.map(Into::into),
+            from_runtime: item.from_runtime.map(Into::into),
+            from_model: item.from_model,
             selected_account: matches!(
                 item.kind,
                 NeedsYouKind::LoginRefused | NeedsYouKind::UsageLimit

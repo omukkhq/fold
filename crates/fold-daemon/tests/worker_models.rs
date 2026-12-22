@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use axum::http::{Method, StatusCode};
-use fold_core::roles::{DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL};
+use fold_core::roles::{DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL};
 use fold_core::{AgentName, WorkerState, codes};
 use fold_daemon::services::agents::claude::ClaudeVersion;
 use fold_store::agents::{WorkerProcessRow, routes};
@@ -369,27 +369,9 @@ async fn a_task_worker_start_whose_tasks_name_different_models_is_refused_and_st
 }
 
 #[tokio::test]
-async fn the_advisor_reaches_the_settings_of_a_claude_code_that_takes_it_and_never_an_older_one() {
-    let table = [
-        (Some(ClaudeVersion::new(2, 1, 337)), Some(DEFAULT_ADVISOR)),
-        (Some(ClaudeVersion::new(2, 1, 335)), Some(DEFAULT_ADVISOR)),
-        (Some(ClaudeVersion::new(2, 1, 334)), None),
-        (None, None),
-    ];
-    for (version, expected) in table {
-        let (fake, mut h) = project(version).await;
-        let start = json!({"role": "area_lead", "area": "web", "model": "sonnet"});
-        lead_after_its_turn(&fake, &mut h, start).await;
-        let run = fake.runs_of(LEAD).remove(0);
-        assert_eq!(advisor_of(&run).as_deref(), expected, "{version:?}");
-        assert!(!run.has("--advisor"), "{:?}", run.args);
-    }
-}
-
-#[tokio::test]
-async fn an_advisor_opt_out_overrides_inherited_settings_only_for_its_own_role() {
+async fn no_worker_gets_an_advisor_and_each_launch_turns_the_advisor_tool_off() {
     let mut fake = FakeClaude::new("result");
-    fake.launcher.claude_version = Some(ClaudeVersion::new(2, 1, 337));
+    fake.launcher.claude_version = Some(ClaudeVersion::new(2, 1, 352));
     fake.launcher.env.push((DISABLE_ADVISOR.into(), "0".into()));
     let (fake, mut h) = project_with(fake).await;
     let parent = std::env::var_os(DISABLE_ADVISOR);
@@ -397,159 +379,12 @@ async fn an_advisor_opt_out_overrides_inherited_settings_only_for_its_own_role()
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     let inherited = r#"{"advisorModel":"opus"}"#;
     std::fs::write(&settings, inherited).unwrap();
-    write_config(&h, "[roles.area_lead]\nadvisor_enabled = false\n");
-    h.call(
-        MAIN,
-        "update_area",
-        json!({"name": "web", "advisor": "fable", "model": "sonnet"}),
-    )
-    .await;
-    lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
-    let lead = fake.runs_of(LEAD).remove(0);
-    assert_eq!(lead.env[DISABLE_ADVISOR], "1");
-    assert_eq!(advisor_of(&lead), None);
-    assert!(!lead.has("--advisor"));
-    assert_eq!(lead.flag("--model"), Some("sonnet"));
-
-    let started = h
-        .call(
-            LEAD,
-            "start_worker",
-            json!({"role": "task_worker", "tasks": ["T-1"]}),
-        )
-        .await;
-    let name = started["worker"]["name"].as_str().unwrap();
-    let worker = until_runs(&fake, name, 1).await.remove(0);
-    assert_eq!(worker.env[DISABLE_ADVISOR], "0");
-    assert_eq!(advisor_of(&worker).as_deref(), Some("fable"));
-    assert_eq!(worker.flag("--model"), Some("sonnet"));
-    assert_eq!(std::env::var_os(DISABLE_ADVISOR), parent);
-    assert_eq!(std::fs::read_to_string(settings).unwrap(), inherited);
-    // Each launch records whether it turned the advisor off, which a missing advisor alone cannot tell.
-    for (agent, disabled, advisor) in [(LEAD, true, None), (name, false, Some("fable"))] {
-        let row = until_state(&h, agent, WorkerState::Idle).await;
-        let route = routes::latest(h.handle.store.read(), row.id, &row.session_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (route.advisor_disabled, route.advisor.as_deref()),
-            (disabled, advisor),
-            "{agent}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn the_advisor_switch_is_read_again_at_restart_and_resume() {
-    let (fake, mut h) = project(Some(ClaudeVersion::new(2, 1, 337))).await;
-    let start = json!({"role": "area_lead", "area": "web", "model": "opus"});
-    lead_after_its_turn(&fake, &mut h, start.clone()).await;
-    let off = "[roles.area_lead]\nadvisor_enabled = false\n";
-    write_config(&h, off);
-    let first = fake.runs_of(LEAD).remove(0);
-    assert_eq!(advisor_of(&first).as_deref(), Some(DEFAULT_ADVISOR));
-    restart(&h).await;
-    let runs = until_runs(&fake, LEAD, 2).await;
-    assert_eq!(runs[1].env[DISABLE_ADVISOR], "1");
-    assert_eq!(advisor_of(&runs[1]), None);
-    assert_eq!(runs[1].flag("--model"), Some("opus"));
-    until_state(&h, LEAD, WorkerState::Idle).await;
-
-    stop(&h).await;
+    // An old config's advisor keys open and change nothing.
     write_config(
         &h,
-        "[roles.area_lead]\nadvisor_enabled = true\nadvisor = \"fable\"\n",
-    );
-    h.call(MAIN, "start_worker", start.clone()).await;
-    let runs = until_runs(&fake, LEAD, 3).await;
-    assert!(runs[2].has("--resume"));
-    assert_eq!(
-        runs[2].env.get(DISABLE_ADVISOR),
-        first.env.get(DISABLE_ADVISOR)
-    );
-    assert_eq!(advisor_of(&runs[2]).as_deref(), Some("fable"));
-    until_state(&h, LEAD, WorkerState::Idle).await;
-
-    stop(&h).await;
-    write_config(&h, off);
-    h.call(MAIN, "start_worker", start).await;
-    let runs = until_runs(&fake, LEAD, 4).await;
-    assert!(runs[3].has("--resume"));
-    assert_eq!(runs[3].env[DISABLE_ADVISOR], "1");
-    assert_eq!(advisor_of(&runs[3]), None);
-    assert!(!runs[3].has("--advisor"));
-}
-
-#[tokio::test]
-async fn enabling_the_role_advisor_does_not_override_a_host_disable() {
-    let mut fake = FakeClaude::new("result");
-    fake.launcher.claude_version = Some(ClaudeVersion::new(2, 1, 337));
-    fake.launcher.env.push((DISABLE_ADVISOR.into(), "1".into()));
-    let (fake, mut h) = project_with(fake).await;
-    write_config(
-        &h,
-        "[roles.area_lead]\nadvisor_enabled = true\nmodel = \"sonnet\"\n",
+        "[roles.area_lead]\nadvisor = \"fable\"\nadvisor_enabled = true\n[roles.task_worker]\nadvisor = \"claude-opus-5-5\"\n",
     );
     lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
-    let run = fake.runs_of(LEAD).remove(0);
-    assert_eq!(run.env[DISABLE_ADVISOR], "1");
-    // The launch records the advisor as off, as Claude Code runs it, and names none.
-    assert_eq!(advisor_of(&run), None);
-    let row = until_state(&h, LEAD, WorkerState::Idle).await;
-    let route = routes::latest(h.handle.store.read(), row.id, &row.session_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!((route.advisor_disabled, route.advisor), (true, None));
-}
-
-#[tokio::test]
-async fn a_role_and_an_area_advisor_reach_the_restart() {
-    let (fake, mut h) = project(Some(ClaudeVersion::new(2, 1, 337))).await;
-    let start = json!({"role": "area_lead", "area": "web", "model": "sonnet"});
-    lead_after_its_turn(&fake, &mut h, start).await;
-    // Each launch writes the worker's settings file again, so it is read before the restart.
-    let first = fake.runs_of(LEAD).remove(0);
-    assert_eq!(advisor_of(&first).as_deref(), Some(DEFAULT_ADVISOR));
-    write_config(&h, "[roles.area_lead]\nadvisor = \"claude-opus-5-5\"\n");
-    restart(&h).await;
-    let runs = until_runs(&fake, LEAD, 2).await;
-    assert_eq!(advisor_of(&runs[1]).as_deref(), Some("claude-opus-5-5"));
-    until_state(&h, LEAD, WorkerState::Idle).await;
-    // The area's advisor comes before the role's.
-    h.call(
-        MAIN,
-        "update_area",
-        json!({"name": "web", "advisor": "claude-fable-5-2"}),
-    )
-    .await;
-    restart(&h).await;
-    let runs = until_runs(&fake, LEAD, 3).await;
-    assert_eq!(advisor_of(&runs[2]).as_deref(), Some("claude-fable-5-2"));
-}
-
-#[tokio::test]
-async fn a_worker_on_its_advisor_model_runs_without_one_and_a_weaker_worker_keeps_it() {
-    let (fake, mut h) = project(Some(ClaudeVersion::new(2, 1, 337))).await;
-    let settings = Path::new(h.root()).join(".claude/settings.json");
-    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    std::fs::write(&settings, r#"{"advisorModel":"opus"}"#).unwrap();
-    lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
-    let lead = fake.runs_of(LEAD).remove(0);
-    assert_eq!(lead.flag("--model"), Some(DEFAULT_LEAD_MODEL));
-    assert_eq!(DEFAULT_LEAD_MODEL, DEFAULT_ADVISOR);
-    assert_eq!(advisor_of(&lead), None);
-    assert_eq!(lead.env[DISABLE_ADVISOR], "1");
-    let row = worker(&h, LEAD).await;
-    let route = fold_store::agents::routes::latest(h.handle.store.read(), row.id, &row.session_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(route.model.as_deref(), Some(DEFAULT_LEAD_MODEL));
-    // The launch turned the advisor tool off, so its route records that and not only the missing advisor.
-    assert_eq!((route.advisor_disabled, route.advisor), (true, None));
-
     let started = h
         .call(
             LEAD,
@@ -558,19 +393,25 @@ async fn a_worker_on_its_advisor_model_runs_without_one_and_a_weaker_worker_keep
         )
         .await;
     let name = started["worker"]["name"].as_str().unwrap().to_owned();
-    let run = until_runs(&fake, &name, 1).await.remove(0);
-    assert_eq!(run.flag("--model"), Some(DEFAULT_TASK_WORKER_MODEL));
-    assert_eq!(advisor_of(&run).as_deref(), Some(DEFAULT_ADVISOR));
-    assert_eq!(run.env.get(DISABLE_ADVISOR), None);
-    let row = until_state(&h, &name, WorkerState::Idle).await;
-    let route = fold_store::agents::routes::latest(h.handle.store.read(), row.id, &row.session_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (route.advisor_disabled, route.advisor.as_deref()),
-        (false, Some(DEFAULT_ADVISOR))
-    );
+    until_runs(&fake, &name, 1).await;
+    restart(&h).await;
+    until_runs(&fake, LEAD, 2).await;
+    for agent in [LEAD, name.as_str()] {
+        for run in fake.runs_of(agent) {
+            assert_eq!(run.env[DISABLE_ADVISOR], "1", "{agent}");
+            assert_eq!(advisor_of(&run), None, "{agent}");
+            assert!(!run.has("--advisor"), "{:?}", run.args);
+        }
+        // The route records that the launch turned the advisor off, so its turns count no advisor call.
+        let row = until_state(&h, agent, WorkerState::Idle).await;
+        let route = routes::latest(h.handle.store.read(), row.id, &row.session_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(route.advisor_disabled, "{agent}");
+    }
+    assert_eq!(std::env::var_os(DISABLE_ADVISOR), parent);
+    assert_eq!(std::fs::read_to_string(settings).unwrap(), inherited);
 }
 
 /// The effort the latest launch of `agent`'s current session recorded.
@@ -624,14 +465,14 @@ async fn each_role_passes_its_own_effort_on_start_restart_and_resume_and_records
     until_state(&h, LEAD, WorkerState::Idle).await;
     assert_eq!(recorded_effort(&h, LEAD).await, Some(Effort::High));
 
-    // Without an effort fold passes none and records the runtime's default.
+    // Without an effort fold passes its default and records it.
     stop(&h).await;
     write_config(&h, "");
     h.call(MAIN, "start_worker", start).await;
     let runs = until_runs(&fake, LEAD, 4).await;
-    assert!(!runs[3].has("--effort"));
+    assert_eq!(runs[3].flag("--effort"), Some("medium"));
     until_state(&h, LEAD, WorkerState::Idle).await;
-    assert_eq!(recorded_effort(&h, LEAD).await, None);
+    assert_eq!(recorded_effort(&h, LEAD).await, Some(Effort::DEFAULT));
 }
 
 #[tokio::test]

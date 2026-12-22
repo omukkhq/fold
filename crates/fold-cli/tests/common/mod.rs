@@ -63,6 +63,11 @@ impl Session {
         assert!(!failed, "{tool}: {body}");
         body
     }
+
+    /// Ends the session, as a closed terminal ends `fld claude`'s.
+    pub async fn close(&mut self) {
+        self.0.close().await.unwrap();
+    }
 }
 
 /// Writes `stdin` to the child and closes it. A hook may exit before it reads its input, as `fld hook` does without `FOLD_AGENT`, so a broken pipe is accepted; any other write error fails the test.
@@ -160,8 +165,16 @@ impl Host {
             // Inside a Claude Code session these name that session's inbox, and an adapter started here would push the test daemon's messages into it.
             .env_remove("CLAUDE_CODE_MESSAGING_SOCKET")
             .env_remove("CLAUDE_CODE_MESSAGING_TOKEN")
+            // The same for the inbox of an omp main window, whose `fld` also puts the person's own folders back in place of this host's.
+            .env_remove("FOLD_OMP_INBOX")
+            .env_remove("FOLD_OMP_INBOX_KEY")
+            .env_remove("FOLD_OMP_HOST_DIRS")
+            // A fold worker has the socket of the daemon that started it here, and `fld mcp`, `fld hook` and `fld claude` take it before this host's runtime folder.
+            .env_remove("FOLD_SOCKET")
             // The service files set this marker, and a daemon run as a service passes it to every process it starts, check commands too. A daemon started here would then report itself as the service.
             .env_remove("FOLD_SERVICE")
+            // A daemon sets this for its workers and check commands, whose `fld` never starts a daemon, and a test run inside one would start none here.
+            .env_remove("FOLD_DAEMON_CHILD")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

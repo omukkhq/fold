@@ -42,6 +42,8 @@ export const keys = {
     tasks: string,
   ) => [slug, "adoption-preview", goal, milestone, tasks] as const,
   task: (slug: string, task: string) => [slug, "task", task] as const,
+  taskOwnership: (slug: string, task: string) =>
+    [slug, "task", task, "ownership"] as const,
   activity: (slug: string) => [slug, "activity"] as const,
   /** A comparison without `from` is a state against its base. `from` sits at index 2 and `to` at index 3 of both diff keys, where the event stream finds the diffs a change makes stale. */
   comparison: (slug: string, from: string | undefined, to: string) =>

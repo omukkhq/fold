@@ -214,6 +214,7 @@ impl Daemon {
             nice: checks.nice,
             ..launcher
                 .with_own_binary()
+                .with_socket(&config.socket)
                 .with_tools(crate::mcp::tool_schema_hashes())
         };
         if let Some(dir) = launcher.accounts.clone() {

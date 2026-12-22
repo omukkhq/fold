@@ -6,8 +6,8 @@ use fold_core::dag::Dag;
 use fold_core::readiness::{Candidate, ready_order, unblock_count};
 use fold_core::requests::RequestState;
 use fold_core::roles::{
-    CatchUpFacts, FLD_MISSING, MainCatchUp, Role, StartFacts, catch_up_turn, first_turn,
-    main_catch_up_turn, needs_restart,
+    CLAUDE_PERMISSION_MODE, CatchUpFacts, FLD_MISSING, MainCatchUp, Role, StartFacts,
+    catch_up_turn, first_turn, main_catch_up_turn, needs_restart,
 };
 use fold_core::{AgentName, AreaName, ProposalId, RequestId, WorkerName, WorkerState};
 use fold_store::agents::{self, WorkerProcessRow};
@@ -32,6 +32,19 @@ pub const UNREAD_AFTER_RESTART: &str =
 
 /// The turn of a worker that could not reach fold, which a daemon start resumed. Its claims stayed with it, but their leases ran on.
 pub const MCP_RETRY_TURN: &str = "fold resumed you after your fold MCP server failed to start or connect, so your last turn may have run without the fold tools. You kept your claims, but a lease can have expired while you waited: check your claims before you continue. Check your inbox and your workspace, then continue your work.";
+
+/// The first turn of a worker that a start resumes after Claude Code ran it outside auto mode.
+pub const MODE_RETRY_TURN: &str = "fold resumed you after Claude Code started your last turn outside auto mode, so fold stopped that turn before its first call. You kept your claims, but a lease can have expired while you waited: check your claims before you continue. Check your inbox and your workspace, then continue your work.";
+
+/// The first turn of a worker that a start resumes after a failure that [`needs_restart`] names.
+fn retry_turn(row: &WorkerProcessRow) -> String {
+    if row.failed_reason.as_deref() == Some(CLAUDE_PERMISSION_MODE) {
+        MODE_RETRY_TURN
+    } else {
+        MCP_RETRY_TURN
+    }
+    .to_owned()
+}
 
 /// What comes before the own work that a start of a row tells when the row's earlier process may have had its notices.
 pub const OWN_WORK_AGAIN: &str = "fold tells you this work again because your earlier process ended before fold knew whether it read the notices of the work. You may know some of it already: check the current state of each item before you act on it.";
@@ -128,9 +141,7 @@ impl Supervisor {
             WorkerState::Starting => self.fail(row.id, &row.agent, "daemon_restart").await?,
             WorkerState::Stopping => self.stopped_without_process(row, false).await?,
             WorkerState::Failed if reaches_fold_again(row, fld) => {
-                let turn = self
-                    .with_catch_up(row, Some(MCP_RETRY_TURN.to_owned()), kept)
-                    .await;
+                let turn = self.with_catch_up(row, Some(retry_turn(row)), kept).await;
                 self.relaunch(row, turn, None, &OwnWork::default()).await?;
             }
             WorkerState::Stopped | WorkerState::Failed => {}
@@ -324,7 +335,7 @@ impl Supervisor {
                 WorkerState::Stopping => self.stopped_without_process(&row, false).await,
                 WorkerState::Failed if unreachable && reaches_fold_again(&row, fld) => {
                     let turn = self
-                        .with_catch_up(&row, Some(MCP_RETRY_TURN.to_owned()), &kept)
+                        .with_catch_up(&row, Some(retry_turn(&row)), &kept)
                         .await;
                     self.relaunch(&row, turn, None, &OwnWork::default()).await
                 }
@@ -580,7 +591,7 @@ fn waits_for_review(proposal: &ProposalRow) -> bool {
             || (proposal.conflicted && !proposal.changes_requested))
 }
 
-/// A failed worker that a start resumes: one whose fold MCP server did not connect, or whose fld binary was gone and is there again (`fld`).
+/// A failed worker that a start resumes: one that [`needs_restart`] names, but one whose fld binary was gone only once it is there again (`fld`).
 /// Whether `row` is idle with its newest turn stopped at a spend limit or a full context: a daemon start and the resume of a pause leave it without a process, since its turn would stop again.
 fn held_by_stop(row: &WorkerProcessRow) -> bool {
     row.state == WorkerState::Idle && row.stop.is_some()

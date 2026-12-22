@@ -19,6 +19,7 @@ function supervised(
       model_unreachable: false,
       waits_for: null,
       parked_by: null,
+      work_moved_on: false,
       ...extra,
     },
   };
@@ -99,6 +100,12 @@ describe("agentRowLook", () => {
         false,
       ),
     ).toEqual({ dot: "fail", tone: "bad" });
+  });
+
+  it("shows a failed process whose work went on without it as ended, not red", () => {
+    expect(
+      agentRowLook(supervised("a", "failed", { work_moved_on: true }), false),
+    ).toEqual({ dot: "off", tone: null });
   });
 
   it("marks stalled work in gold, but not while the agents are paused", () => {

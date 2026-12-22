@@ -413,7 +413,8 @@ export function BoardCard({
           <MetaLine card={card} />
           {card.goal ? (
             <p id={ownershipId} className="text-13 text-text-2 tabular-nums">
-              Goal <Id>{card.goal}</Id> v{card.goal_version} · Milestone{" "}
+              <span className="sr-only">Goal</span> <Id>{card.goal}</Id> ·{" "}
+              <span className="sr-only">Milestone</span>{" "}
               <Id>{card.milestone}</Id>
             </p>
           ) : null}

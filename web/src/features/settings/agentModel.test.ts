@@ -16,9 +16,11 @@ import {
   missingModel,
   modelEntry,
   modelOnRuntime,
+  offersOmp,
   ompModelOptions,
   parseEffort,
   roleRepairs,
+  runtimeOptions,
   settingsFailure,
   shownEffort,
 } from "./agentModel";
@@ -26,6 +28,7 @@ import {
 const reviewer: RoleEntry = {
   role: "reviewer",
   runtime: "claude",
+  runtime_choices: ["claude", "omp"],
   model: "sonnet",
   cache_ttl: "1h",
   effort: null,
@@ -141,7 +144,7 @@ describe("agentModel", () => {
     });
     expect(effortOptions(list(), "claude", null, undefined, null)[0]).toEqual({
       value: "",
-      label: "Runtime default",
+      label: "Default",
     });
   });
 
@@ -154,10 +157,10 @@ describe("agentModel", () => {
     expect(parseEffort(list(), "")).toBeNull();
     expect(parseEffort(list(), "auto")).toBeNull();
     expect(effortText("medium")).toBe("Effort medium");
-    expect(effortText(null)).toBe("Runtime default effort");
+    expect(effortText(null)).toBe("Default effort");
   });
 
-  it("shows a draft's effort, the runtime default included, and else the saved one", () => {
+  it("shows a draft's effort, fold's default included, and else the saved one", () => {
     const saved = { effort: "high" as const };
     expect(shownEffort(saved, undefined)).toBe("high");
     expect(shownEffort(saved, {})).toBe("high");
@@ -290,6 +293,23 @@ describe("agentModel", () => {
     expect(conflictingRole(list({ roles: [] }), change)).toBe(true);
   });
 
+  it("offers the runtimes the daemon lists for a role and keeps a saved one", () => {
+    expect(runtimeOptions(reviewer)).toEqual(["claude", "omp"]);
+    expect(
+      runtimeOptions({ runtime: "claude", runtime_choices: ["claude"] }),
+    ).toEqual(["claude"]);
+    expect(
+      runtimeOptions({ runtime: "omp", runtime_choices: ["claude"] }),
+    ).toEqual(["claude", "omp"]);
+    expect(offersOmp([reviewer])).toBe(true);
+    expect(
+      offersOmp([
+        { ...reviewer, role: "task_worker", runtime_choices: ["claude"] },
+      ]),
+    ).toBe(false);
+    expect(offersOmp([])).toBe(false);
+  });
+
   it("names what blocks a role on a runtime", () => {
     expect(blockedRole(list(), reviewer, "omp")).toBeNull();
     expect(
@@ -303,8 +323,12 @@ describe("agentModel", () => {
       ),
     ).toMatch(/limit of zero/);
     expect(
-      blockedRole(list(), { ...reviewer, role: "task_worker" }, "omp"),
-    ).toBe("Only reviewers support omp.");
+      blockedRole(
+        list({ main_supervised: true }),
+        { ...reviewer, role: "main", runtime_choices: ["claude"] },
+        "omp",
+      ),
+    ).toBe("This role does not support omp.");
     expect(
       blockedRole(list(), { ...reviewer, omp_blocked: "Remove it." }, "omp"),
     ).toBe("Remove it.");
@@ -384,6 +408,15 @@ describe("roleRepairs", () => {
         ...reviewer,
         role: "task_worker",
       }),
+    ).toEqual([]);
+  });
+
+  it("offers no retry for a failed agent whose work went on without it", () => {
+    expect(
+      roleRepairs(
+        list({ workers: [{ ...failed, work_moved_on: true }] }),
+        reviewer,
+      ),
     ).toEqual([]);
   });
 

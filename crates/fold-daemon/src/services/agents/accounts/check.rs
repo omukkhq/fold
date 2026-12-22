@@ -13,14 +13,16 @@ use fold_core::{FoldError, Timestamp, codes};
 use super::lifecycle::{self, LoginKey};
 use super::{Binding, binding, not_found};
 
-/// The variables of a Claude Code session that a check's turn never takes, besides the ones that rank above the token ([`OVERRIDING_ENV`]): the check is no session of the caller's, and a token of an account fold gave the caller is not the one it checks.
-const CHECK_DROPPED_ENV: [&str; 9] = [
+/// The variables of a Claude Code session, or of an omp main window, that a check's turn never takes, besides the ones that rank above the token ([`OVERRIDING_ENV`]): the check is no session of the caller's, and a token of an account fold gave the caller is not the one it checks.
+const CHECK_DROPPED_ENV: [&str; 11] = [
     ACCOUNT_ENV,
     "FOLD_NATIVE_ACCOUNT",
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_MESSAGING_SOCKET",
     "CLAUDE_CODE_MESSAGING_TOKEN",
+    "FOLD_OMP_INBOX",
+    "FOLD_OMP_INBOX_KEY",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_SSE_PORT",
     "CLAUDE_CONFIG_DIR",

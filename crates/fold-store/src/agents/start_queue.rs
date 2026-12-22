@@ -218,6 +218,45 @@ pub async fn mark_queued_start_started(
     Ok(result.rows_affected() == 1)
 }
 
+/// Puts the start of the queued row `id`, which ended `started` with the worker process `worker_process_id`, back in the queue as a new waiting row with the same role, area, name, work, model, instructions, priority, starter and queue time, so it keeps its place before the starts queued after it. The ended row stays as it is, since a queued start ends once. Returns the new row id, or `None` and writes nothing when `id` did not end with that worker.
+pub async fn requeue_started(
+    tx: &mut WriteTx,
+    id: i64,
+    worker_process_id: i64,
+) -> Result<Option<i64>, StoreError> {
+    let new = sqlx::query_scalar!(
+        r#"INSERT INTO worker_start_queue (role, area_id, name, review_plan_id, model, instructions, priority, resumes_session, queued_by, queued_at)
+           SELECT role, area_id, name, review_plan_id, model, instructions, priority, resumes_session, queued_by, queued_at
+           FROM worker_start_queue
+           WHERE id = ?1 AND outcome = 'started' AND worker_process_id = ?2
+           RETURNING id AS "id!: i64""#,
+        id,
+        worker_process_id
+    )
+    .fetch_optional(tx.conn())
+    .await?;
+    let Some(new) = new else {
+        return Ok(None);
+    };
+    sqlx::query!(
+        "INSERT INTO worker_start_queue_tasks (queued_start_id, position, task_id)
+         SELECT ?2, position, task_id FROM worker_start_queue_tasks WHERE queued_start_id = ?1",
+        id,
+        new
+    )
+    .execute(tx.conn())
+    .await?;
+    sqlx::query!(
+        "INSERT INTO worker_start_queue_proposals (queued_start_id, position, proposal_id)
+         SELECT ?2, position, proposal_id FROM worker_start_queue_proposals WHERE queued_start_id = ?1",
+        id,
+        new
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(Some(new))
+}
+
 /// Ends a waiting start without a worker. Returns false and changes nothing when the start has ended already or does not exist.
 pub async fn drop_queued_start(
     tx: &mut WriteTx,

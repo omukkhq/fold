@@ -66,8 +66,8 @@ export function BoardScreen({ slug, search, onSearch }: BoardScreenProps) {
     [board.data],
   );
   const goals = useMemo(
-    () => goalOptions(board.data?.ownership, search.goal, search.goalVersion),
-    [board.data?.ownership, search.goal, search.goalVersion],
+    () => goalOptions(board.data?.ownership, search.goal),
+    [board.data?.ownership, search.goal],
   );
   const local = isFiltered(filters);
   const filtered = scope !== undefined || local;

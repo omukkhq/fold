@@ -4,11 +4,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use fold_core::accounts::{AccountName, AccountStamp};
 use fold_core::config::{RoleSettings, Runtime};
+use fold_core::effort::Effort;
 use fold_core::events::types;
 use fold_core::experiments::Setting;
 use fold_core::roles::{
-    CLAUDE_NOT_FOUND, FLD_MISSING, LaunchAdvisor, launch_advisor, model_of_tasks, needs_restart,
-    needs_update_note, reload_note, resolve_model,
+    CLAUDE_NOT_FOUND, DISK_FULL, FILES, FLD_MISSING, model_of_tasks, needs_restart,
+    needs_update_note, reload_note, resolve_model, restart_hint,
 };
 use fold_core::tool_schemas::changed_tools;
 use fold_core::{AgentName, EventActor, FoldError, NewEvent, Role, WorkerState, codes};
@@ -29,7 +30,8 @@ use super::{
     stdin_sink,
 };
 use crate::services::agents::accounts::lifecycle::LoginKey;
-use crate::services::agents::claude::{advisor_off, advisor_supported, effort_supported};
+use crate::services::agents::claude::effort_supported;
+use crate::services::agents::workers::account::omp_levels;
 use crate::services::agents::workers::code_of;
 use crate::services::agents::workers::new_session;
 use crate::services::agents::{AgentError, Told, accounts};
@@ -43,13 +45,15 @@ use fold_core::accounts::LoginState;
 const ANSWER_ONLY: &str = "You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn.";
 
 impl Supervisor {
-    /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. Each launch reads the model again with [`resolve_model`], from the row's requested model, the model of a task worker's tasks, the area's profile and the role's settings, never from the model the row shows, and gives the advisor of [`launch_advisor`] for that model only to a Claude Code that takes one; an advisor that is the model itself turns the advisor tool off. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
+    /// Runs Claude Code for the row, which a committed command left in state `starting`: a new session, or `--resume` of the row's session. Each launch reads the model again with [`resolve_model`], from the row's requested model, the model of a task worker's tasks, the area's profile and the role's settings, never from the model the row shows, and gives no worker an advisor. `turn` is the first user turn; without one a resumed worker waits idle for its next notice. A new session records the installed fld's fingerprint of the role's skill text, also when a pause ends its start; a resumed one whose recorded fingerprint differs gets the update note before its first turn, whichever turn that is, and records the new fingerprint once that turn is written. A process that cannot start, for an unreadable configuration, files that cannot be written, a failed spawn or a process that cannot be recorded, leaves the row `failed` with `worker.failed` and gives no [`StartWatch`], so no `starting` row holds a place under the limits.
     pub(in crate::services::agents::workers) async fn launch(
         &self,
         row: &WorkerProcessRow,
         resume: bool,
         turn: Option<String>,
     ) -> Result<Option<StartWatch>, AgentError> {
+        let moved = self.move_at_start(row).await?;
+        let row = moved.as_ref().unwrap_or(row);
         let config = match load_config(&self.inner.paths).await {
             Ok(config) => config,
             Err(error) => {
@@ -133,21 +137,9 @@ impl Supervisor {
             return Ok(None);
         }
         let launcher = lock(&self.inner.launcher).clone();
-        // The role's effort was checked against its own runtime and, for omp, its model, so a launch on another one, such as an area's model, runs at its runtime's default.
+        // The role's effort was checked against its own runtime and, for omp, its model, so a launch on another one, such as an area's model, runs at fold's default.
         let role_effort = fold_core::effort::for_assignment(&configured, runtime, model);
-        let advisor_possible = {
-            let mut on = role_settings.clone();
-            on.advisor_enabled = true;
-            matches!(
-                launch_advisor(row.role, model, area_profile.as_ref(), &on),
-                LaunchAdvisor::Model(_)
-            )
-        };
-        let arm_launch = experiment::ArmLaunch {
-            runtime,
-            model,
-            advisor_possible,
-        };
+        let arm_launch = experiment::ArmLaunch { runtime, model };
         let launch_arm = match self
             .launch_arm(row, &config, &launcher, &arm_launch, self.inner.clock.now())
             .await
@@ -168,31 +160,31 @@ impl Supervisor {
         {
             Some(Setting::Effort(effort)) => arm_settings.effort = effort,
             Some(Setting::CacheTtl(ttl)) => settings.cache_ttl = ttl,
-            Some(Setting::Advisor(on)) => {
-                arm_settings.advisor_enabled = on;
-                settings.advisor_enabled = on;
-            }
             None => {}
         }
-        let launch_advisor = launch_advisor(row.role, model, area_profile.as_ref(), &arm_settings);
-        if launch_advisor == LaunchAdvisor::Off {
-            settings.advisor_enabled = false;
-        }
-        // The role, an advisor that is the worker's own model, or the daemon's environment turns the advisor tool off; the route records that, not only the missing advisor.
-        let advisor_disabled = runtime == Runtime::Claude
-            && (launch_advisor == LaunchAdvisor::Off || advisor_off(&launcher.env));
-        let advisor = launch_advisor.model().filter(|_| {
-            runtime == Runtime::Claude
-                && !advisor_disabled
-                && advisor_supported(launcher.claude_version)
-        });
+        // Every Claude Code launch but the supervised main's turns the advisor tool off, so the route records that its turns made no advisor call.
+        let advisor_disabled = runtime == Runtime::Claude && row.role != Role::Main;
+        // Without an effort of the role or the arm, `default` arms included, a Claude Code launch passes fold's default; an omp launch passes it below, once omp's levels for the model are known.
+        let chosen = match arm_settings.effort {
+            None if runtime == Runtime::Claude => Some(Effort::DEFAULT),
+            chosen => chosen,
+        };
         // The route records only an effort the launch passes: a Claude Code too old for `--effort` runs at its own default.
-        let effort = arm_settings.effort.filter(|effort| {
+        let mut effort = chosen.filter(|effort| {
             effort.accepted(runtime)
                 && (runtime == Runtime::Omp || effort_supported(launcher.claude_version))
         });
-        let (openai, review, destination) = if runtime == Runtime::Omp {
-            let Ok(pin) = self.pin(row).await else {
+        let (openai, seat, review, destination) = if runtime == Runtime::Omp {
+            let pinned = match omp::Seat::of(row.role) {
+                Some(omp::Seat::Reviewer) => self
+                    .pin(row)
+                    .await
+                    .ok()
+                    .map(|pin| (omp::Seat::Reviewer, Some(pin))),
+                Some(seat) => Some((seat, None)),
+                None => None,
+            };
+            let Some((seat, pin)) = pinned else {
                 if self.finish_decided_review(row).await? {
                     return Ok(None);
                 }
@@ -204,15 +196,18 @@ impl Supervisor {
                 Ok(binding) => binding,
                 Err(error) => {
                     let code = super::super::code_of(&error);
-                    tracing::warn!(agent = %row.agent, code, "the omp login of a reviewer is not available");
+                    tracing::warn!(agent = %row.agent, code, "the omp login of a worker is not available");
                     self.fail(row.id, &row.agent, code).await?;
                     return Ok(None);
                 }
             };
+            if effort.is_none() {
+                effort = self.omp_default_effort(&binding, model).await;
+            }
             let destination = agents::routes::destination(self.inner.store.read(), row.id).await?;
-            (Some(binding), Some(pin), destination)
+            (Some(binding), Some(seat), pin, destination)
         } else {
-            (None, None, None)
+            (None, None, None, None)
         };
         let account = match config
             .account_for(fold_core::config::ANTHROPIC)
@@ -305,10 +300,19 @@ impl Supervisor {
             .iter()
             .map(|(name, hash)| (name.clone(), hash.clone()))
             .collect();
-        let prepared = match (openai.as_ref(), review) {
-            (Some(binding), Some(pin)) => {
+        // Known before the spawn, so the shell commands of an omp worker carry the tag of this very process.
+        let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let prepared = match (openai.as_ref(), seat) {
+            (Some(binding), Some(seat)) => {
+                let worker = omp::WorkerLaunch {
+                    run_tag: omp::run_tag(&self.inner.run_space, row.id, generation),
+                    deny: settings.deny_commands.clone(),
+                    area_instructions,
+                };
                 let launch = omp::OmpLaunch {
-                    review: pin,
+                    seat,
+                    review,
+                    worker,
                     model,
                     session: session_id,
                     resume,
@@ -316,7 +320,6 @@ impl Supervisor {
                 };
                 self.omp_command(&launcher, binding, destination, row, launch)
                     .await
-                    .map(|command| (command, None))
             }
             _ if runtime == Runtime::Claude => {
                 let launch = claude::Launch {
@@ -325,7 +328,6 @@ impl Supervisor {
                     session_id,
                     resume,
                     model,
-                    advisor,
                     effort,
                     account: account.as_ref(),
                 };
@@ -345,7 +347,12 @@ impl Supervisor {
             }
             Err(FilesError::Io) => {
                 tracing::warn!(agent = %row.agent, "could not write the worker's files");
-                self.fail(row.id, &row.agent, "files").await?;
+                self.fail(row.id, &row.agent, FILES).await?;
+                return Ok(None);
+            }
+            Err(FilesError::DiskFull) => {
+                tracing::warn!(agent = %row.agent, "could not write the worker's files: the disk is full");
+                self.fail(row.id, &row.agent, DISK_FULL).await?;
                 return Ok(None);
             }
         };
@@ -384,7 +391,6 @@ impl Supervisor {
             return Ok(None);
         };
         let pid = child.id();
-        let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let (input, inputs) = mpsc::unbounded_channel();
         let (exit, exited) = watch::channel(false);
         let detached = Arc::new(AtomicBool::new(false));
@@ -426,7 +432,6 @@ impl Supervisor {
             native: native_key.is_some(),
             native_key: native_key.map(str::to_owned),
             model: model.map(str::to_owned),
-            advisor: advisor.map(str::to_owned),
             advisor_disabled,
             effort,
             experiment_arm: launch_arm.as_ref().map(|arm| arm.id),
@@ -622,11 +627,12 @@ impl Supervisor {
         let removed = agents::removed_session(read, row.id).await?.as_deref()
             == Some(row.session_id.as_str());
         let previous = agents::routes::latest(read, row.id, &row.session_id).await?;
+        let runtime_changed = previous
+            .as_ref()
+            .map_or(Runtime::Claude, |route| route.runtime)
+            != row.planned_runtime;
         if !removed
-            && previous
-                .as_ref()
-                .map_or(Runtime::Claude, |route| route.runtime)
-                == row.planned_runtime
+            && !runtime_changed
             && previous
                 .as_ref()
                 .and_then(|route| route.native_key.as_deref())
@@ -643,8 +649,16 @@ impl Supervisor {
         } else {
             (
                 "This is a new runtime or account session for the same assignment. Use current fold records, open questions and your inbox. Reconcile any earlier decisions before continuing. Do not repeat an accepted submission.",
-                "The account changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn.",
-                "account_changed",
+                if runtime_changed {
+                    "The runtime changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn."
+                } else {
+                    "The account changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn."
+                },
+                if runtime_changed {
+                    "runtime_changed"
+                } else {
+                    "account_changed"
+                },
             )
         };
         let session = new_session()?;
@@ -681,6 +695,8 @@ impl Supervisor {
                 let now = crate::services::start_ordered_now(tx, &*self.inner.clock).await?;
                 let end = if removed {
                     agents::SessionEnd::Lost
+                } else if runtime_changed {
+                    agents::SessionEnd::RuntimeChanged
                 } else {
                     agents::SessionEnd::AccountChanged
                 };
@@ -706,14 +722,14 @@ impl Supervisor {
         Ok(Some((session, context)))
     }
 
-    /// Records a worker whose process could not start. A row that another start replaced, or that has ended already, is left as it is. A worker that failed before its first turn gives its claims back, unless it failed because it cannot reach fold: then it keeps them, as in a pause, for the daemon start that resumes it.
+    /// Records a worker whose process could not start. A row that another start replaced, or that has ended already, is left as it is. A worker that failed before its first turn gives its claims back, unless it failed because it cannot reach fold: then it keeps them, as in a pause, for the daemon start that resumes it. An omp worker also keeps them when its failure shows Needs you, such as its login, an omp too old, a model or an effort omp does not list, or a changed destination: the person's step resumes it on its own work. So does a worker whose start fails on the runtime a person moved it to.
     pub(super) async fn fail(
         &self,
         id: i64,
         agent: &AgentName,
         reason: &str,
     ) -> Result<(), AgentError> {
-        self.fail_when(id, agent, reason, |_| true)
+        self.fail_when(id, agent, reason, None, |_| true)
             .await
             .map(|_| ())
     }
@@ -724,6 +740,7 @@ impl Supervisor {
         id: i64,
         agent: &AgentName,
         reason: &str,
+        error: Option<&str>,
         still: impl Fn(&WorkerProcessRow) -> bool,
     ) -> Result<bool, AgentError> {
         let now = self.inner.clock.now();
@@ -738,14 +755,22 @@ impl Supervisor {
                 }) else {
                     return Ok(false);
                 };
+                if let Some(error) = error {
+                    agents::set_exit_error(tx, id, error, now).await?;
+                }
                 agents::record_exit(tx, id, ProcessEnd::Failed(reason), None, now).await?;
                 agents::close_open_questions(tx, id, now).await?;
                 let event = NewEvent::new(types::WORKER_FAILED, EventActor::fold())?
                     .data(json!({"agent": agent.as_str(), "reason": reason}))?;
                 buffer.append(tx, &event, now).await?;
+                // A start that fails on the runtime a person moved the worker to keeps its work for the person's next step.
+                let moved = agents::moves::find(tx.conn(), id)
+                    .await?
+                    .is_some_and(|found| !found.is_pending() && found.changes_runtime());
                 if current.turns == 0
+                    && !moved
                     && !needs_restart(reason)
-                    && current.planned_runtime != Runtime::Omp
+                    && !(current.planned_runtime == Runtime::Omp && restart_hint(reason).is_some())
                 {
                     give_back_claims(tx, &mut buffer, &current, now).await?;
                 }
@@ -755,6 +780,32 @@ impl Supervisor {
             .await?;
         self.inner.bus.publish(buffer);
         Ok(failed)
+    }
+
+    /// fold's effort for an omp launch whose role and experiment arm name none: [`Effort::DEFAULT`] when omp lists it for `model` under `binding`'s login, so the launch passes it and the route records the effort that runs. A model that lists no such level, or a list that cannot be read, leaves none, and omp runs at its own default.
+    async fn omp_default_effort(
+        &self,
+        binding: &accounts::omp::Binding,
+        model: Option<&str>,
+    ) -> Option<Effort> {
+        let levels = omp_levels(
+            self.accounts_dir().as_deref(),
+            binding.profile.as_deref(),
+            model?,
+        )
+        .await;
+        match levels {
+            Ok(levels) => levels
+                .filter(|levels| Effort::DEFAULT.listed(levels))
+                .map(|_| Effort::DEFAULT),
+            Err(error) => {
+                tracing::info!(
+                    code = error.code(),
+                    "an omp launch without an effort runs at omp's own default, as omp's levels for its model cannot be read"
+                );
+                None
+            }
+        }
     }
 
     /// Whether the fld binary that a worker's MCP configuration starts is there.

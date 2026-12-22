@@ -38,9 +38,11 @@ import {
   missingModel,
   modelEntry,
   modelOnRuntime,
+  offersOmp,
   ompModelOptions,
   parseEffort,
   roleRepairs,
+  runtimeOptions,
   settingsFailure,
   shownEffort,
 } from "./agentModel";
@@ -89,13 +91,14 @@ function RoleRow({
   const model = draft ? draft.model : entry.model;
   const effort = shownEffort(entry, draft);
   const entryOf = modelEntry(list, runtime);
-  const reviewer = entry.role === "reviewer";
+  const runtimes = runtimeOptions(entry);
+  const choosable = runtimes.length > 1;
   const blocked = blockedRole(list, entry, runtime, model);
   // An omp model names the provider, so a login of that provider must never lock the model that chose it.
   const structural =
     runtime === "omp" ? blockedRole(list, entry, runtime, null) : blocked;
   const other = runtime === "omp" ? "claude" : "omp";
-  const alternative = reviewer ? blockedRole(list, entry, other) : null;
+  const alternative = choosable ? blockedRole(list, entry, other) : null;
   const conflict = draft && conflictingRole(list, draft);
   const areaOverrides =
     entry.role === "area_lead" || entry.role === "task_worker"
@@ -108,7 +111,7 @@ function RoleRow({
       <div className="grid grid-cols-1 items-end gap-10 sm:grid-cols-3">
         <Select
           label={`${name} runtime`}
-          disabled={disabled || !reviewer || (!!blocked && !!alternative)}
+          disabled={disabled || !choosable || (!!blocked && !!alternative)}
           value={runtime}
           onChange={(event) => {
             const next = event.target.value === "omp" ? "omp" : "claude";
@@ -123,17 +126,15 @@ function RoleRow({
             );
           }}
         >
-          <option
-            value="claude"
-            disabled={runtime !== "claude" && !!alternative}
-          >
-            Claude Code
-          </option>
-          {reviewer ? (
-            <option value="omp" disabled={runtime !== "omp" && !!alternative}>
-              omp
+          {runtimes.map((choice) => (
+            <option
+              key={choice}
+              value={choice}
+              disabled={runtime !== choice && !!alternative}
+            >
+              {runtimeNames[choice]}
             </option>
-          ) : null}
+          ))}
         </Select>
         {entryOf.required &&
         !entry.model_unavailable &&
@@ -389,7 +390,7 @@ export function AgentPanel({
   const accountPending = useAnyAccountPending(slug);
   const ompModels = useQuery({
     ...ompModelsQuery(slug),
-    enabled: workers.data?.roles.some((entry) => entry.role === "reviewer"),
+    enabled: offersOmp(workers.data?.roles ?? []),
   });
   const [changes, setChanges] = useState<RoleSettingsChange[]>([]);
   const [confirmed, setConfirmed] = useState(false);

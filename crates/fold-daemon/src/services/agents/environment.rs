@@ -9,7 +9,7 @@ use tokio::process::Command;
 
 use super::Launcher;
 use super::claude::{AuthStatus, ClaudeVersion};
-use crate::support::{SERVICE_ENV, SESSION_ENV, remove_daemon_context};
+use crate::support::{SERVICE_ENV, is_session_variable, remove_daemon_context};
 
 /// Where the environment that the daemon gives its workers came from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -76,16 +76,17 @@ pub struct WorkerEnvironment {
 }
 
 /// The variables that fold sets or removes itself on every worker process, so the shell's value never replaces fold's.
-const FOLD_SET: [&str; 4] = [
+const FOLD_SET: [&str; 5] = [
     AGENT_ENV,
+    fold_core::layout::DAEMON_CHILD_ENV,
     AGENT_TAGS_ENV,
     "CLAUDE_CODE_PROMPT_CACHE_TTL",
     "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",
 ];
 
-/// The variables that decide which daemon, socket and configuration a worker's `fld mcp` reaches. A worker keeps the daemon's own, set or not, so it always reaches the daemon that started it.
+/// The variables that decide which daemon, socket and configuration a worker's `fld mcp` reaches. A worker keeps the daemon's own, set or not, and gets the socket the daemon serves as [`fold_core::layout::SOCKET_ENV`], so it always reaches the daemon that started it.
 const DAEMON_ROUTE: [&str; 4] = [
-    "FOLD_SOCKET",
+    fold_core::layout::SOCKET_ENV,
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
     "XDG_RUNTIME_DIR",
@@ -107,7 +108,7 @@ pub fn worker_variables(
                 && !FOLD_SET.contains(&name)
                 && !DAEMON_ROUTE.contains(&name)
                 && !SHELL_STATE.contains(&name)
-                && !SESSION_ENV.contains(&name)
+                && !is_session_variable(name)
                 && !SERVICE_ENV.contains(&name)
         })
         .collect();
@@ -212,6 +213,10 @@ mod tests {
             ("FOLD_AGENT_TAGS", "main"),
             ("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h"),
             ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_SESSION_ID", "parent"),
+            ("CLAUDE_CODE_CHILD_SESSION", "1"),
+            ("CLAUDE_CODE_SESSION_ATTENDED", "1"),
+            ("CLAUDE_PID", "42"),
             ("XDG_RUNTIME_DIR", "/run/other"),
             ("XDG_CONFIG_HOME", "/cfg"),
             ("FOLD_SOCKET", "/tmp/other.sock"),

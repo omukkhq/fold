@@ -137,7 +137,6 @@ async fn a_task_worker_of_the_design_area_starts_with_the_areas_servers_model_an
             "lead": null,
             "instructions": "Draw screens in Pencil.",
             "model": "opus",
-            "advisor": null,
             "mcp": ["fold", "pencil"],
             "deny_commands": null,
         })
@@ -432,10 +431,10 @@ async fn an_agent_outside_the_team_leaves_profiles_and_task_kinds_to_the_main_ag
 }
 
 #[tokio::test]
-async fn an_area_advisor_is_set_shown_and_cleared_through_mcp_and_http() {
+async fn an_area_profile_has_no_advisor_through_mcp_or_http() {
     let h = Harness::start_without_leads().await;
     h.make_main(MAIN).await;
-    for label in ["design", "api", "docs"] {
+    for label in ["design", "api"] {
         h.call(
             MAIN,
             "create_label",
@@ -450,101 +449,34 @@ async fn an_area_advisor_is_set_shown_and_cleared_through_mcp_and_http() {
             json!({"name": "design", "label": "design", "model": "opus", "advisor": "fable"}),
         )
         .await;
-    assert_eq!(defined["area"]["advisor"], "fable");
-    let bad_define = h
+    assert!(defined["area"].get("advisor").is_none(), "{defined}");
+    assert_eq!(defined["area"]["model"], "opus");
+    let only_advisor = h
         .refused(
             MAIN,
-            "define_area",
-            json!({"name": "api", "label": "api", "advisor": "two words"}),
-        )
-        .await;
-    assert_eq!(bad_define["code"], codes::INVALID_REQUEST);
-    assert!(bad_define["hint"].is_string());
-
-    let updated = h
-        .call(
-            MAIN,
             "update_area",
-            json!({"name": "design", "advisor": "sonnet"}),
+            json!({"name": "design", "advisor": "sonnet", "clear_advisor": true}),
         )
         .await;
-    assert_eq!(updated["area"]["advisor"], "sonnet");
-    assert_eq!(updated["area"]["model"], "opus");
+    assert_eq!(only_advisor["code"], codes::INVALID_REQUEST);
+    assert_eq!(
+        only_advisor["message"],
+        "update_area needs a field to change"
+    );
+    assert_eq!(
+        only_advisor["hint"],
+        "pass instructions, model, mcp or deny_commands, or clear one of them"
+    );
     let listed = h
         .call(MAIN, "list_workers", json!({"area": "design"}))
         .await;
-    assert_eq!(listed["areas"][0]["advisor"], "sonnet");
-    let both = h
-        .refused(
-            MAIN,
-            "update_area",
-            json!({"name": "design", "advisor": "opus", "clear_advisor": true}),
-        )
-        .await;
-    assert_eq!(both["code"], codes::INVALID_REQUEST);
-    assert!(both["hint"].as_str().unwrap().contains("clear_advisor"));
-    let bad = h
-        .refused(
-            MAIN,
-            "update_area",
-            json!({"name": "design", "advisor": "-x"}),
-        )
-        .await;
-    assert_eq!(bad["code"], codes::INVALID_REQUEST);
-    let empty = h
-        .refused(MAIN, "update_area", json!({"name": "design"}))
-        .await;
-    assert_eq!(empty["code"], codes::INVALID_REQUEST);
-    assert_eq!(empty["message"], "update_area needs a field to change");
-    assert_eq!(
-        empty["hint"],
-        "pass instructions, model, advisor, mcp or deny_commands, or clear one of them"
-    );
-    let cleared = h
-        .call(
-            MAIN,
-            "update_area",
-            json!({"name": "design", "clear_advisor": true}),
-        )
-        .await;
-    assert_eq!(cleared["area"]["advisor"], Value::Null);
-    assert_eq!(cleared["area"]["model"], "opus");
-    let changes: Vec<Value> = h
-        .events()
-        .await
-        .into_iter()
-        .filter(|event| event.kind == "area.updated")
-        .map(|event| event.data["fields"].clone())
-        .collect();
-    assert_eq!(changes, [json!(["advisor"]), json!(["advisor"])]);
+    assert!(listed["areas"][0].get("advisor").is_none(), "{listed}");
 
-    let path = format!("/api/v1/projects/{SLUG}/areas/design");
-    let (status, area) = h
-        .http(
-            Method::PATCH,
-            &path,
-            Some(&json!({"advisor": "fable"})),
-            "tanim",
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{area}");
-    assert_eq!(area["advisor"], "fable");
-    let (status, area) = h
-        .http(
-            Method::PATCH,
-            &path,
-            Some(&json!({"clear_advisor": true})),
-            "tanim",
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{area}");
-    assert!(area.get("advisor").is_none(), "{area}");
-    assert_eq!(area["model"], "opus");
     let (status, refused) = h
         .http(
             Method::PATCH,
-            &path,
-            Some(&json!({"advisor": "a b"})),
+            &format!("/api/v1/projects/{SLUG}/areas/design"),
+            Some(&json!({"advisor": "fable"})),
             "tanim",
         )
         .await;
@@ -559,15 +491,5 @@ async fn an_area_advisor_is_set_shown_and_cleared_through_mcp_and_http() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    assert_eq!(created["advisor"], "fable");
-    let (status, refused) = h
-        .http(
-            Method::POST,
-            &format!("/api/v1/projects/{SLUG}/areas"),
-            Some(&json!({"name": "docs", "label": "docs", "advisor": "-x"})),
-            "tanim",
-        )
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    assert_eq!(refused["error"]["code"], codes::INVALID_REQUEST);
+    assert!(created.get("advisor").is_none(), "{created}");
 }

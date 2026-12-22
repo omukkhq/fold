@@ -43,6 +43,19 @@ pub fn check_reason(reason: &str) -> Result<(), FoldError> {
     Ok(())
 }
 
+/// The user's words with which personal main moves a task, as the database keeps them: the same bound as the words of a terminal plan approval.
+pub fn check_approval(words: &str) -> Result<(), FoldError> {
+    if words.trim().is_empty() || words.contains('\0') || words.chars().count() > 2000 {
+        return Err(FoldError::new(
+            codes::INVALID_REQUEST,
+            "invalid approval for the move of the task",
+        )
+        .with_details([("field", json!("approval")), ("max_chars", json!(2000))])
+        .with_hint("quote the user's words for this move in 1 to 2000 characters"));
+    }
+    Ok(())
+}
+
 /// A task moves only while it is open and a milestone owns it, and only to another milestone of the active, unachieved version of a goal that is not cancelled. Returns the milestone it leaves and the target goal's active version. The order of the milestones is checked against the task graph separately.
 pub fn check_transfer(facts: &TransferFacts) -> Result<(MilestoneId, u32), FoldError> {
     let task = facts.task;
@@ -51,7 +64,7 @@ pub fn check_transfer(facts: &TransferFacts) -> Result<(MilestoneId, u32), FoldE
             FoldError::new(codes::TASK_CLOSED, format!("{task} is archived"))
                 .with_detail("task", json!(task))
                 .with_hint(
-                    "an archived task belongs to no milestone's open work; restore it first",
+                    "an archived task stays out of every milestone; create a new task for the work that is still wanted",
                 ),
         );
     }
@@ -164,6 +177,34 @@ mod tests {
         assert!(
             check_transfer(&paused).is_ok(),
             "a paused goal still takes a task"
+        );
+    }
+
+    #[test]
+    fn the_users_words_for_a_move_show_text_within_the_bound() {
+        assert!(check_approval("Move T-4 to MS-2").is_ok());
+        assert!(check_approval(&"a".repeat(2000)).is_ok());
+        for bad in ["", "   ", "a\0b", &"a".repeat(2001)] {
+            let error = check_approval(bad).unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_REQUEST);
+            assert_eq!(error.details().unwrap()["field"], "approval");
+        }
+    }
+
+    /// fold has no restore for an archived task, so the step of a person and of main is a new task.
+    #[test]
+    fn an_archived_task_names_a_new_task_as_the_step() {
+        let error = check_transfer(&TransferFacts {
+            archived: true,
+            ..facts()
+        })
+        .unwrap_err();
+        assert_eq!(error.code(), codes::TASK_CLOSED);
+        assert_eq!(
+            error.hint(),
+            Some(
+                "an archived task stays out of every milestone; create a new task for the work that is still wanted"
+            )
         );
     }
 

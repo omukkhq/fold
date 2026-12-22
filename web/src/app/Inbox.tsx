@@ -25,6 +25,7 @@ import {
   Layers,
   MessagesSquare,
   OctagonAlert,
+  Repeat,
   SearchX,
   ShieldAlert,
   Target,
@@ -80,6 +81,7 @@ import { SetupPreflight } from "./SetupPreflight";
 import { SharedChangeDismiss, SharedFilesDialog } from "./SharedChangeDismiss";
 import { ContinueCapped } from "@/features/workers/ContinueCapped";
 import { RestartStalled } from "@/features/workers/RestartStalled";
+import { SwitchBack } from "@/features/workers/SwitchBack";
 import { listNote, listState } from "./listNote";
 import { LimitActions } from "./LimitActions";
 import { PauseControl } from "./PauseControl";
@@ -126,6 +128,7 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   login_refused: KeyRound,
   cost_cap: CircleDollarSign,
   context_exhausted: Layers,
+  runtime_move_failed: Repeat,
 };
 
 const MINUTE_MS = 60_000;
@@ -578,6 +581,11 @@ export function Inbox({ slug }: { slug: string }) {
                               />
                             ) : line.restart !== null ? (
                               <RestartStalled slug={slug} name={line.restart} />
+                            ) : line.switchBack !== null ? (
+                              <SwitchBack
+                                slug={slug}
+                                target={line.switchBack}
+                              />
                             ) : line.setup !== null ? (
                               // A newer failure starts the line's write over, so no result of an older run stays under it.
                               <SetupPreflight

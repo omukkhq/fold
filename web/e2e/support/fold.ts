@@ -134,7 +134,6 @@ supervised = true
 
 [roles.main]
 model = "fold-dev-stub"
-advisor = "fold-dev-stub"
 `;
 
 function inboxStep() {

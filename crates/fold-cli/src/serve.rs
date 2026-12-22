@@ -22,8 +22,7 @@ use fold_daemon::{Daemon, DaemonConfig, DaemonError, SystemClock, shutdown_signa
 use serde::Deserialize;
 use thiserror::Error;
 
-/// The variable through which `fld claude --socket` hands its socket to the session's `fld mcp` and hooks.
-pub(crate) const SOCKET_ENV: &str = "FOLD_SOCKET";
+pub(crate) const SOCKET_ENV: &str = fold_core::layout::SOCKET_ENV;
 
 pub(crate) const DEFAULT_LISTEN: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 7420);
@@ -250,7 +249,8 @@ pub(crate) fn client_config(flag: Option<&Path>, dirs: &Dirs) -> Result<ClientCo
     Ok(ClientConfig {
         socket: std::path::absolute(&socket).map_err(ClientError::io("resolve the socket path"))?,
         runtime_dir: runtime_dir(dirs).ok(),
-        fold_exe: Some(std::env::current_exe().map_err(ClientError::io("find the fld binary"))?),
+        fold_exe: fold_cli::daemon_client::daemon_exe()
+            .map_err(ClientError::io("find the fld binary"))?,
     })
 }
 
@@ -406,8 +406,7 @@ pub fn run(args: &ServeArgs) -> Result<(), ServeError> {
         accounts: Some(config.accounts_dir()),
         ..Launcher::default()
     }
-    .with_claude_location(|name| std::env::var_os(name))
-    .with_advisor_switch(|name| std::env::var_os(name));
+    .with_claude_location(|name| std::env::var_os(name));
     let home = dirs.home.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

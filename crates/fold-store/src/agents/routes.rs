@@ -21,8 +21,7 @@ pub struct Route {
     /// A named native login's opaque host ID. A new login can reuse a name but not this ID.
     pub native_key: Option<String>,
     pub model: Option<String>,
-    pub advisor: Option<String>,
-    /// The launch turned the advisor off, which overrides any advisor the runtime's own settings name.
+    /// The launch turned Claude Code's advisor tool off, which overrides any advisor the runtime's own settings name, so its turns made no advisor call.
     pub advisor_disabled: bool,
     /// The effort the launch passed; `None` passed none, so the runtime's own default applied.
     pub effort: Option<Effort>,
@@ -138,6 +137,17 @@ pub async fn is_omp(
     .await?)
 }
 
+/// [`is_omp`] for a reviewer: an omp reviewer's session takes only the review tools of its assignment, and fold never forwards a message body to it, where an omp task worker works as a Claude Code worker does.
+pub async fn is_omp_reviewer(
+    conn: &mut sqlx::SqliteConnection,
+    agent: &AgentName,
+) -> Result<bool, StoreError> {
+    Ok(is_omp(&mut *conn, agent).await?
+        && super::find_worker_process(conn, agent)
+            .await?
+            .is_none_or(|row| row.role == fold_core::Role::Reviewer))
+}
+
 /// Move a pending start to a fresh session without consuming its outstanding turn or changing the assignment, because its runtime or account changed.
 pub async fn change_session(
     tx: &mut WriteTx,
@@ -180,14 +190,10 @@ pub async fn record(tx: &mut WriteTx, worker: i64, route: &Route) -> Result<(), 
     {
         return Err(StoreError::Invalid("worker_session_routes.native_key"));
     }
-    if !valid_model(route.runtime, route.model.as_deref())
-        || route.advisor.as_deref().is_some_and(|advisor| {
-            route.runtime != Runtime::Claude || !route.runtime.admits_model(advisor)
-        })
-    {
-        return Err(StoreError::Invalid("worker route model or advisor"));
+    if !valid_model(route.runtime, route.model.as_deref()) {
+        return Err(StoreError::Invalid("worker route model"));
     }
-    if route.advisor_disabled && (route.advisor.is_some() || route.runtime != Runtime::Claude) {
+    if route.advisor_disabled && route.runtime != Runtime::Claude {
         return Err(StoreError::Invalid(
             "worker_session_routes.advisor_disabled",
         ));
@@ -205,9 +211,9 @@ pub async fn record(tx: &mut WriteTx, worker: i64, route: &Route) -> Result<(), 
     let started_at = route.started_at.as_millis();
     sqlx::query!(
         "INSERT INTO worker_session_routes
-             (worker_process_id, session_id, started_at, pid, runtime, account, account_added_at, native_key, model, advisor,
+             (worker_process_id, session_id, started_at, pid, runtime, account, account_added_at, native_key, model,
               advisor_disabled, effort, experiment_arm_id, prompt_fingerprint)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         worker,
         route.session_id,
         started_at,
@@ -217,7 +223,6 @@ pub async fn record(tx: &mut WriteTx, worker: i64, route: &Route) -> Result<(), 
         added_at,
         route.native_key,
         route.model,
-        route.advisor,
         route.advisor_disabled,
         effort,
         route.experiment_arm,
@@ -235,7 +240,6 @@ struct RawRoute {
     account_added_at: Option<i64>,
     native_key: Option<String>,
     model: Option<String>,
-    advisor: Option<String>,
     advisor_disabled: bool,
     effort: Option<String>,
     experiment_arm_id: Option<i64>,
@@ -261,7 +265,6 @@ impl RawRoute {
             native: self.native_key.is_some(),
             native_key: self.native_key,
             model: self.model,
-            advisor: self.advisor,
             advisor_disabled: self.advisor_disabled,
             effort: self
                 .effort
@@ -282,7 +285,7 @@ macro_rules! select_routes {
     ($tail:literal $(, $arg:expr)* $(,)?) => {
         sqlx::query_as!(
             RawRoute,
-            "SELECT worker_process_id, runtime, account, account_added_at, native_key, model, advisor,
+            "SELECT worker_process_id, runtime, account, account_added_at, native_key, model,
                     advisor_disabled AS \"advisor_disabled: bool\", effort, experiment_arm_id,
                     prompt_fingerprint, session_id, started_at, pid
              FROM worker_session_routes " + $tail

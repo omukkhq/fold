@@ -11,6 +11,7 @@ use sqlx::Connection;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
 use crate::common::{count, exec};
 
@@ -127,7 +128,7 @@ async fn add(store: &Store, plan: i64, part: &[PlannedTask]) -> Result<(), Store
     store
         .write(async |tx| {
             let now = Timestamp::from_millis(6).unwrap();
-            plans::add_draft_tasks(tx, plan, part, now).await
+            plans::add_draft_tasks(tx, plan, part, &BTreeMap::new(), now).await
         })
         .await
 }
@@ -226,6 +227,40 @@ async fn a_draft_keeps_the_feature_mark_of_the_task_that_has_it() {
     let read = read_draft(store, plan).await;
     assert_eq!(read.len(), 3);
     assert!(!read[2].feature);
+}
+
+#[tokio::test]
+async fn a_draft_keeps_the_model_of_each_task_that_names_one() {
+    let (project, agent) = setup().await;
+    let store = project.store();
+    let plan = draft(store, "models", agent).await.unwrap();
+    let models = BTreeMap::from([("fast".to_owned(), "haiku".to_owned())]);
+    store
+        .write(async |tx| {
+            let now = Timestamp::from_millis(6).unwrap();
+            plans::add_draft_tasks(tx, plan, &[planned("fast"), planned("plain")], &models, now)
+                .await
+        })
+        .await
+        .unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+    assert_eq!(plans::draft_models(&mut conn, plan).await.unwrap(), models);
+    assert!(
+        plans::draft_models(&mut conn, plan + 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    drop(conn);
+
+    let empty = exec(
+        store,
+        &format!(
+            "INSERT INTO task_plan_draft_tasks (plan_id, key, position, title, description, kind, model, created_at) VALUES ({plan}, 'blank', 3, 't', '', 'proposal', '', 0)"
+        ),
+    )
+    .await;
+    assert!(empty.is_err());
 }
 
 #[tokio::test]

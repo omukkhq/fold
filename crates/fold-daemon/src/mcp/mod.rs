@@ -222,7 +222,7 @@ impl FoldServer {
         let before = self.session().await;
         let omp = self.agents.omp_session(&before, self.review_peer).await?;
         if omp
-            && (!self.review_peer.is_some_and(|peer| peer.omp)
+            && (!self.review_peer.is_some_and(|peer| peer.review)
                 || !review_tool(tool)
                 || !arguments
                     .get("reviewer_session")
@@ -273,7 +273,10 @@ impl FoldServer {
                     &bound
                 }
             };
-            let review = guard.map(|guard| (guard, tool != reviews::SUBMIT_REVIEW));
+            // A committed fix made the next version, so the version its guard bound is no longer the pending one: the fix's write checked the guard, and its stamp is not checked again.
+            let review = guard
+                .filter(|_| tool != reviews::SUBMIT_REVIEW_FIX)
+                .map(|guard| (guard, tool != reviews::SUBMIT_REVIEW));
             if let Err(error) = self
                 .agents
                 .record_authorized_call(&after, worker, tool, None, review)
@@ -510,6 +513,8 @@ fn review_tool(tool: &str) -> bool {
         tool,
         reviews::GET_PROPOSAL
             | reviews::GET_PROPOSAL_DIFF
+            | reviews::CREATE_REVIEW_CHECKOUT
+            | reviews::SUBMIT_REVIEW_FIX
             | reviews::SUBMIT_REVIEW
             | messages::GET_INBOX
             | messages::ACKNOWLEDGE_MESSAGE

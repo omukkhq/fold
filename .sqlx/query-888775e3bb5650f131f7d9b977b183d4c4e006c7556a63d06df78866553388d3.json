@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"count!: i64\" FROM plan_decisions d\n           JOIN plan_candidates c ON c.name = d.name AND c.version = d.version\n           JOIN goals g ON g.id = c.goal_id\n           WHERE d.action = 'delegated' AND c.kind <> 'adoption' AND g.number = ? AND c.goal_version = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "888775e3bb5650f131f7d9b977b183d4c4e006c7556a63d06df78866553388d3"
+}

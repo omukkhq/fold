@@ -274,7 +274,7 @@ impl AgentService {
         })
     }
 
-    /// Before a takeover: posts the live interactive main session of `agent` a notice to write its hand-off note, then waits up to [`MAIN_HANDOFF_WAIT`] by the clock for a new note or for that session to end. It answers at once, and posts nothing, when no main session is live or fold has no inbox socket to post to. The wait wakes at each stored note and each ended session, and looks at the clock every [`WAIT_TICK`] besides. The takeover itself is not part of this call.
+    /// Before a takeover: posts the live interactive main session of `agent`, a live adapter connection or an omp main window, a notice to write its hand-off note, then waits up to [`MAIN_HANDOFF_WAIT`] by the clock for a new note or for that session to end. It answers at once, and posts nothing, when no main session is live or fold has no inbox socket to post to. The wait wakes at each stored note and each ended session, and looks at the clock every [`WAIT_TICK`] besides. The takeover itself is not part of this call.
     pub async fn ask_main_handoff(&self, agent: &AgentName) -> Result<HandoffAsk, AgentError> {
         let started = self.clock.now();
         let asked = |outcome| HandoffAsk {
@@ -282,7 +282,9 @@ impl AgentService {
             waited_ms: self.waited_since(started),
         };
         let live = self.main_sessions.live_of(agent);
-        if live.is_empty() {
+        self.prune_main_windows(agent).await;
+        let windows = !self.main_sessions.windows_of(agent).is_empty();
+        if live.is_empty() && !windows {
             return Ok(asked(HandoffAskOutcome::NoLiveSession));
         }
         if !self.push.reach(agent).reachable() {
@@ -306,7 +308,12 @@ impl AgentService {
             if self.main_sessions.notes_stored() > before {
                 return Ok(asked(HandoffAskOutcome::Written));
             }
-            if !self.main_sessions.any_live(&live) {
+            if windows {
+                self.prune_main_windows(agent).await;
+            }
+            if !self.main_sessions.any_live(&live)
+                && self.main_sessions.windows_of(agent).is_empty()
+            {
                 return Ok(asked(HandoffAskOutcome::SessionEnded));
             }
             if self.clock.now() >= deadline {
@@ -316,6 +323,17 @@ impl AgentService {
                 () = &mut woken => {}
                 () = tokio::time::sleep(WAIT_TICK) => {}
             }
+        }
+    }
+
+    /// Forgets the omp main windows of `agent` whose process gave up its inbox socket, after it read the kept ones of a restarted daemon.
+    pub(super) async fn prune_main_windows(&self, agent: &AgentName) {
+        self.load_lost(agent).await;
+        let sessions = std::sync::Arc::clone(&self.main_sessions);
+        let name = agent.clone();
+        let pruned = tokio::task::spawn_blocking(move || sessions.prune_windows(&name)).await;
+        if matches!(pruned, Ok(true)) {
+            self.keep_windows(agent).await;
         }
     }
 

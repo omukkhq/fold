@@ -18,8 +18,12 @@ use tokio::io::AsyncReadExt;
 
 use crate::common::{DaemonGuard, Host, adapter, daemons, feed, list_agents};
 
-/// A stand-in for the user's `claude` at the front of `PATH`: it prints its arguments, its working directory and the fold variables, one per line, `FOLD_KEEP_OTHERS` only when it is set. Like Claude Code, it keeps an empty transcript `<id>.jsonl` for the session in `projects/<working directory with - for every other character than a letter or digit>` of `CLAUDE_CONFIG_DIR` or `$HOME/.claude`, with a fixed id when no `--session-id` names it.
+/// A stand-in for the user's `claude` at the front of `PATH`: `--version` prints the version in `$HOME/claude-version`, else 2.1.351, one below the first that takes `--effort`; otherwise it prints its arguments, its working directory and the fold variables, one per line, `FOLD_KEEP_OTHERS` only when it is set. Like Claude Code, it keeps an empty transcript `<id>.jsonl` for the session in `projects/<working directory with - for every other character than a letter or digit>` of `CLAUDE_CONFIG_DIR` or `$HOME/.claude`, with a fixed id when no `--session-id` names it.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
+if [ "$1" = --version ]; then
+  if [ -f "$HOME/claude-version" ]; then cat "$HOME/claude-version"; else echo '2.1.351 (Claude Code)'; fi
+  exit 0
+fi
 for arg in "$@"; do printf 'arg %s\n' "$arg"; done
 printf 'cwd %s\n' "$(pwd -P)"
 printf 'FOLD_AGENT=%s\n' "$FOLD_AGENT"
@@ -582,6 +586,48 @@ async fn the_users_own_session_arguments_win_and_each_name_keeps_its_own_session
     assert_eq!(claude_args(&resumed), ["--name", "main", "--resume", &x]);
     let resumed = fld_claude(&host, &["--name", "lead"], &host.root).await;
     assert_eq!(claude_args(&resumed), ["--name", "lead", "--resume", &l]);
+    guard.stop().await;
+}
+
+/// `fld claude` passes the main role's effort, else fold's default, to a Claude Code that takes `--effort`, before the person's own arguments. A person's own `--effort` and an older Claude Code get none from fold.
+#[tokio::test]
+async fn fld_claude_passes_the_main_roles_effort_or_folds_default_to_a_claude_code_that_takes_it() {
+    let host = Host::new().await;
+    let efforts = |output: &Output| -> Vec<String> {
+        let args = all_args(output);
+        args.iter()
+            .enumerate()
+            .filter(|(_, arg)| **arg == "--effort")
+            .filter_map(|(at, _)| args.get(at + 1).map(|value| (*value).to_owned()))
+            .collect()
+    };
+    let older = fld_claude(&host, &[], &host.root).await;
+    let guard = DaemonGuard(daemons(&host.default_socket()));
+    assert!(efforts(&older).is_empty());
+    std::fs::write(
+        host.dir.path().join("claude-version"),
+        "2.1.352 (Claude Code)\n",
+    )
+    .unwrap();
+    let default = fld_claude(&host, &[], &host.root).await;
+    assert_eq!(efforts(&default), ["medium"]);
+    let args = all_args(&default);
+    assert!(
+        args.iter().position(|arg| *arg == "--effort")
+            > args.iter().position(|arg| *arg == "--name"),
+        "{args:?}"
+    );
+    let new = fld(&host, &["new"], &host.root).await;
+    assert_eq!(efforts(&new), ["medium"]);
+    let own = fld_claude(&host, &["--", "--effort", "high"], &host.root).await;
+    assert_eq!(efforts(&own), ["high"]);
+    std::fs::write(
+        host.root.join(".fold/config.toml"),
+        "[roles.main]\neffort = \"low\"\n",
+    )
+    .unwrap();
+    let role = fld_claude(&host, &[], &host.root).await;
+    assert_eq!(efforts(&role), ["low"]);
     guard.stop().await;
 }
 

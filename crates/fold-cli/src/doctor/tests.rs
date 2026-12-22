@@ -1091,29 +1091,41 @@ fn a_role_model_that_claude_would_not_take_warns() {
 }
 
 #[test]
-fn doctor_reports_intentional_opt_out_and_rejects_a_contradictory_role() {
+fn doctor_names_old_advisor_keys_in_one_warning_and_the_config_still_opens() {
     let fixture = Fixture::new();
     let host = fixture.linux_host(524_288);
-    let root = fixture.plain_project("advisor-off");
+    let root = fixture.plain_project("advisor-keys");
     let config = ProjectPaths::new(&root).config();
-    let off = "[roles.reviewer]\nadvisor_enabled = false\n";
-    std::fs::write(&config, off).unwrap();
+    std::fs::write(
+        &config,
+        "[roles.reviewer]\nadvisor_enabled = false\nadvisor = \"gpt-5\"\n[roles.area_lead]\nadvisor = \"fable\"\n",
+    )
+    .unwrap();
     let checks = project_report(&host, &root, at(1_000));
-    let advisor = find(&checks, "advisor");
-    assert_eq!(advisor.status, Status::Ok);
     assert!(
-        advisor
-            .message
-            .contains("roles.reviewer.advisor_enabled is false")
+        checks.iter().all(|check| check.name != "config"),
+        "{checks:?}"
     );
+    let ignored: Vec<&Check> = checks
+        .iter()
+        .filter(|check| check.name == "ignored config keys")
+        .collect();
+    assert_eq!(ignored.len(), 1, "{checks:?}");
+    assert_eq!(ignored[0].status, Status::Warn);
+    assert_eq!(
+        ignored[0].message,
+        "roles.area_lead.advisor, roles.reviewer.advisor, roles.reviewer.advisor_enabled in .fold/config.toml have no effect: fold gives no worker an advisor"
+    );
+    // An advisor name is no model that claude runs, so the model check reads past it.
     assert_eq!(find(&checks, "models").status, Status::Ok);
 
-    std::fs::write(&config, format!("{off}advisor = \"opus\"\n")).unwrap();
+    std::fs::write(&config, "[roles.reviewer]\nmodel = \"opus\"\n").unwrap();
     let checks = project_report(&host, &root, at(1_000));
-    let invalid = find(&checks, "config");
-    assert_eq!(invalid.status, Status::Fail);
-    assert!(invalid.message.contains("roles.reviewer.advisor_enabled"));
-    assert!(invalid.message.contains("remove roles.reviewer.advisor"));
+    assert!(
+        checks
+            .iter()
+            .all(|check| check.name != "ignored config keys")
+    );
 }
 
 #[test]
@@ -1148,74 +1160,6 @@ fn an_omp_reviewer_does_not_trigger_a_claude_model_warning() {
     assert_eq!(check.status, Status::Warn);
     assert!(check.message.contains("sonet"));
     assert!(!check.message.contains(ASTRA));
-}
-
-#[test]
-fn an_area_advisor_name_matters_until_both_roles_that_can_use_it_opt_out() {
-    let facts = DatabaseFacts {
-        area_advisors: vec![("web".to_owned(), "fabel".to_owned())],
-        ..DatabaseFacts::default()
-    };
-    let off = "[roles.area_lead]\nadvisor_enabled = false\n";
-    let lead_only = ProjectConfig::from_toml(off).unwrap();
-    assert_eq!(models_check(&lead_only, &facts).status, Status::Warn);
-    let both = ProjectConfig::from_toml(&format!(
-        "{off}[roles.task_worker]\nadvisor_enabled = false\n"
-    ))
-    .unwrap();
-    let models = models_check(&both, &facts);
-    assert_eq!(models.status, Status::Ok);
-    assert_eq!(
-        models.message,
-        "no applicable model or advisor names to check"
-    );
-}
-
-#[test]
-fn an_advisor_name_that_claude_would_not_take_warns() {
-    let fixture = Fixture::new();
-    let host = fixture.linux_host(524_288);
-    let root = fixture.plain_project("advisors");
-    let config = ProjectPaths::new(&root).config();
-    let mut text = std::fs::read_to_string(&config).unwrap_or_default();
-    text.push_str("\n[roles.reviewer]\nmodel = \"opus\"\nadvisor = \"gpt-5\"\n[roles.area_lead]\nadvisor = \"fable\"\n");
-    std::fs::write(&config, text).unwrap();
-    rt().block_on(async {
-        use fold_core::roles::AreaProfile;
-        use fold_core::{AreaName, LabelName};
-        use fold_store::{agents, tasks};
-        let store = Store::open_project(&ProjectPaths::new(&root))
-            .await
-            .unwrap();
-        store
-            .write::<_, StoreError>(async |tx| {
-                for (name, advisor) in [("web", Some("fabel")), ("api", Some("claude-fable-5-2"))] {
-                    let label = LabelName::parse(name).unwrap();
-                    tasks::insert_label(tx, &label, fold_core::LabelColor::Sage, at(0)).await?;
-                    let label_id = agents::label_id(tx.conn(), &label).await?.unwrap();
-                    let area = AreaName::parse(name).unwrap();
-                    let id = agents::insert_area(tx, &area, label_id, "main", at(0)).await?;
-                    let profile = AreaProfile {
-                        advisor: advisor.map(str::to_owned),
-                        ..AreaProfile::default()
-                    };
-                    agents::set_area_profile(tx, id, &profile).await?;
-                }
-                Ok(())
-            })
-            .await
-            .unwrap();
-        store.close().await.unwrap();
-    });
-    let checks = project_report(&host, &root, at(1_000));
-    let models = find(&checks, "models");
-    assert_eq!(models.status, Status::Warn, "{models:?}");
-    assert!(
-        models.message.starts_with(
-            "gpt-5 (advisor of roles.reviewer), fabel (advisor of area web) is neither"
-        ),
-        "{models:?}"
-    );
 }
 
 #[test]
@@ -1421,7 +1365,6 @@ fn the_database_facts_map_to_issues() {
         degraded_watches: Vec::new(),
         git_sync: Some(true),
         area_models: Vec::new(),
-        area_advisors: Vec::new(),
         preflight: None,
     };
     assert!(database_issues(&healthy).is_empty());

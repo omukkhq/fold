@@ -652,6 +652,13 @@ describe("eventLine", () => {
       }),
     ).toBe("started web-lead again in a new session");
     expect(
+      line("worker.refreshed", {
+        agent: "web-lead",
+        handoff: true,
+        reason: "runtime_changed",
+      }),
+    ).toBe("moved web-lead to a new session on its new runtime");
+    expect(
       line("worker.resumed", {
         agent: "web-worker",
         reason: "changes",

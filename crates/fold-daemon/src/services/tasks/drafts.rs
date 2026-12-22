@@ -10,7 +10,7 @@ use fold_store::tasks::plans::{self as store, NewPlanAuthor, PlanRow, PlanState,
 use fold_store::{SqliteConnection, Store, StoreError, WriteTx, agents, tasks};
 use serde_json::{Value, json};
 
-use super::plans::{PlanGate, insert_plan_in_tx, unknown_reviewers};
+use super::plans::{PlanGate, insert_plan_in_tx, set_plan_models, unknown_reviewers};
 use super::{TaskError, TaskService, area_labels};
 use crate::services::agents::{starter_in, starter_of};
 use crate::services::events::EventBuffer;
@@ -28,10 +28,13 @@ pub struct DraftPart {
     pub total: usize,
 }
 
-/// What a plan holds: the planned tasks of a draft, or the tasks a published plan created by key.
+/// What a plan holds: the planned tasks of a draft with the model of each task that names one by its key, or the tasks a published plan created by key.
 #[derive(Debug, Clone)]
 pub enum PlanContent {
-    Draft(Vec<PlannedTask>),
+    Draft {
+        tasks: Vec<PlannedTask>,
+        models: BTreeMap<String, String>,
+    },
     Published(Vec<(String, TaskId)>),
 }
 
@@ -90,12 +93,13 @@ impl From<TaskError> for Stop {
 }
 
 impl TaskService {
-    /// Adds a part to the draft `name`, which the first part creates. The tasks go into the draft and stay out of the graph until `publish_task_plan`. A part holds 1 to 100 tasks with the fields `create_task_plan` checks; its needs and parent may name keys of other parts, which the whole-draft check resolves at publication. Each task passes the publish gate of its areas, as in `create_task_plan`.
+    /// Adds a part to the draft `name`, which the first part creates. The tasks go into the draft and stay out of the graph until `publish_task_plan`. A part holds 1 to 100 tasks with the fields `create_task_plan` checks; its needs and parent may name keys of other parts, which the whole-draft check resolves at publication. Each task passes the publish gate of its areas, as in `create_task_plan`. `models` maps the key of a task of the part to the model publication stores on it, each a name the caller checked with `check_model`.
     pub async fn add_to_draft(
         &self,
         actor: &Actor,
         name: &str,
         part: &[PlannedTask],
+        models: &BTreeMap<String, String>,
     ) -> Result<DraftPart, TaskError> {
         check_plan_name(name)?;
         check_part(part)?;
@@ -154,7 +158,7 @@ impl TaskService {
                     .with_hint("a draft holds at most 1000 tasks; publish this draft and put the rest into another one")
                     .into());
                 }
-                store::add_draft_tasks(tx, plan, part, now).await?;
+                store::add_draft_tasks(tx, plan, part, models, now).await?;
                 Ok(DraftPart {
                     created,
                     added: part.len(),
@@ -178,9 +182,10 @@ impl TaskService {
             .await?
             .ok_or_else(|| plan_missing(name))?;
         let content = match plan.state {
-            PlanState::Drafting => {
-                PlanContent::Draft(visible_draft(&mut conn, &starter, &areas, &plan).await?)
-            }
+            PlanState::Drafting => PlanContent::Draft {
+                tasks: visible_draft(&mut conn, &starter, &areas, &plan).await?,
+                models: store::draft_models(&mut conn, plan.id).await?,
+            },
             PlanState::Published => {
                 PlanContent::Published(store::plan_tasks(&mut *conn, plan.id).await?)
             }
@@ -271,7 +276,7 @@ impl TaskService {
             .await
     }
 
-    /// Publishes the draft `name` in one transaction: the whole-draft check of `check_draft_plan` and the reviewer check, then the insertion of `create_task_plan` with the same publish gate, then the plan record with the summary and the approval, linked to each created task. Any problem creates nothing and keeps the draft. A dry run runs the same steps and rolls them back, so it reports every problem of the check, or the first refusal of the insertion when the check passes. Notices go out only after the commit.
+    /// Publishes the draft `name` in one transaction: the whole-draft check of `check_draft_plan` and the reviewer check, then the insertion of `create_task_plan` with the same publish gate and the models of the draft's tasks, then the plan record with the summary and the approval, linked to each created task. Any problem creates nothing and keeps the draft. A dry run runs the same steps and rolls them back, so it reports every problem of the check, or the first refusal of the insertion when the check passes. Notices go out only after the commit.
     pub async fn publish_task_plan(
         &self,
         actor: &Actor,
@@ -325,6 +330,8 @@ impl TaskService {
                         }
                         Err(error) => return Err(error.into()),
                     };
+                let models = store::draft_models(tx.conn(), plan.id).await?;
+                set_plan_models(tx, &created, &models, now).await?;
                 let PublishMode::Publish { summary, approval } = mode else {
                     return Err(Stop::DryRun(Vec::new()));
                 };

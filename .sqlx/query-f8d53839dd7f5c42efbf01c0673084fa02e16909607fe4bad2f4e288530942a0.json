@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worker_start_queue_proposals (queued_start_id, position, proposal_id)\n         SELECT ?2, position, proposal_id FROM worker_start_queue_proposals WHERE queued_start_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "f8d53839dd7f5c42efbf01c0673084fa02e16909607fe4bad2f4e288530942a0"
+}

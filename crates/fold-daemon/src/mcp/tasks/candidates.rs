@@ -161,6 +161,7 @@ impl CandidateInput {
             criteria: self.criteria,
             operations: Vec::new(),
             exposure: self.exposure.unwrap_or_default().exposure(),
+            preview_digest: None,
         })
     }
 }
@@ -405,7 +406,7 @@ pub(super) enum OperationInput {
         /// An existing task such as T-3, or the key of a new task in tasks.
         needs: String,
     },
-    /// Make an existing task that no milestone owns the milestone's own, whatever its status, also a task of a stand-alone plan. An adoption has only adopt operations and no tasks, and a person always decides it; get_adoption_preview lists the tasks that can join.
+    /// Make an existing task that no milestone owns the milestone's own, whatever its status, also a task of a stand-alone plan. An adoption has only adopt operations and no tasks, and takes the route of a change: main adopts under the goal's granted delegation, or as personal main with the user's words, and otherwise a person decides it; get_adoption_preview lists the tasks that can join.
     Adopt {
         /// The task to adopt, such as T-9.
         task: String,
@@ -509,6 +510,8 @@ pub(super) struct ProposeReplanInput {
     criteria: Vec<String>,
     /// The changes in order: split, order, add_prerequisite or retry, each new task in tasks named by exactly one of them; or only adopt, with no tasks, to adopt existing tasks.
     operations: Vec<OperationInput>,
+    /// With only adopt operations: the digest from get_adoption_preview with exactly the adopted tasks. fold adopts them directly only if they are still as that preview showed; a staged adoption does not need it.
+    preview_digest: Option<String>,
     /// The new tasks the operations name by key, in the form of create_task_plan. Leave out when the change creates no task.
     #[serde(default)]
     tasks: Vec<PlannedTaskInput>,
@@ -517,7 +520,7 @@ pub(super) struct ProposeReplanInput {
     /// Check only: get the route and each escalation without saving or changing anything. Defaults to false.
     #[serde(default)]
     dry_run: bool,
-    /// Personal main only: the user's words approving this exact change, for a change the delegation does not cover.
+    /// Personal main only: the user's words approving this exact change or adoption, for one the delegation does not cover.
     approval: Option<String>,
     /// What the change brings in beyond the project's own work. Leave it out when it brings in nothing.
     #[serde(default)]
@@ -567,6 +570,7 @@ pub(super) async fn propose(
         thread,
         dry_run: input.dry_run,
         approval: input.approval,
+        preview_digest: input.preview_digest,
     };
     let preview = server
         .tasks

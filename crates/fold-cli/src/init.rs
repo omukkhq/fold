@@ -266,6 +266,18 @@ pub(crate) fn initialise(
                 project.slug
             ),
         )?;
+    } else if project.resumed {
+        output::line(
+            out,
+            &format!(
+                "registered project {} at {root} with the data its .fold holds",
+                project.slug
+            ),
+        )?;
+        output::line(
+            out,
+            "its .fold held a complete project that fold did not know, such as a restored copy or an init that stopped before it registered the project",
+        )?;
     } else {
         output::line(
             out,
@@ -281,24 +293,18 @@ pub(crate) fn initialise(
             ),
         )?;
     }
-    if project.resumed {
+    let imported = &project.imported;
+    if project.resumed || project.restored {
         output::line(
             out,
-            "finished an init that had stopped before it registered the project",
+            &kept_line(&project.revision, imported.files, imported.bytes),
         )?;
+    } else {
         output::line(
             out,
-            &format!(
-                "{} keeps the files that the stopped init recorded",
-                project.revision
-            ),
+            &output::revision_summary(&project.revision, imported.files, imported.bytes),
         )?;
     }
-    let imported = &project.imported;
-    output::line(
-        out,
-        &output::revision_summary(&project.revision, imported.files, imported.bytes),
-    )?;
     for skipped in &imported.skipped {
         output::line(
             out,
@@ -355,6 +361,15 @@ pub(crate) fn initialise(
         output::line(out, &note)?;
     }
     Ok(project.slug)
+}
+
+/// The line for a project init took from its `.fold` as it was: init recorded nothing, so main's revision and what it holds are the copy's.
+fn kept_line(revision: &RevisionId, files: usize, bytes: u64) -> String {
+    let unit = if bytes == 1 { "byte" } else { "bytes" };
+    format!(
+        "init recorded no files; main stays at {revision}, which holds {}, {bytes} {unit}",
+        output::count(files, "file", "files")
+    )
 }
 
 /// The line for the files init changed in a Git repository that Git does not track, which init leaves to the person to record.

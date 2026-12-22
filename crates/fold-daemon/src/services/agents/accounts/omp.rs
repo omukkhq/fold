@@ -311,6 +311,26 @@ fn home() -> Result<PathBuf, FoldError> {
         .ok_or_else(unsafe_source)
 }
 
+/// The omp program of this process, once [`pin_program`] found it.
+static PROGRAM: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Makes every later omp command of this process run the `omp` that PATH names now, by its absolute path: an omp worker's adapter pins it at its start, before any shell command of the worker runs, so no folder that a command can change later decides which program runs with the login. Every check of the adapter and its omp then run the same program. The daemon pins none and looks omp up at each command, so a newer omp that a person installs serves the next launch. Without an omp on PATH nothing is pinned, and each command looks omp up on PATH and fails there.
+pub fn pin_program() {
+    if let Some(program) = std::env::var_os("PATH").and_then(|path| find_program(&path)) {
+        let _ = PROGRAM.set(program);
+    }
+}
+
+/// The absolute path of the first executable `omp` file in a folder of `path`, a PATH value. Blocking.
+fn find_program(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("omp"))
+        .find(|program| {
+            fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
+        })
+}
+
 /// The program that every omp command of fold runs, with only the variables the caller adds and PATH: never a key, broker, gateway, provider override, agent directory or XDG redirect of the person.
 fn bare(profile: Option<&str>) -> Result<Command, FoldError> {
     let path = std::env::var_os("PATH").ok_or_else(|| {
@@ -321,7 +341,11 @@ fn bare(profile: Option<&str>) -> Result<Command, FoldError> {
         return Err(FoldError::new(codes::ACCOUNTS_IO, "omp needs an absolute host PATH")
             .with_hint("remove relative or empty PATH entries so the reviewer and identity check run the same program"));
     }
-    let mut command = Command::new("omp");
+    let mut command = Command::new(
+        PROGRAM
+            .get()
+            .map_or_else(|| Path::new("omp"), PathBuf::as_path),
+    );
     command
         .env_clear()
         .env("PATH", path)
@@ -382,8 +406,39 @@ fn isolation_root(profile: Option<&str>) -> Result<PathBuf, FoldError> {
 
 /// Blocking.
 fn isolate(profile: Option<&str>) -> Result<Isolation, FoldError> {
+    isolate_at(isolation_root(profile)?, profile).map(|(isolation, _)| isolation)
+}
+
+/// The folder of fold's own omp settings for the person's main window that `fld omp` starts with the login `profile`, apart from the one of fold's workers: the window gets an MCP server, keybindings and a theme that no worker's omp may read. Its login is the login's own, as a worker's is.
+pub struct MainWindowIsolation {
+    /// HOME of the window's omp.
+    pub home: PathBuf,
+    /// `XDG_DATA_HOME` of the window's omp, which leads omp to the login.
+    pub data: PathBuf,
+    /// `PI_NATIVES_DIR` of the window's omp.
+    pub natives: PathBuf,
+    /// The agent folder that omp reads its user settings and `mcp.json` from: the profile's own for a profile login.
+    pub agent: PathBuf,
+    /// The default profile's agent folder below `home`, whose `keybindings.yml` every profile reads first.
+    pub default_agent: PathBuf,
+}
+
+/// Sets up [`MainWindowIsolation`] for the login `profile`. Blocking.
+pub fn main_window_isolation(profile: Option<&str>) -> Result<MainWindowIsolation, FoldError> {
+    let (isolation, agent) = isolate_at(isolation_root(profile)?.join("main"), profile)?;
+    let default_agent = isolation.home.join(".omp").join("agent");
+    Ok(MainWindowIsolation {
+        home: isolation.home,
+        data: isolation.data,
+        natives: isolation.natives,
+        agent,
+        default_agent,
+    })
+}
+
+/// [`isolate`] in the folder `root`, with the agent folder of its HOME. Blocking.
+fn isolate_at(root: PathBuf, profile: Option<&str>) -> Result<(Isolation, PathBuf), FoldError> {
     let real = home()?;
-    let root = isolation_root(profile)?;
     let home = root.join("home");
     let data = root.join("data");
     let (agent, link, target) = match profile {
@@ -421,11 +476,14 @@ fn isolate(profile: Option<&str>) -> Result<Isolation, FoldError> {
         fold_vcs::atomic::write_atomic_private(&config, SETTINGS).map_err(|e| io_error(&e))?;
     }
     link_to(&link, &target)?;
-    Ok(Isolation {
-        home,
-        data,
-        natives: real.join(".omp").join("natives"),
-    })
+    Ok((
+        Isolation {
+            home,
+            data,
+            natives: real.join(".omp").join("natives"),
+        },
+        agent,
+    ))
 }
 
 /// Makes `link` a symbolic link to `target`. A link to a missing login folder is kept: omp then finds no login there.
@@ -859,6 +917,9 @@ pub struct CatalogModel {
     /// The thinking levels omp runs the model at. omp lowers a higher level to the model's highest without an error.
     #[serde(default)]
     pub thinking: Vec<String>,
+    /// The model's context window in tokens, when omp lists one.
+    #[serde(rename = "contextWindow", default)]
+    pub context_window: Option<u64>,
 }
 
 /// The model of an omp role does not list the role's effort, so omp would run it at another level than fold records.
@@ -872,7 +933,7 @@ pub fn effort_not_listed(model: &str, effort: Effort, listed: &[String]) -> Fold
         codes::OMP_EFFORT_NOT_LISTED,
         format!("omp runs {model} at {levels}, not at effort {effort}"),
     )
-    .with_hint("choose an effort that `omp models --json` lists for the model, or the runtime default, in Settings → Agents")
+    .with_hint("choose an effort that `omp models --json` lists for the model, or the default, in Settings → Agents")
 }
 
 impl CatalogModel {
@@ -1110,4 +1171,29 @@ pub(super) fn remove_locked(
         _ => (),
     }
     write_index(dir, &index)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn the_pinned_omp_is_the_first_executable_one_of_an_absolute_path_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let [plain, first, second] = ["plain", "first", "second"].map(|name| {
+            let dir = root.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("omp"), "").unwrap();
+            dir
+        });
+        for dir in [&first, &second] {
+            fs::set_permissions(dir.join("omp"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let path = std::env::join_paths([Path::new("relative"), &plain, &first, &second]).unwrap();
+        assert_eq!(find_program(&path), Some(first.join("omp")));
+        let none = std::env::join_paths([&plain]).unwrap();
+        assert_eq!(find_program(&none), None);
+    }
 }

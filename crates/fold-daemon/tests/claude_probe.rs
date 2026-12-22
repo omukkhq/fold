@@ -5,7 +5,6 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use fold_daemon::services::agents::claude::{ADVISOR_OFF_ENV, advisor_off};
 use serde_json::{Value, json};
 
 #[cfg(test)]
@@ -26,7 +25,7 @@ const NOTE_WORD: &str = "lantern";
 
 /// Starts the installed Claude Code headless the way fold starts a worker and records every line it reads and sends as fixtures in `tests/fixtures/claude/`. Each step records what happened and goes on, so one run answers every question; only a missing login or binary stops it.
 ///
-/// It runs in a fresh temporary project with harmless prompts, never passes a flag that skips permissions, removes `CLAUDE*` variables (except the host's advisor disable) and `ANTHROPIC_API_KEY` from the child's environment (so only the user's existing login can sign it in), and stops every process it starts. The fixtures replace paths below the temporary directory and the home directory, the account, the process id and every UUID, and they keep only Claude Code's own slash commands: the user's skills, plugins, agents and output styles become neutral examples.
+/// It runs in a fresh temporary project with harmless prompts, never passes a flag that skips permissions, removes `CLAUDE*` variables and `ANTHROPIC_API_KEY` from the child's environment (so only the user's existing login can sign it in), and stops every process it starts. The fixtures replace paths below the temporary directory and the home directory, the account, the process id and every UUID, and they keep only Claude Code's own slash commands: the user's skills, plugins, agents and output styles become neutral examples.
 ///
 /// `FOLD_PROBE_CLAUDE` names the binary (default `claude` on `PATH`), `FOLD_PROBE_MODEL` the model (default `haiku`), `FOLD_PROBE_OUT` the fixture directory, and `FOLD_PROBE_RUNS` a comma-separated choice of the runs `main`, `resume`, `error`, `5m` and `question` (default all; `resume` resumes the session of `main`). Only the fixtures of the runs that ran are written.
 #[test]
@@ -103,10 +102,10 @@ fn claude_probe() {
     println!("fixtures: {}", out.display());
 }
 
-/// Paid metering diagnostics: each run prints field names and numbers, and Claude Code's own lines that name the advisor, never model text, tool input or raw ids. `FOLD_PROBE_RUNS` chooses `advisor` (the default), `advisor_capability`, `subagent` and `effort`; `FOLD_PROBE_MODEL` is the caller, `FOLD_PROBE_ADVISOR_MODEL` the advisor of the `advisor` run, and `FOLD_PROBE_EFFORT_MODEL` the model of the `effort` run (default `sonnet`, which the user's own `modelSettings` may give an `effortLevel`). With `FOLD_PROBE_OUT` set, the metering lines of each step (assistant usage, results, init identity) are written there as redacted fixtures.
+/// Paid metering diagnostics: each run prints field names and numbers, never model text, tool input or raw ids. `FOLD_PROBE_RUNS` chooses `subagent` (the default) and `effort`; `FOLD_PROBE_MODEL` is the caller, and `FOLD_PROBE_EFFORT_MODEL` the model of the `effort` run (default `sonnet`, which the user's own `modelSettings` may give an `effortLevel`). With `FOLD_PROBE_OUT` set, the metering lines of each step (assistant usage, results, init identity) are written there as redacted fixtures.
 #[test]
-#[ignore = "paid Claude advisor diagnostic; requires explicit owner consent"]
-fn advisor_usage_probe() {
+#[ignore = "paid Claude metering diagnostic; requires explicit owner consent"]
+fn metering_probe() {
     let claude = std::env::var_os("FOLD_PROBE_CLAUDE")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("claude"));
@@ -114,14 +113,12 @@ fn advisor_usage_probe() {
     let scratch = tempfile::tempdir().expect("temporary directory");
     let mut probe = Probe::new(claude, model, scratch.path());
     println!("claude version: {}", probe.plain(&["--version"]));
-    let runs = std::env::var("FOLD_PROBE_RUNS").unwrap_or_else(|_| "advisor".to_owned());
+    let runs = std::env::var("FOLD_PROBE_RUNS").unwrap_or_else(|_| "subagent".to_owned());
     let mut captured = BTreeMap::new();
     for run in runs.split(',').map(str::trim) {
         match run {
-            "advisor" => advisor_run(&mut probe, &mut captured),
             "subagent" => subagent_run(&mut probe, &mut captured),
             "effort" => effort_run(&mut probe, &mut captured),
-            "advisor_capability" => advisor_capability_run(&mut probe, &mut captured),
             other => println!("unknown run {other:?}"),
         }
     }
@@ -170,112 +167,6 @@ fn finish(mut worker: Worker, name: &str, captured: &mut BTreeMap<String, Vec<Va
     if let Some(meter) = worker.meter.take() {
         captured.insert(name.to_owned(), meter.capture);
     }
-}
-
-#[cfg(test)]
-fn advisor_run(probe: &mut Probe, captured: &mut BTreeMap<String, Vec<Value>>) {
-    let host: Vec<(String, String)> = std::env::var(ADVISOR_OFF_ENV)
-        .map(|value| vec![(ADVISOR_OFF_ENV.to_owned(), value)])
-        .unwrap_or_default();
-    if advisor_off(&host) {
-        println!("inconclusive: host advisor disable is set; no probe run");
-        return;
-    }
-    let advisor = std::env::var("FOLD_PROBE_ADVISOR_MODEL").unwrap_or_else(|_| "opus".to_owned());
-    let session = new_uuid();
-    let question = "Consult your advisor once to check whether 91 is prime. Reply yes or no. Do not use any other tool.";
-    for step in ["off", "consult", "resume"] {
-        let mut settings = json!({"permissions":{"ask":["Bash"]}});
-        if step != "off" {
-            settings["advisorModel"] = json!(advisor);
-        }
-        std::fs::write(&probe.settings, settings.to_string()).expect("write settings");
-        let extra = match step {
-            "off" => ["--session-id".to_owned(), new_uuid()],
-            "resume" => ["--resume".to_owned(), session.clone()],
-            _ => ["--session-id".to_owned(), session.clone()],
-        };
-        let mut command = probe.headless(&probe.project, "1h", &extra);
-        if step == "off" {
-            command.env(ADVISOR_OFF_ENV, "1");
-        }
-        let mut worker = metered(command, step);
-        let prompt = if step == "resume" {
-            "Reply with the word resumed."
-        } else {
-            question
-        };
-        let turn = probe.turn(&mut worker, prompt, Answer::Deny);
-        if !turn.result.is_some_and(|line| line["is_error"] == false) {
-            println!("inconclusive: the {step} turn failed");
-        }
-        if step == "consult" {
-            if !worker.meter.as_ref().unwrap().consulted {
-                println!(
-                    "inconclusive: no advisor_message observed; this does not establish zero usage"
-                );
-            }
-            println!("== interrupt");
-            let turn = probe.turn(
-                &mut worker,
-                "Use Bash to run exactly: sleep 30",
-                Answer::Interrupt,
-            );
-            if !turn
-                .result
-                .is_some_and(|line| line["subtype"] == "error_during_execution")
-                || turn.interrupt_response.is_none()
-            {
-                println!("inconclusive: interruption not confirmed");
-            }
-        }
-        finish(worker, &format!("advisor_{step}"), captured);
-    }
-}
-
-/// What Claude Code does when `advisorModel` equals the main model, and when it is less capable than the main model: one consult turn each, printing the advisor iterations, any system line other than init, and stderr's lines that name the advisor.
-#[cfg(test)]
-fn advisor_capability_run(probe: &mut Probe, captured: &mut BTreeMap<String, Vec<Value>>) {
-    let caller = probe.model.clone();
-    let cases = [
-        ("same", "claude-opus-5-5", "claude-opus-5-5"),
-        ("weaker", "claude-sonnet-5-5", "claude-haiku-5-5"),
-    ];
-    for (step, model, advisor) in cases {
-        probe.model = model.to_owned();
-        std::fs::write(
-            &probe.settings,
-            json!({"permissions":{"ask":["Bash"]},"advisorModel":advisor}).to_string(),
-        )
-        .expect("write settings");
-        let extra = ["--session-id".to_owned(), new_uuid()];
-        let command = probe.headless(&probe.project, "1h", &extra);
-        let mut worker = metered(command, &format!("advisor {step}: {model} with {advisor}"));
-        let turn = probe.turn(
-            &mut worker,
-            "Consult your advisor once to check whether 91 is prime. Reply yes or no. Do not use any other tool.",
-            Answer::Deny,
-        );
-        let consulted = worker.meter.as_ref().is_some_and(|meter| meter.consulted);
-        println!(
-            "advisor {step}: result {}, advisor_message seen {consulted}",
-            turn.result
-                .as_ref()
-                .map_or(Value::Null, |line| line["subtype"].clone())
-        );
-        let (status, stderr) = worker.stop();
-        println!("exit {status:?}");
-        for line in stderr
-            .lines()
-            .filter(|line| line.to_ascii_lowercase().contains("advisor"))
-        {
-            println!("stderr: {line}");
-        }
-        if let Some(meter) = worker.meter.take() {
-            captured.insert(format!("advisor_capability_{step}"), meter.capture);
-        }
-    }
-    probe.model = caller;
 }
 
 /// Two turns that each ask for one Explore subagent, to show the nested frames, whether the result's usage includes their tokens, and whether `subagent_stats` counts per turn or per session.
@@ -399,7 +290,6 @@ fn effort_words(text: &str) -> Vec<String> {
 struct Meter {
     messages: BTreeMap<String, usize>,
     tools: BTreeMap<String, usize>,
-    consulted: bool,
     caller: Option<String>,
     /// The final usage of each request of the current turn, by request number: nested, model, usage.
     finals: BTreeMap<usize, (bool, Option<String>, Value)>,
@@ -428,15 +318,15 @@ impl Meter {
             Some("system") if line["subtype"] == "init" => {
                 self.caller = line["model"].as_str().map(str::to_owned);
                 println!(
-                    "init: model {:?}, keys naming effort or advisor {:?}",
+                    "init: model {:?}, keys naming effort {:?}",
                     line["model"].as_str(),
                     keys(line)
                         .into_iter()
-                        .filter(|key| key.contains("ffort") || key.contains("dvisor"))
+                        .filter(|key| key.contains("ffort"))
                         .collect::<Vec<_>>()
                 );
                 for key in keys(line) {
-                    if key.contains("ffort") || key.contains("dvisor") {
+                    if key.contains("ffort") {
                         println!("  init {key} = {}", line[&key]);
                     }
                 }
@@ -448,15 +338,6 @@ impl Meter {
             }
             Some("system") => {
                 println!("system {}: keys {:?}", line["subtype"], keys(line));
-                for key in keys(line) {
-                    if line[&key]
-                        .to_string()
-                        .to_ascii_lowercase()
-                        .contains("advisor")
-                    {
-                        println!("  system {key} = {}", line[&key]);
-                    }
-                }
             }
             Some("assistant") => {
                 let message = &line["message"];
@@ -539,7 +420,6 @@ impl Meter {
 
     fn iterations(&mut self, usage: &Value) {
         for row in usage["iterations"].as_array().into_iter().flatten() {
-            self.consulted |= row["type"] == "advisor_message";
             println!(
                 "  iteration {:?} model {:?} keys {:?}: {:?}",
                 row["type"].as_str(),
@@ -717,9 +597,7 @@ impl Probe {
         let mut command = Command::new(&self.claude);
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
-            if (text.starts_with("CLAUDE") && text != ADVISOR_OFF_ENV)
-                || text == "ANTHROPIC_API_KEY"
-            {
+            if text.starts_with("CLAUDE") || text == "ANTHROPIC_API_KEY" {
                 command.env_remove(&name);
             }
         }

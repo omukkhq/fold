@@ -95,6 +95,7 @@ async fn the_workers_route_keeps_the_launch_settings_when_the_model_changes_or_t
     let mut fake = FakeClaude::new("result");
     fake.launcher.claude_version = Some(ClaudeVersion::new(2, 1, 337));
     let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    // An old config's advisor keys open and change nothing.
     write_config(
         &harness,
         "[roles.area_lead]\nmodel = \"sonnet\"\nadvisor = \"fable\"\n",
@@ -105,7 +106,6 @@ async fn the_workers_route_keeps_the_launch_settings_when_the_model_changes_or_t
         "account": "default",
         "native": false,
         "model": "sonnet",
-        "advisor": "fable",
         "running": true,
     });
     assert_eq!(started["route"], expected);

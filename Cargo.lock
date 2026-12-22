@@ -695,9 +695,13 @@ dependencies = [
  "fold-store",
  "fold-vcs",
  "getrandom 0.4.3",
+ "globset",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ignore",
+ "libc",
+ "regex",
  "rmcp",
  "rustix",
  "serde",
@@ -1365,9 +1369,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
-version = "0.2.190"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libsqlite3-sys"

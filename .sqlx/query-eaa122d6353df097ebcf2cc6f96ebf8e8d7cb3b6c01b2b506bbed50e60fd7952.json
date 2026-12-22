@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worker_runtime_moves\n             (worker_process_id, session_id, from_runtime, from_model, runtime, model, requested_at, applied_at)\n         SELECT id, ?2, planned_runtime, planned_model, ?3, ?4, ?5, NULL\n         FROM worker_processes WHERE id = ?1\n         ON CONFLICT (worker_process_id) DO UPDATE SET\n             session_id = excluded.session_id, from_runtime = excluded.from_runtime,\n             from_model = excluded.from_model, runtime = excluded.runtime, model = excluded.model,\n             requested_at = excluded.requested_at, asked_turns = NULL, applied_at = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "eaa122d6353df097ebcf2cc6f96ebf8e8d7cb3b6c01b2b506bbed50e60fd7952"
+}

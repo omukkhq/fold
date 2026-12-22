@@ -9,6 +9,28 @@ use fold_store::agents::TurnTotals;
 use super::{Activity, LineEffect, RowChange, Step, ToolEvent, TurnError, micro_usd, tools};
 use crate::services::agents::omp::WorkerEvent;
 
+/// The row's text for an omp process whose adapter refused what omp sent. The names come from the adapter, so only a plain name of at most 64 characters is shown.
+fn protocol_text(frame: Option<&str>, tool: Option<&str>) -> String {
+    fn name(text: Option<&str>) -> Option<&str> {
+        text.filter(|text| {
+            !text.is_empty()
+                && text.len() <= 64
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        })
+    }
+    let last = match (name(frame), name(tool)) {
+        (Some("closed"), _) => "after omp's output ended".to_owned(),
+        (Some(frame), Some(tool)) => format!("at omp's {frame} frame for the tool {tool}"),
+        (Some(frame), None) => format!("at omp's {frame} frame"),
+        (None, _) => "before omp sent a frame".to_owned(),
+    };
+    format!(
+        "fold's omp adapter stopped {last}: omp sent something the adapter does not accept. omp's own error output is in omp-stderr.log in the worker's folder; message this worker to resume it in its session, or restart it in a new session."
+    )
+}
+
 /// `now` is when the daemon reads the line: a usage limit's delay counts from it.
 pub(in crate::services::agents::workers) fn decode(
     line: &str,
@@ -52,6 +74,10 @@ pub(in crate::services::agents::workers) fn decode(
             change: RowChange::RouteChanged,
             ..plain("system")
         },
+        WorkerEvent::ProtocolFailed { frame, tool } => LineEffect {
+            change: RowChange::ProtocolFailed(protocol_text(frame.as_deref(), tool.as_deref())),
+            ..plain("system")
+        },
         WorkerEvent::Ready { .. } | WorkerEvent::RegistrationFailed => LineEffect {
             change: RowChange::RegistrationFailed,
             ..plain("system")
@@ -92,6 +118,10 @@ pub(in crate::services::agents::workers) fn decode(
             error,
             retry_after_ms,
             resets_at,
+            context_tokens,
+            opening_context_tokens,
+            context_window,
+            model_calls,
         } => {
             let reached = input != 0 || output != 0 || cache_read != 0 || cache_write != 0;
             let resets_at = resets_at
@@ -105,10 +135,10 @@ pub(in crate::services::agents::workers) fn decode(
                     "limit" => ("The omp login of the model's provider reached a usage limit.", Some(TurnWait::UsageLimit { kind: LimitKind::Usage, reset: None, resets_at }), None),
                     "network" => ("The model's provider is unreachable.", Some(TurnWait::Network), None),
                     "cost_cap" => ("omp sent no further request: the session reached its cost cap.", None, Some(TurnStop::CostCap)),
-                    "context" => ("The review no longer fits the model's context window.", None, Some(TurnStop::ContextExhausted)),
-                    "interrupted" => ("The review was interrupted. Check the current proposal before continuing.", None, None),
+                    "context" => ("The session no longer fits the model's context window.", None, Some(TurnStop::ContextExhausted)),
+                    "interrupted" => ("The turn was interrupted. Check the current fold records before continuing.", None, None),
                     "incomplete" => ("The reviewer returned without a decision or question. Check the proposal and ask the reviewer to finish.", None, None),
-                    _ => ("The omp review could not finish. Check the proposal and assigned version.", None, None),
+                    _ => ("The omp turn could not finish. Check the current fold records and the worker's assignment.", None, None),
                 };
                 TurnError {
                     text: text.to_owned(),
@@ -126,6 +156,7 @@ pub(in crate::services::agents::workers) fn decode(
                 output_tokens: output,
                 cache_read_tokens: cache_read,
                 cache_write_tokens: cache_write,
+                model_calls,
                 failed: error.is_some(),
                 waited: error.as_ref().is_some_and(|err| err.wait.is_some()),
                 ..TurnTotals::default()
@@ -140,7 +171,14 @@ pub(in crate::services::agents::workers) fn decode(
                 change: RowChange::TurnEnded {
                     totals: Box::new(totals),
                     error: error.map(Box::new),
-                    windows: Vec::new(),
+                    // The window of the planned model, so the hand-off point of its role can be reached.
+                    windows: context_window
+                        .filter(|window| *window > 0)
+                        .zip(planned)
+                        .map(|(window, model)| vec![(model.to_owned(), window)])
+                        .unwrap_or_default(),
+                    context: context_tokens,
+                    opening: opening_context_tokens,
                 },
                 request: None,
                 input: false,
@@ -155,6 +193,40 @@ mod tests {
     use super::*;
 
     const NOW: Timestamp = Timestamp::EPOCH;
+
+    #[test]
+    fn a_refused_omp_frame_fails_with_its_frame_and_tool_and_never_names_the_login() {
+        let failed = |frame: Option<&str>, tool: Option<&str>| {
+            let line = serde_json::to_string(&WorkerEvent::ProtocolFailed {
+                frame: frame.map(str::to_owned),
+                tool: tool.map(str::to_owned),
+            })
+            .unwrap();
+            let (_, effect) = decode(&line, false, None, NOW).unwrap();
+            let RowChange::ProtocolFailed(text) = effect.change else {
+                panic!("a refused frame fails the worker");
+            };
+            text
+        };
+        let text = failed(Some("host_tool_call"), Some("create_proposal"));
+        assert!(
+            text.contains("at omp's host_tool_call frame for the tool create_proposal"),
+            "{text}"
+        );
+        assert!(
+            text.contains("omp-stderr.log")
+                && text.contains("resume it in its session")
+                && !text.contains("login"),
+            "{text}"
+        );
+        assert!(failed(Some("closed"), None).contains("after omp's output ended"));
+        assert!(failed(None, None).contains("before omp sent a frame"));
+        let odd = failed(Some("frame\nwith text"), Some(&"t".repeat(65)));
+        assert!(
+            odd.contains("before omp sent a frame") && !odd.contains("with text"),
+            "{odd}"
+        );
+    }
 
     #[test]
     fn substitute_models_and_silent_session_replacement_never_register() {
@@ -215,14 +287,33 @@ mod tests {
             error: Some("limit".to_owned()),
             retry_after_ms: None,
             resets_at: None,
+            context_tokens: Some(35),
+            opening_context_tokens: Some(20),
+            context_window: Some(200),
+            model_calls: Some(4),
         };
-        let (_, effect) =
-            decode(&serde_json::to_string(&event).unwrap(), false, None, NOW).unwrap();
-        let RowChange::TurnEnded { totals, error, .. } = effect.change else {
+        let (_, effect) = decode(
+            &serde_json::to_string(&event).unwrap(),
+            false,
+            Some("openai-codex/gpt-6.4"),
+            NOW,
+        )
+        .unwrap();
+        let RowChange::TurnEnded {
+            totals,
+            error,
+            context,
+            opening,
+            windows,
+        } = effect.change
+        else {
             panic!("missing result")
         };
+        assert_eq!((context, opening), (Some(35), Some(20)));
+        assert_eq!(windows, [("openai-codex/gpt-6.4".to_owned(), 200)]);
         assert!(totals.tokens_reported && totals.waited && totals.failed);
         assert!(!totals.cost_reported);
+        assert_eq!(totals.model_calls, Some(4));
         assert_eq!(
             (
                 totals.input_tokens,
@@ -255,6 +346,10 @@ mod tests {
             error: Some(error.to_owned()),
             retry_after_ms,
             resets_at,
+            context_tokens: None,
+            opening_context_tokens: None,
+            context_window: None,
+            model_calls: None,
         };
         let (_, effect) =
             decode(&serde_json::to_string(&event).unwrap(), false, None, now).unwrap();

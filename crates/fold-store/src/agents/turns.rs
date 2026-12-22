@@ -37,7 +37,6 @@ pub(super) async fn insert_turn(
     let failed = totals.failed || interrupted;
     let now = now.as_millis();
     let cost_reported = totals.cost_reported || totals.reported_micro_usd > 0;
-    let advisor = totals.advisor;
     let subagent = totals.subagent;
     let thinking = totals.thinking_tokens.map(db_count);
     let context = totals
@@ -55,6 +54,7 @@ pub(super) async fn insert_turn(
     });
     let write_5m = cache_writes.map(|split| db_count(split.five_minutes));
     let write_1h = cache_writes.map(|split| db_count(split.one_hour));
+    let model_calls = totals.model_calls.filter(|calls| *calls > 0).map(db_count);
     let owner = turn_owner(tx, id).await?;
     let owned = |inherited: bool, source: &str| {
         owner
@@ -84,27 +84,26 @@ pub(super) async fn insert_turn(
                worker_process_id, role, area_id, task_id, proposal_id, model, cost_micro_usd,
                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, failed, interrupted,
                created_at, launch_id, owner_task_number, version_id, phase, cost_reported, tokens_reported,
-               advisor_calls, advisor_input, advisor_output, advisor_read, advisor_write,
                subagent_calls, subagent_input, subagent_output, subagent_read, subagent_write,
                thinking_tokens, rework_cause, first_context_tokens, peak_context_tokens,
                cache_write_5m_tokens, cache_write_1h_tokens, owner_via_task_number, owner_adoption_task_number,
-               owner_via_adoption_task_number, owner_move_id, owner_via_move_id
+               owner_via_adoption_task_number, owner_move_id, owner_via_move_id, model_calls
            )
            SELECT w.id, w.role, w.area_id, w.turn_task_id, b.proposal_id, w.model, ?2, ?3, ?4, ?5, ?6, ?7,
-                  ?21 OR (?7 AND w.state NOT IN ('starting', 'working', 'idle')), ?8,
+                  ?16 OR (?7 AND w.state NOT IN ('starting', 'working', 'idle')), ?8,
                   (SELECT r.id FROM worker_session_routes r
                    WHERE r.worker_process_id = w.id AND r.session_id = w.session_id
                      AND r.started_at = w.started_at AND r.pid IS w.pid
                    ORDER BY r.id DESC LIMIT 1),
-                  ?27, v.id,
+                  ?22, v.id,
                   CASE WHEN b.proposal_id IS NOT NULL THEN 'review'
                        WHEN w.turn_task_id IS NULL THEN 'shared'
                        WHEN v.id IS NOT NULL THEN 'rework'
                        ELSE 'build' END,
-                  ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?22,
+                  ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?17,
                   CASE WHEN b.proposal_id IS NOT NULL OR w.turn_task_id IS NULL THEN NULL
                        WHEN v.id IS NOT NULL THEN w.turn_rework_cause END,
-                  ?23, ?24, ?25, ?26, ?28, ?29, ?30, ?31, ?32
+                  ?18, ?19, ?20, ?21, ?23, ?24, ?25, ?26, ?27, ?28
            FROM worker_processes w
            JOIN worker_turn_subjects b ON b.id = w.id
            LEFT JOIN proposal_versions v ON v.id = w.turn_version_id
@@ -121,11 +120,6 @@ pub(super) async fn insert_turn(
         now,
         cost_reported,
         totals.tokens_reported,
-        advisor.map(|h| db_count(h.calls)),
-        advisor.map(|h| db_count(h.tokens.input)),
-        advisor.map(|h| db_count(h.tokens.output)),
-        advisor.map(|h| db_count(h.tokens.cache_read)),
-        advisor.map(|h| db_count(h.tokens.cache_write)),
         subagent.map(|h| db_count(h.calls)),
         subagent.map(|h| db_count(h.tokens.input)),
         subagent.map(|h| db_count(h.tokens.output)),
@@ -142,16 +136,14 @@ pub(super) async fn insert_turn(
         adoption,
         via_adoption,
         moved,
-        via_moved
+        via_moved,
+        model_calls
     )
     .fetch_optional(tx.conn())
     .await?;
     let Some(turn) = turn else {
         return Ok(());
     };
-    if helpers_add_up(&totals.advisor_models, advisor) {
-        insert_helper_models(tx, turn, "advisor", &totals.advisor_models).await?;
-    }
     if helpers_add_up(&totals.subagent_models, subagent) {
         insert_helper_models(tx, turn, "subagent", &totals.subagent_models).await?;
     }
@@ -458,6 +450,8 @@ async fn read_cost_groups(
                   SUM((1 - x.interrupted) * COALESCE(x.tokens_reported,
                       x.input_tokens > 0 OR x.output_tokens > 0 OR x.cache_read_tokens > 0 OR x.cache_write_tokens > 0))
                       AS "token_reports!: i64",
+                  COUNT(x.model_calls) FILTER (WHERE NOT x.interrupted) AS "call_reports!: i64",
+                  SUM(IFNULL(x.model_calls, 0) * (1 - x.interrupted)) AS "model_calls!: i64",
                   COUNT(x.advisor_calls) FILTER (WHERE NOT x.interrupted) AS "advisors!: i64",
                   SUM(IFNULL(x.advisor_calls, 0) * (1 - x.interrupted)) AS "advisor_calls!: i64",
                   SUM(IFNULL(x.advisor_input, 0) * (1 - x.interrupted)) AS "advisor_input!: i64",
@@ -656,6 +650,8 @@ async fn read_cost_groups(
                     interrupted: count(row.interrupted, "worker_turns.interrupted")?,
                     cost_reports: count(row.cost_reports, "worker_turns.cost_reported")?,
                     token_reports: count(row.token_reports, "worker_turns.tokens_reported")?,
+                    call_reports: count(row.call_reports, "worker_turns.model_calls")?,
+                    model_calls: count(row.model_calls, "worker_turns.model_calls")?,
                     advisor: HelperStatus::of(
                         helper_reports(
                             row.advisors,

@@ -32,19 +32,15 @@ reviewer = 32
 
 [roles.area_lead]
 model = \"fold-dev-stub\"
-advisor = \"fold-dev-stub\"
 
 [roles.review_lead]
 model = \"fold-dev-stub\"
-advisor = \"fold-dev-stub\"
 
 [roles.task_worker]
 model = \"fold-dev-stub\"
-advisor = \"fold-dev-stub\"
 
 [roles.reviewer]
 model = \"fold-dev-stub\"
-advisor = \"fold-dev-stub\"
 ";
 
 /// One check that always passes, for proposals and integrations, so every proposal and integration runs its checks as on a real project.

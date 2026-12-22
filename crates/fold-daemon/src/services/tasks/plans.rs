@@ -51,11 +51,7 @@ impl TaskService {
                     now,
                 )
                 .await?;
-                for (key, id) in &created {
-                    if let Some(model) = models.get(key) {
-                        tasks::set_model(tx, *id, Some(model), now).await?;
-                    }
-                }
+                set_plan_models(tx, &created, models, now).await?;
                 Ok::<_, TaskError>(created)
             })
             .await?;
@@ -66,6 +62,21 @@ impl TaskService {
         }
         Ok(views)
     }
+}
+
+/// Stores on each created task of a plan the model `models` gives for its key, each a name the caller checked with `check_model`.
+pub(crate) async fn set_plan_models(
+    tx: &mut WriteTx,
+    created: &[(String, TaskId)],
+    models: &BTreeMap<String, String>,
+    now: Timestamp,
+) -> Result<(), StoreError> {
+    for (key, id) in created {
+        if let Some(model) = models.get(key) {
+            tasks::set_model(tx, *id, Some(model), now).await?;
+        }
+    }
+    Ok(())
 }
 
 /// The `unknown_human` refusal of each task, by its position from 1, whose review mark names a human the registry does not know. Without a registry no human is known.

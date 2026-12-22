@@ -11,8 +11,8 @@ use fold_core::turn_waits::{TurnWait, is_refused_login, turn_wait};
 use fold_store::agents::TurnTotals;
 
 use crate::services::agents::claude::{
-    CanUseTool, ClaudeMessage, ContentBlock, ControlRequest, IncomingRequest, ModelUsage,
-    ResultMessage, SystemMessage, Usage, UserContent,
+    CanUseTool, ClaudeMessage, ContentBlock, ControlRequest, ControlResponseBody, IncomingRequest,
+    ModelUsage, PERMISSION_MODE, ResultMessage, SystemMessage, Usage, UserContent,
 };
 
 mod events;
@@ -87,7 +87,13 @@ fn result_error(result: &ResultMessage) -> Option<TurnError> {
     })
 }
 
-pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
+/// Whether Claude Code reported a permission mode in which the worker's calls wait for a person: any mode but [`PERMISSION_MODE`] and `plan`, which the worker enters itself with `EnterPlanMode` and leaves with `ExitPlanMode`. A report without a mode says nothing.
+fn other_permission_mode(mode: Option<&str>) -> bool {
+    mode.is_some_and(|mode| mode != PERMISSION_MODE && mode != "plan")
+}
+
+/// The effect of one line of a Claude Code process. `checks_mode` is whether a reported permission mode other than auto fails the process: true for a worker fold starts apart from the project folder, false for the supervised main, the person's own conversation, whose permission questions reach the person.
+pub(super) fn effect_of(message: ClaudeMessage, checks_mode: bool) -> LineEffect {
     let plain = |kind| LineEffect::new(Step::kind(kind));
     match message {
         ClaudeMessage::System(SystemMessage::Init(init)) => {
@@ -99,6 +105,8 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
             LineEffect {
                 change: if failed {
                     RowChange::RegistrationFailed
+                } else if checks_mode && other_permission_mode(init.permission_mode.as_deref()) {
+                    RowChange::PermissionMode
                 } else {
                     RowChange::TurnStarted {
                         model: Some(init.model).filter(|model| real_model(model).is_some()),
@@ -222,6 +230,8 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
                         .map(|(model, usage)| (model, usage.context_window))
                         .collect(),
                     error: error.map(Box::new),
+                    context: None,
+                    opening: None,
                 },
                 request: None,
                 input: false,
@@ -247,7 +257,23 @@ pub(super) fn effect_of(message: ClaudeMessage) -> LineEffect {
                 ..plain("control_request")
             },
         },
-        ClaudeMessage::ControlResponse(_) => plain("control_response"),
+        ClaudeMessage::ControlResponse(control) => {
+            // Only the answer to `initialize` names the mode.
+            let mode = match &control.response {
+                ControlResponseBody::Success { response, .. } => {
+                    response["current_permission_mode"].as_str()
+                }
+                _ => None,
+            };
+            LineEffect {
+                change: if checks_mode && other_permission_mode(mode) {
+                    RowChange::PermissionMode
+                } else {
+                    RowChange::None
+                },
+                ..plain("control_response")
+            }
+        }
         ClaudeMessage::Other => plain("other"),
     }
 }
@@ -334,6 +360,10 @@ mod tests {
 
     use super::*;
 
+    fn effect_of(message: ClaudeMessage) -> LineEffect {
+        super::effect_of(message, true)
+    }
+
     fn lines(name: &str) -> Vec<ClaudeMessage> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/claude")
@@ -347,6 +377,79 @@ mod tests {
 
     fn effects(name: &str) -> Vec<LineEffect> {
         lines(name).into_iter().map(effect_of).collect()
+    }
+
+    #[test]
+    fn a_worker_that_reports_another_permission_mode_than_auto_is_caught_at_init_and_initialize() {
+        let init = |mode: &str| {
+            effect_of(
+                ClaudeMessage::parse(&format!(
+                    r#"{{"type":"system","subtype":"init","session_id":"s","model":"claude-haiku-5-5"{mode}}}"#
+                ))
+                .unwrap(),
+            )
+            .change
+        };
+        assert_eq!(
+            init(r#","permissionMode":"default""#),
+            RowChange::PermissionMode
+        );
+        assert_eq!(
+            init(r#","permissionMode":"acceptEdits""#),
+            RowChange::PermissionMode
+        );
+        assert!(matches!(
+            init(r#","permissionMode":"auto""#),
+            RowChange::TurnStarted { .. }
+        ));
+        assert!(
+            matches!(init(""), RowChange::TurnStarted { .. }),
+            "no mode says nothing"
+        );
+        assert!(
+            matches!(
+                init(r#","permissionMode":"plan""#),
+                RowChange::TurnStarted { .. }
+            ),
+            "a worker enters plan mode itself"
+        );
+        let main = super::effect_of(
+            ClaudeMessage::parse(r#"{"type":"system","subtype":"init","session_id":"s","model":"claude-haiku-5-5","permissionMode":"default"}"#).unwrap(),
+            false,
+        );
+        assert!(
+            matches!(main.change, RowChange::TurnStarted { .. }),
+            "the supervised main is never failed for its mode"
+        );
+        let main_answer = super::effect_of(
+            ClaudeMessage::parse(r#"{"type":"control_response","response":{"subtype":"success","request_id":"fold-1","response":{"current_permission_mode":"default"}}}"#).unwrap(),
+            false,
+        );
+        assert_eq!(main_answer.change, RowChange::None);
+        let answer = |response: &str| {
+            effect_of(
+                ClaudeMessage::parse(&format!(
+                    r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"fold-1","response":{response}}}}}"#
+                ))
+                .unwrap(),
+            )
+            .change
+        };
+        assert_eq!(
+            answer(r#"{"current_permission_mode":"default"}"#),
+            RowChange::PermissionMode
+        );
+        assert_eq!(
+            answer(r#"{"current_permission_mode":"auto"}"#),
+            RowChange::None
+        );
+        assert_eq!(answer(r#"{"still_queued":[]}"#), RowChange::None);
+        assert!(
+            effects("init")
+                .iter()
+                .all(|effect| effect.change != RowChange::PermissionMode),
+            "the recorded session runs in auto mode"
+        );
     }
 
     #[test]

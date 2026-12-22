@@ -143,7 +143,7 @@ describe("published board work", () => {
   const matching = (filters: Parameters<typeof applyFilters>[1]) =>
     tasks(applyFilters(work, filters, owners));
 
-  it("scopes options by goal and exact version, not other filters or unconfirmed links", () => {
+  it("scopes milestone options by goal across its versions, not other filters or unconfirmed links", () => {
     const ownership = [
       { goal: "G-12", goal_version: 1, milestone: "MS-14" },
       { goal: "G-2", goal_version: 1, milestone: "MS-11" },
@@ -152,17 +152,14 @@ describe("published board work", () => {
     ];
     expect(goalOptions(ownership)).toEqual({
       goals: ["G-2", "G-12"],
-      versions: [3, 1],
       milestones: ["MS-2", "MS-11", "MS-14"],
     });
-    expect(goalOptions(ownership, "G-2", 1)).toEqual({
+    expect(goalOptions(ownership, "G-2")).toEqual({
       goals: ["G-2", "G-12"],
-      versions: [3, 1],
-      milestones: ["MS-11"],
+      milestones: ["MS-2", "MS-11"],
     });
-    expect(goalOptions(ownership, "G-9", 2)).toEqual({
+    expect(goalOptions(ownership, "G-9")).toEqual({
       goals: ["G-2", "G-12"],
-      versions: [],
       milestones: [],
     });
     expect(goalOptions(undefined).goals).toEqual([]);

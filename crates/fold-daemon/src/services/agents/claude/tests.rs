@@ -604,14 +604,7 @@ fn the_version_parser_reads_claude_version_output() {
 }
 
 #[test]
-fn only_a_known_version_from_the_advisor_floor_takes_an_advisor() {
-    assert_eq!(MIN_ADVISOR_VERSION.to_string(), "2.1.335");
-    assert!(advisor_supported(Some(ClaudeVersion::new(2, 1, 335))));
-    assert!(advisor_supported(Some(ClaudeVersion::new(2, 1, 337))));
-    assert!(advisor_supported(Some(ClaudeVersion::new(3, 0, 0))));
-    assert!(!advisor_supported(Some(ClaudeVersion::new(2, 1, 334))));
-    assert!(!advisor_supported(Some(MIN_CLAUDE_VERSION)));
-    assert!(!advisor_supported(None));
+fn only_a_known_version_from_the_effort_floor_takes_an_effort() {
     assert!(effort_supported(Some(MIN_EFFORT_VERSION)));
     assert!(effort_supported(Some(ClaudeVersion::new(2, 2, 0))));
     assert!(!effort_supported(Some(ClaudeVersion::new(2, 1, 351))));
@@ -637,19 +630,4 @@ fn auth_status_reads_only_the_sign_in_state() {
         Some(false)
     );
     assert_eq!(AuthStatus::parse("Not logged in"), None);
-}
-
-#[test]
-fn only_a_true_value_of_the_switch_turns_the_advisor_off() {
-    let env = |value: &str| vec![(ADVISOR_OFF_ENV.to_owned(), value.to_owned())];
-    for value in ["1", "true", "TRUE", " yes ", "on"] {
-        assert!(advisor_off(&env(value)), "{value}");
-    }
-    for value in ["0", "false", "", "off", "2"] {
-        assert!(!advisor_off(&env(value)), "{value}");
-    }
-    assert!(!advisor_off(&[]));
-    let mut later = env("1");
-    later.extend(env("0"));
-    assert!(!advisor_off(&later), "the last value wins, as in the child");
 }

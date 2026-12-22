@@ -1,0 +1,3 @@
+{"request":{"hooks":null,"subtype":"initialize"},"request_id":"probe-1","type":"control_request"}
+{"message":{"content":"Reply with only the word ONE.","role":"user"},"parent_tool_use_id":null,"session_id":"","type":"user"}
+{"message":{"content":"Reply with only the word TWO.","role":"user"},"parent_tool_use_id":null,"session_id":"","type":"user"}

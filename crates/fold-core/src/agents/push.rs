@@ -1,6 +1,8 @@
 use std::collections::BTreeSet;
 
-use crate::agents::roles::{CLAUDE_NOT_FOUND, FLD_MISSING, MCP_UNAVAILABLE};
+use crate::agents::roles::{
+    CLAUDE_NOT_FOUND, CLAUDE_PERMISSION_MODE, FLD_MISSING, MCP_UNAVAILABLE,
+};
 use crate::agents::{AgentName, AreaName};
 use crate::events::{Event, types};
 use crate::ids::{MessageId, ProposalId, RequestId, ReviewBatchId, TaskId};
@@ -769,6 +771,9 @@ fn unreachable_worker_rule(
         ),
         CLAUDE_NOT_FOUND => format!(
             "worker {agent} failed: the daemon finds no claude; ask the human to install Claude Code or fix PATH, then run `fld restart`, which resumes it"
+        ),
+        CLAUDE_PERMISSION_MODE => format!(
+            "worker {agent} failed: it ran outside auto mode; ask the human to fix auto mode and run `fld restart` outside Claude Code, which resumes it"
         ),
         _ => return None,
     };
@@ -2428,7 +2433,12 @@ mod tests {
             "fold: worker backend-worker failed: the daemon finds no claude; ask the human to install Claude Code or fix PATH, then run `fld restart`, which resumes it. Call list_workers."
         );
         let longest = "w".repeat(32);
-        for reason in [MCP_UNAVAILABLE, FLD_MISSING, CLAUDE_NOT_FOUND] {
+        for reason in [
+            MCP_UNAVAILABLE,
+            FLD_MISSING,
+            CLAUDE_NOT_FOUND,
+            CLAUDE_PERMISSION_MODE,
+        ] {
             let event = with_data(
                 event(types::WORKER_FAILED, "fold"),
                 serde_json::json!({"agent": longest, "reason": reason}),

@@ -1,8 +1,8 @@
 #![cfg(test)]
 
-// The whole correction cycle of a supervised omp reviewer through every failure it must survive, on the real `fld omp-reviewer` adapter and the scripted omp of `mixed_review`. Leads and the author are `fld dev stub` workers on Claude Code's route.
+// The whole correction cycle of a supervised omp reviewer through every failure it must survive, on the real `fld omp-agent` adapter and the scripted omp of `mixed_review`. Leads and the author are `fld dev stub` workers on Claude Code's route.
 //
-// Narrower tests hold the details: `mixed_review::a_reviewer_waiting_for_omps_own_login_starts_again_on_a_new_omp_login` (a store without a login keeps the wait), the RPC tests in `omp_reviewer/rpc/tests.rs` (`duplicate_or_substituted_calls_never_reach_a_second_dispatch`, `replaying_a_finished_call_does_not_inflate_partial_usage`, `abort_waits_for_matching_settlement_and_does_not_issue_a_late_tool_reply`, `expiry_during_inspection_settles_without_a_reply_and_requires_verified_reopen`), and `login_waits::identical_account_names_keep_provider_waits_and_switches_separate`.
+// Narrower tests hold the details: `mixed_review::a_reviewer_waiting_for_omps_own_login_starts_again_on_a_new_omp_login` (a store without a login keeps the wait), the RPC tests in `omp_agent/rpc/tests.rs` (`duplicate_or_substituted_calls_never_reach_a_second_dispatch`, `replaying_a_finished_call_does_not_inflate_partial_usage`, `abort_waits_for_matching_settlement_and_does_not_issue_a_late_tool_reply`, `expiry_during_inspection_settles_without_a_reply_and_requires_verified_reopen`), and `login_waits::identical_account_names_keep_provider_waits_and_switches_separate`.
 
 use std::fs;
 use std::io::Write;
@@ -433,7 +433,7 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
         })
         .collect();
     assert_eq!(fresh, [true, true, false, false, false]);
-    // Each native assistant message costs a synthetic $0.001 of the session's running total. The pause's interrupt reported 3 messages; the process the first daemon stop ended never reported its total, and the resumed session counted on from the last one reported, 6 more to v1's verdict; v2 added 5 before the second daemon stop. Their sum is the session's final total, so no resumed total counted twice.
+    // Each native assistant message costs a synthetic $0.001 of the session's running total. The pause's interrupt reported 3 messages; the process the first daemon stop ended reported the 3 messages of its turn without a settled total, and the resumed session counted on from that total, 3 more to v1's verdict; v2 added 5 before the second daemon stop. Their sum is the session's final total, so no resumed total counted twice.
     let cost = get(&run.api, "/cost").await;
     let rows: Vec<_> = cost["measurements"]
         .as_array()
@@ -451,11 +451,11 @@ async fn acceptance_108_an_omp_reviewer_survives_failures_without_a_second_verdi
             )
         })
         .collect();
-    // v1's two turns are the refused login's and the verdict's. The process stopping after v1's verdict got no turn for v2, so no row lacks a version.
+    // v1's two turns are the refused login's and the verdict's; its three cost reports are the two interrupted turns' and the verdict's. The process stopping after v1's verdict got no turn for v2, so no row lacks a version.
     assert_eq!(
         rows,
         [
-            (Some(1), "review", 2, 2, 2, 9000),
+            (Some(1), "review", 2, 2, 3, 9000),
             (Some(2), "review", 0, 1, 1, 5000)
         ],
         "{cost}"

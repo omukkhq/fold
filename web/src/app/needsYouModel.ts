@@ -5,10 +5,14 @@ import type {
   NeedsYouPerson,
 } from "@/api/workers";
 import { taskPath } from "@/features/board/card";
-import { providerName } from "@/features/settings/accountModel";
+import { providerName, runtimeNames } from "@/features/settings/accountModel";
 import { messagesHref } from "@/features/messages/search";
 import { changesChecksFile } from "@/features/proposals/checksFile";
 import { asksText } from "@/features/workers/permission";
+import {
+  switchBackTarget,
+  type SwitchBackTarget,
+} from "@/features/workers/switchBackModel";
 import { agentsText, type AgentChange } from "./agentChanges";
 import {
   cleanupHeadline,
@@ -55,6 +59,8 @@ export interface NeedsYouLine {
   dismiss: number | null;
   /** The worker that the line's Restart worker starts again in a new session: a stalled worker, or the holder of a stale claim, when the daemon names restarting as the person's action; null for every other line, and for a worker whose session fold does not run. */
   restart: string | null;
+  /** The worker that the line's Switch back sets back to the runtime and model it ran before a failed move, and starts again there; null for every other line. */
+  switchBack: SwitchBackTarget | null;
   /** The workers that a spend limit stopped, each of which the line's Continue goes on with in its own session or its Restart worker starts in a new one, in the daemon's order; empty for every other line. */
   proceed: readonly string[];
   /** What the human can do from the line, as the daemon lists it for the item, such as `pause` for a usage limit. */
@@ -126,6 +132,7 @@ const KIND_ORDER: readonly NeedsYouKind[] = [
   "login_refused",
   "cost_cap",
   "context_exhausted",
+  "runtime_move_failed",
 ];
 
 /** Agents that ask, things that wait for the human's decision, and the project's own state, which includes workers fold cannot run. */
@@ -160,6 +167,7 @@ export const GROUP_OF: Readonly<Record<NeedsYouKind, NeedsYouGroupId>> = {
   login_refused: "project",
   cost_cap: "project",
   context_exhausted: "wait",
+  runtime_move_failed: "wait",
 };
 
 /** The kinds whose title is the item's own name, which the sentence ends with. */
@@ -427,6 +435,7 @@ function lineOf(
     files: null,
     dismiss: null,
     restart: null,
+    switchBack: null,
     proceed: [],
     setup: null,
     cleanup: null,
@@ -566,6 +575,19 @@ function lineOf(
         title: markedText(item.reason),
         text: "cannot reach fold and stopped",
         href: projectPath(slug, "agents"),
+      };
+    case "runtime_move_failed":
+      return {
+        ...base,
+        key: `runtime_move_failed:${item.agent ?? String(index)}`,
+        person: item.agent,
+        chip: null,
+        task: null,
+        title: sentence(markedText(item.reason)),
+        text: `could not start on ${item.runtime ? runtimeNames[item.runtime] : "its new runtime"}`,
+        href: projectPath(slug, "agents"),
+        switchBack: switchBackTarget(item),
+        wholeTitle: true,
       };
     case "claude_not_found":
       return {

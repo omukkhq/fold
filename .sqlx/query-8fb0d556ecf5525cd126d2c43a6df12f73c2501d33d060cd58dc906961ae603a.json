@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worker_start_queue_tasks (queued_start_id, position, task_id)\n         SELECT ?2, position, task_id FROM worker_start_queue_tasks WHERE queued_start_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "8fb0d556ecf5525cd126d2c43a6df12f73c2501d33d060cd58dc906961ae603a"
+}

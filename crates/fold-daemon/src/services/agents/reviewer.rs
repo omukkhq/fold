@@ -12,12 +12,13 @@ use fold_store::{SqliteConnection, StoreError, tasks};
 use super::{AgentError, AgentService, SessionContext, Supervisor, peers};
 use crate::services::tasks::task_in_main_area;
 
+/// The refusal of a connection that is not the running session of the agent it acts as, of any role and runtime. Every refused caller has the same step: the fold tools of its own session.
 pub(crate) fn wrong_session() -> FoldError {
     FoldError::new(
         codes::WORKER_PEER_REFUSED,
-        "this connection is not the running reviewer session",
+        "this connection is not the running session of that agent",
     )
-    .with_hint("use the fold tools of the reviewer that the review lead started")
+    .with_hint("use the fold tools in your own session's tool list")
 }
 
 fn not_assigned() -> FoldError {
@@ -33,7 +34,10 @@ fn not_assigned() -> FoldError {
 pub(crate) struct ReviewPeer {
     pid: u32,
     generation: u64,
+    /// The worker's live process is an omp adapter, whose one private `fld mcp` child is its only tool transport.
     pub(crate) omp: bool,
+    /// That adapter serves a review pin: the session takes only the review tools of its assignment.
+    pub(crate) review: bool,
 }
 
 impl ReviewPeer {
@@ -86,23 +90,30 @@ impl AgentService {
         Some(ReviewPeer {
             pid,
             generation: supervisor.live_generation(agent, pid)?,
-            omp: supervisor.omp_review(agent, pid).is_some(),
+            omp: supervisor.omp_live(agent, pid),
+            review: supervisor.omp_review(agent, pid).is_some(),
         })
     }
 
-    /// Check the persisted route too: a session may predate the worker's assignment.
+    /// Whether the session is an omp reviewer's, which takes only the review tools of its assignment. Check the persisted route too: a session may predate the worker's assignment. An omp task worker's session takes the tools of its role, as a Claude Code worker's does.
     pub(crate) async fn omp_session(
         &self,
         context: &SessionContext,
         peer: Option<ReviewPeer>,
     ) -> Result<bool, AgentError> {
-        if peer.is_some_and(|peer| peer.omp) {
+        if peer.is_some_and(|peer| peer.review) {
             return Ok(true);
         }
         let Some(agent) = context.agent.as_ref().or_else(|| context.peer.worker()) else {
             return Ok(false);
         };
-        Ok(agents::routes::is_omp(self.store.read(), agent).await?)
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        Ok(agents::routes::is_omp_reviewer(&mut conn, agent).await?)
     }
 
     pub(crate) async fn bind_review(
@@ -204,7 +215,7 @@ impl ReviewGuard {
         {
             return Err(wrong_session());
         }
-        if self.peer.omp
+        if self.peer.review
             && self.supervisor.omp_review(&self.agent, self.peer.pid)
                 != Some((self.proposal, self.version, self.claim))
         {

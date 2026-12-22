@@ -14,9 +14,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use crate::common::acceptance::{HUMAN, Harness, WAIT};
 use crate::common::intents::WHOLE_CHANGE;
 use crate::common::invariants::assert_consistent;
-use crate::delegation_support::{
-    self, BASE, GOAL, MAIN, approve_and_grant, digest, submit, supervised_with_areas,
-};
+use crate::delegation_support::{self, BASE, GOAL, MAIN, submit, supervised_with_areas};
 use crate::workers_support::FakeClaude;
 
 /// The first migration after the released schema that had no goals: the fixture is written before it, as a project of that release left it.
@@ -431,7 +429,7 @@ async fn acceptance_106_tasks_from_before_goals_join_a_milestone_and_keep_their_
     h.stop().await;
 }
 
-/// Main stages an adoption with propose_replan, which a person always decides, also under a granted delegation and with the user's words; an owned task is refused with main's step, and a task that another milestone took after staging is refused with the person's step.
+/// Without the goal's granted delegation and without the user's words, main stages an adoption with propose_replan and a person decides it; an owned task is refused with main's step, and a task that another milestone took after staging is refused with the person's step.
 #[tokio::test]
 async fn acceptance_106_main_stages_an_adoption_and_a_person_decides_it() {
     let mut h = Harness::start().await;
@@ -439,15 +437,13 @@ async fn acceptance_106_main_stages_an_adoption_and_a_person_decides_it() {
     let first = h.create_task("frontend", "Write the export").await;
     let second = h.create_task("frontend", "Write the import").await;
     submit(&h, MAIN, 1, outline()).await;
-    let granted = approve_and_grant(&h, 1).await;
-    assert_eq!(granted, digest(&h, 1).await);
+    approve_plan_by_plan(&h).await;
 
     let adoption = |name: &str, milestone: &str, revision: u32, task: &str| {
         json!({
             "goal": "G-1", "expected_goal_version": 1, "milestone": milestone, "expected_plan_revision": revision,
             "name": name, "expected_version": 0, "request_key": name, "summary": format!("Adopt {task}"),
-            "reason": "This work already serves the goal.", "operations": [{"op": "adopt", "task": task}],
-            "approval": "Yes, adopt it."
+            "reason": "This work already serves the goal.", "operations": [{"op": "adopt", "task": task}]
         })
     };
     let staged = h
@@ -459,15 +455,6 @@ async fn acceptance_106_main_stages_an_adoption_and_a_person_decides_it() {
         .await;
     assert_eq!(staged["state"], "awaiting_approval", "{staged}");
     assert_eq!(staged["route"], "human", "{staged}");
-    let steps = staged["escalations"].as_array().unwrap();
-    assert!(!steps.is_empty(), "{staged}");
-    for step in steps {
-        assert_eq!(
-            step["hint"],
-            "a person decides an adoption in Plan reviews or in Goals; the user's words do not publish it",
-            "{staged}"
-        );
-    }
     let read = h
         .call(MAIN, "get_plan_candidate", json!({"name": "adopt-export"}))
         .await;

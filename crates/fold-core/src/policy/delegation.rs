@@ -43,7 +43,7 @@ pub struct RouteInput<'a> {
 
 /// Chooses the route of a milestone revision, the most restrictive rule first: the actor, then the active goal version, then the rules every route keeps, then the exact approval or the delegation. The plan rules the daemon checks for every publication stay where they are.
 ///
-/// A started target refuses on every route, so supervised main gets `amendment_target_started` and not a staged plan. An adoption always goes to a person. Without a granted delegation, personal main needs the user's words for the exact plan. A paused goal publishes nothing under its delegation: a change the delegation covers escalates with `goal_paused`, so supervised main stages it for a person and personal main needs the user's words.
+/// A started target refuses on every route, so supervised main gets `amendment_target_started` and not a staged plan. An adoption takes the same route as an amendment: a granted delegation covers it whatever its terms permit, so main adopts directly under it, and otherwise personal main adopts with the user's words; without them either main stages it for a person. Without a granted delegation, personal main needs the user's words for the exact plan. A paused goal publishes nothing under its delegation: a change the delegation covers escalates with `goal_paused`, so supervised main stages it for a person and personal main needs the user's words.
 pub fn plan_route(input: &RouteInput) -> Result<PlanRoute, FoldError> {
     let starter = input.starter;
     can_prepare_plan(starter)?;
@@ -75,16 +75,6 @@ pub fn plan_route(input: &RouteInput) -> Result<PlanRoute, FoldError> {
     };
     let mut escalations =
         granted.map_or_else(Vec::new, |terms| covered(terms, input.change, input.usage));
-    if input.change.kind == CandidateKind::Adoption {
-        if escalations.is_empty() {
-            escalations.push(Escalation {
-                reason: EscalationReason::OperationNotPermitted,
-                operation: None,
-                task: None,
-            });
-        }
-        return Ok(PlanRoute::Human { escalations });
-    }
     if granted.is_some() && escalations.is_empty() {
         if !input.goal_paused {
             return Ok(PlanRoute::Delegated);
@@ -98,6 +88,9 @@ pub fn plan_route(input: &RouteInput) -> Result<PlanRoute, FoldError> {
     match input.mode {
         MainMode::Personal if input.terminal_words => Ok(PlanRoute::Terminal),
         MainMode::Supervised => Ok(PlanRoute::Human { escalations }),
+        MainMode::Personal if input.change.kind == CandidateKind::Adoption => {
+            Ok(PlanRoute::Human { escalations })
+        }
         MainMode::Personal => Err(personal_refusal(input.standing, &escalations)),
     }
 }
@@ -216,13 +209,76 @@ pub fn can_decide_adoption(starter: &Starter) -> Result<(), PolicyDenied> {
     )
 }
 
-/// Main or a lead asks a person to move a task between milestones; only a person moves it.
+/// A person or the main agent moves a task between milestones; a lead or a worker asks main, and main's own authority for the move is [`transfer_route`].
 pub fn can_transfer_task(starter: &Starter) -> Result<(), PolicyDenied> {
+    if *starter == Starter::MainAgent {
+        return Ok(());
+    }
     human_only(
         starter,
-        "only a human can move a task to another milestone",
-        "ask a person to move the task in Goals or with fld goal transfer",
+        "only a person or the main agent moves a task to another milestone",
+        "",
     )
+}
+
+/// How a move of a task between milestones is authorized, as stored with the move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferRoute {
+    /// A person moves it on their own authority.
+    Human,
+    /// Personal main moves it with the user's words for this move.
+    Terminal,
+    /// Main moves it under the granted delegation of the goal it joins.
+    Delegated,
+}
+
+/// What decides whether main moves a task itself, read in the write that records the move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransferInput {
+    pub mode: MainMode,
+    /// The goal the task joins, and the goal it leaves, each have a granted delegation of their active version that is neither withdrawn nor expired.
+    pub delegated: bool,
+    /// A person paused one of those goals.
+    pub paused: bool,
+    /// The call carries the user's words for this move.
+    pub words: bool,
+}
+
+/// A move follows the route of an adoption: a person moves a task on their own authority; main moves it under the standing delegation of every goal it touches while none of them is paused, and personal main also with the user's words. A move is never staged, so supervised main without a standing delegation asks a person, and a lead or worker asks main.
+pub fn transfer_route(starter: &Starter, input: TransferInput) -> Result<TransferRoute, FoldError> {
+    can_transfer_task(starter)?;
+    if *starter == Starter::Human {
+        return Ok(TransferRoute::Human);
+    }
+    if input.delegated && !input.paused {
+        return Ok(TransferRoute::Delegated);
+    }
+    match (input.mode, input.paused) {
+        (MainMode::Personal, _) if input.words => Ok(TransferRoute::Terminal),
+        (MainMode::Personal, true) => Err(FoldError::new(
+            codes::GOAL_PAUSED,
+            "a person paused the goal, so its delegation moves no task",
+        )
+        .with_hint(
+            "show the move to the user and pass their words as approval, or ask the user to resume the goal",
+        )),
+        (MainMode::Personal, false) => Err(approval_required()
+            .with_hint("show the move to the user and pass their words as approval")),
+        (MainMode::Supervised, true) => Err(FoldError::new(
+            codes::GOAL_PAUSED,
+            "a person paused the goal, so its delegation moves no task",
+        )
+        .with_hint(
+            "ask a person to move the task in Goals or with fld goal transfer, or to resume the goal",
+        )),
+        (MainMode::Supervised, false) => Err(FoldError::new(
+            codes::HUMAN_REQUIRED,
+            "supervised main moves a task only under the granted delegation of each goal the move touches",
+        )
+        .with_hint(
+            "ask a person to move the task in Goals or with fld goal transfer, or to grant the goal's delegation",
+        )),
+    }
 }
 
 pub(super) fn human_only(
@@ -352,23 +408,37 @@ pub fn can_widen_goal_area(
     })
 }
 
-/// The step for a change the delegation does not cover: for supervised main a person decides the staged change, for personal main the user's words approve it, and for a person the decision is theirs. An adoption is a person's decision on every route, so main's step for it is to wait for that decision whatever the reason.
+/// Puts main's own step on a refusal of a move whose step depends on who moves the task: a person adopts a task and draws a successor goal in Goals or with fld, and main does it with its tools. Every other refusal of a move, and every refusal for a person, keeps the step it was made with.
+pub fn transfer_step(starter: &Starter, error: FoldError) -> FoldError {
+    if *starter != Starter::MainAgent {
+        return error;
+    }
+    let reason = error
+        .details()
+        .and_then(|details| details.get("reason"))
+        .and_then(serde_json::Value::as_str);
+    let hint = match (error.code(), reason) {
+        (codes::INVALID_REQUEST, Some("not_owned")) => {
+            "adopt the task instead: call get_adoption_preview, then propose_replan with only adopt operations"
+        }
+        (codes::MILESTONE_BLOCKED, Some("goal_achieved")) => {
+            "draft a successor goal version with draft_goal, and move the task into its milestone once a person approves it"
+        }
+        (codes::DEPENDENCY_CYCLE, _) => {
+            "move the task into a milestone whose order fits the milestones of the tasks it needs and that need it"
+        }
+        _ => return error,
+    };
+    error.with_hint(hint)
+}
+
+/// The step for a change the delegation does not cover: for supervised main a person decides the staged change, for personal main the user's words approve it, and for a person the decision is theirs. An adoption escalates the same way as a plan or an amendment.
 pub fn escalation_hint(
     starter: &Starter,
     mode: MainMode,
-    kind: CandidateKind,
     reason: EscalationReason,
 ) -> &'static str {
     use EscalationReason as R;
-    if kind == CandidateKind::Adoption {
-        match starter {
-            Starter::MainAgent => {
-                return "a person decides an adoption in Plan reviews or in Goals; the user's words do not publish it";
-            }
-            Starter::Human => return "approve the adoption or request changes",
-            _ => {}
-        }
-    }
     macro_rules! main_hint {
         ($what:literal) => {
             match mode {

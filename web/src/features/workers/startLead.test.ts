@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/errors";
+import type { RoleEntry } from "@/api/workers";
 import {
   defaultModelText,
   startFailure,
@@ -113,10 +114,11 @@ describe("failures", () => {
 
 describe("defaultModelText", () => {
   it("names the model the config sets for the role", () => {
-    const roles = [
+    const roles: RoleEntry[] = [
       {
         role: "area_lead" as const,
         runtime: "claude" as const,
+        runtime_choices: ["claude"],
         cache_ttl: "1h",
         effort: null,
         model: "opus",
@@ -124,6 +126,7 @@ describe("defaultModelText", () => {
       {
         role: "review_lead" as const,
         runtime: "claude" as const,
+        runtime_choices: ["claude"],
         cache_ttl: "1h",
         effort: null,
         model: null,
