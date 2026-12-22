@@ -67,9 +67,13 @@ impl<R> Turns<R> {
         ledger.open || ledger.pending
     }
 
-    /// Whether a turn was open, and closes it without settling its lines: for the result of a turn whose process fold let go of, which counts once.
+    /// Whether a turn was open, and closes it without settling its lines: for the result of a turn whose process fold let go of, which counts once. The turn that Claude Code is about to start for a line that missed its turn counts as open, since fold no longer sees that turn start once it let go of the process.
     pub(super) fn take_open(&self) -> bool {
-        std::mem::take(&mut lock(&self.0).open)
+        let mut ledger = lock(&self.0);
+        let open = ledger.open || ledger.pending;
+        ledger.open = false;
+        ledger.pending = false;
+        open
     }
 
     /// The lines written while the open turn ran, which wait for its end.
@@ -471,6 +475,17 @@ mod tests {
         turns.written(Some(2));
         let settled = turns.ended(false, true);
         assert_eq!(settled.dropped, [2]);
+    }
+
+    #[test]
+    fn the_turn_claude_code_starts_for_a_line_that_missed_its_turn_counts_once_after_fold_let_go() {
+        let turns = turns();
+        turns.written(None);
+        turns.written(Some(1));
+        turns.ended(true, true);
+        assert!(turns.take_open());
+        assert!(!turns.is_open());
+        assert!(!turns.take_open(), "only one result counts");
     }
 
     #[test]
