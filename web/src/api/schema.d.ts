@@ -7934,7 +7934,7 @@ export interface components {
             /** Format: int64 */
             workers: number;
         };
-        /** @description What the project's supervised workers cost, in millionths of a US dollar, from the values Claude Code reported. The main agent is the user's own Claude Code session, which fold does not supervise, so its cost is in none of them. */
+        /** @description What the project's supervised workers cost, in millionths of a US dollar, from the values their runtimes reported. The main agent is the user's own `fld claude` session or `fld omp` window, which fold does not supervise, so its cost is in none of them. */
         ProjectCostTotals: {
             /** Format: int64 */
             all_time_micro_usd: number;
@@ -10897,7 +10897,7 @@ export interface components {
              * @example main
              */
             main_label: string;
-            /** @description Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on. */
+            /** @description Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session or `fld omp` window, and a row of role `main` is left from a time it was on. */
             main_supervised: boolean;
             pause: components["schemas"]["PauseEntry"];
             /** @description The selection of each provider the project or the host names, Anthropic first, with the logins a person can choose. */

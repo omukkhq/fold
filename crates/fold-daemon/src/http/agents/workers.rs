@@ -69,7 +69,7 @@ pub struct WorkerList {
     pub pause: PauseEntry,
     pub team: TeamModeEntry,
     pub knowledge: crate::http::tasks::knowledge::KnowledgeSwitchEntry,
-    /// Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on.
+    /// Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session or `fld omp` window, and a row of role `main` is left from a time it was on.
     pub main_supervised: bool,
     pub account: ProjectAccountEntry,
     /// The selection of each provider the project or the host names, Anthropic first, with the logins a person can choose.
