@@ -17,7 +17,7 @@ crate::tasks::define_names!(
 );
 
 impl Effort {
-    /// The effort every agent fold starts runs at when neither its role nor its experiment arm names one: each Claude Code worker and the supervised main, each omp worker whose model lists the level, and the omp main window. A runtime's own default can be higher, such as omp's `high` for a reasoning model, and costs more than an agent needs by default. An omp model that lists no such level runs at omp's own default, as omp would lower or refuse it.
+    /// The effort every agent fold starts runs at when neither its role nor its experiment arm names one: each Claude Code worker, the supervised main and the main agent of `fld claude` on a Claude Code that takes `--effort`, each omp worker whose model lists the level, and the omp main window. An experiment arm of the value `default` runs at it too. A runtime's own default can be higher, such as omp's `high` for a reasoning model, and costs more than an agent needs by default. An omp model that lists no such level runs at omp's own default, as omp would lower or refuse it.
     pub const DEFAULT: Self = Self::Medium;
 
     /// omp's thinking level for this effort, which fold sets with omp's `set_thinking_level`. fold's efforts are named as omp's levels, so each maps to the level of the same name.

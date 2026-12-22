@@ -16,6 +16,7 @@ use crate::common::{Client, DaemonGuard, Host, adapter, daemons, feed, list_agen
 
 /// A stand-in for the user's `claude`: it prints its arguments and the fold variables, and keeps an empty transcript for its session as Claude Code does.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
+if [ "$1" = --version ]; then echo '2.1.351 (Claude Code)'; exit 0; fi
 printf 'FOLD_AGENT=%s\n' "$FOLD_AGENT"
 printf 'FOLD_AGENT_TAGS=%s\n' "$FOLD_AGENT_TAGS"
 session=99999999-9999-4999-8999-999999999999

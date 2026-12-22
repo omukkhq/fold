@@ -919,7 +919,7 @@ pub struct WorkerRouteEntry {
     pub native: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The effort fold passed at this launch, its default medium included; absent when it passed none, so the runtime's own default applied, which no runtime reports: an experiment arm of the runtime's default, an omp model that lists no medium, or a Claude Code too old for `--effort`.
+    /// The effort fold passed at this launch, its default medium included; absent when it passed none, so the runtime's own default applied, which no runtime reports: an omp model that lists no medium, or a Claude Code too old for `--effort`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<WorkerEffort>,
     /// True only while the supervisor still has this process attached. False describes a past launch, not a pending selection.

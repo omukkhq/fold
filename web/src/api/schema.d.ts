@@ -9759,7 +9759,7 @@ export interface components {
         };
         StartExperimentBody: {
             /**
-             * @description The value to compare with: for `effort` a level or `default`, for `cache_ttl` `1h` or `5m`.
+             * @description The value to compare with: for `effort` a level or `default`, fold's default effort medium, which is no other value than `medium`; for `cache_ttl` `1h` or `5m`.
              * @example high
              */
             control: string;

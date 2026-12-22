@@ -12,13 +12,14 @@ use fold_cli::daemon_client::{self, ClientError, DaemonClient, Response};
 use fold_cli::main_reload::{Current, Loaded, main_hooks, reload_due};
 use fold_core::accounts::{ACCOUNT_ENV, AccountName, OAUTH_TOKEN_ENV};
 use fold_core::config::Runtime;
+use fold_core::effort::Effort;
 use fold_core::layout::{MAIN_SINCE_NOTE_FILE, MCP_COMMAND, START_DIR_ENV, session_settings};
 use fold_core::roles::Role;
 use fold_core::transcript::{claude_config_dir, is_session_id};
 use fold_core::{AgentName, FoldError, MAIN_TAG, ProjectConfig, ProjectPaths, codes};
 use fold_daemon::mcp::tool_schema_hashes;
 use fold_daemon::services::agents::accounts::{self, Binding, NATIVE_ACCOUNT_ENV};
-use fold_daemon::services::agents::claude::transcript_path;
+use fold_daemon::services::agents::claude::{ClaudeVersion, effort_supported, transcript_path};
 use fold_daemon::services::agents::{MAIN_HANDOFF_WAIT, new_session_id};
 use fold_daemon::services::projects::{ProjectError, load_config, registration_for_dir_on_host};
 use hyper::Method;
@@ -333,13 +334,25 @@ fn run_as(
         }
     };
     crate::news::ask_once_on_terminal(dirs);
+    let effort = session_effort(project.role(Role::Main).effort, &args.claude_args, || {
+        crate::doctor::run_briefly(Path::new("claude"), &["--version"], VERSION_TIMEOUT)
+            .as_deref()
+            .and_then(ClaudeVersion::parse)
+    });
+    // Before the person's own arguments, as fold's other flags are.
+    let extra: Vec<OsString> = effort
+        .map(|effort| ["--effort".into(), effort.as_str().into()])
+        .into_iter()
+        .flatten()
+        .chain(args.claude_args.iter().cloned())
+        .collect();
     let mut claude = command(
         Path::new("claude"),
         &root,
         &agent,
         start.as_ref(),
         prompt.as_deref(),
-        &args.claude_args,
+        &extra,
         first_turn.as_deref(),
         socket.as_deref(),
         Some(&own),
@@ -831,6 +844,26 @@ fn open_session_line(agent: &AgentName, pid: u32) -> String {
     format!(
         "warning: the last session of {agent} is still open in process {pid}; close that window, because two windows on one session split its conversation"
     )
+}
+
+/// How long `fld claude` waits for `claude --version`, which decides whether it passes an effort.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The effort `fld claude` passes: the main role's effort, else fold's default, as the supervised main gets, unless the person's own arguments name `--effort`. Claude Code takes `--effort` from [`fold_daemon::services::agents::claude::MIN_EFFORT_VERSION`] only, as for workers, so a `claude` that is older or whose `version` cannot be read gets none and runs at its own default.
+fn session_effort(
+    role: Option<Effort>,
+    extra: &[OsString],
+    version: impl FnOnce() -> Option<ClaudeVersion>,
+) -> Option<Effort> {
+    let own = extra.iter().any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg == "--effort" || arg.starts_with("--effort=")
+    });
+    if own {
+        return None;
+    }
+    let effort = role.unwrap_or(Effort::DEFAULT);
+    (effort.accepted(Runtime::Claude) && effort_supported(version())).then_some(effort)
 }
 
 /// The `claude` run of `fld claude`: `--name`, the session and the main agent prompt, each `None` when they choose it themselves, then `first_turn`, the prompt that the session takes as its first message, and the user's own arguments last. `first_turn` comes before them so that a flag of the user's that takes several values never takes it. `socket` is the socket the user chose with `--socket` or `FOLD_SOCKET`; the session's `fld mcp` and hooks read it from `FOLD_SOCKET`, as they have no flag of their own to carry it.

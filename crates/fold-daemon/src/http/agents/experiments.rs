@@ -296,7 +296,7 @@ pub struct StartExperimentBody {
     /// `task_worker` or `reviewer`: the arms are assigned by task.
     pub role: WorkerRole,
     pub variable: ExperimentVariable,
-    /// The value to compare with: for `effort` a level or `default`, for `cache_ttl` `1h` or `5m`.
+    /// The value to compare with: for `effort` a level or `default`, fold's default effort medium, which is no other value than `medium`; for `cache_ttl` `1h` or `5m`.
     #[schema(example = "high")]
     pub control: String,
     /// The value under test, of the same kind as `control`.

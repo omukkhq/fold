@@ -1,6 +1,6 @@
 use fold_core::ProjectConfig;
 use fold_core::config::Runtime;
-use fold_core::experiments::{Setting, Variable, listed_efforts};
+use fold_core::experiments::{Setting, Variable, listed_efforts, same_effort};
 use fold_core::{Role, Timestamp};
 use fold_store::StoreError;
 use fold_store::agents::WorkerProcessRow;
@@ -16,7 +16,7 @@ pub(super) struct ArmLaunch<'a> {
     pub model: Option<&'a str>,
 }
 
-/// Whether a launch carries both values of `variable`, so a task in either arm really runs with its arm's value. A Claude Code too old for a setting, a variable that fold does not apply, such as `advisor`, or an omp model that does not list an effort (`levels`, what omp lists for the launch's model) would run both arms alike.
+/// Whether a launch carries both values of `variable`, so a task in either arm really runs with its arm's value. A Claude Code too old for a setting, a variable that fold does not apply, such as `advisor`, an omp model that does not list an effort (`levels`, what omp lists for the launch's model), or `default` against fold's default effort would run both arms alike.
 pub(super) fn carries(
     launcher: &Launcher,
     launch: &ArmLaunch<'_>,
@@ -26,6 +26,7 @@ pub(super) fn carries(
 ) -> bool {
     let runtime = launch.runtime;
     variable.applies(runtime)
+        && !same_effort(variable, runtime, values)
         && listed_efforts(variable, runtime, values)
             .iter()
             .all(|effort| levels.is_some_and(|levels| effort.listed(levels)))
@@ -33,7 +34,7 @@ pub(super) fn carries(
             .iter()
             .all(|value| match variable.setting(value, runtime) {
                 None => false,
-                Some(Setting::Effort(Some(_))) if runtime == Runtime::Claude => {
+                Some(Setting::Effort(_)) if runtime == Runtime::Claude => {
                     effort_supported(launcher.claude_version)
                 }
                 Some(_) => true,
@@ -165,11 +166,18 @@ mod tests {
         let listed = ["low".to_owned(), "medium".to_owned(), "high".to_owned()];
         let effort = |values, levels| carries(&current, &omp, Variable::Effort, values, levels);
         assert!(effort(["low", "high"], Some(&listed[..])));
-        assert!(effort(["default", "medium"], Some(&listed[..])));
+        assert!(effort(["default", "high"], Some(&listed[..])));
+        assert!(
+            !effort(["default", "medium"], Some(&listed[..])),
+            "default is fold's default, medium"
+        );
         assert!(!effort(["default", "max"], Some(&listed[..])));
         assert!(!effort(["low", "high"], None));
-        // `default` passes no effort, so no level needs listing.
-        assert!(!effort(["default", "minimal"], Some(&[])));
+        // `default` runs at fold's default, which the model must list too.
+        assert!(!effort(
+            ["default", "high"],
+            Some(&["low".to_owned(), "high".to_owned()][..])
+        ));
         // A Claude Code effort needs no catalog, only a Claude Code new enough for `--effort`.
         let claude = launch(Runtime::Claude);
         assert!(carries(
@@ -191,6 +199,28 @@ mod tests {
             &claude,
             Variable::Effort,
             ["high", "minimal"],
+            None
+        ));
+        // `default` passes fold's default as `--effort`, so it needs that Claude Code too, and it is no other arm than medium.
+        assert!(carries(
+            &current,
+            &claude,
+            Variable::Effort,
+            ["default", "high"],
+            None
+        ));
+        assert!(!carries(
+            &launcher(Some((2, 1, 351))),
+            &claude,
+            Variable::Effort,
+            ["default", "high"],
+            None
+        ));
+        assert!(!carries(
+            &current,
+            &claude,
+            Variable::Effort,
+            ["medium", "default"],
             None
         ));
     }

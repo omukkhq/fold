@@ -154,24 +154,19 @@ impl Supervisor {
         // The arm's value applies to this launch only; the project's config stays as it is.
         let mut arm_settings = role_settings.clone();
         arm_settings.effort = role_effort;
-        // An arm whose effort is the runtime's own default passes no effort, so it runs apart from an arm of fold's default.
-        let mut arm_effort = false;
         match launch_arm
             .as_ref()
             .and_then(|arm| arm.variable.setting(&arm.value, runtime))
         {
-            Some(Setting::Effort(effort)) => {
-                arm_settings.effort = effort;
-                arm_effort = true;
-            }
+            Some(Setting::Effort(effort)) => arm_settings.effort = effort,
             Some(Setting::CacheTtl(ttl)) => settings.cache_ttl = ttl,
             None => {}
         }
         // Every Claude Code launch but the supervised main's turns the advisor tool off, so the route records that its turns made no advisor call.
         let advisor_disabled = runtime == Runtime::Claude && row.role != Role::Main;
-        // Without an effort of the role or the arm, a Claude Code launch passes fold's default; an omp launch passes it below, once omp's levels for the model are known.
+        // Without an effort of the role or the arm, `default` arms included, a Claude Code launch passes fold's default; an omp launch passes it below, once omp's levels for the model are known.
         let chosen = match arm_settings.effort {
-            None if !arm_effort && runtime == Runtime::Claude => Some(Effort::DEFAULT),
+            None if runtime == Runtime::Claude => Some(Effort::DEFAULT),
             chosen => chosen,
         };
         // The route records only an effort the launch passes: a Claude Code too old for `--effort` runs at its own default.
@@ -206,7 +201,7 @@ impl Supervisor {
                     return Ok(None);
                 }
             };
-            if effort.is_none() && !arm_effort {
+            if effort.is_none() {
                 effort = self.omp_default_effort(&binding, model).await;
             }
             let destination = agents::routes::destination(self.inner.store.read(), row.id).await?;
