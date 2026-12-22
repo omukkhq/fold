@@ -164,6 +164,49 @@ async fn a_panicking_write_rolls_back_and_frees_the_writer() {
     );
 }
 
+/// SQLite rolls a transaction back by itself on errors such as `SQLITE_FULL` when the disk fills; the `ROLLBACK` in the body stands in for that rollback. The writer must still take the next write.
+async fn the_writer_takes_writes_after_sqlite_rolled_back_by_itself(ok: bool) {
+    let (_dir, _paths, store) = open().await;
+    let lost = store
+        .write(async |tx| {
+            sqlx::query("INSERT INTO agents (name, created_at) VALUES ('lost', 0)")
+                .execute(tx.conn())
+                .await?;
+            sqlx::query("ROLLBACK").execute(tx.conn()).await?;
+            if ok {
+                Ok(())
+            } else {
+                Err(StoreError::SchemaTooNew { version: 1 })
+            }
+        })
+        .await;
+    assert!(lost.is_err(), "{lost:?}");
+    exec(
+        &store,
+        "INSERT INTO agents (name, created_at) VALUES ('after', 0)",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM agents WHERE name = 'lost'").await,
+        0
+    );
+    assert_eq!(
+        count(&store, "SELECT COUNT(*) FROM agents WHERE name = 'after'").await,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_commit_that_finds_no_transaction_leaves_the_writer_usable() {
+    the_writer_takes_writes_after_sqlite_rolled_back_by_itself(true).await;
+}
+
+#[tokio::test]
+async fn a_rollback_that_finds_no_transaction_leaves_the_writer_usable() {
+    the_writer_takes_writes_after_sqlite_rolled_back_by_itself(false).await;
+}
+
 #[tokio::test]
 async fn readers_see_only_committed_data() {
     let (_dir, _paths, store) = open().await;
