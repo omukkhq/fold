@@ -59,7 +59,7 @@ const MIN_OMP: (u32, u32, u32) = (19, 8, 9);
 const EXTENSION: &str = include_str!("../assets/omp_main_extension.js");
 
 /// The version of [`EXTENSION`] that this fld writes, which the extension compares with [`EXTENSION_VERSION_ENV`] when omp loads it. A file of another fld throws there, and omp then stops before the window opens, as it does for every trusted extension that fails to load.
-const EXTENSION_VERSION: &str = "2";
+const EXTENSION_VERSION: &str = "3";
 
 /// The variables of the window that fold's extension reads. None of their names holds a word that omp counts in an MCP server's identity, so a window's own values never make omp probe `fld mcp` again at its start.
 pub(crate) const EXTENSION_VERSION_ENV: &str = "FOLD_OMP_EXTENSION";
@@ -67,31 +67,73 @@ const FLD_ENV: &str = "FOLD_OMP_FLD";
 /// The person's own HOME and XDG folders as JSON, which every `fld` inside the window puts back before it reads anything, since the window's omp runs with fold's HOME (see [`restore_host_dirs`]).
 pub(crate) const HOST_DIRS_ENV: &str = "FOLD_OMP_HOST_DIRS";
 
-/// The shell text that the bash tool of the window's omp runs before each command, from [`SHELL_ENV`]: omp reads it from `PI_SHELL_PREFIX` and puts it in front of the command's text.
-const SHELL_PREFIX: &str = "eval \"$FOLD_OMP_SHELL\";";
-/// omp's variable for [`SHELL_PREFIX`].
+/// omp's variable for the shell text that the bash tool of the window's omp puts in front of each command's text: [`shell_prefix`].
 pub(crate) const SHELL_PREFIX_ENV: &str = "PI_SHELL_PREFIX";
-/// The person's environment as shell text for the agent's shell (see [`shell_env`]). omp itself runs with fold's HOME and without the person's other variables, so neither a key of the person's environment nor a dotenv file of their HOME replaces the window's login.
+/// The window's [`shell_file`], which fold's extension removes when the window ends.
 pub(crate) const SHELL_ENV: &str = "FOLD_OMP_SHELL";
+
+/// The file of the window of process `pid` that holds the person's environment as shell text for the agent's shell (see [`shell_env`]), in the person's private runtime folder `runtime` next to the window's inbox. omp itself runs with fold's HOME and without the person's other variables, so neither a key of the person's environment nor a dotenv file of their HOME replaces the window's login. The text is in no variable of the window, so no process of the window inherits it, and it never goes into the project's fold folder, which backups copy.
+fn shell_file(runtime: &Path, pid: u32) -> PathBuf {
+    runtime.join(format!("{SHELL_FILE_PREFIX}{pid}{SHELL_FILE_SUFFIX}"))
+}
+
+const SHELL_FILE_PREFIX: &str = "omp-shell-";
+const SHELL_FILE_SUFFIX: &str = ".sh";
+
+/// The shell text that the agent's shell runs before each command: it reads `file`. omp shows it in its plain view of a command no more than the command's own text, and its execution view, which would list each line of the file with its value, is off in the window's [`overlay`].
+fn shell_prefix(file: &Path) -> OsString {
+    let mut text = b". ".to_vec();
+    push_quoted(&mut text, file.as_os_str().as_encoded_bytes());
+    text.push(b';');
+    OsString::from_vec(text)
+}
+
+/// Appends `value` to `text` as one single-quoted shell word.
+fn push_quoted(text: &mut Vec<u8>, value: &[u8]) {
+    text.push(b'\'');
+    for &byte in value {
+        if byte == b'\'' {
+            text.extend_from_slice(b"'\\''");
+        } else {
+            text.push(byte);
+        }
+    }
+    text.push(b'\'');
+}
+
+/// Writes the window's [`shell_file`] with `text`, readable by the person alone, and removes the shell files in `runtime` that windows whose process no longer runs left behind. Blocking.
+fn write_shell_file(runtime: &Path, pid: u32, text: &OsString) -> io::Result<PathBuf> {
+    if let Ok(entries) = std::fs::read_dir(runtime) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let left = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(SHELL_FILE_PREFIX))
+                .and_then(|rest| rest.strip_suffix(SHELL_FILE_SUFFIX))
+                .and_then(|number| number.parse::<i32>().ok())
+                .and_then(rustix::process::Pid::from_raw)
+                .is_some_and(|other| {
+                    other.as_raw_pid().cast_unsigned() != pid
+                        && rustix::process::test_kill_process(other) == Err(rustix::io::Errno::SRCH)
+                });
+            if left {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let file = shell_file(runtime, pid);
+    fold_vcs::atomic::write_atomic_private(&file, text.as_encoded_bytes())?;
+    Ok(file)
+}
 
 /// The variables of the person's terminal that the agent's shell never takes from it: the working folder's, which belong to the shell itself.
 const SHELL_OWN_VARS: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
 
-/// The shell text of [`SHELL_ENV`] for the person's environment `vars`, as `fld omp` found it. It puts the person's HOME and XDG folders back, and unsets one the person did not set, so the agent's shell, and the git, ssh, cargo, rustup and other tools it runs, read the person's own files, as the shell of `fld claude` does. It then sets each other variable of the person that the shell does not have. A variable the shell has keeps its value: omp sets those that keep a command from waiting for a person, such as `EDITOR`, `PAGER` and `TERM`, and fold those of the window. fold's own variables and Claude Code's are left out, and so is a name that is no shell variable name.
+/// The shell text of [`shell_file`] for the person's environment `vars`, as `fld omp` found it. It puts the person's HOME and XDG folders back, and unsets one the person did not set, so the agent's shell, and the git, ssh, cargo, rustup and other tools it runs, read the person's own files, as the shell of `fld claude` does. It then sets each other variable of the person that the shell does not have. A variable the shell has keeps its value: omp sets those that keep a command from waiting for a person, such as `EDITOR`, `PAGER` and `TERM`, and fold those of the window. fold's own variables and Claude Code's are left out, and so is a name that is no shell variable name.
 fn shell_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> OsString {
     let vars: std::collections::BTreeMap<OsString, OsString> = vars.into_iter().collect();
     let mut text = Vec::new();
-    let quoted = |text: &mut Vec<u8>, value: &OsString| {
-        text.push(b'\'');
-        for &byte in value.as_encoded_bytes() {
-            if byte == b'\'' {
-                text.extend_from_slice(b"'\\''");
-            } else {
-                text.push(byte);
-            }
-        }
-        text.push(b'\'');
-    };
+    let quoted = |text: &mut Vec<u8>, value: &OsString| push_quoted(text, value.as_encoded_bytes());
     for name in HOST_DIRS {
         match vars.get(std::ffi::OsStr::new(name)) {
             Some(value) => {
@@ -186,6 +228,11 @@ fn overlay(theme: &serde_json::Map<String, Value>) -> Value {
         "lsp": {"shared": false},
         "launch": {"enabled": false},
         "advisor": {"enabled": false},
+        // omp's execution view of a command lists each line that its shell prefix runs with the value it sets, which would show the person's environment from the shell file.
+        "display": {"shellVisualization": false},
+        // Each predicted next message and each idle recap is one more billed request over the whole conversation.
+        "composer": {"predictions": false},
+        "recap": {"enabled": false},
     });
     if let Some(object) = overlay.as_object_mut() {
         for (key, value) in theme {
@@ -718,10 +765,13 @@ pub fn run(args: &OmpArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeEr
         .map_err(ClaudeError::Prompt)?;
     let files = write_files(&paths, &theme).map_err(ClaudeError::Prompt)?;
     let id = session_id(&paths, &agent, session, || Ok(new_session_id()?))?;
-    let inbox = serve::runtime_dir(dirs)?.join(format!("omp-inbox-{}.sock", std::process::id()));
+    let runtime_dir = serve::runtime_dir(dirs)?;
+    let inbox = runtime_dir.join(format!("omp-inbox-{}.sock", std::process::id()));
     // The pid is this process's, which omp keeps, so a socket at the path is left from an ended process.
     let _ = std::fs::remove_file(&inbox);
     let key = new_session_id()?.replace('-', "");
+    let shell =
+        write_shell_file(&runtime_dir, std::process::id(), &person).map_err(ClaudeError::Prompt)?;
     let effort = project.role(Role::Main).effort;
     let mut window = isolated(&omp, &path, &isolation, profile.as_deref());
     window
@@ -763,8 +813,8 @@ pub fn run(args: &OmpArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeEr
         window.env("FOLD_HUMAN", name);
     }
     window
-        .env(SHELL_PREFIX_ENV, SHELL_PREFIX)
-        .env(SHELL_ENV, person)
+        .env(SHELL_PREFIX_ENV, shell_prefix(&shell))
+        .env(SHELL_ENV, &shell)
         .env(HOST_DIRS_ENV, host_dirs())
         .env(serve::SOCKET_ENV, &config.socket)
         .env(INTERACTIVE_ROOT_ENV, &root)
@@ -830,7 +880,7 @@ mod tests {
             "omp loads only an ESM factory"
         );
         assert!(EXTENSION.contains(&format!("env.{EXTENSION_VERSION_ENV} !== VERSION")));
-        for name in [OMP_INBOX_ENV, OMP_INBOX_KEY_ENV, FLD_ENV] {
+        for name in [OMP_INBOX_ENV, OMP_INBOX_KEY_ENV, FLD_ENV, SHELL_ENV] {
             assert!(EXTENSION.contains(&format!("env.{name}")), "{name}");
         }
         assert!(
@@ -922,6 +972,15 @@ mod tests {
         assert_eq!(
             overlay["launch"]["enabled"], false,
             "no bash service runs outside the window's process tree"
+        );
+        assert_eq!(
+            overlay["composer"]["predictions"], false,
+            "no billed request predicts the person's next message"
+        );
+        assert_eq!(overlay["recap"]["enabled"], false);
+        assert_eq!(
+            overlay["display"]["shellVisualization"], false,
+            "omp's execution view would list the person's environment from the shell file"
         );
         assert_eq!(overlay["theme"], json!({"dark": "dracula"}));
         assert_eq!(overlay["symbolPreset"], "ascii");
@@ -1095,15 +1154,23 @@ mod tests {
         ] {
             assert!(!text.contains(left), "{left}: {text}");
         }
+        let runtime = tempfile::tempdir().unwrap();
+        let folder = runtime.path().join("it's here");
+        std::fs::create_dir(&folder).unwrap();
+        let file = write_shell_file(&folder, 4242, &OsString::from(&text)).unwrap();
+        let prefix = shell_prefix(&file).into_string().unwrap();
+        assert!(
+            !prefix.contains("/home/ana"),
+            "the prefix names the file, never the person's values: {prefix}"
+        );
         let run = std::process::Command::new("sh")
             .env_clear()
             .env("HOME", "/fold/home")
             .env("XDG_DATA_HOME", "/fold/data")
             .env("EDITOR", "true")
-            .env(SHELL_ENV, &text)
             .args([
                 "-c",
-                &format!("{SHELL_PREFIX} printf '%s|%s|%s|%s|%s' \"$HOME\" \"${{XDG_DATA_HOME-unset}}\" \"$EDITOR\" \"$GIT_AUTHOR_NAME\" \"$SSH_AUTH_SOCK\""),
+                &format!("{prefix} printf '%s|%s|%s|%s|%s' \"$HOME\" \"${{XDG_DATA_HOME-unset}}\" \"$EDITOR\" \"$GIT_AUTHOR_NAME\" \"$SSH_AUTH_SOCK\""),
             ])
             .output()
             .unwrap();
@@ -1111,6 +1178,38 @@ mod tests {
             String::from_utf8(run.stdout).unwrap(),
             "/home/ana|unset|true|Ana O'Neil|/run/ana/agent.sock"
         );
+    }
+
+    #[test]
+    fn the_shell_file_is_the_persons_alone_and_a_dead_windows_file_goes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let runtime = tempfile::tempdir().unwrap();
+        let dead = shell_file(runtime.path(), 2_147_483_646);
+        let live = shell_file(runtime.path(), 1);
+        let other = runtime.path().join("omp-inbox-7.sock");
+        for path in [&dead, &live, &other] {
+            std::fs::write(path, "x").unwrap();
+        }
+        let target = runtime.path().join("elsewhere");
+        std::fs::write(&target, "kept").unwrap();
+        let own = shell_file(runtime.path(), 4242);
+        std::os::unix::fs::symlink(&target, &own).unwrap();
+        let file =
+            write_shell_file(runtime.path(), 4242, &OsString::from("export A='1';\n")).unwrap();
+        assert_eq!(file, own);
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        assert!(
+            meta.is_file(),
+            "a link at the path is replaced, never written through"
+        );
+        assert_eq!(meta.permissions().mode() & 0o077, 0);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "export A='1';\n");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
+        assert!(
+            !dead.exists(),
+            "the file of a process that no longer runs goes"
+        );
+        assert!(live.exists() && other.exists());
     }
 
     #[test]

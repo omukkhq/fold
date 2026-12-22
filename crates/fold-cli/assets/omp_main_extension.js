@@ -6,7 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 import { chmodSync, unlinkSync } from "node:fs";
 import { createServer } from "node:net";
 
-const VERSION = "2";
+const VERSION = "3";
 
 /** How long one `fld hook` may take before the handler gives up on it. */
 const HOOK_TIMEOUT_MS = 20_000;
@@ -26,6 +26,8 @@ export default function fold(pi) {
   const fld = env.FOLD_OMP_FLD;
   const inbox = env.FOLD_OMP_INBOX;
   const key = env.FOLD_OMP_INBOX_KEY;
+  /** The file of the person's environment that the window's shell reads before each command; the window removes it at its end. */
+  const shellFile = env.FOLD_OMP_SHELL;
   if (!fld || !inbox || !key) {
     throw new Error("start the omp main window with fld omp");
   }
@@ -232,7 +234,13 @@ export default function fold(pi) {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    if (!main(ctx) || !server) return;
+    if (!main(ctx)) return;
+    if (shellFile) {
+      try {
+        unlinkSync(shellFile);
+      } catch {}
+    }
+    if (!server) return;
     const held = await bound;
     server.close();
     if (!held) return;
