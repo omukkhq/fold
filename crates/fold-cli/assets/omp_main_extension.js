@@ -6,7 +6,7 @@ import { timingSafeEqual } from "node:crypto";
 import { chmodSync, unlinkSync } from "node:fs";
 import { createServer } from "node:net";
 
-const VERSION = "1";
+const VERSION = "2";
 
 /** How long one `fld hook` may take before the handler gives up on it. */
 const HOOK_TIMEOUT_MS = 20_000;
@@ -32,6 +32,10 @@ export default function fold(pi) {
 
   /** The reason the daemon gave when a newer main session took this window over; every later prompt and tool call stops with it. */
   let lost = null;
+  /** The inbox server, which only the window's main session starts: omp runs this factory again for each subagent session of the window. */
+  let server = null;
+  /** Resolves `true` once `server` holds the inbox socket, `false` when it could not bind it. */
+  let bound = Promise.resolve(false);
   /** The hand-off note of the running compaction, which the session's next turn gets too. */
   let compactionNote = null;
 
@@ -72,6 +76,18 @@ export default function fold(pi) {
     });
   }
 
+  /** Whether `ctx` is the window's own session, not a subagent's. Only the tool calls of a subagent go to fold. */
+  function main(ctx) {
+    return ctx?.agent?.kind !== "sub";
+  }
+
+  /** Gives `content` to the session without failing the handler that sends it. */
+  function send(message, options) {
+    try {
+      pi.sendMessage(message, options);
+    } catch {}
+  }
+
   function session(ctx) {
     return { cwd: ctx?.cwd ?? process.cwd(), session_id: ctx?.sessionManager?.getSessionId?.() ?? "" };
   }
@@ -97,45 +113,48 @@ export default function fold(pi) {
     if (auth?.type !== "auth" || !sameKey(auth.token)) return;
     const content = notice?.message?.content;
     if (notice?.type !== "user" || typeof content !== "string") return;
-    pi.sendMessage(
+    send(
       { customType: "fold-notice", content, display: true, attribution: "agent" },
       { deliverAs: "followUp", triggerTurn: true },
     );
   }
 
-  const server = createServer((connection) => {
-    const chunks = [];
-    let size = 0;
-    connection.on("data", (chunk) => {
-      size += chunk.length;
-      if (size > MAX_FRAME) {
-        connection.destroy();
-        return;
-      }
-      chunks.push(chunk);
+  /** Binds the inbox for the whole omp process: `true` once this instance holds the socket. */
+  function listen() {
+    if (server) return bound;
+    server = createServer((connection) => {
+      const chunks = [];
+      let size = 0;
+      connection.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > MAX_FRAME) {
+          connection.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      });
+      connection.on("end", () => deliver(Buffer.concat(chunks).toString("utf8")));
+      connection.on("error", () => {});
     });
-    connection.on("end", () => deliver(Buffer.concat(chunks).toString("utf8")));
-    connection.on("error", () => {});
-  });
-  const listening = new Promise((resolve) => {
-    server.once("error", () => resolve(false));
-    server.listen(inbox, () => {
-      try {
-        chmodSync(inbox, 0o600);
-      } catch {}
-      resolve(true);
+    bound = new Promise((resolve) => {
+      server.once("error", () => resolve(false));
+      server.listen(inbox, () => {
+        try {
+          chmodSync(inbox, 0o600);
+        } catch {}
+        resolve(true);
+      });
     });
-  });
+    return bound;
+  }
 
   async function started(ctx, source) {
-    await listening;
+    if (!main(ctx)) return;
+    await listen();
     const answer = await hook("session-start", { ...session(ctx), source });
     if (answer?.lost) lost = answer.context;
     if (typeof answer?.context === "string" && answer.context) {
-      pi.sendMessage(
-        { customType: "fold-context", content: answer.context, display: false },
-        { deliverAs: "nextTurn" },
-      );
+      send({ customType: "fold-context", content: answer.context, display: false }, { deliverAs: "nextTurn" });
     }
   }
 
@@ -143,6 +162,7 @@ export default function fold(pi) {
   pi.on("session_switch", async (event, ctx) => started(ctx, event?.reason ?? "switch"));
 
   pi.on("input", async (event, ctx) => {
+    if (!main(ctx)) return undefined;
     if (lost) {
       ctx.ui.notify(lost, "error");
       return { handled: true };
@@ -170,7 +190,7 @@ export default function fold(pi) {
   });
 
   pi.on("session_stop", async (event, ctx) => {
-    if (lost) return undefined;
+    if (lost || !main(ctx)) return undefined;
     const answer = await hook("stop", { cwd: session(ctx).cwd, stop_hook_active: event?.stop_hook_active === true });
     if (answer?.decision === "block" && typeof answer.reason === "string") {
       return { decision: "block", reason: answer.reason };
@@ -179,12 +199,14 @@ export default function fold(pi) {
   });
 
   pi.on("session.compacting", async (_event, ctx) => {
+    if (!main(ctx)) return undefined;
     const answer = await hook("pre-compact", session(ctx));
     compactionNote = typeof answer?.context === "string" ? answer.context : null;
     return compactionNote ? { context: [compactionNote] } : undefined;
   });
 
   pi.on("session_compact", async (_event, ctx) => {
+    if (!main(ctx)) return;
     let note = compactionNote;
     compactionNote = null;
     if (!note) {
@@ -192,12 +214,15 @@ export default function fold(pi) {
       note = typeof answer?.context === "string" ? answer.context : null;
     }
     if (note) {
-      pi.sendMessage({ customType: "fold-handoff", content: note, display: false }, { deliverAs: "nextTurn" });
+      send({ customType: "fold-handoff", content: note, display: false }, { deliverAs: "nextTurn" });
     }
   });
 
-  pi.on("session_shutdown", async () => {
+  pi.on("session_shutdown", async (_event, ctx) => {
+    if (!main(ctx) || !server) return;
+    const held = await bound;
     server.close();
+    if (!held) return;
     try {
       unlinkSync(inbox);
     } catch {}

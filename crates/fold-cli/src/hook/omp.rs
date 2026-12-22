@@ -66,7 +66,7 @@ pub(super) fn session_start(options: &HookOptions, agent: &str) -> Result<Option
     )
 }
 
-/// [`session_start`] for the user `caller_uid` in the window whose inbox socket and key are `inbox`. `enter` posts the takeover of [`MAIN_WINDOW_ROUTE`] and `send` the session-start body; in a project that another user owns neither is called. A window that lost the main role before takes nothing over, and the daemon's context then says so. When the daemon is not reachable, a window with a session record gets the stored hand-off note. When the start of `fld new omp` replaced an earlier omp session, the since-the-note file names that session and lists the fold changes after the note; omp's transcripts give it no messages.
+/// [`session_start`] for the user `caller_uid` in the window whose inbox socket and key are `inbox`. `enter` posts the takeover of [`MAIN_WINDOW_ROUTE`] and `send` the session-start body; in a project that another user owns neither is called. Only the window's first session start, of source `startup`, takes over the agent's other windows unless `keep_others`; a `/new` or `/resume` in the window enters it again beside them, so a window kept beside it stays. A window that lost the main role before takes nothing over, and the daemon's context then says so. When the daemon is not reachable, a window with a session record gets the stored hand-off note. When the start of `fld new omp` replaced an earlier omp session, the since-the-note file names that session and lists the fold changes after the note; omp's transcripts give it no messages.
 fn window_start(
     input: &Value,
     agent: &str,
@@ -92,6 +92,7 @@ fn window_start(
             _ => Err(code),
         }
     };
+    let source = input["source"].as_str();
     let mut body = json!({"cwd": cwd, "agent": agent});
     let mut lost = false;
     if let Some((socket, token)) = &inbox {
@@ -99,7 +100,7 @@ fn window_start(
             "cwd": cwd,
             "agent": agent,
             "socket": socket,
-            "keep_others": keep_others,
+            "keep_others": keep_others || source != Some("startup"),
         })) {
             Ok(entered) => entered,
             Err(code) => return unreachable(code),
@@ -114,7 +115,7 @@ fn window_start(
     };
     let context = started["context"].as_str().ok_or(codes::INTERNAL_ERROR)?;
     let line = window_record(input, agent)
-        .filter(|_| !lost && input["source"].as_str() == Some("startup"))
+        .filter(|_| !lost && source == Some("startup"))
         .and_then(|(paths, agent, id)| {
             let previous = omp_main::take_replaced(&paths, &agent, &id)?;
             since_note::write_since_note(&paths, &previous, &started, |_| None::<OsString>)
@@ -380,6 +381,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unanswered, None);
+    }
+
+    #[test]
+    fn only_the_windows_first_session_start_takes_the_others_over() {
+        let (_dir, root) = project();
+        let keeps = |source: &str| {
+            let input = json!({"cwd": root, "session_id": ID, "source": source});
+            let kept = std::cell::Cell::new(None);
+            window_start(
+                &input,
+                "main",
+                shared_project::caller_uid(),
+                Some(("/run/inbox.sock".to_owned(), "key".to_owned())),
+                false,
+                |body| {
+                    kept.set(body["keep_others"].as_bool());
+                    Ok(json!({"lost": false, "lost_at": null, "taken_over": 0}))
+                },
+                |_| Ok(json!({"context": "fold project app"})),
+            )
+            .unwrap();
+            kept.get().unwrap()
+        };
+        assert!(!keeps("startup"));
+        for source in ["new", "resume", "fork"] {
+            assert!(keeps(source), "{source}");
+        }
     }
 
     #[test]

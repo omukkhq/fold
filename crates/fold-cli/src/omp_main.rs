@@ -58,7 +58,7 @@ const MIN_OMP: (u32, u32, u32) = (19, 8, 6);
 const EXTENSION: &str = include_str!("../assets/omp_main_extension.js");
 
 /// The version of [`EXTENSION`] that this fld writes, which the extension compares with [`EXTENSION_VERSION_ENV`] when omp loads it. A file of another fld throws there, and omp then stops before the window opens, as it does for every trusted extension that fails to load.
-const EXTENSION_VERSION: &str = "1";
+const EXTENSION_VERSION: &str = "2";
 
 /// The variables of the window that fold's extension reads. None of their names holds a word that omp counts in an MCP server's identity, so a window's own values never make omp probe `fld mcp` again at its start.
 pub(crate) const EXTENSION_VERSION_ENV: &str = "FOLD_OMP_EXTENSION";
@@ -94,7 +94,7 @@ const TERMINAL_VARS: [&str; 15] = [
     "NO_COLOR",
 ];
 
-/// The overlay that every main window runs with. fold's server alone runs inside the window's own process, with each fold tool as its own tool; no project MCP file, other omp process, relay or continue shortcut reaches the window; and nothing updates or asks at its start.
+/// The overlay that every main window runs with. fold's server alone runs inside the window's own process, with each fold tool as its own tool; no project MCP file, other omp process, relay or continue shortcut reaches the window; and nothing updates or asks at its start. Named bash services are off: omp runs them under its own daemon, outside the window's process tree, where fold could not tell their commands from the person's own.
 fn overlay(theme: &serde_json::Map<String, Value>) -> Value {
     let mut overlay = json!({
         "mcp": {"shared": false, "namespaceThreshold": 0, "enableProjectConfig": false},
@@ -104,6 +104,7 @@ fn overlay(theme: &serde_json::Map<String, Value>) -> Value {
         "autoResume": false,
         "startup": {"checkUpdate": false, "setupWizard": false},
         "lsp": {"shared": false},
+        "launch": {"enabled": false},
         "advisor": {"enabled": false},
     });
     if let Some(object) = overlay.as_object_mut() {
@@ -820,6 +821,10 @@ mod tests {
         );
         assert_eq!(overlay["input"]["continueShortcuts"], json!([]));
         assert_eq!(overlay["task"]["crossInstance"], false);
+        assert_eq!(
+            overlay["launch"]["enabled"], false,
+            "no bash service runs outside the window's process tree"
+        );
         assert_eq!(overlay["theme"], json!({"dark": "dracula"}));
         assert_eq!(overlay["symbolPreset"], "ascii");
         let prompt = std::fs::read_to_string(&files.prompt).unwrap();
