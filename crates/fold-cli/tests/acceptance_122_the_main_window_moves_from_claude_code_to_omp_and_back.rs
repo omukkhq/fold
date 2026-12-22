@@ -104,14 +104,16 @@ async fn while_running(mut command: Command, during: impl Future<Output = ()>) -
     output.await.unwrap()
 }
 
-/// The next frame the daemon posts to `listener`: its auth line's token and its notice text.
+/// The next frame the daemon posts to `listener`: its auth line's token and its notice text. A connection without a line is the daemon's check that the window still listens, which the extension drops too.
 async fn next_notice(listener: &UnixListener) -> (String, String) {
-    let (mut stream, _) = tokio::time::timeout(Duration::from_secs(60), listener.accept())
-        .await
-        .expect("fold posts a notice")
-        .unwrap();
     let mut frame = String::new();
-    stream.read_to_string(&mut frame).await.unwrap();
+    while frame.is_empty() {
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(60), listener.accept())
+            .await
+            .expect("fold posts a notice")
+            .unwrap();
+        stream.read_to_string(&mut frame).await.unwrap();
+    }
     let mut lines = frame
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap());

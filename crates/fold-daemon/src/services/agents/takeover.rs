@@ -227,12 +227,20 @@ impl MainSessions {
             .unwrap_or_default()
     }
 
-    /// Forgets the omp main windows of `agent` whose process no longer holds the socket they entered with. Blocking.
+    /// Forgets the omp main windows of `agent` whose process no longer holds the socket they entered with: the file is gone or another, or nobody listens on it, as after a crash that left the file. The check connects and closes without a line, which the window's extension drops. Blocking.
     pub(super) fn prune_windows(&self, agent: &AgentName) {
         let known = self.lock().windows.get(agent).cloned().unwrap_or_default();
         let gone: Vec<Window> = known
             .into_iter()
-            .filter(|window| socket_inode(&window.inbox) != Some(window.inode))
+            .filter(|window| {
+                socket_inode(&window.inbox) != Some(window.inode)
+                    || std::os::unix::net::UnixStream::connect(&window.inbox).is_err_and(|error| {
+                        matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        )
+                    })
+            })
             .collect();
         if gone.is_empty() {
             return;

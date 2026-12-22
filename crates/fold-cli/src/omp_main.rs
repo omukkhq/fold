@@ -272,6 +272,29 @@ fn check_args(extra: &[OsString]) -> Result<(), FoldError> {
     Ok(())
 }
 
+/// Refuses a `--model` of the user's own arguments that names no provider or another one than `provider`, the main model's, whose login fold chose for the window.
+fn same_provider(extra: &[OsString], provider: &str) -> Result<(), FoldError> {
+    let mut args = extra.iter().map(|arg| arg.to_string_lossy());
+    while let Some(arg) = args.next() {
+        let model = match arg.split_once('=') {
+            Some(("--model", value)) => value.to_owned(),
+            _ if arg == "--model" => args
+                .next()
+                .map(|value| value.into_owned())
+                .unwrap_or_default(),
+            _ => continue,
+        };
+        if omp_provider(&model) != Some(provider) {
+            return Err(FoldError::new(
+                codes::INVALID_REQUEST,
+                format!("the main window runs on the login of {provider}, so --model names a model of {provider}"),
+            )
+            .with_hint(format!("give --model as {provider}/<id>, or change the main role's model in Settings → Agents")));
+        }
+    }
+    Ok(())
+}
+
 /// Refuses `fld omp` unless the project runs its main agent on omp in a terminal: a supervised main runs in fold, and a main on Claude Code starts with `fld claude`.
 fn main_on_omp(config: &ProjectConfig) -> Result<String, ClaudeError> {
     claude::not_supervised(config)?;
@@ -533,6 +556,7 @@ pub fn run(args: &OmpArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeEr
     let model = main_on_omp(&project)?;
     check_args(&args.omp_args)?;
     let provider = omp_provider(&model).unwrap_or_default().to_owned();
+    same_provider(&args.omp_args, &provider)?;
     let profile = match project.account_for(&provider) {
         Some(name) => accounts::named_omp(&host.accounts_dir(), &provider, name)?.profile,
         None => None,
@@ -869,6 +893,27 @@ mod tests {
         ] {
             let error = check_args(&args(refused)).unwrap_err();
             assert_eq!(error.code(), codes::INVALID_REQUEST, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_model_of_the_users_arguments_keeps_the_provider_of_the_windows_login() {
+        let args = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        for kept in [
+            &[][..],
+            &["--model", "anthropic/claude-sonnet-5"],
+            &["--model=anthropic/claude-sonnet-5", "go"],
+        ] {
+            assert!(same_provider(&args(kept), "anthropic").is_ok(), "{kept:?}");
+        }
+        for other in [
+            &["--model", "openai/gpt-6"][..],
+            &["--model=opus"],
+            &["--thinking", "high", "--model", "x/y"],
+        ] {
+            let error = same_provider(&args(other), "anthropic").unwrap_err();
+            assert_eq!(error.code(), codes::INVALID_REQUEST, "{other:?}");
+            assert!(error.hint().unwrap().contains("anthropic/<id>"));
         }
     }
 

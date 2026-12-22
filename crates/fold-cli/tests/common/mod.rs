@@ -165,6 +165,10 @@ impl Host {
             // Inside a Claude Code session these name that session's inbox, and an adapter started here would push the test daemon's messages into it.
             .env_remove("CLAUDE_CODE_MESSAGING_SOCKET")
             .env_remove("CLAUDE_CODE_MESSAGING_TOKEN")
+            // The same for the inbox of an omp main window, whose `fld` also puts the person's own folders back in place of this host's.
+            .env_remove("FOLD_OMP_INBOX")
+            .env_remove("FOLD_OMP_INBOX_KEY")
+            .env_remove("FOLD_OMP_HOST_DIRS")
             // A fold worker has the socket of the daemon that started it here, and `fld mcp`, `fld hook` and `fld claude` take it before this host's runtime folder.
             .env_remove("FOLD_SOCKET")
             // The service files set this marker, and a daemon run as a service passes it to every process it starts, check commands too. A daemon started here would then report itself as the service.
