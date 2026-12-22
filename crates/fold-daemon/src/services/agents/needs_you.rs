@@ -6,7 +6,7 @@ use fold_core::policy::RequesterStanding;
 use fold_core::recovery::TurnStop;
 use fold_core::requests::{RequestState, Requester};
 use fold_core::reviews::checks::CHECKS_FILE;
-use fold_core::roles::{CLAUDE_NOT_FOUND, restart_hint};
+use fold_core::roles::{CLAUDE_NOT_FOUND, files_hint, restart_hint};
 use fold_core::turn_errors::{MODEL_UNREACHABLE_HINT, model_unreachable};
 use fold_core::turn_waits::{
     LIMIT_WAIT_HINT, LimitKind, NETWORK_WAIT_HINT, WaitReason, limit_wait_hint, login_wait_hint,
@@ -61,7 +61,7 @@ pub enum NeedsYouKind {
     SetupPreflightFailed,
     /// The `[cleanup]` of a closed task workspace or review checkout, or of fold's check folder after a check run, failed or ran out of time, and no later run of it passed: `folder` names the workspace or `checks`, `code` is `workspace_cleanup_failed` or `workspace_cleanup_timed_out`, `title` names the folder and the exit code, `log` holds the end of the cleanup's log, `paths` names the checks file and `reason` what the human does. The workspace closed all the same. `fld gc` runs the same command again, and a pass ends the item.
     CleanupFailed,
-    /// A worker failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. A new start fails the same way until the daemon runs the installed fld, so `reason` names `fld restart`, after which the daemon start resumes the worker once fld is there; the item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read: `reason` names `fld account add` or another account, then a message that resumes the worker.
+    /// A worker failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. A new start fails the same way until the daemon runs the installed fld, so `reason` names `fld restart`, after which the daemon start resumes the worker once fld is there; the item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read: `reason` names `fld account add` or another account, then a message that resumes the worker. It also holds the newest worker whose launch failed because fold could not write its files, such as on a full disk: `reason` names the fix on the host, the queue tries its start again by itself, and the item ends once another worker took the work on (see [`fold_store::agents::WorkerProcessRow::work_moved_on`]).
     WorkerUnreachable,
     /// A worker that a person moved to another runtime failed to start on it: `agent` names it, `runtime` the runtime it was moved to, `from_runtime` and `from_model` the ones it ran before, `title` the failure's code and `reason` what the human does. fold kept its claims, tasks and proposals and never moves it back by itself; the `SwitchBack` action does on the person's word. The item ends when the worker runs again.
     RuntimeMoveFailed,
@@ -882,6 +882,7 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
     }
     let moved: HashMap<i64, agents::moves::RuntimeMove> =
         agents::moves::all(&mut *conn).await?.into_iter().collect();
+    let mut files_item: Option<NeedsYouItem> = None;
     for row in processes {
         if let Some(item) = moved
             .get(&row.id)
@@ -911,10 +912,24 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
             });
             items.push(item);
         }
+        // A failed worker whose work went on without it needs nobody.
         let reason = row
             .failed_reason
             .as_deref()
-            .filter(|_| row.state == WorkerState::Failed);
+            .filter(|_| row.state == WorkerState::Failed && !row.work_moved_on);
+        // Launches that failed on the worker files share one cause on the host, so only the newest is an item.
+        if let (Some(hint), Some(since)) = (reason.and_then(files_hint), row.stopped_at) {
+            if files_item
+                .as_ref()
+                .is_none_or(|item: &NeedsYouItem| item.since <= since)
+            {
+                let mut item = NeedsYouItem::new(NeedsYouKind::WorkerUnreachable, since);
+                item.agent = Some(row.agent.clone());
+                item.reason = Some(hint.to_owned());
+                files_item = Some(item);
+            }
+            continue;
+        }
         // The account hint of Claude Code names its own commands; an omp reviewer's login is omp's.
         let omp_login = row
             .planned_runtime
@@ -942,6 +957,7 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         item.reason = Some(hint);
         items.push(item);
     }
+    items.extend(files_item);
     for question in agents::open_questions(&mut *conn).await? {
         if question.kind != QuestionKind::Tool {
             continue;

@@ -1,0 +1,205 @@
+#![cfg(test)]
+
+use std::time::Duration;
+
+use axum::http::{Method, StatusCode};
+use fold_core::HumanName;
+use fold_daemon::services::agents::QUEUE_PASS_EVERY;
+use fold_store::testing::eventually;
+use serde_json::{Value, json};
+
+use crate::common::acceptance::{HUMAN, Harness, SLUG, WAIT};
+use crate::workers_support::FakeClaude;
+
+const MAIN: &str = "frontend";
+const LEAD: &str = "web-lead";
+const FILES_WRITE: &str = "worker_files_write";
+
+/// One area `web` with its lead, `T-1` to `T-11`, and one task worker at a time.
+async fn one_area(harness: &mut Harness) {
+    harness.make_main(MAIN).await;
+    fold_daemon::services::projects::ensure_human(
+        harness.project.registry(),
+        harness.project.clock(),
+        &HumanName::parse(HUMAN).unwrap(),
+    )
+    .await
+    .unwrap();
+    let config = std::path::Path::new(harness.root()).join(".fold/config.toml");
+    std::fs::write(&config, "[workers]\ntask_worker = 1\n").unwrap();
+    harness
+        .call(MAIN, "create_label", json!({"name": "ui", "color": "sage"}))
+        .await;
+    harness
+        .call(MAIN, "define_area", json!({"name": "web", "label": "ui"}))
+        .await;
+    for page in 1..=11 {
+        harness
+            .call(
+                MAIN,
+                "create_task",
+                json!({"title": format!("page {page}"), "labels": ["ui"]}),
+            )
+            .await;
+    }
+    harness
+        .call(
+            MAIN,
+            "start_worker",
+            json!({"role": "area_lead", "area": "web"}),
+        )
+        .await;
+    harness.connect(LEAD).await;
+}
+
+async fn failed_reasons(harness: &Harness) -> Vec<Value> {
+    harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "worker.failed")
+        .map(|event| event.data["reason"].clone())
+        .collect()
+}
+
+async fn queue(harness: &Harness) -> Vec<Value> {
+    harness.call(MAIN, "list_workers", json!({})).await["queue"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The workers `list_workers` shows, by name.
+async fn workers(harness: &Harness) -> Vec<Value> {
+    harness.call(MAIN, "list_workers", json!({})).await["workers"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// Ten starts wait in the queue when the disk fills: the first launch fails on its files, its start goes back in its place, and no other start runs and fails while fold cannot write a worker's files. One Needs you item names the cause. Once a write works again, the queue starts the next worker by itself, and the failed worker counts as ended because another worker took its task.
+#[tokio::test]
+async fn a_full_disk_holds_the_queued_starts_instead_of_failing_each_and_they_start_once_it_clears()
+{
+    let scenario = fail::FailScenario::setup();
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    one_area(&mut harness).await;
+    let first = harness
+        .call(
+            LEAD,
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"], "queue": false}),
+        )
+        .await["worker"]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for page in 2..=11 {
+        // A start keeps its place by the time it was queued.
+        harness
+            .project
+            .clock()
+            .advance(Duration::from_millis(1))
+            .unwrap();
+        harness
+            .call(
+                LEAD,
+                "start_worker",
+                json!({"role": "task_worker", "tasks": [format!("T-{page}")], "queue": true}),
+            )
+            .await;
+    }
+    assert_eq!(queue(&harness).await.len(), 10);
+
+    fail::cfg(FILES_WRITE, "return").unwrap();
+    harness
+        .call(MAIN, "stop_worker", json!({"name": first}))
+        .await;
+    eventually(WAIT, async || {
+        let reasons = failed_reasons(&harness).await;
+        if reasons == [json!("disk_full")] {
+            Ok(())
+        } else {
+            Err(reasons)
+        }
+    })
+    .await;
+    // The timer passes that follow find the workers' folder still unwritable and start nobody.
+    for _ in 0..4 {
+        harness
+            .project
+            .clock()
+            .advance(Duration::from_secs(10 * 60))
+            .unwrap();
+        eventually(WAIT, async || {
+            let waiting = queue(&harness).await;
+            if waiting.len() == 10 && waiting.iter().all(|entry| entry["waiting_for"] == "retry") {
+                Ok(())
+            } else {
+                Err(waiting)
+            }
+        })
+        .await;
+    }
+    assert_eq!(failed_reasons(&harness).await, [json!("disk_full")]);
+    assert!(
+        harness
+            .fold_messages(LEAD)
+            .await
+            .iter()
+            .any(|body| body.contains("the disk is full")
+                && body.contains("waits in the queue again")),
+        "the lead hears that its start waits again"
+    );
+    let (status, needs) = harness
+        .http(
+            Method::GET,
+            &format!("/api/v1/projects/{SLUG}/needs-you"),
+            None,
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{needs}");
+    let disk: Vec<&Value> = needs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| {
+            item["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("disk or the quota"))
+        })
+        .collect();
+    assert_eq!(disk.len(), 1, "{needs}");
+    let failed = disk[0]["agent"].as_str().unwrap().to_owned();
+
+    fail::remove(FILES_WRITE);
+    harness
+        .project
+        .clock()
+        .advance(Duration::from_secs(10 * 60) + QUEUE_PASS_EVERY)
+        .unwrap();
+    eventually(WAIT, async || {
+        let shown = workers(&harness).await;
+        let started = shown.iter().any(|worker| {
+            worker["tasks"] == json!(["T-2"])
+                && worker["name"] != failed.as_str()
+                && worker["state"] != "failed"
+        });
+        if started && queue(&harness).await.len() == 9 {
+            Ok(())
+        } else {
+            Err(shown)
+        }
+    })
+    .await;
+    assert_eq!(failed_reasons(&harness).await, [json!("disk_full")]);
+    let ended = workers(&harness)
+        .await
+        .into_iter()
+        .find(|worker| worker["name"] == failed.as_str())
+        .expect("the failed worker is among the newest ended");
+    assert_eq!(ended["work_moved_on"], true, "{ended}");
+    scenario.teardown();
+}

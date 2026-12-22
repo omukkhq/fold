@@ -217,7 +217,8 @@ impl Supervisor {
         lead_go: bool,
     ) -> Result<(), AgentError> {
         let limits_refuse = self.limits_refuse(row).await?;
-        if !lead_go && self.message_start(row, true, limits_refuse).await? == MessageStart::Forward {
+        if !lead_go && self.message_start(row, true, limits_refuse).await? == MessageStart::Forward
+        {
             return self.forward(row, owed, false).await;
         }
         tokio::spawn(self.clone().resume_pending());

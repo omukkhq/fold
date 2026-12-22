@@ -8,8 +8,8 @@ use fold_core::effort::Effort;
 use fold_core::events::types;
 use fold_core::experiments::Setting;
 use fold_core::roles::{
-    CLAUDE_NOT_FOUND, DISK_FULL, FLD_MISSING, model_of_tasks, needs_restart, needs_update_note,
-    reload_note, resolve_model, restart_hint,
+    CLAUDE_NOT_FOUND, DISK_FULL, FILES, FLD_MISSING, model_of_tasks, needs_restart,
+    needs_update_note, reload_note, resolve_model, restart_hint,
 };
 use fold_core::tool_schemas::changed_tools;
 use fold_core::{AgentName, EventActor, FoldError, NewEvent, Role, WorkerState, codes};
@@ -347,7 +347,7 @@ impl Supervisor {
             }
             Err(FilesError::Io) => {
                 tracing::warn!(agent = %row.agent, "could not write the worker's files");
-                self.fail(row.id, &row.agent, "files").await?;
+                self.fail(row.id, &row.agent, FILES).await?;
                 return Ok(None);
             }
             Err(FilesError::DiskFull) => {

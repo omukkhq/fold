@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO worker_start_queue (role, area_id, name, review_plan_id, model, instructions, priority, resumes_session, queued_by, queued_at)\n           SELECT role, area_id, name, review_plan_id, model, instructions, priority, resumes_session, queued_by, queued_at\n           FROM worker_start_queue\n           WHERE id = ?1 AND outcome = 'started' AND worker_process_id = ?2\n           RETURNING id AS \"id!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "worker_start_queue",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "087d55f9a9f2048e400ab3f09ab84ce826d825203a95bbdb2e3a4163c6214738"
+}

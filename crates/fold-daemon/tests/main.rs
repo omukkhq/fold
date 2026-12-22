@@ -315,6 +315,8 @@ mod proposals;
 mod pull;
 mod push;
 mod push_requests;
+#[cfg(feature = "failpoints")]
+mod queue_launch_failpoints;
 mod ready;
 mod recompute;
 mod recompute_facts;

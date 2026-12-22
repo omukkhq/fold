@@ -313,6 +313,8 @@ async fn write_files(
     };
     tokio::task::spawn_blocking(move || {
         use fold_vcs::platform::write_new_file;
+        #[cfg(feature = "failpoints")]
+        fail::fail_point!("worker_files_write", |_| Err(FilesError::DiskFull));
         let Some(fold) = fold.or_else(own_binary).filter(|fold| fold.is_file()) else {
             return Err(FilesError::FldMissing);
         };
