@@ -7121,7 +7121,7 @@ export interface components {
          * @description What a human can do from an item.
          * @enum {string}
          */
-        NeedsYouActionKind: "pause" | "switch_account" | "run_setup_again" | "let_starts_continue";
+        NeedsYouActionKind: "pause" | "switch_account" | "run_setup_again" | "let_starts_continue" | "switch_back";
         /** @description A notice that a Needs you item appeared only because time passed, such as the item of a proposal of Main once its grace ended, with no stored event at that moment. Read Needs you again for the items. It is the `data` of the live `needs_you.changed` event. */
         NeedsYouChanged: {
             /**
@@ -7177,6 +7177,12 @@ export interface components {
              * @example ws-12
              */
             folder?: string | null;
+            /**
+             * @description The model a `runtime_move_failed` worker ran before the move, absent for its role default and for every other kind.
+             * @example sonnet
+             */
+            from_model?: string | null;
+            from_runtime?: components["schemas"]["WorkerRuntime"] | null;
             /**
              * @description The goal of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; absent for every other kind.
              * @example G-2

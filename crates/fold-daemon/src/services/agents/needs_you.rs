@@ -63,7 +63,7 @@ pub enum NeedsYouKind {
     CleanupFailed,
     /// A worker failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. A new start fails the same way until the daemon runs the installed fld, so `reason` names `fld restart`, after which the daemon start resumes the worker once fld is there; the item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read: `reason` names `fld account add` or another account, then a message that resumes the worker.
     WorkerUnreachable,
-    /// A worker that a person moved to another runtime failed to start on it: `agent` names it, `runtime` the runtime it was moved to, `title` the failure's code and `reason` what the human does. fold kept its claims, tasks and proposals and never moves it back by itself. The item ends when the worker runs again.
+    /// A worker that a person moved to another runtime failed to start on it: `agent` names it, `runtime` the runtime it was moved to, `from_runtime` and `from_model` the ones it ran before, `title` the failure's code and `reason` what the human does. fold kept its claims, tasks and proposals and never moves it back by itself; the `SwitchBack` action does on the person's word. The item ends when the worker runs again.
     RuntimeMoveFailed,
     /// A worker failed several turns before any token reached the model. Without an `agent`, this groups the workers waiting for the same provider and account to answer.
     WorkerModelUnreachable,
@@ -110,6 +110,8 @@ pub enum NeedsYouAction {
     RunSetupAgain,
     /// Let task workers start despite the failed setup preflight.
     LetStartsContinue,
+    /// Set the role of a worker whose start failed on the runtime a person moved it to back to the runtime and model it ran before, then continue and restart the worker on them.
+    SwitchBack,
 }
 
 /// The screen on which a human answers an item.
@@ -480,6 +482,9 @@ pub struct NeedsYouItem {
     pub account: Option<AccountName>,
     /// The current selection for a same-provider switch, separate from the failure.
     pub selected_account: Option<AccountName>,
+    /// The runtime and model a `RuntimeMoveFailed` worker ran before the move, which its `SwitchBack` sets the role back to.
+    pub from_runtime: Option<Runtime>,
+    pub from_model: Option<String>,
     /// The end of the setup's log of a `SetupPreflightFailed`, or of the cleanup's log of a `CleanupFailed`.
     pub log: Option<String>,
     /// The folder of a `CleanupFailed`: a workspace id, or `checks` for fold's check folder.
@@ -558,6 +563,8 @@ impl NeedsYouItem {
             provider: None,
             account: None,
             selected_account: None,
+            from_runtime: None,
+            from_model: None,
             log: None,
             folder: None,
             code: None,
@@ -880,8 +887,8 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
             .get(&row.id)
             .and_then(|found| runtime_move_failed(&row, found))
         {
+            // The failure's own item, such as a missing omp login, still names its fix.
             items.push(item);
-            continue;
         }
         if model_unreachable(row.failed_turns, row.state) {
             let mut item = NeedsYouItem::new(
@@ -1241,10 +1248,13 @@ fn runtime_move_failed(
         .map(str::to_owned);
     item.title = row.failed_reason.clone();
     item.reason = Some(format!(
-        "fold kept its claims, tasks and proposals and does not move it back to {} by itself. Fix the failure and resume the worker, or set the role back to {} in Settings → Agents and continue the worker with the role settings",
+        "fold kept its claims, tasks and proposals and does not move it back to {} by itself. Fix the failure and restart the worker, or switch it back: its role goes back to {} and the worker starts again there",
         found.from_runtime.label(),
         found.from_runtime.label(),
     ));
+    item.from_runtime = Some(found.from_runtime);
+    item.from_model.clone_from(&found.from_model);
+    item.actions.push(NeedsYouAction::SwitchBack);
     Some(item)
 }
 

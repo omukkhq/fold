@@ -1191,16 +1191,19 @@ describe("needsYouGroups", () => {
     });
   });
 
-  it("names the runtime a moved worker could not start on and what the person does", () => {
+  it("names the runtime a moved worker could not start on, what the person does and the switch back", () => {
     const groups = needsYouGroups("demo", [
       needsItem({
         kind: "runtime_move_failed",
         screen: "worker",
         agent: "builder",
         runtime: "omp",
+        from_runtime: "claude",
+        from_model: "sonnet",
         title: "omp_unsupported",
         reason:
           "fold kept its claims, tasks and proposals and does not move it back to Claude Code by itself",
+        actions: [{ action: "switch_back" }],
       }),
       needsItem({ kind: "runtime_move_failed", screen: "worker", agent: null }),
     ]);
@@ -1213,10 +1216,17 @@ describe("needsYouGroups", () => {
         "fold kept its claims, tasks and proposals and does not move it back to Claude Code by itself",
       href: "/p/demo/agents",
       wholeTitle: true,
-      actions: [],
+      actions: ["switch_back"],
+      switchBack: {
+        agent: "builder",
+        runtime: "claude",
+        model: "sonnet",
+        moved: "omp",
+      },
     });
     expect(allLines(groups)[1]).toMatchObject({
       text: "could not start on its new runtime",
+      switchBack: null,
     });
   });
 

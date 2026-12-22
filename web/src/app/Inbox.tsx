@@ -81,6 +81,7 @@ import { SetupPreflight } from "./SetupPreflight";
 import { SharedChangeDismiss, SharedFilesDialog } from "./SharedChangeDismiss";
 import { ContinueCapped } from "@/features/workers/ContinueCapped";
 import { RestartStalled } from "@/features/workers/RestartStalled";
+import { SwitchBack } from "@/features/workers/SwitchBack";
 import { listNote, listState } from "./listNote";
 import { LimitActions } from "./LimitActions";
 import { PauseControl } from "./PauseControl";
@@ -580,6 +581,11 @@ export function Inbox({ slug }: { slug: string }) {
                               />
                             ) : line.restart !== null ? (
                               <RestartStalled slug={slug} name={line.restart} />
+                            ) : line.switchBack !== null ? (
+                              <SwitchBack
+                                slug={slug}
+                                target={line.switchBack}
+                              />
                             ) : line.setup !== null ? (
                               // A newer failure starts the line's write over, so no result of an older run stays under it.
                               <SetupPreflight

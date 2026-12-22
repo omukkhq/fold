@@ -383,6 +383,9 @@ async fn acceptance_121_a_failed_start_on_the_new_runtime_keeps_the_assignment_a
     .await;
     assert_eq!(needs["agent"], "builder");
     assert_eq!(needs["runtime"], "omp");
+    assert_eq!(needs["from_runtime"], "claude");
+    assert_eq!(needs["from_model"], "fold-dev-stub");
+    assert_eq!(needs["actions"], json!([{"action": "switch_back"}]));
     assert_eq!(needs["screen"], "worker");
     assert!(
         needs["reason"]
@@ -395,7 +398,7 @@ async fn acceptance_121_a_failed_start_on_the_new_runtime_keeps_the_assignment_a
     assert_eq!(claim_holder(&task), "builder", "{task}");
     assert_eq!(task["workspace"], workspace.as_str());
 
-    // A person sets the role back and continues the worker with it: the failed worker takes Claude Code for its next start, and the item ends.
+    // The item's switch back sets the role back and continues the worker with it: the failed worker takes Claude Code for its next start, the item ends, and a restart runs it there.
     set_role(
         &run,
         "task_worker",
@@ -424,6 +427,17 @@ async fn acceptance_121_a_failed_start_on_the_new_runtime_keeps_the_assignment_a
     );
     let task = get(&run.api, &format!("/tasks/{}", run.task)).await;
     assert_eq!(claim_holder(&task), "builder", "{task}");
+    request(&run, Method::POST, "/workers/builder/restart", &json!({})).await;
+    let back = worker_where(&run, "builder", |row| {
+        row["state"] == "idle"
+            && row["route"]["runtime"] == "claude"
+            && row["route"]["running"] == true
+    })
+    .await;
+    assert_ne!(back["session_id"], failed["session_id"]);
+    let task = get(&run.api, &format!("/tasks/{}", run.task)).await;
+    assert_eq!(claim_holder(&task), "builder", "{task}");
+    assert_eq!(task["workspace"], workspace.as_str());
 }
 
 /// The supervised main runs on Claude Code (`fld dev stub`) while the user's own main session is closed.
