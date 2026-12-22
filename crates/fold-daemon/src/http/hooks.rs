@@ -111,13 +111,15 @@ pub struct StopHook {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct StopUnread {
-    /// The unacknowledged messages of the agent's worker, without those it sent itself.
+    /// The unacknowledged messages of the agent's worker, without those it sent itself; 0 when the agent has seen each of them and an earlier stop already named it, so a stop keeps a turn going at most once for a message it named.
     pub unread: u64,
     /// The hook's reason to keep the turn going: the messages that no inbox, notice or wait has shown the agent yet, oldest first, up to 16 KB of text, then how many more there are. `null` when there is none.
     #[schema(required = true)]
     pub reason: Option<String>,
     /// The messages `reason` carries, such as `m-4`. They count as delivered once the hook reports them to `/api/v1/hooks/stop/delivered`.
     pub messages: Vec<String>,
+    /// Every message of `unread`, such as `m-4`. Once the hook reports them to `/api/v1/hooks/stop/delivered`, no later stop keeps a turn going for them again while they stay unacknowledged and shown; empty when `unread` is 0.
+    pub named: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -128,6 +130,9 @@ pub struct StopDelivered {
     pub agent: String,
     /// The messages of the reason the hook gave to its session.
     pub messages: Vec<String>,
+    /// The messages the stop's answer named, which no later stop names again; none when left out.
+    #[serde(default)]
+    pub named: Vec<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -460,10 +465,11 @@ pub async fn stop(
         unread: carried.unread,
         reason: carried.text,
         messages: carried.messages.iter().map(ToString::to_string).collect(),
+        named: carried.named.iter().map(ToString::to_string).collect(),
     }))
 }
 
-/// The Claude Code stop hook of an agent after it gave its reason to the session: the messages the reason carried count as delivered, as an inbox read marks them. Socket only. A process under a worker names only that worker's own agent.
+/// The Claude Code stop hook of an agent after it gave its reason to the session: the messages the reason carried count as delivered, as an inbox read marks them, and the messages the answer named are not named by a later stop again. Socket only. A process under a worker names only that worker's own agent.
 #[utoipa::path(
     post,
     path = "/api/v1/hooks/stop/delivered",
@@ -485,16 +491,18 @@ pub async fn stop_delivered(
     ApiJson(request): ApiJson<StopDelivered>,
 ) -> Result<Json<StopMarked>, ApiError> {
     let agent = AgentName::parse(&request.agent).map_err(FoldError::from)?;
-    let messages = request
-        .messages
-        .iter()
-        .map(|id| id.parse::<MessageId>().map_err(FoldError::from))
-        .collect::<Result<Vec<_>, _>>()?;
+    let ids = |list: &[String]| {
+        list.iter()
+            .map(|id| id.parse::<MessageId>().map_err(FoldError::from))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let messages = ids(&request.messages)?;
+    let named = ids(&request.named)?;
     let handle = projects::open_for_dir(&state, Path::new(&request.cwd)).await?;
     peers::require_peer_agent(&state.projects, pid(peer), &handle.slug, &agent).await?;
     let delivered = handle
         .messages(&state.registry)
-        .mark_carried(&agent, &messages)
+        .mark_carried(&agent, &messages, &named)
         .await?;
     Ok(Json(StopMarked { delivered }))
 }

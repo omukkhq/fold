@@ -46,7 +46,7 @@ pub struct HookArgs {
 enum HookCommand {
     /// Claude Code SessionStart hook: give the session its fold context, starting the daemon when needed; the main agent's session that fld claude starts gets the stored hand-off note from .fold/main-handoff.md when the daemon is not reachable. With --runtime omp, the session start of the omp main window that fld omp starts, which also takes the main role over from the agent's other windows
     SessionStart(HookOptions),
-    /// Claude Code Stop hook: keep the turn going once while the agent has unread fold messages from others, where a message it sent to itself does not count
+    /// Claude Code Stop hook: keep the turn going once for unread fold messages from others that no earlier stop named, where a message it sent to itself does not count; a main window that lost the main role is never kept going. With --runtime omp, the stop of the omp main window that fld omp starts
     Stop(HookOptions),
     /// Claude Code PreToolUse hook for the file tools: refuse an edit of the project folder outside the workspaces in .fold/ws/, and an edit of a review checkout other than the session's own; for a worker in its start folder, also a shell command that would run in the project folder outside the workspaces. With --runtime omp, every tool call of the omp main window, which a window that lost the main role may not make
     PreToolUse(HookOptions),
@@ -397,18 +397,25 @@ fn stop(
         config = Some(running);
         answer
     };
-    let (decision, delivered) = if options.runtime == Runtime::Omp {
-        omp::stop_answer(
-            &input,
-            agent,
-            uid,
-            messaging(crate::mcp::OMP_INBOX_ENV).as_deref(),
-            |body| ask_main_role(options, body),
-            send,
-        )?
-    } else {
-        stop_answer(&input, agent, uid, send)?
-    };
+    // Only a person's own main window can lose the main role; a worker's stop asks nothing more.
+    let inbox = (std::env::var_os(claude::INTERACTIVE_ROOT_ENV).is_some()
+        || main_record(&input, agent).is_some())
+    .then(|| {
+        messaging(if options.runtime == Runtime::Omp {
+            crate::mcp::OMP_INBOX_ENV
+        } else {
+            MESSAGING_SOCKET_ENV
+        })
+    })
+    .flatten();
+    let (decision, delivered) = window_stop_answer(
+        &input,
+        agent,
+        uid,
+        inbox.as_deref(),
+        |body| ask_main_role(options, body),
+        send,
+    )?;
     if let (Some(body), Some(config)) = (delivered, config) {
         *carried = Some(Carried { config, body });
     }
@@ -422,6 +429,25 @@ pub(crate) const STOP_DELIVERED_ROUTE: &str = "/api/v1/hooks/stop/delivered";
 
 /// The command name of the Stop hook in the lines it writes to stderr.
 const STOP_HOOK: &str = "stop";
+
+/// The stop of a main window for the user `caller_uid`, of Claude Code or omp: nothing for a window that lost the main role, whose fold tools refuse every call, so the agent's unread messages neither keep the lost window going nor count as delivered or named for it, and stay with the new main session. `role` asks whether the window with the inbox `inbox` lost the role; a question that gets no answer, and a session without an inbox, let the stop go on. Every other stop is [`stop_answer`] with `send`.
+fn window_stop_answer(
+    input: &Value,
+    agent: &str,
+    caller_uid: u32,
+    inbox: Option<&str>,
+    role: impl FnOnce(&Value) -> Result<Value, String>,
+    send: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<(Option<Value>, Option<Value>), String> {
+    match main_role_lost_at(input, agent, caller_uid, inbox, role) {
+        Ok(Some(_)) => return Ok((None, None)),
+        Ok(None) => {}
+        Err(code) => {
+            let _ = report_failure(STOP_HOOK, &code);
+        }
+    }
+    stop_answer(input, agent, caller_uid, send)
+}
 
 /// The Stop hook's decision for the user `caller_uid`, with the body that marks the messages of its reason delivered once the decision is written. `send` asks the caller's own daemon for unread messages. In a project that another user owns it is not called and the turn ends.
 fn stop_answer(
@@ -450,7 +476,7 @@ fn stop_answer(
     ))
 }
 
-/// The reason of the daemon's unread `answer` with the body that marks its messages delivered; `None` without unread messages.
+/// The reason of the daemon's unread `answer` with the body that, once the reason reached the session, marks the messages it carries delivered and those the answer named as named by a stop, so no later stop keeps a turn going for them again; `None` without unread messages.
 pub(crate) fn unread_reason(
     answer: &Value,
     cwd: &str,
@@ -460,14 +486,17 @@ pub(crate) fn unread_reason(
     if unread == 0 {
         return Ok(None);
     }
+    let named = answer.get("named").cloned().unwrap_or_else(|| json!([]));
     Ok(Some(match answer["reason"].as_str() {
         Some(reason) => (
             reason.to_owned(),
-            Some(json!({"cwd": cwd, "agent": agent, "messages": answer["messages"]})),
+            Some(
+                json!({"cwd": cwd, "agent": agent, "messages": answer["messages"], "named": named}),
+            ),
         ),
         None => (
             format!("{unread} unread fold messages. Call get_inbox."),
-            None,
+            Some(json!({"cwd": cwd, "agent": agent, "messages": [], "named": named})),
         ),
     }))
 }
@@ -1241,7 +1270,7 @@ mod tests {
 
         let (decision, delivered) = stop_answer(&input, "main", me(), |body| {
             sent.push(body.clone());
-            Ok(json!({"unread": 2, "reason": "2 unread", "messages": ["m-1", "m-2"]}))
+            Ok(json!({"unread": 2, "reason": "2 unread", "messages": ["m-1", "m-2"], "named": ["m-1", "m-2"]}))
         })
         .unwrap();
         assert_eq!(
@@ -1250,7 +1279,9 @@ mod tests {
         );
         assert_eq!(
             delivered,
-            Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1", "m-2"]}))
+            Some(
+                json!({"cwd": cwd, "agent": "main", "messages": ["m-1", "m-2"], "named": ["m-1", "m-2"]})
+            )
         );
 
         let allowed = checkout_answer(&root, ".fold/ws/review-p-1", "main", me(), |body| {
@@ -2056,7 +2087,9 @@ mod tests {
     }
 
     fn unread(count: u64) -> Result<Value, String> {
-        Ok(json!({"unread": count, "reason": format!("{count} unread"), "messages": ["m-1"]}))
+        Ok(
+            json!({"unread": count, "reason": format!("{count} unread"), "messages": ["m-1"], "named": ["m-1"]}),
+        )
     }
 
     #[test]
@@ -2075,8 +2108,20 @@ mod tests {
             blocked,
             (
                 Some(json!({"decision": "block", "reason": "1 unread"})),
-                Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1"]}))
+                Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1"], "named": ["m-1"]}))
             )
+        );
+        assert_eq!(
+            stop_answer(&input, "main", me(), |_| Ok(
+                json!({"unread": 2, "reason": null, "messages": [], "named": ["m-1", "m-2"]})
+            )),
+            Ok((
+                Some(
+                    json!({"decision": "block", "reason": "2 unread fold messages. Call get_inbox."})
+                ),
+                Some(json!({"cwd": cwd, "agent": "main", "messages": [], "named": ["m-1", "m-2"]}))
+            )),
+            "a reason that carries no message still names the messages, so no later stop names them again"
         );
         assert_eq!(
             asked,
@@ -2098,6 +2143,42 @@ mod tests {
         assert_eq!(
             stop_answer(&again, "main", me(), never_sent),
             Ok((None, None))
+        );
+    }
+
+    #[test]
+    fn a_main_window_that_lost_the_role_takes_no_unread_message_at_its_stop() {
+        let (_dir, root) = owned_project(0o755);
+        let cwd = root.to_str().unwrap();
+        let input = json!({"cwd": cwd, "session_id": OLD_SESSION, "stop_hook_active": false});
+        let lost = |body: &Value| {
+            assert_eq!(body["socket"], INBOX);
+            Ok(json!({"lost": true, "lost_at": 1_790_000_000_000_i64}))
+        };
+        assert_eq!(
+            window_stop_answer(&input, "main", me(), Some(INBOX), lost, never_sent),
+            Ok((None, None)),
+            "a lost window never asks for the unread messages"
+        );
+        let blocked = (
+            Some(json!({"decision": "block", "reason": "1 unread"})),
+            Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1"], "named": ["m-1"]})),
+        );
+        let kept = |_: &Value| Ok(json!({"lost": false, "lost_at": null}));
+        assert_eq!(
+            window_stop_answer(&input, "main", me(), Some(INBOX), kept, |_| unread(1)),
+            Ok(blocked.clone())
+        );
+        let down = |_: &Value| Err(codes::DAEMON_UNREACHABLE.to_owned());
+        assert_eq!(
+            window_stop_answer(&input, "main", me(), Some(INBOX), down, |_| unread(1)),
+            Ok(blocked.clone()),
+            "an unanswered question lets the stop go on"
+        );
+        assert_eq!(
+            window_stop_answer(&input, "main", me(), None, never_sent, |_| unread(1)),
+            Ok(blocked),
+            "a session without an inbox asks nothing about the role"
         );
     }
 

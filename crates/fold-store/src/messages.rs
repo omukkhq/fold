@@ -589,6 +589,8 @@ pub struct InboxRow {
     pub worker: WorkerName,
     pub addressed_as: AddressedAs,
     pub delivered_at: Option<Timestamp>,
+    /// The first time a Stop hook kept the recipient's turn going for the message; `None` while no stop named it.
+    pub stop_named_at: Option<Timestamp>,
     /// Dispatched individually by the supervised main, never batched into another notice.
     pub main_conversation: bool,
     pub message: MessageRow,
@@ -668,7 +670,7 @@ pub async fn inbox(
     let rows = inbox_query!(
         query,
         r#"SELECT r.id AS "row!: i64", rw.name AS recipient, r.addressed_as, r.delivered_at,
-                  m.number, EXISTS(SELECT 1 FROM main_conversations c
+                  r.stop_named_at, m.number, EXISTS(SELECT 1 FROM main_conversations c
                       WHERE c.message_number = m.number) AS "direct!: bool"
            FROM message_recipients r
            JOIN workers rw ON rw.id = r.worker_id
@@ -707,6 +709,10 @@ pub async fn inbox(
                     .delivered_at
                     .map(|millis| time(millis, "message_recipients.delivered_at"))
                     .transpose()?,
+                stop_named_at: row
+                    .stop_named_at
+                    .map(|millis| time(millis, "message_recipients.stop_named_at"))
+                    .transpose()?,
                 message,
             })
         })
@@ -730,6 +736,25 @@ pub async fn mark_delivered(
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+/// Sets `stop_named_at` on the rows `rows` that have none: a Stop hook kept their recipient's turn going for them. A row keeps its first time. Returns how many rows it set.
+pub async fn mark_stop_named(
+    tx: &mut WriteTx,
+    rows: &[i64],
+    now: Timestamp,
+) -> Result<u64, StoreError> {
+    let ids = id_list(rows)?;
+    let now = now.as_millis();
+    let done = sqlx::query!(
+        "UPDATE message_recipients SET stop_named_at = ?1
+         WHERE id IN (SELECT value FROM json_each(?2)) AND stop_named_at IS NULL",
+        now,
+        ids
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(done.rows_affected())
 }
 
 /// Sets `pushed_at` on the rows of `agent`'s workers for `message`, where they have none, and returns how many rows it set. A row keeps the time of the first notice that got through.

@@ -217,7 +217,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** The Claude Code stop hook of an agent after it gave its reason to the session: the messages the reason carried count as delivered, as an inbox read marks them. Socket only. A process under a worker names only that worker's own agent. */
+        /** The Claude Code stop hook of an agent after it gave its reason to the session: the messages the reason carried count as delivered, as an inbox read marks them, and the messages the answer named are not named by a later stop again. Socket only. A process under a worker names only that worker's own agent. */
         post: operations["hook_stop_delivered"];
         delete?: never;
         options?: never;
@@ -9862,6 +9862,8 @@ export interface components {
             cwd: string;
             /** @description The messages of the reason the hook gave to its session. */
             messages: string[];
+            /** @description The messages the stop's answer named, which no later stop names again; none when left out. */
+            named?: string[];
         };
         StopHook: {
             /** @description `FOLD_AGENT` of the session. */
@@ -9879,11 +9881,13 @@ export interface components {
         StopUnread: {
             /** @description The messages `reason` carries, such as `m-4`. They count as delivered once the hook reports them to `/api/v1/hooks/stop/delivered`. */
             messages: string[];
+            /** @description Every message of `unread`, such as `m-4`. Once the hook reports them to `/api/v1/hooks/stop/delivered`, no later stop keeps a turn going for them again while they stay unacknowledged and shown; empty when `unread` is 0. */
+            named: string[];
             /** @description The hook's reason to keep the turn going: the messages that no inbox, notice or wait has shown the agent yet, oldest first, up to 16 KB of text, then how many more there are. `null` when there is none. */
             reason: string | null;
             /**
              * Format: int64
-             * @description The unacknowledged messages of the agent's worker, without those it sent itself.
+             * @description The unacknowledged messages of the agent's worker, without those it sent itself; 0 when the agent has seen each of them and an earlier stop already named it, so a stop keeps a turn going at most once for a message it named.
              */
             unread: number;
         };
