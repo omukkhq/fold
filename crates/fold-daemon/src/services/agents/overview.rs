@@ -229,6 +229,7 @@ impl AgentService {
         tx.commit().await.map_err(StoreError::from)?;
         let mut windows_of: HashMap<i64, u64> = HashMap::new();
         for row in &rows {
+            self.load_lost(&row.name).await;
             if self.main_sessions.window_count(&row.name) > 0 {
                 self.prune_main_windows(&row.name).await;
                 let waiting = self.main_sessions.unconnected_windows(&row.name);

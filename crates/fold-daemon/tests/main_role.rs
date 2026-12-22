@@ -34,10 +34,25 @@ fn open_handle(host: &Host) -> Arc<fold_daemon::projects::ProjectHandle> {
 #[cfg(test)]
 async fn main_role(host: &Host, agent: &str, socket: &Path) -> (axum::http::StatusCode, Value) {
     let body = json!({"cwd": host.root, "agent": agent, "socket": socket, "session_id": "8c1f1c4e-0000-4000-8000-000000000001"});
+    hook_route(host, "/api/v1/hooks/main-role", &body).await
+}
+
+/// The session-start takeover of the omp main window of `main` with the inbox `socket`, as fold's extension asks for it.
+#[cfg(test)]
+async fn main_window(host: &Host, socket: &Path) -> Value {
+    let body = json!({"cwd": host.root, "agent": "main", "socket": socket});
+    let (status, answer) = hook_route(host, "/api/v1/hooks/main-window", &body).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{answer}");
+    answer
+}
+
+/// Posts `body` to the hook route `uri` through the daemon's socket router.
+#[cfg(test)]
+async fn hook_route(host: &Host, uri: &str, body: &Value) -> (axum::http::StatusCode, Value) {
     let request = axum::http::Request::builder()
         .header(fold_daemon::http::host::CLIENT_HEADER, "test")
         .method(axum::http::Method::POST)
-        .uri("/api/v1/hooks/main-role")
+        .uri(uri)
         .header("content-type", "application/json")
         .body(axum::body::Body::from(body.to_string()))
         .unwrap();
@@ -223,6 +238,58 @@ async fn a_lost_window_stays_lost_across_a_daemon_restart() {
     replay["reconnect"] = json!(true);
     let (code, _) = refused(host.state(), format!("{replay}\n").as_bytes()).await;
     assert_eq!(code, "main_session_taken_over");
+    host.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_omp_window_that_entered_before_a_daemon_restart_is_taken_over_and_stays_refused() {
+    let host = Host::start().await;
+    let dir = host.root.parent().unwrap();
+    let omp_socket = dir.join("omp-inbox.sock");
+    let claude_socket = dir.join("claude-inbox.sock");
+    let _omp_inbox = session_inbox(&omp_socket);
+    let _claude_inbox = session_inbox(&claude_socket);
+    let entered = main_window(&host, &omp_socket).await;
+    assert_eq!(entered["lost"], json!(false), "{entered}");
+
+    // The restarted daemon knows the window from its kept file, so a new Claude Code session takes it over as it would without the restart.
+    let host = host.restart().await;
+    host.clock.advance(Duration::from_secs(1)).unwrap();
+    let took_over_at = fold_core::Clock::now(&host.clock);
+    let (accepted, rest) = handshake(host.state(), &main_hello(&host, &claude_socket, 4343)).await;
+    assert!(accepted.ok, "{accepted:?}");
+    let claude = mcp(rest).await;
+    let (_, answer) = main_role(&host, "main", &omp_socket).await;
+    assert_eq!(
+        answer,
+        json!({"lost": true, "lost_at": took_over_at.as_millis()})
+    );
+    // The omp window's first fold tool call after the restart starts its `fld mcp`, which takes nothing back.
+    let first_call = main_hello(&host, &omp_socket, 5555);
+    let (code, _) = refused(host.state(), format!("{first_call}\n").as_bytes()).await;
+    assert_eq!(code, "main_session_taken_over");
+    let again = main_window(&host, &omp_socket).await;
+    assert_eq!(again["lost"], json!(true), "{again}");
+    drop(claude);
+    host.daemon.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_omp_window_keeps_the_main_role_across_a_daemon_restart() {
+    let host = Host::start().await;
+    let omp_socket = host.root.parent().unwrap().join("omp-inbox.sock");
+    let _omp_inbox = session_inbox(&omp_socket);
+    main_window(&host, &omp_socket).await;
+
+    let host = host.restart().await;
+    let (_, answer) = main_role(&host, "main", &omp_socket).await;
+    assert_eq!(answer, json!({"lost": false, "lost_at": null}));
+    let (accepted, rest) = handshake(host.state(), &main_hello(&host, &omp_socket, 5555)).await;
+    assert!(accepted.ok, "{accepted:?}");
+    let omp = mcp(rest).await;
+    let (_, answer) = main_role(&host, "main", &omp_socket).await;
+    assert_eq!(answer, json!({"lost": false, "lost_at": null}));
+    drop(omp);
     host.daemon.shutdown().await;
 }
 

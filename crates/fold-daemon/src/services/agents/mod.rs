@@ -642,10 +642,11 @@ impl AgentService {
         if let Some(supervisor) = &self.workers {
             supervisor.leave_interactive_main(ctx.session_id);
         }
-        if let Some((agent, started_at)) = last
-            && self.main_sessions.window_count(&agent) == 0
-        {
-            self.push.clear_registered_by(&agent, started_at).await;
+        if let Some((agent, started_at)) = last {
+            self.load_lost(&agent).await;
+            if self.main_sessions.window_count(&agent) == 0 {
+                self.push.clear_registered_by(&agent, started_at).await;
+            }
         }
         Ok(())
     }

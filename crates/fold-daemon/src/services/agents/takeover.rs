@@ -102,13 +102,13 @@ pub struct MainSessions {
 #[derive(Debug, Default)]
 struct State {
     live: HashMap<i64, Live>,
-    /// The omp main windows of each agent that entered through their session-start hook. omp starts a window's `fld mcp` only at its first fold tool call, so a window counts as live from its start without a connection.
+    /// The omp main windows of each agent that entered through their session-start hook. omp starts a window's `fld mcp` only at its first fold tool call, so a window counts as live from its start without a connection. They are kept in the daemon's folder of the project's push targets too, so a restarted daemon still knows them: a window that it did not know would otherwise take the main role back with its first fold tool call.
     windows: HashMap<AgentName, Vec<Window>>,
     /// The (pid, inbox) of each closed connection with the time of its takeover, newest last.
     taken_over: VecDeque<(u32, Option<PathBuf>, Timestamp)>,
     /// The lost windows of each agent, newest last. They are kept in the daemon's folder of the project's push targets too, so a restarted daemon still knows them.
     lost: HashMap<AgentName, Vec<LostWindow>>,
-    /// The agents whose kept lost windows were read since the daemon started.
+    /// The agents whose kept lost windows and omp main windows were read since the daemon started.
     loaded: HashSet<AgentName>,
 }
 
@@ -123,7 +123,7 @@ struct Live {
 }
 
 /// An omp main window that entered before its adapter connected: its inbox socket and the socket file's inode when it entered.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Window {
     inbox: PathBuf,
     inode: u64,
@@ -227,8 +227,8 @@ impl MainSessions {
             .unwrap_or_default()
     }
 
-    /// Forgets the omp main windows of `agent` whose process no longer holds the socket they entered with: the file is gone or another, or nobody listens on it, as after a crash that left the file. The check connects and closes without a line, which the window's extension drops. Blocking.
-    pub(super) fn prune_windows(&self, agent: &AgentName) {
+    /// Forgets the omp main windows of `agent` whose process no longer holds the socket they entered with: the file is gone or another, or nobody listens on it, as after a crash that left the file. The check connects and closes without a line, which the window's extension drops. Returns whether it forgot one. Blocking.
+    pub(super) fn prune_windows(&self, agent: &AgentName) -> bool {
         let known = self.lock().windows.get(agent).cloned().unwrap_or_default();
         let gone: Vec<Window> = known
             .into_iter()
@@ -243,7 +243,7 @@ impl MainSessions {
             })
             .collect();
         if gone.is_empty() {
-            return;
+            return false;
         }
         let mut state = self.lock();
         if let Some(windows) = state.windows.get_mut(agent) {
@@ -254,6 +254,7 @@ impl MainSessions {
         }
         drop(state);
         self.changed.notify_waiters();
+        true
     }
 
     /// Counts the omp main window with the inbox `inbox` of `agent` as live and, unless `keep_others`, removes the agent's live connections of other processes and its other windows in one step, remembering those connections as taken over at `now`. A live connection with the same inbox is the window's own adapter and stays.
@@ -404,8 +405,12 @@ fn lost_file(agent: &AgentName) -> String {
     format!("{agent}.lost.json")
 }
 
-fn read_lost(dir: &Path, agent: &AgentName) -> io::Result<Vec<LostWindow>> {
-    match read_private(&dir.join(lost_file(agent)))? {
+fn windows_file(agent: &AgentName) -> String {
+    format!("{agent}.windows.json")
+}
+
+fn read_kept<T: serde::de::DeserializeOwned>(dir: &Path, file: &str) -> io::Result<Vec<T>> {
+    match read_private(&dir.join(file))? {
         Some(bytes) => {
             serde_json::from_slice(&bytes).map_err(|_| io::Error::from(io::ErrorKind::InvalidData))
         }
@@ -413,16 +418,16 @@ fn read_lost(dir: &Path, agent: &AgentName) -> io::Result<Vec<LostWindow>> {
     }
 }
 
-/// Writes `windows` atomically in place of the agent's file, or removes the file when there are none.
-fn write_lost(dir: &Path, agent: &AgentName, windows: &[LostWindow]) -> io::Result<()> {
-    if windows.is_empty() {
-        return match std::fs::remove_file(dir.join(lost_file(agent))) {
+/// Writes `items` atomically in place of the file, or removes the file when there are none.
+fn write_kept<T: Serialize>(dir: &Path, file: &str, items: &[T]) -> io::Result<()> {
+    if items.is_empty() {
+        return match std::fs::remove_file(dir.join(file)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         };
     }
-    let bytes = serde_json::to_vec(windows).map_err(io::Error::other)?;
-    write_private(dir, &lost_file(agent), &bytes)
+    let bytes = serde_json::to_vec(items).map_err(io::Error::other)?;
+    write_private(dir, file, &bytes)
 }
 
 /// The inode of the socket at `path`, `None` when no socket is there.
@@ -450,6 +455,7 @@ impl AgentService {
     }
 
     async fn lost_at(&self, agent: &AgentName, socket: &Path) -> Option<Timestamp> {
+        self.load_lost(agent).await;
         if self.main_sessions.is_live_inbox(agent, socket) {
             return None;
         }
@@ -546,27 +552,49 @@ impl AgentService {
         self.keep_lost(agent).await;
     }
 
-    /// Reads the agent's kept lost windows once since the daemon started. A file that cannot be read is logged with the agent alone and counts as empty.
-    async fn load_lost(&self, agent: &AgentName) {
+    /// Reads the agent's kept lost windows and omp main windows once since the daemon started. A kept omp window whose process no longer holds its socket file is dropped. A file that cannot be read is logged with the agent alone and counts as empty.
+    pub(super) async fn load_lost(&self, agent: &AgentName) {
         if self.main_sessions.lock().loaded.contains(agent) {
             return;
         }
         let name = agent.clone();
         let read = self
             .push
-            .in_kept_folder(move |dir| read_lost(dir, &name))
+            .in_kept_folder(move |dir| {
+                let lost = read_kept::<LostWindow>(dir, &lost_file(&name));
+                let windows = read_kept::<Window>(dir, &windows_file(&name)).map(|windows| {
+                    windows
+                        .into_iter()
+                        .filter(|window| socket_inode(&window.inbox) == Some(window.inode))
+                        .collect::<Vec<_>>()
+                });
+                Ok((lost, windows))
+            })
             .await;
-        let kept = match read {
-            Some(Ok(kept)) => kept,
-            Some(Err(_)) => {
-                tracing::warn!(agent = %agent, "could not read the kept lost main windows");
-                Vec::new()
-            }
-            None => Vec::new(),
+        let (kept, kept_windows) = match read {
+            Some(Ok((lost, windows))) => (lost, windows),
+            Some(Err(error)) => (Err(error), Ok(Vec::new())),
+            None => (Ok(Vec::new()), Ok(Vec::new())),
         };
+        let kept = kept.unwrap_or_else(|_| {
+            tracing::warn!(agent = %agent, "could not read the kept lost main windows");
+            Vec::new()
+        });
+        let kept_windows = kept_windows.unwrap_or_else(|_| {
+            tracing::warn!(agent = %agent, "could not read the kept omp main windows");
+            Vec::new()
+        });
         let mut state = self.main_sessions.lock();
         if !state.loaded.insert(agent.clone()) {
             return;
+        }
+        if !kept_windows.is_empty() {
+            let windows = state.windows.entry(agent.clone()).or_default();
+            for window in kept_windows {
+                if !windows.iter().any(|known| known.inbox == window.inbox) {
+                    windows.push(window);
+                }
+            }
         }
         let windows = state.lost.entry(agent.clone()).or_default();
         let newer = std::mem::take(windows);
@@ -587,11 +615,32 @@ impl AgentService {
             .push
             .in_kept_folder(move |dir| {
                 let windows = sessions.lock().lost.get(&name).cloned().unwrap_or_default();
-                write_lost(dir, &name, &windows)
+                write_kept(dir, &lost_file(&name), &windows)
             })
             .await;
         if let Some(Err(_)) = written {
             tracing::warn!(agent = %agent, "could not keep the lost main windows");
+        }
+    }
+
+    /// Writes the agent's omp main windows as memory holds them when the write runs, under the folder's lock, as [`AgentService::keep_lost`] does.
+    pub(super) async fn keep_windows(&self, agent: &AgentName) {
+        let name = agent.clone();
+        let sessions = Arc::clone(&self.main_sessions);
+        let written = self
+            .push
+            .in_kept_folder(move |dir| {
+                let windows = sessions
+                    .lock()
+                    .windows
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_default();
+                write_kept(dir, &windows_file(&name), &windows)
+            })
+            .await;
+        if let Some(Err(_)) = written {
+            tracing::warn!(agent = %agent, "could not keep the omp main windows");
         }
     }
 
@@ -615,9 +664,13 @@ impl AgentService {
         let started_at = agents::find_session(self.store.read(), ctx.session_id)
             .await?
             .map_or(now, |session| session.started_at);
+        self.load_lost(agent).await;
         let (link, old, windows) =
             self.main_sessions
                 .enter(ctx.session_id, agent, started_at, connection, now);
+        if !windows.is_empty() {
+            self.keep_windows(agent).await;
+        }
         self.retire(agent, old, windows, connection.inbox.as_deref(), now)
             .await;
         Ok(Some(link))
@@ -669,6 +722,7 @@ impl AgentService {
         let (old, windows) =
             self.main_sessions
                 .enter_window(agent, socket, inode, keep_others, now);
+        self.keep_windows(agent).await;
         let taken_over = old.iter().filter(|replaced| replaced.taken).count() + windows.len();
         self.retire(agent, old, windows, Some(socket), now).await;
         Ok(MainWindowEntry {

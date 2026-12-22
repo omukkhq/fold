@@ -326,11 +326,15 @@ impl AgentService {
         }
     }
 
-    /// Forgets the omp main windows of `agent` whose process gave up its inbox socket.
+    /// Forgets the omp main windows of `agent` whose process gave up its inbox socket, after it read the kept ones of a restarted daemon.
     pub(super) async fn prune_main_windows(&self, agent: &AgentName) {
+        self.load_lost(agent).await;
         let sessions = std::sync::Arc::clone(&self.main_sessions);
-        let agent = agent.clone();
-        let _ = tokio::task::spawn_blocking(move || sessions.prune_windows(&agent)).await;
+        let name = agent.clone();
+        let pruned = tokio::task::spawn_blocking(move || sessions.prune_windows(&name)).await;
+        if matches!(pruned, Ok(true)) {
+            self.keep_windows(agent).await;
+        }
     }
 
     fn waited_since(&self, started: Timestamp) -> u64 {
