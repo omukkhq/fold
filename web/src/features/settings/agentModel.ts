@@ -262,6 +262,8 @@ export function roleRepairs(list: WorkerList, entry: RoleEntry): RoleRepair[] {
       worker.planned_model ??
       (worker.planned_runtime === entry.runtime ? entry.model : null);
     const login = loginBlock(list, worker.planned_runtime, model);
+    // Its work went on without it, so a retry would start work another worker did or does.
+    if (worker.state === "failed" && worker.work_moved_on) return [];
     if (worker.state === "failed") {
       const code = worker.failed_reason;
       const blocked =

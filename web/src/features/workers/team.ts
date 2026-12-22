@@ -96,6 +96,9 @@ const WAITING_PILL: StatePill = { label: "waiting", tone: "idle" };
 /** A parked worker waits for its lead's go in the neutral tone of a stop: nobody else needs to act. */
 const PARKED_PILL: StatePill = { label: "parked", tone: "stopped" };
 
+/** A failed worker whose work went on without it reads as ended, in the neutral tone of a stop: nobody needs to act. */
+const ENDED_PILL: StatePill = { label: "ended", tone: "stopped" };
+
 /** `waits for @web-lead's go: my go after the T-288 migration`, the step of a parked worker. */
 export function parkedStep(
   parked: NonNullable<WorkerProcess["parked"]>,
@@ -721,6 +724,17 @@ function workerRow(
       pill: PAUSED_PILL,
       step: sentence("waiting for the project to resume"),
       stop: null,
+      restart: false,
+    };
+  }
+  if (worker.state === "failed" && worker.work_moved_on) {
+    return {
+      ...runningRow(worker, input, child),
+      pill: ENDED_PILL,
+      step: sentence("its work went on without it"),
+      error: null,
+      errorInStep: false,
+      // A restart would start work that another worker did or does.
       restart: false,
     };
   }

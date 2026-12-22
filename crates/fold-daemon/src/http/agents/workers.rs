@@ -997,6 +997,8 @@ pub struct WorkerEntry {
     pub failed_turns: u64,
     /// The worker's turns repeatedly failed before reaching the model and require human attention.
     pub model_unreachable: bool,
+    /// The worker failed, and its work went on without it: each bound task is Done, archived or claimed by another agent, and each bound proposal is no longer open or under another agent's review. The screens show it as ended, not failed, and offer no restart.
+    pub work_moved_on: bool,
     /// What the idle worker's last turn waits for: `network`, `usage_limit` or `login`; null when it waits for nothing.
     #[schema(required = true)]
     pub waits_for: Option<TurnWaitReason>,
@@ -1192,6 +1194,7 @@ impl WorkerEntry {
             last_error_at: row.last_error_at,
             failed_turns: row.failed_turns,
             model_unreachable,
+            work_moved_on: row.work_moved_on,
             waits_for,
             wait_reset,
             wait_resets_at,

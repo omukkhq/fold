@@ -3521,6 +3521,8 @@ export interface components {
             parked_by: string | null;
             state: components["schemas"]["WorkerProcessState"];
             waits_for: components["schemas"]["TurnWaitReason"] | null;
+            /** @description The process failed, and its work went on without it: each bound task is Done, archived or claimed by another agent, and each bound proposal is no longer open or under another agent's review. The screens show it as ended, not failed, and offer no restart. */
+            work_moved_on: boolean;
         };
         /** @description A connected session. A session has no public id; one adapter process is one session, so its pid names it. */
         AgentSession: {
@@ -11080,6 +11082,8 @@ export interface components {
              */
             wait_resets_at: number | null;
             waits_for: components["schemas"]["TurnWaitReason"] | null;
+            /** @description The worker failed, and its work went on without it: each bound task is Done, archived or claimed by another agent, and each bound proposal is no longer open or under another agent's review. The screens show it as ended, not failed, and offer no restart. */
+            work_moved_on: boolean;
         };
         /**
          * @description `starting` until the runtime reports its session, `working` during a turn, `idle` between turns, `stopping` while fold ends the process, then `stopped` or `failed`.

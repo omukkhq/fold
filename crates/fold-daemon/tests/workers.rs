@@ -2486,6 +2486,7 @@ async fn a_worker_whose_fold_server_failed_ends_failed_and_asks_for_a_restart() 
             "model_unreachable": false,
             "waits_for": null,
             "parked_by": null,
+            "work_moved_on": false,
         })
     );
     assert_eq!(
@@ -2827,7 +2828,7 @@ async fn a_worker_whose_turns_reach_no_model_shows_the_error_and_asks_a_human() 
         .unwrap();
     assert_eq!(
         process,
-        json!({"state": "idle", "failed_reason": null, "last_error": error, "model_unreachable": true, "waits_for": null, "parked_by": null})
+        json!({"state": "idle", "failed_reason": null, "last_error": error, "model_unreachable": true, "waits_for": null, "parked_by": null, "work_moved_on": false})
     );
 
     nudge().await;

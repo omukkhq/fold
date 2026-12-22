@@ -423,6 +423,35 @@ describe("steps", () => {
     );
   });
 
+  it("shows a failed worker whose work went on without it as ended, with no restart", () => {
+    const workers = [
+      workerProcess("web-lead", { state: "working" }),
+      workerProcess("web-worker-2", {
+        state: "failed",
+        role: "task_worker",
+        tasks: ["T-2"],
+        failed_reason: "disk_full",
+        work_moved_on: true,
+      }),
+      workerProcess("web-worker-3", {
+        state: "failed",
+        role: "task_worker",
+        tasks: ["T-3"],
+        failed_reason: "disk_full",
+      }),
+    ];
+    const [group] = teamGroups(input({ workers: workerList({ workers }) }));
+    const row = (name: string) => group?.rows.find((r) => r.name === name);
+    expect(row("web-worker-2")).toMatchObject({
+      pill: { label: "ended", tone: "stopped" },
+      restart: false,
+      error: null,
+      step: { tool: null, text: "its work went on without it" },
+    });
+    expect(row("web-worker-3")?.pill).toEqual(workerPill("failed"));
+    expect(row("web-worker-3")?.restart).toBe(true);
+  });
+
   it("marks a worker whose session still holds an older fold's skill, and never the main agent", () => {
     const older = workerProcess("web-lead", { older_fold: true });
     const [group] = teamGroups(

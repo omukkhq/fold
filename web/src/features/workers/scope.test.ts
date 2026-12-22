@@ -13,6 +13,7 @@ function withProcess(name: string, state: "stopped" | "working"): AgentView {
       model_unreachable: false,
       waits_for: null,
       parked_by: null,
+      work_moved_on: false,
     },
   });
 }

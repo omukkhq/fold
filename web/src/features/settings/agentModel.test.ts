@@ -411,6 +411,15 @@ describe("roleRepairs", () => {
     ).toEqual([]);
   });
 
+  it("offers no retry for a failed agent whose work went on without it", () => {
+    expect(
+      roleRepairs(
+        list({ workers: [{ ...failed, work_moved_on: true }] }),
+        reviewer,
+      ),
+    ).toEqual([]);
+  });
+
   it("holds the retry of a launch whose login is missing or of a paused project, and links an account failure to Accounts", () => {
     const missing = workerList({
       providers: [

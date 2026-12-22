@@ -1317,6 +1317,7 @@ mod tests {
             park: None,
             tasks: Vec::new(),
             proposals: Vec::new(),
+            work_moved_on: false,
         }
     }
 

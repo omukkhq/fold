@@ -421,12 +421,16 @@ pub async fn list_agents(executor: impl SqliteExecutor<'_>) -> Result<Vec<AgentR
     )
 }
 
-/// The agents the screens show, in registration order: an agent that fold does not run (no worker process), an agent whose process is not `stopped`, and the [`RECENTLY_STOPPED_WORKERS`] agents whose `stopped` process stopped last. An older ended agent is left out. The set matches the agents of [`list_current_worker_processes`] plus the agents without a process.
-pub async fn list_current_agents(
-    executor: impl SqliteExecutor<'_>,
-) -> Result<Vec<AgentRow>, StoreError> {
+/// The agents the screens show, in registration order: an agent that fold does not run (no worker process) and the agent of each row of [`list_current_worker_processes`]. An older ended agent is left out.
+pub async fn list_current_agents(conn: &mut SqliteConnection) -> Result<Vec<AgentRow>, StoreError> {
+    let shown: std::collections::HashSet<i64> = list_current_worker_processes(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| row.agent_id)
+        .collect();
     let rows = sqlx::query!(
-        r#"SELECT g.id AS "id!: i64", g.name, g.created_at
+        r#"SELECT g.id AS "id!: i64", g.name, g.created_at,
+                  EXISTS (SELECT 1 FROM worker_processes w WHERE w.agent_id = g.id) AS "has_process!: bool"
            FROM agents g
            WHERE NOT EXISTS (SELECT 1 FROM worker_processes w WHERE w.agent_id = g.id)
               OR g.id IN (
@@ -439,10 +443,11 @@ pub async fn list_current_agents(
            ORDER BY g.id"#,
         RECENTLY_STOPPED_WORKERS
     )
-    .fetch_all(executor)
+    .fetch_all(&mut *conn)
     .await?;
     agent_rows(
         rows.into_iter()
+            .filter(|row| !row.has_process || shown.contains(&row.id))
             .map(|row| (row.id, row.name, row.created_at)),
     )
 }

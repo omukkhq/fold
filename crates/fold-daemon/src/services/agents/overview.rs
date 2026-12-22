@@ -65,6 +65,8 @@ pub struct ProcessSummary {
     pub waits_for: Option<fold_core::turn_waits::WaitReason>,
     /// The agent that parked the stopped process to wait for its go.
     pub parked_by: Option<AgentName>,
+    /// See [`fold_store::agents::WorkerProcessRow::work_moved_on`].
+    pub work_moved_on: bool,
 }
 
 /// A connected session of the agent. `cwd` is `None` for a session opened without a working directory.
@@ -139,7 +141,7 @@ impl AgentService {
         let mut rows = agents::list_agents(&mut *tx).await?;
         let current: Option<HashSet<i64>> = if filter.current_only && filter.agent.is_none() {
             Some(
-                agents::list_current_agents(&mut *tx)
+                agents::list_current_agents(&mut tx)
                     .await?
                     .into_iter()
                     .map(|row| row.id)
@@ -214,6 +216,7 @@ impl AgentService {
                         ),
                         waits_for,
                         parked_by: row.park.map(|park| park.by),
+                        work_moved_on: row.work_moved_on,
                     },
                 )
             })

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use fold_core::accounts::AccountName;
 use fold_core::config::Runtime;
@@ -77,6 +77,8 @@ pub struct WorkerProcessRow {
     pub park: Option<WorkerPark>,
     pub tasks: Vec<TaskId>,
     pub proposals: Vec<ProposalId>,
+    /// The process failed, and its work went on without it: each task bound to it is Done, archived or claimed by another agent's worker, and each proposal bound to it is no longer open or under another agent's review claim. A failed row without bound work never counts. The screens show such a row as ended and offer no restart, since a restart would start work that others did or do.
+    pub work_moved_on: bool,
 }
 
 /// A worker's turn that ended for a cause outside it, as its row keeps it.
@@ -600,6 +602,7 @@ impl RawProcess {
             },
             tasks: Vec::new(),
             proposals: Vec::new(),
+            work_moved_on: false,
         })
     }
 }
@@ -687,9 +690,36 @@ async fn with_bindings(
                 Some(MessageId::try_from_db(number).ok_or(StoreError::Corrupt("messages.number"))?);
         }
     }
+    let moved_on: HashSet<i64> = sqlx::query_scalar!(
+        r#"SELECT p.id AS "id!: i64"
+           FROM worker_processes p
+           WHERE p.id IN (SELECT value FROM json_each(?1)) AND p.state = 'failed'
+             AND (EXISTS (SELECT 1 FROM worker_tasks x WHERE x.worker_process_id = p.id)
+                  OR EXISTS (SELECT 1 FROM worker_proposals x WHERE x.worker_process_id = p.id))
+             AND NOT EXISTS (
+                 SELECT 1 FROM worker_tasks x JOIN tasks t ON t.id = x.task_id
+                 WHERE x.worker_process_id = p.id AND t.status <> 'done' AND t.archived_at IS NULL
+                   AND NOT EXISTS (
+                       SELECT 1 FROM claims c JOIN workers cw ON cw.id = c.worker_id
+                       WHERE c.task_id = t.id AND c.kind = 'implementation'
+                         AND c.released_at IS NULL AND cw.agent_id <> p.agent_id))
+             AND NOT EXISTS (
+                 SELECT 1 FROM worker_proposals x JOIN proposals pr ON pr.id = x.proposal_id
+                 WHERE x.worker_process_id = p.id AND pr.state = 'open'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM claims c JOIN workers cw ON cw.id = c.worker_id
+                       WHERE c.proposal_id = pr.id AND c.kind = 'review'
+                         AND c.released_at IS NULL AND cw.agent_id <> p.agent_id))"#,
+        ids
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
     raw.into_iter()
         .map(|raw| {
             let mut row = raw.into_row()?;
+            row.work_moved_on = moved_on.contains(&row.id);
             row.tasks = tasks.remove(&row.id).unwrap_or_default();
             row.proposals = proposals.remove(&row.id).unwrap_or_default();
             if let Some(park) = &mut row.park
@@ -752,8 +782,31 @@ pub async fn list_unstopped_worker_processes(
 /// How many `stopped` worker processes [`list_current_worker_processes`] adds to the unstopped ones.
 pub const RECENTLY_STOPPED_WORKERS: i64 = 5;
 
-/// The worker processes the screens show, in start order: every one that is not `stopped` (the running rows and the `failed` ones) and the [`RECENTLY_STOPPED_WORKERS`] `stopped` ones that stopped last, the newest `stopped_at` first and the higher id first on a tie. Every row is a row of [`list_worker_processes`], so the read costs the running rows and a few more, however long the history is.
+/// The worker processes the screens show, in start order: every one that is not `stopped` (the running rows and the `failed` ones) and the [`RECENTLY_STOPPED_WORKERS`] ended ones that stopped last, the newest `stopped_at` first and the higher id first on a tie. A `failed` row whose work moved on ([`WorkerProcessRow::work_moved_on`]) counts as ended: it is shown only while it is among those last stopped. Every row is a row of [`list_worker_processes`], so the read costs the running rows, the failed ones and a few more, however long the history is.
 pub async fn list_current_worker_processes(
+    conn: &mut SqliteConnection,
+) -> Result<Vec<WorkerProcessRow>, StoreError> {
+    let rows = unstopped_and_recently_stopped(conn).await?;
+    let mut ended: Vec<&WorkerProcessRow> = rows
+        .iter()
+        .filter(|row| row.state == WorkerState::Stopped || row.work_moved_on)
+        .collect();
+    ended.sort_by(|a, b| b.stopped_at.cmp(&a.stopped_at).then(b.id.cmp(&a.id)));
+    let shown: HashSet<i64> = ended
+        .iter()
+        .take(usize::try_from(RECENTLY_STOPPED_WORKERS).unwrap_or(usize::MAX))
+        .map(|row| row.id)
+        .collect();
+    Ok(rows
+        .into_iter()
+        .filter(|row| {
+            (row.state != WorkerState::Stopped && !row.work_moved_on) || shown.contains(&row.id)
+        })
+        .collect())
+}
+
+/// Every worker process that is not `stopped` and the [`RECENTLY_STOPPED_WORKERS`] `stopped` ones that stopped last, in start order: the rows that [`list_current_worker_processes`] chooses from.
+async fn unstopped_and_recently_stopped(
     conn: &mut SqliteConnection,
 ) -> Result<Vec<WorkerProcessRow>, StoreError> {
     let raw = select_processes!(

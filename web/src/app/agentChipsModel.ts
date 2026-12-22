@@ -106,7 +106,10 @@ function processText(agent: ProjectAgent, process: AgentProcess): string {
     case "idle":
       return withStalled(agent, "idle");
     case "failed":
-      return failedText(process.failed_reason);
+      // Its work went on without it, so the failure needs nobody.
+      return process.work_moved_on
+        ? "ended"
+        : failedText(process.failed_reason);
     default:
       return process.state;
   }
