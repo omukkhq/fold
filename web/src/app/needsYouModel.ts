@@ -12,7 +12,7 @@ import { asksText } from "@/features/workers/permission";
 import {
   switchBackTarget,
   type SwitchBackTarget,
-} from "@/features/workers/switchBack";
+} from "@/features/workers/switchBackModel";
 import { agentsText, type AgentChange } from "./agentChanges";
 import {
   cleanupHeadline,

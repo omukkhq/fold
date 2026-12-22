@@ -15,7 +15,7 @@ import {
   switchBackTarget,
   type SwitchBackPlan,
   type SwitchBackTarget,
-} from "./switchBack";
+} from "./switchBackModel";
 
 const ASTRA = "openai-codex/gpt-6.3-astra";
 

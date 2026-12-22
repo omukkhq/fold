@@ -14,7 +14,7 @@ import {
   switchBackFailure,
   switchBackPlan,
   type SwitchBackTarget,
-} from "./switchBack";
+} from "./switchBackModel";
 
 /**
  * Switch back for a worker whose start failed on the runtime a person moved it to: one press sets its role back to the
