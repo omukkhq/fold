@@ -3422,8 +3422,13 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_tests_prompt() {
         "reopen the Done child at fault with `reopen_task`",
         "`invalid_request` with `details.reason` `evidence_empty` or `evidence_too_long`",
         "### The test's prompt\n\n```text\n",
-        "Test one user flow of this app in a browser, once, and report the result. Change no file of the project.",
-        "5. Report: passed or failed and the revision <revision>, then each step with what you did and what you saw.",
+        "Test one user flow of this app once with a Playwright script in headless Chromium, run from the shell, and report the result. Never open the app in a browser by hand or with a browser tool. Change no file of the project.",
+        "3. Make the scratch folder for the test's own files with: cd '<path>' && mkdir -p .flow-test. Every file of the test goes there, never elsewhere in the copy.",
+        "4. When the copy already has Playwright installed, the script uses it. Otherwise install Playwright and a headless Chromium in the scratch folder as a package of its own, with the project's package manager, one command at a time as cd '<path>/.flow-test' && <one command>.",
+        "First make its own manifest, so the install never changes the copy's manifest or lockfile: npm init -y, or bun init -y.",
+        "5. Write a small Playwright script in the scratch folder that runs the whole flow once against <url> in headless Chromium, step by step, as a user does. After each step it saves a screenshot in the scratch folder, and it writes the console errors and page errors of the app to a file there.",
+        "7. Report: passed or failed and the revision <revision>, then each step with what you did, what you saw and the path of its screenshot, then the path of the error file and the errors in it.",
+        "look at the screenshots now, because step 6 removes them with the copy.",
         "2. Make the copy of main with `create_main_copy` before you start the test. The stack runs only in a separate copy of main at one fixed revision (other integrations continue during the test), never in the project folder or in the main workspace.",
         "Keep `copy`, the name such as `r812-1`, and `origin`, the opaque test reference, together from this exact call.",
         "The result also gives `path`, its absolute folder, `revision`, the revision of main that it holds, and `holds`",
@@ -3440,7 +3445,7 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_tests_prompt() {
         "The stack runs only in a separate copy of main at revision <revision>, in the folder <path>, never in the project folder or in the main workspace. Run each command there as cd '<path>' && <one command>. Claude Code can ask for permission the first time",
         "1. Start the stack with: cd '<path>' && <up>",
         "2. Seed it with: cd '<path>' && <seed>.",
-        "4. Stop the stack with: cd '<path>' && <down>. Run this step also when an earlier step failed.",
+        "6. Stop the stack with: cd '<path>' && <down>. Run this step also when an earlier step failed.",
         "When `[preview]` has a `down` command, remove the copy only after it ran there: when the report does not show that the test ran it, run it in the copy yourself first.",
     ] {
         assert_eq!(flow.matches(rule).count(), 1, "{rule}");
@@ -3450,6 +3455,8 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_tests_prompt() {
         "`evidence` names the revision of the copy that the subagent tested",
         "so the copy stays at the revision it started with",
         "Claude Code subagent",
+        "Open <url> in a browser",
+        "in a browser, once",
     ] {
         assert!(!flow.contains(old), "{old}");
     }
