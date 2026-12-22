@@ -1360,9 +1360,16 @@ impl AgentService {
         }
         let result = match run {
             QueuedRun::Restart(agent) if row.resumes_session => {
-                self.supervisor()?
+                let resumed = self
+                    .supervisor()?
                     .resume_queued_start(&agent, super::GOAL_PAUSE_TURN.to_owned(), row.id)
-                    .await
+                    .await;
+                if resumed.is_ok()
+                    && let Some(worker) = self.relaunch_failed_on_files(&agent).await?
+                {
+                    return self.requeue(row, &worker).await;
+                }
+                resumed
             }
             QueuedRun::Restart(agent) => {
                 let starter = self.starter(&actor).await?;
@@ -1373,16 +1380,24 @@ impl AgentService {
                     .is_some_and(|(started, acting)| started == acting);
                 match policy::can_restart_worker(&starter, started_it) {
                     Err(error) => Err(AgentError::from(FoldError::from(error))),
-                    Ok(()) => self
-                        .supervisor()?
-                        .restart_fresh(
-                            &agent,
-                            &actor.event_actor(),
-                            row.instructions.as_deref(),
-                            Some(row.id),
-                        )
-                        .await
-                        .map(|_| ()),
+                    Ok(()) => {
+                        let restarted = self
+                            .supervisor()?
+                            .restart_fresh(
+                                &agent,
+                                &actor.event_actor(),
+                                row.instructions.as_deref(),
+                                Some(row.id),
+                            )
+                            .await
+                            .map(|_| ());
+                        if restarted.is_ok()
+                            && let Some(worker) = self.relaunch_failed_on_files(&agent).await?
+                        {
+                            return self.requeue(row, &worker).await;
+                        }
+                        restarted
+                    }
                 }
             }
             QueuedRun::Start | QueuedRun::Drop(_) => {
@@ -1476,6 +1491,25 @@ impl AgentService {
         self.retries.note_launch_try(now, true);
         tracing::warn!(agent = %worker.agent, "a queued worker start failed at launch on its files; it waits in the queue again");
         Ok(Ran::LaunchFailed)
+    }
+
+    /// The worker of `agent` when the queued restart or resume that just returned without an error left it failed because fold could not write its files. Its launch is the only step that fails a worker for that reason, and a launch that ran leaves the row in another state, so such a row is this launch's.
+    async fn relaunch_failed_on_files(
+        &self,
+        agent: &AgentName,
+    ) -> Result<Option<WorkerProcessRow>, AgentError> {
+        let mut conn = self
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        Ok(agents::find_worker_process(&mut conn, agent)
+            .await?
+            .filter(|worker| {
+                worker.state == WorkerState::Failed
+                    && matches!(worker.failed_reason.as_deref(), Some(DISK_FULL | FILES))
+            }))
     }
 
     /// Whether fold can write in the workers' folder now; a service without a project folder writes no worker files.

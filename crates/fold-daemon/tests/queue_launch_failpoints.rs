@@ -203,3 +203,94 @@ async fn a_full_disk_holds_the_queued_starts_instead_of_failing_each_and_they_st
     assert_eq!(ended["work_moved_on"], true, "{ended}");
     scenario.teardown();
 }
+
+/// A queued restart whose launch fails on a full disk goes back in the queue too, and the hold keeps it waiting until fold can write the worker's files again.
+#[tokio::test]
+async fn a_queued_restart_that_fails_on_a_full_disk_waits_in_the_queue_again() {
+    let scenario = fail::FailScenario::setup();
+    let fake = FakeClaude::new("result");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    one_area(&mut harness).await;
+    let start = async |task: &str| {
+        harness
+            .call(
+                LEAD,
+                "start_worker",
+                json!({"role": "task_worker", "tasks": [task], "queue": false}),
+            )
+            .await["worker"]["name"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let restarted = start("T-1").await;
+    harness
+        .call(MAIN, "stop_worker", json!({"name": restarted}))
+        .await;
+    let busy = start("T-2").await;
+    let queued = harness
+        .call(
+            LEAD,
+            "restart_worker",
+            json!({"name": restarted, "queue": true}),
+        )
+        .await;
+    assert_eq!(queued["queued"], true, "{queued}");
+
+    fail::cfg(FILES_WRITE, "return").unwrap();
+    harness
+        .call(MAIN, "stop_worker", json!({"name": busy}))
+        .await;
+    eventually(WAIT, async || {
+        let reasons = failed_reasons(&harness).await;
+        let waiting = queue(&harness).await;
+        if reasons == [json!("disk_full")]
+            && waiting.len() == 1
+            && waiting[0]["name"] == restarted.as_str()
+            && waiting[0]["waiting_for"] == "retry"
+        {
+            Ok(())
+        } else {
+            Err((reasons, waiting))
+        }
+    })
+    .await;
+    for _ in 0..2 {
+        harness
+            .project
+            .clock()
+            .advance(Duration::from_secs(10 * 60))
+            .unwrap();
+        eventually(WAIT, async || {
+            let waiting = queue(&harness).await;
+            if waiting.len() == 1 && waiting[0]["waiting_for"] == "retry" {
+                Ok(())
+            } else {
+                Err(waiting)
+            }
+        })
+        .await;
+    }
+    assert_eq!(failed_reasons(&harness).await, [json!("disk_full")]);
+
+    fail::remove(FILES_WRITE);
+    harness
+        .project
+        .clock()
+        .advance(Duration::from_secs(10 * 60) + QUEUE_PASS_EVERY)
+        .unwrap();
+    eventually(WAIT, async || {
+        let shown = workers(&harness).await;
+        let running = shown
+            .iter()
+            .any(|worker| worker["name"] == restarted.as_str() && worker["state"] != "failed");
+        if running && queue(&harness).await.is_empty() {
+            Ok(())
+        } else {
+            Err(shown)
+        }
+    })
+    .await;
+    assert_eq!(failed_reasons(&harness).await, [json!("disk_full")]);
+    scenario.teardown();
+}
