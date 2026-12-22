@@ -160,6 +160,7 @@ export default function fold(pi) {
 
   pi.on("session_start", async (_event, ctx) => started(ctx, "startup"));
   pi.on("session_switch", async (event, ctx) => started(ctx, event?.reason ?? "switch"));
+  pi.on("session_clear", async (_event, ctx) => started(ctx, "clear"));
 
   pi.on("input", async (event, ctx) => {
     if (!main(ctx)) return undefined;
@@ -167,11 +168,23 @@ export default function fold(pi) {
       ctx.ui.notify(lost, "error");
       return { handled: true };
     }
-    const answer = await hook("user-prompt-submit", { ...session(ctx), prompt: event?.text ?? "" });
+    let usage;
+    try {
+      usage = ctx.getContextUsage?.();
+    } catch {}
+    const answer = await hook("user-prompt-submit", {
+      ...session(ctx),
+      prompt: event?.text ?? "",
+      context_tokens: Number.isFinite(usage?.tokens) ? Math.round(usage.tokens) : undefined,
+      context_window: Number.isFinite(usage?.contextWindow) ? Math.round(usage.contextWindow) : undefined,
+    });
     if (answer?.decision === "block") {
       lost = answer.reason;
       ctx.ui.notify(answer.reason, "error");
       return { handled: true };
+    }
+    if (typeof answer?.context === "string" && answer.context) {
+      send({ customType: "fold-handoff-due", content: answer.context, display: false }, { deliverAs: "nextTurn" });
     }
     return undefined;
   });

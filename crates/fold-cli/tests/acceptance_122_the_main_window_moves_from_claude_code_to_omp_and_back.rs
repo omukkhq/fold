@@ -27,13 +27,14 @@ folder="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(pwd -P | sed 's/[^a-zA-Z0
 mkdir -p "$folder" && : > "$folder/$session.jsonl"
 "#;
 
-/// A stand-in for `omp`: it prints its version, the person's theme settings when fold reads them, and otherwise its arguments, its folder and its whole environment, one per line.
+/// A stand-in for `omp`: it prints its version, the person's theme settings when fold reads them, and otherwise its arguments, its folder, the shell text of its bash tool in hex, and the rest of its environment, one per line.
 const FAKE_OMP: &str = r#"#!/bin/sh
 if [ "$1" = "--version" ]; then printf 'omp/19.8.6\n'; exit 0; fi
 if [ "$1" = "config" ]; then printf '{"theme.dark":{"value":"dracula","type":"string"},"compaction.enabled":{"value":false}}\n'; exit 0; fi
 for arg in "$@"; do printf 'arg %s\n' "$arg"; done
 printf 'cwd %s\n' "$(pwd -P)"
-env | sed 's/^/env /'
+printf 'shell %s\n' "$(printf '%s' "$FOLD_OMP_SHELL" | od -An -v -tx1 | tr -d ' \n')"
+env -u FOLD_OMP_SHELL | sed 's/^/env /'
 "#;
 
 fn fake_bin(host: &Host) -> PathBuf {
@@ -165,6 +166,8 @@ async fn claude_hook(host: &Host, name: &str, inbox: &Path, stdin: &Value) -> Ou
 struct Window {
     args: Vec<String>,
     cwd: PathBuf,
+    /// `FOLD_OMP_SHELL`, the person's environment for the agent's shell.
+    shell: String,
     env: BTreeMap<String, String>,
 }
 
@@ -174,6 +177,7 @@ impl Window {
         let mut window = Self {
             args: Vec::new(),
             cwd: PathBuf::new(),
+            shell: String::new(),
             env: BTreeMap::new(),
         };
         for line in text(&output.stdout).lines() {
@@ -181,6 +185,12 @@ impl Window {
                 window.args.push(arg.to_owned());
             } else if let Some(cwd) = line.strip_prefix("cwd ") {
                 window.cwd = PathBuf::from(cwd);
+            } else if let Some(hex) = line.strip_prefix("shell ") {
+                let bytes: Vec<u8> = (0..hex.len())
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                    .collect();
+                window.shell = String::from_utf8(bytes).unwrap();
             } else if let Some((name, value)) = line
                 .strip_prefix("env ")
                 .and_then(|pair| pair.split_once('='))
@@ -307,6 +317,7 @@ async fn acceptance_122_the_main_window_moves_from_claude_code_to_omp_and_back()
     let overlay: Value =
         serde_json::from_str(&std::fs::read_to_string(window.flag("--config")).unwrap()).unwrap();
     assert_eq!(overlay["mcp"]["shared"], false);
+    assert_eq!(overlay["launch"]["enabled"], false);
     assert_eq!(
         overlay["theme"],
         json!({"dark": "dracula"}),
@@ -323,6 +334,19 @@ async fn acceptance_122_the_main_window_moves_from_claude_code_to_omp_and_back()
         serde_json::from_str(&std::fs::read_to_string(home.join(".omp/agent/mcp.json")).unwrap())
             .unwrap();
     assert_eq!(server["mcpServers"]["fold"]["args"], json!(["mcp"]));
+    assert!(
+        server["mcpServers"]["fold"]["env"]["FOLD_MCP_TOOLS"].is_string(),
+        "{server}"
+    );
+    // omp keeps fold's HOME, and the agent's shell gets the person's back before each command.
+    assert_eq!(window.env["PI_SHELL_PREFIX"], "eval \"$FOLD_OMP_SHELL\";");
+    assert!(
+        window
+            .shell
+            .starts_with(&format!("export HOME='{}';\n", host.dir.path().display())),
+        "{}",
+        window.shell
+    );
     for name in ["FOLD_AGENT", "FOLD_AGENT_TAGS"] {
         assert_eq!(window.env[name], "main");
     }
@@ -369,6 +393,20 @@ async fn acceptance_122_the_main_window_moves_from_claude_code_to_omp_and_back()
     let prompt = json!({"cwd": host.root, "session_id": session, "prompt": "plan the release"});
     let through = window.hook(&host, "user-prompt-submit", &prompt).await;
     assert_eq!(text(&through.stdout), "", "the window holds the role");
+    // Once omp counts the session's context past the main role's `handoff_at`, the prompt gets the hand-off note, once, and again after a `/clear`, which keeps omp's session id.
+    let large = json!({"cwd": host.root, "session_id": session, "prompt": "go on", "context_tokens": 190_000, "context_window": 200_000});
+    let due = answer(&window.hook(&host, "user-prompt-submit", &large).await);
+    assert!(
+        due["context"].as_str().unwrap().contains("write_handoff"),
+        "{due}"
+    );
+    let once = window.hook(&host, "user-prompt-submit", &large).await;
+    assert_eq!(text(&once.stdout), "");
+    let clear = json!({"cwd": host.root, "session_id": session, "source": "clear"});
+    let cleared = answer(&window.hook(&host, "session-start", &clear).await);
+    assert_eq!(cleared["lost"], false);
+    let again = answer(&window.hook(&host, "user-prompt-submit", &large).await);
+    assert_eq!(again, due);
     let into_main = json!({"cwd": host.root, "session_id": session, "tool_name": "write", "path": "src/main.rs"});
     let refused = answer(&window.hook(&host, "pre-tool-use", &into_main).await);
     assert_eq!(refused["block"], true);

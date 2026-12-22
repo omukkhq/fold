@@ -3,7 +3,7 @@ use std::sync::{LockResult, Mutex, MutexGuard, PoisonError};
 use fold_core::{FoldError, codes};
 
 /// Session-specific variables of a Claude Code session, or of the omp main window that `fld omp` starts, that started the daemon. A worker is a session of its own and a check command is no session, so neither gets them.
-pub(crate) const SESSION_ENV: [&str; 10] = [
+pub(crate) const SESSION_ENV: [&str; 12] = [
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_MESSAGING_SOCKET",
@@ -14,6 +14,8 @@ pub(crate) const SESSION_ENV: [&str; 10] = [
     "FOLD_OMP_HOST_DIRS",
     "FOLD_OMP_EXTENSION",
     "FOLD_OMP_FLD",
+    "FOLD_OMP_SHELL",
+    "PI_SHELL_PREFIX",
 ];
 
 /// The variables a service manager (systemd or launchd) sets for the daemon's unit. A process the daemon starts is not part of the unit, and a `fld serve` it starts would record the service as its starter.

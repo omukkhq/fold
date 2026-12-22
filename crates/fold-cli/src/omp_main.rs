@@ -1,5 +1,6 @@
 use std::ffi::OsString;
 use std::io::{self, Read as _};
+use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -65,6 +66,84 @@ pub(crate) const EXTENSION_VERSION_ENV: &str = "FOLD_OMP_EXTENSION";
 const FLD_ENV: &str = "FOLD_OMP_FLD";
 /// The person's own HOME and XDG folders as JSON, which every `fld` inside the window puts back before it reads anything, since the window's omp runs with fold's HOME (see [`restore_host_dirs`]).
 pub(crate) const HOST_DIRS_ENV: &str = "FOLD_OMP_HOST_DIRS";
+
+/// The shell text that the bash tool of the window's omp runs before each command, from [`SHELL_ENV`]: omp reads it from `PI_SHELL_PREFIX` and puts it in front of the command's text.
+const SHELL_PREFIX: &str = "eval \"$FOLD_OMP_SHELL\";";
+/// omp's variable for [`SHELL_PREFIX`].
+pub(crate) const SHELL_PREFIX_ENV: &str = "PI_SHELL_PREFIX";
+/// The person's environment as shell text for the agent's shell (see [`shell_env`]). omp itself runs with fold's HOME and without the person's other variables, so neither a key of the person's environment nor a dotenv file of their HOME replaces the window's login.
+pub(crate) const SHELL_ENV: &str = "FOLD_OMP_SHELL";
+
+/// The variables of the person's terminal that the agent's shell never takes from it: the working folder's, which belong to the shell itself.
+const SHELL_OWN_VARS: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
+
+/// The shell text of [`SHELL_ENV`] for the person's environment `vars`, as `fld omp` found it. It puts the person's HOME and XDG folders back, and unsets one the person did not set, so the agent's shell, and the git, ssh, cargo, rustup and other tools it runs, read the person's own files, as the shell of `fld claude` does. It then sets each other variable of the person that the shell does not have. A variable the shell has keeps its value: omp sets those that keep a command from waiting for a person, such as `EDITOR`, `PAGER` and `TERM`, and fold those of the window. fold's own variables and Claude Code's are left out, and so is a name that is no shell variable name.
+fn shell_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> OsString {
+    let vars: std::collections::BTreeMap<OsString, OsString> = vars.into_iter().collect();
+    let mut text = Vec::new();
+    let quoted = |text: &mut Vec<u8>, value: &OsString| {
+        text.push(b'\'');
+        for &byte in value.as_encoded_bytes() {
+            if byte == b'\'' {
+                text.extend_from_slice(b"'\\''");
+            } else {
+                text.push(byte);
+            }
+        }
+        text.push(b'\'');
+    };
+    for name in HOST_DIRS {
+        match vars.get(std::ffi::OsStr::new(name)) {
+            Some(value) => {
+                text.extend_from_slice(format!("export {name}=").as_bytes());
+                quoted(&mut text, value);
+                text.extend_from_slice(b";\n");
+            }
+            None => text.extend_from_slice(format!("unset -v {name};\n").as_bytes()),
+        }
+    }
+    for (name, value) in &vars {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let shell_name = name
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+        if !shell_name
+            || HOST_DIRS.contains(&name)
+            || SHELL_OWN_VARS.contains(&name)
+            || name.starts_with("FOLD_")
+            || name == "CLAUDECODE"
+            || name.starts_with("CLAUDE_CODE_")
+        {
+            continue;
+        }
+        text.extend_from_slice(format!("[ -n \"${{{name}+x}}\" ] || export {name}=").as_bytes());
+        quoted(&mut text, value);
+        text.extend_from_slice(b";\n");
+    }
+    OsString::from_vec(text)
+}
+
+/// The value that makes fold's MCP server another server for omp whenever this fld offers other tools: omp keeps a server's tool list for a month and starts a known server only at the first tool call, so without it a window would offer an older fld's tools after an upgrade. It goes into the server's declared environment, which omp counts in the server's identity.
+fn tools_identity() -> String {
+    let parts: Vec<String> = std::iter::once(env!("CARGO_PKG_VERSION").to_owned())
+        .chain(
+            fold_daemon::mcp::tool_schema_hashes()
+                .into_iter()
+                .map(|(name, hash)| format!("{name}={hash}")),
+        )
+        .collect();
+    let texts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    fold_core::roles::session_fingerprint(&texts)
+}
+
+/// The variable of fold's MCP server's declared environment that holds [`tools_identity`].
+const TOOLS_IDENTITY_ENV: &str = "FOLD_MCP_TOOLS";
 
 /// The folders whose values [`HOST_DIRS_ENV`] carries.
 const HOST_DIRS: [&str; 5] = [
@@ -142,6 +221,11 @@ fn record_path(paths: &ProjectPaths, agent: &AgentName) -> PathBuf {
 /// The marker of the omp session that the record named before `fld new omp` replaced it: `<new id> <old id>`.
 fn replaced_path(paths: &ProjectPaths, agent: &AgentName) -> PathBuf {
     paths.main_session(agent).with_extension("omp-replaces")
+}
+
+/// The marker of the omp session that got the hand-off note because its context passed `handoff_at`: its session id. omp's `/clear` keeps the session id, so the window's session start after a `/clear` removes the marker.
+pub(crate) fn handoff_marker(paths: &ProjectPaths, agent: &AgentName) -> PathBuf {
+    paths.main_session(agent).with_extension("omp-handoff")
 }
 
 /// The omp session that `fld omp` continues as `agent`.
@@ -381,16 +465,22 @@ fn prompt(paths: &ProjectPaths) -> io::Result<String> {
     Ok(text)
 }
 
-/// Makes the window's omp settings: fold's server in the agent folder, and the person's keybindings and the custom themes their theme settings name, copied from the person's own omp folder below `real_home`. A file the person does not have is removed from fold's copy. Blocking.
+/// Makes the window's omp settings: fold's server in the agent folder, with `tools` from [`tools_identity`] in its declared environment, and the person's keybindings and the custom themes their theme settings name, copied from the person's own omp folder below `real_home`. A file the person does not have is removed from fold's copy. Blocking.
 fn write_isolation(
     isolation: &MainWindowIsolation,
     fld: &Path,
+    tools: &str,
     real_home: &Path,
     theme: &serde_json::Map<String, Value>,
 ) -> io::Result<()> {
     let server = json!({
         claude_files::MCP_SERVERS_KEY: {
-            claude_files::MCP_SERVER_NAME: {"type": "stdio", "command": fld, "args": ["mcp"]},
+            claude_files::MCP_SERVER_NAME: {
+                "type": "stdio",
+                "command": fld,
+                "args": ["mcp"],
+                "env": {TOOLS_IDENTITY_ENV: tools},
+            },
         },
     });
     fold_vcs::atomic::write_atomic_private(
@@ -563,6 +653,7 @@ pub fn run(args: &OmpArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeEr
         None => None,
     };
     let path = std::env::var_os("PATH").unwrap_or_default();
+    let person = shell_env(std::env::vars_os());
     let omp = find_omp(&path).ok_or_else(|| omp_refused(None))?;
     let real_home = dirs.home.clone().ok_or_else(|| ClaudeError::Refused {
         code: codes::INVALID_CONFIG.to_owned(),
@@ -622,7 +713,8 @@ pub fn run(args: &OmpArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeEr
     }
     let theme = person_theme(&omp, &path, &real_home);
     let fld = std::env::current_exe().map_err(ClaudeError::Exec)?;
-    write_isolation(&isolation, &fld, &real_home, &theme).map_err(ClaudeError::Prompt)?;
+    write_isolation(&isolation, &fld, &tools_identity(), &real_home, &theme)
+        .map_err(ClaudeError::Prompt)?;
     let files = write_files(&paths, &theme).map_err(ClaudeError::Prompt)?;
     let id = session_id(&paths, &agent, session, || Ok(new_session_id()?))?;
     let inbox = serve::runtime_dir(dirs)?.join(format!("omp-inbox-{}.sock", std::process::id()));
@@ -670,6 +762,8 @@ pub fn run(args: &OmpArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeEr
         window.env("FOLD_HUMAN", name);
     }
     window
+        .env(SHELL_PREFIX_ENV, SHELL_PREFIX)
+        .env(SHELL_ENV, person)
         .env(HOST_DIRS_ENV, host_dirs())
         .env(serve::SOCKET_ENV, &config.socket)
         .env(INTERACTIVE_ROOT_ENV, &root)
@@ -745,6 +839,7 @@ mod tests {
         for event in [
             "session_start",
             "session_switch",
+            "session_clear",
             "input",
             "tool_call",
             "session_stop",
@@ -780,6 +875,8 @@ mod tests {
             EXTENSION_VERSION_ENV,
             FLD_ENV,
             HOST_DIRS_ENV,
+            SHELL_ENV,
+            SHELL_PREFIX_ENV,
             INTERACTIVE_ROOT_ENV,
             claude_files::AGENT_ENV,
             claude_files::AGENT_TAGS_ENV,
@@ -946,6 +1043,68 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_gets_the_persons_folders_and_the_variables_it_lacks() {
+        let vars = [
+            ("HOME", "/home/ana"),
+            ("XDG_CONFIG_HOME", "/home/ana/.config"),
+            ("SSH_AUTH_SOCK", "/run/ana/agent.sock"),
+            ("GIT_AUTHOR_NAME", "Ana O'Neil"),
+            ("EDITOR", "vim"),
+            ("PWD", "/somewhere"),
+            ("FOLD_AGENT", "lead"),
+            ("CLAUDE_CODE_MESSAGING_SOCKET", "/tmp/x.sock"),
+            ("NOT-A-NAME", "x"),
+        ]
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let text = shell_env(vars).into_string().unwrap();
+        assert!(text.starts_with("export HOME='/home/ana';\n"), "{text}");
+        assert!(text.contains("export XDG_CONFIG_HOME='/home/ana/.config';\n"));
+        assert!(
+            text.contains("unset -v XDG_DATA_HOME;\n"),
+            "fold's data folder never reaches the shell"
+        );
+        assert!(text.contains(
+            "[ -n \"${SSH_AUTH_SOCK+x}\" ] || export SSH_AUTH_SOCK='/run/ana/agent.sock';\n"
+        ));
+        assert!(text.contains("export GIT_AUTHOR_NAME='Ana O'\\''Neil';"));
+        assert!(
+            text.contains("[ -n \"${EDITOR+x}\" ] || export EDITOR='vim';"),
+            "omp's own EDITOR wins in the shell"
+        );
+        for left in [
+            "PWD",
+            "FOLD_AGENT",
+            "CLAUDE_CODE_MESSAGING_SOCKET",
+            "NOT-A-NAME",
+        ] {
+            assert!(!text.contains(left), "{left}: {text}");
+        }
+        let run = std::process::Command::new("sh")
+            .env_clear()
+            .env("HOME", "/fold/home")
+            .env("XDG_DATA_HOME", "/fold/data")
+            .env("EDITOR", "true")
+            .env(SHELL_ENV, &text)
+            .args([
+                "-c",
+                &format!("{SHELL_PREFIX} printf '%s|%s|%s|%s|%s' \"$HOME\" \"${{XDG_DATA_HOME-unset}}\" \"$EDITOR\" \"$GIT_AUTHOR_NAME\" \"$SSH_AUTH_SOCK\""),
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(run.stdout).unwrap(),
+            "/home/ana|unset|true|Ana O'Neil|/run/ana/agent.sock"
+        );
+    }
+
+    #[test]
+    fn one_fld_always_gives_its_server_the_same_identity() {
+        let identity = tools_identity();
+        assert_eq!(identity, tools_identity());
+        assert!(!identity.is_empty());
+    }
+
+    #[test]
     fn the_host_dirs_go_back_as_they_were() {
         let value: Value = serde_json::from_str(&host_dirs()).unwrap();
         for name in HOST_DIRS {
@@ -980,14 +1139,19 @@ mod tests {
             ("theme.dark".to_owned(), json!("mine")),
             ("theme.light".to_owned(), json!("../escape")),
         ]);
-        write_isolation(&isolation, Path::new("/bin/fld"), &real, &theme).unwrap();
+        write_isolation(&isolation, Path::new("/bin/fld"), "abc", &real, &theme).unwrap();
         let server: Value = serde_json::from_str(
             &std::fs::read_to_string(isolation.agent.join("mcp.json")).unwrap(),
         )
         .unwrap();
         assert_eq!(
             server,
-            json!({"mcpServers": {"fold": {"type": "stdio", "command": "/bin/fld", "args": ["mcp"]}}})
+            json!({"mcpServers": {"fold": {
+                "type": "stdio",
+                "command": "/bin/fld",
+                "args": ["mcp"],
+                "env": {"FOLD_MCP_TOOLS": "abc"},
+            }}})
         );
         assert_eq!(
             std::fs::read_to_string(isolation.default_agent.join("keybindings.yml")).unwrap(),
@@ -997,7 +1161,7 @@ mod tests {
         assert!(!isolation.agent.join("themes/other.json").exists());
         assert!(!isolation.default_agent.join("config.yml").exists());
         std::fs::remove_file(own.join("keybindings.yml")).unwrap();
-        write_isolation(&isolation, Path::new("/bin/fld"), &real, &theme).unwrap();
+        write_isolation(&isolation, Path::new("/bin/fld"), "abc", &real, &theme).unwrap();
         assert!(
             !isolation.default_agent.join("keybindings.yml").exists(),
             "keybindings the person removed go from fold's copy too"

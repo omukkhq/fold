@@ -6,10 +6,13 @@ use fold_core::layout::START_DIR_ENV;
 use fold_core::{AgentName, ProjectPaths, codes};
 use serde_json::{Value, json};
 
+use fold_core::roles::{MAIN_HANDOFF_NOTE, handoff_due};
+
 use super::{
     ANSWER_TIMEOUT, HookOptions, MAX_INPUT, SESSION_START_HOOK, START_TIMEOUT, ask_main_role,
-    compaction_note, cwd, exchange, input, interactive_main, lost_role_block, main_role_lost_at,
-    messaging, report_failure, socket, stored_note, unreachable_context, with_line,
+    compaction_note, cwd, exchange, input, interactive_main, lost_role_block, main_handoff_at,
+    main_role_lost_at, messaging, report_failure, socket, stored_note, unreachable_context,
+    with_line,
 };
 use crate::guard::{self, Operation, Request, checkout_answer, other_owner, owner_line};
 use crate::init::project_root_at_or_above;
@@ -66,7 +69,7 @@ pub(super) fn session_start(options: &HookOptions, agent: &str) -> Result<Option
     )
 }
 
-/// [`session_start`] for the user `caller_uid` in the window whose inbox socket and key are `inbox`. `enter` posts the takeover of [`MAIN_WINDOW_ROUTE`] and `send` the session-start body; in a project that another user owns neither is called. Only the window's first session start, of source `startup`, takes over the agent's other windows unless `keep_others`; a `/new` or `/resume` in the window enters it again beside them, so a window kept beside it stays. A window that lost the main role before takes nothing over, and the daemon's context then says so. When the daemon is not reachable, a window with a session record gets the stored hand-off note. When the start of `fld new omp` replaced an earlier omp session, the since-the-note file names that session and lists the fold changes after the note; omp's transcripts give it no messages.
+/// [`session_start`] for the user `caller_uid` in the window whose inbox socket and key are `inbox`. `enter` posts the takeover of [`MAIN_WINDOW_ROUTE`] and `send` the session-start body; in a project that another user owns neither is called. Only the window's first session start, of source `startup`, takes over the agent's other windows unless `keep_others`; a `/new`, `/resume` or `/clear` in the window enters it again beside them, so a window kept beside it stays. After a `/clear`, which keeps omp's session id, the session can get the hand-off note again. A window that lost the main role before takes nothing over, and the daemon's context then says so. When the daemon is not reachable, a window with a session record gets the stored hand-off note. When the start of `fld new omp` replaced an earlier omp session, the since-the-note file names that session and lists the fold changes after the note; omp's transcripts give it no messages.
 fn window_start(
     input: &Value,
     agent: &str,
@@ -93,6 +96,11 @@ fn window_start(
         }
     };
     let source = input["source"].as_str();
+    if source == Some("clear")
+        && let Some((paths, agent, _)) = window_record(input, agent)
+    {
+        let _ = std::fs::remove_file(omp_main::handoff_marker(&paths, &agent));
+    }
     let mut body = json!({"cwd": cwd, "agent": agent});
     let mut lost = false;
     if let Some((socket, token)) = &inbox {
@@ -131,7 +139,7 @@ fn answer(context: &str, lost: bool) -> Value {
     json!({"context": context, "lost": lost})
 }
 
-/// The prompt of the omp main window: `{"decision": "block", "reason": …}` for a window that lost the main role, which the extension drops with the reason. Every other prompt moves the window's session record to the prompt's session, as a `/new` or `/resume` in the window changes it, and goes on.
+/// The prompt of the omp main window: `{"decision": "block", "reason": …}` for a window that lost the main role, which the extension drops with the reason. Every other prompt moves the window's session record to the prompt's session, as a `/new` or `/resume` in the window changes it, and goes on, with `{"context": …}`, the hand-off note, once the session's context passed the main role's `handoff_at` (see [`handoff_note_due`]).
 pub(super) fn user_prompt_submit(
     options: &HookOptions,
     agent: &str,
@@ -151,10 +159,30 @@ pub(super) fn user_prompt_submit(
             let _ = report_failure(super::PROMPT_HOOK, &code);
         }
     }
-    if let Some((paths, agent, id)) = window_record(&input, agent) {
-        omp_main::follow(&paths, &agent, &id);
+    let Some((paths, agent, id)) = window_record(&input, agent) else {
+        return Ok(None);
+    };
+    omp_main::follow(&paths, &agent, &id);
+    Ok(
+        handoff_note_due(&input, &paths, &agent, &id)
+            .then(|| json!({"context": MAIN_HANDOFF_NOTE})),
+    )
+}
+
+/// Whether the session `id` of the window gets the hand-off note with this prompt: the extension sends omp's own count of the session's context, `context_tokens`, and its model's `context_window`, and the context has reached the main role's `handoff_at`. The note comes once per session: it is marked first, and a marker that cannot be written gives no note. A missing count gives none.
+fn handoff_note_due(input: &Value, paths: &ProjectPaths, agent: &AgentName, id: &str) -> bool {
+    let marker = omp_main::handoff_marker(paths, agent);
+    if std::fs::read_to_string(&marker).is_ok_and(|text| text.trim() == id) {
+        return false;
     }
-    Ok(None)
+    let (Some(context), Some(at)) = (
+        input["context_tokens"].as_u64(),
+        main_handoff_at(paths.root()),
+    ) else {
+        return false;
+    };
+    let window = input["context_window"].as_u64().unwrap_or_default();
+    handoff_due(context, window, at) && std::fs::write(&marker, id).is_ok()
 }
 
 /// One tool call of the omp main window: `{"block": true, "reason": …}` when fold refuses it. A window that lost the main role may call no tool. A file tool of [`WRITE_TOOLS`] is judged by each path it writes with the reason the Claude Code main's edit guard gives; one whose input names no path is refused, since fold cannot tell where it writes. The shell tools are not judged, as for the Claude Code main.
@@ -384,6 +412,27 @@ mod tests {
     }
 
     #[test]
+    fn the_hand_off_note_comes_once_per_session_when_omps_count_passes_handoff_at() {
+        let (_dir, root) = project();
+        std::fs::create_dir_all(root.join(".fold/sessions")).unwrap();
+        let paths = ProjectPaths::new(&root);
+        let main = AgentName::parse("main").unwrap();
+        let other = "22222222-2222-4222-8222-222222222222";
+        let count = |tokens: u64| json!({"context_tokens": tokens, "context_window": 200_000});
+        assert!(!handoff_note_due(&count(100_000), &paths, &main, ID));
+        assert!(
+            !handoff_note_due(&json!({"context_window": 200_000}), &paths, &main, ID),
+            "no count, no note"
+        );
+        assert!(handoff_note_due(&count(190_000), &paths, &main, ID));
+        assert!(
+            !handoff_note_due(&count(195_000), &paths, &main, ID),
+            "once per session"
+        );
+        assert!(handoff_note_due(&count(190_000), &paths, &main, other));
+    }
+
+    #[test]
     fn only_the_windows_first_session_start_takes_the_others_over() {
         let (_dir, root) = project();
         let keeps = |source: &str| {
@@ -405,7 +454,7 @@ mod tests {
             kept.get().unwrap()
         };
         assert!(!keeps("startup"));
-        for source in ["new", "resume", "fork"] {
+        for source in ["new", "resume", "fork", "clear"] {
             assert!(keeps(source), "{source}");
         }
     }
