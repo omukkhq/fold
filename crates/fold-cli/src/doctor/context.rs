@@ -124,9 +124,10 @@ fn measure(
         loaded: tool_sum(tools.iter().filter(|tool| tool.always_loaded)),
         deferred: tool_sum(tools.iter().filter(|tool| !tool.always_loaded)),
         model,
-        effort: settings
-            .effort
-            .map_or_else(|| "default".to_owned(), |effort| effort.to_string()),
+        effort: settings.effort.map_or_else(
+            || format!("default ({})", fold_core::effort::Effort::DEFAULT),
+            |effort| effort.to_string(),
+        ),
         cache,
     })
 }
@@ -255,7 +256,7 @@ fn lines(
     }
     out.extend(table(&rows));
     out.push(
-        "The settings of .fold/config.toml and fold's defaults, before a start, task or area names another model. Effort default leaves Claude Code's own.".to_owned(),
+        format!("The settings of .fold/config.toml and fold's defaults, before a start, task or area names another model. Effort default is {}, except for an omp model that lists no such level, which runs at omp's own default.", fold_core::effort::Effort::DEFAULT),
     );
     out.push(String::new());
     match areas {
@@ -374,7 +375,7 @@ mod tests {
         assert_eq!(worker.skill, None);
         assert_eq!(
             (worker.effort.as_str(), worker.cache.as_str()),
-            ("default", "5m")
+            ("default (medium)", "5m")
         );
 
         std::fs::create_dir_all(paths.role_prompt(Role::AreaLead).parent().unwrap()).unwrap();
@@ -401,7 +402,7 @@ mod tests {
             loaded: (15, 20_000),
             deferred: (50, 60_000),
             model: Some("claude-sonnet-5-5".to_owned()),
-            effort: "default".to_owned(),
+            effort: "default (medium)".to_owned(),
             cache: "5m".to_owned(),
         };
         let areas = vec![("web".to_owned(), "Use the design tokens.".to_owned())];

@@ -10,6 +10,7 @@ use clap::Args;
 use fold_cli::claude_files;
 use fold_cli::daemon_client::{self, DaemonClient};
 use fold_core::config::{Runtime, omp_provider};
+use fold_core::effort::Effort;
 use fold_core::layout::START_DIR_ENV;
 use fold_core::roles::Role;
 use fold_core::transcript::is_session_id;
@@ -405,6 +406,32 @@ fn check_args(extra: &[OsString]) -> Result<(), FoldError> {
     Ok(())
 }
 
+/// The value the user's own arguments give `flag`, as `--flag value` or `--flag=value`.
+fn user_value(extra: &[OsString], flag: &str) -> Option<String> {
+    let mut args = extra.iter().map(|arg| arg.to_string_lossy());
+    while let Some(arg) = args.next() {
+        match arg.split_once('=') {
+            Some((name, value)) if name == flag => return Some(value.to_owned()),
+            _ if arg == flag => return args.next().map(std::borrow::Cow::into_owned),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The thinking level fold gives the window: the main role's effort, else fold's default when the window's model lists it (`levels`) and the user's own arguments name no `--thinking`. A model that lists no such level runs at omp's own default.
+fn window_effort(
+    role: Option<Effort>,
+    extra: &[OsString],
+    levels: Option<&[String]>,
+) -> Option<Effort> {
+    role.or_else(|| {
+        (user_value(extra, "--thinking").is_none()
+            && levels.is_some_and(|levels| Effort::DEFAULT.listed(levels)))
+        .then_some(Effort::DEFAULT)
+    })
+}
+
 /// Refuses a `--model` of the user's own arguments that names no provider or another one than `provider`, the main model's, whose login fold chose for the window.
 fn same_provider(extra: &[OsString], provider: &str) -> Result<(), FoldError> {
     let mut args = extra.iter().map(|arg| arg.to_string_lossy());
@@ -718,6 +745,23 @@ pub fn run(args: &OmpArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeEr
     if version.is_none_or(|found| found < MIN_OMP) {
         return Err(omp_refused(version));
     }
+    let role_effort = project.role(Role::Main).effort;
+    // Only fold's default depends on the model's levels, so omp lists its models only when fold may pass it.
+    let levels = if role_effort.is_none() && user_value(&args.omp_args, "--thinking").is_none() {
+        let window_model = user_value(&args.omp_args, "--model").unwrap_or_else(|| model.clone());
+        runtime
+            .block_on(accounts::omp::catalog(profile.as_deref()))
+            .ok()
+            .and_then(|models| {
+                models
+                    .into_iter()
+                    .find(|found| found.selector == window_model)
+                    .map(|found| found.thinking)
+            })
+    } else {
+        None
+    };
+    let effort = window_effort(role_effort, &args.omp_args, levels.as_deref());
     runtime.block_on(async {
         daemon_client::connect(&config).await?;
         let client = DaemonClient::new(config.clone(), human.clone());
@@ -771,7 +815,6 @@ pub fn run(args: &OmpArgs, session: Session, dirs: &Dirs) -> Result<(), ClaudeEr
     let _ = std::fs::remove_file(&inbox);
     let key = new_session_id()?.replace('-', "");
     let shell = shell_file(&runtime_dir, std::process::id());
-    let effort = project.role(Role::Main).effort;
     let mut window = isolated(&omp, &path, &isolation, profile.as_deref());
     window
         .current_dir(&files.launch)
@@ -1033,6 +1076,39 @@ mod tests {
         let lead = AgentName::parse("lead").unwrap();
         follow(&paths, &lead, OTHER);
         assert_eq!(recorded(&paths, &lead), None, "a prompt makes no record");
+    }
+
+    #[test]
+    fn the_window_runs_at_the_roles_effort_else_at_folds_default_when_its_model_lists_it() {
+        let args = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        let listed = ["low".to_owned(), "medium".to_owned(), "high".to_owned()];
+        let unlisted = ["low".to_owned(), "high".to_owned()];
+        assert_eq!(
+            window_effort(None, &args(&["go"]), Some(&listed)),
+            Some(Effort::Medium)
+        );
+        assert_eq!(
+            window_effort(Some(Effort::High), &args(&[]), Some(&unlisted)),
+            Some(Effort::High)
+        );
+        assert_eq!(window_effort(None, &args(&[]), Some(&unlisted)), None);
+        assert_eq!(window_effort(None, &args(&[]), None), None);
+        for own in [&["--thinking", "low"][..], &["--thinking=low"]] {
+            assert_eq!(
+                window_effort(None, &args(own), Some(&listed)),
+                None,
+                "{own:?}"
+            );
+        }
+        assert_eq!(
+            user_value(&args(&["--model=openai-codex/x", "go"]), "--model").as_deref(),
+            Some("openai-codex/x")
+        );
+        assert_eq!(
+            user_value(&args(&["go", "--model", "openai-codex/y"]), "--model").as_deref(),
+            Some("openai-codex/y")
+        );
+        assert_eq!(user_value(&args(&["go"]), "--thinking"), None);
     }
 
     #[test]

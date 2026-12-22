@@ -933,7 +933,7 @@ pub fn effort_not_listed(model: &str, effort: Effort, listed: &[String]) -> Fold
         codes::OMP_EFFORT_NOT_LISTED,
         format!("omp runs {model} at {levels}, not at effort {effort}"),
     )
-    .with_hint("choose an effort that `omp models --json` lists for the model, or the runtime default, in Settings → Agents")
+    .with_hint("choose an effort that `omp models --json` lists for the model, or the default, in Settings → Agents")
 }
 
 impl CatalogModel {

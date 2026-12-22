@@ -465,14 +465,14 @@ async fn each_role_passes_its_own_effort_on_start_restart_and_resume_and_records
     until_state(&h, LEAD, WorkerState::Idle).await;
     assert_eq!(recorded_effort(&h, LEAD).await, Some(Effort::High));
 
-    // Without an effort fold passes none and records the runtime's default.
+    // Without an effort fold passes its default and records it.
     stop(&h).await;
     write_config(&h, "");
     h.call(MAIN, "start_worker", start).await;
     let runs = until_runs(&fake, LEAD, 4).await;
-    assert!(!runs[3].has("--effort"));
+    assert_eq!(runs[3].flag("--effort"), Some("medium"));
     until_state(&h, LEAD, WorkerState::Idle).await;
-    assert_eq!(recorded_effort(&h, LEAD).await, None);
+    assert_eq!(recorded_effort(&h, LEAD).await, Some(Effort::DEFAULT));
 }
 
 #[tokio::test]

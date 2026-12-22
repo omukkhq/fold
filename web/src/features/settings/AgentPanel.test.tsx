@@ -233,7 +233,7 @@ describe("AgentPanel", () => {
     expect(screen.queryByText(/Enter a model/)).toBeNull();
     expect(
       screen.getByText(
-        `Changed · omp · ${chosen} · OpenAI Codex · gpt-1 (omp) · Runtime default effort`,
+        `Changed · omp · ${chosen} · OpenAI Codex · gpt-1 (omp) · Default effort`,
       ),
     ).toBeTruthy();
     expect(save.disabled).toBe(true);

@@ -191,7 +191,7 @@ pub(crate) fn daemon_claude_verdict(report: &DaemonReport, terminal: &BTreeSet<S
     }
 }
 
-/// The effort each role that sets one passes at launch; a role without one runs at its runtime's own default and gets no line. Claude Code takes `--effort` only from [`MIN_EFFORT_VERSION`]; an older one runs at its own default, and the route then records no effort.
+/// The effort each role that sets one passes at launch; a role without one runs at fold's default effort and gets no line. Claude Code takes `--effort` only from [`MIN_EFFORT_VERSION`]; an older one runs at its own default, and the route then records no effort.
 pub(super) fn role_efforts(config: &fold_core::ProjectConfig) -> impl Iterator<Item = Check> {
     fold_core::Role::ALL.into_iter().filter_map(|role| {
         let settings = config.role(role);

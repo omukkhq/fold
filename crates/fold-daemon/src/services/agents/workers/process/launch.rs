@@ -137,7 +137,7 @@ impl Supervisor {
             return Ok(None);
         }
         let launcher = lock(&self.inner.launcher).clone();
-        // The role's effort was checked against its own runtime and, for omp, its model, so a launch on another one, such as an area's model, runs at its runtime's default.
+        // The role's effort was checked against its own runtime and, for omp, its model, so a launch on another one, such as an area's model, runs at fold's default.
         let role_effort = fold_core::effort::for_assignment(&configured, runtime, model);
         let arm_launch = experiment::ArmLaunch { runtime, model };
         let launch_arm = match self
@@ -154,7 +154,7 @@ impl Supervisor {
         // The arm's value applies to this launch only; the project's config stays as it is.
         let mut arm_settings = role_settings.clone();
         arm_settings.effort = role_effort;
-        // An arm whose effort is the runtime's own default runs without fold's default for omp, so the experiment's two arms differ.
+        // An arm whose effort is the runtime's own default passes no effort, so it runs apart from an arm of fold's default.
         let mut arm_effort = false;
         match launch_arm
             .as_ref()
@@ -169,8 +169,13 @@ impl Supervisor {
         }
         // Every Claude Code launch but the supervised main's turns the advisor tool off, so the route records that its turns made no advisor call.
         let advisor_disabled = runtime == Runtime::Claude && row.role != Role::Main;
+        // Without an effort of the role or the arm, a Claude Code launch passes fold's default; an omp launch passes it below, once omp's levels for the model are known.
+        let chosen = match arm_settings.effort {
+            None if !arm_effort && runtime == Runtime::Claude => Some(Effort::DEFAULT),
+            chosen => chosen,
+        };
         // The route records only an effort the launch passes: a Claude Code too old for `--effort` runs at its own default.
-        let mut effort = arm_settings.effort.filter(|effort| {
+        let mut effort = chosen.filter(|effort| {
             effort.accepted(runtime)
                 && (runtime == Runtime::Omp || effort_supported(launcher.claude_version))
         });
@@ -777,7 +782,7 @@ impl Supervisor {
         Ok(failed)
     }
 
-    /// fold's effort for an omp launch whose role and experiment arm name none: [`Effort::OMP_DEFAULT`] when omp lists it for `model` under `binding`'s login, so the launch passes it and the route records the effort that runs. A model that lists no such level, or a list that cannot be read, leaves none, and omp runs at its own default.
+    /// fold's effort for an omp launch whose role and experiment arm name none: [`Effort::DEFAULT`] when omp lists it for `model` under `binding`'s login, so the launch passes it and the route records the effort that runs. A model that lists no such level, or a list that cannot be read, leaves none, and omp runs at its own default.
     async fn omp_default_effort(
         &self,
         binding: &accounts::omp::Binding,
@@ -791,8 +796,8 @@ impl Supervisor {
         .await;
         match levels {
             Ok(levels) => levels
-                .filter(|levels| Effort::OMP_DEFAULT.listed(levels))
-                .map(|_| Effort::OMP_DEFAULT),
+                .filter(|levels| Effort::DEFAULT.listed(levels))
+                .map(|_| Effort::DEFAULT),
             Err(error) => {
                 tracing::info!(
                     code = error.code(),

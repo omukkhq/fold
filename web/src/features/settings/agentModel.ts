@@ -92,7 +92,7 @@ export function effortOptions(
     ? runtimeEfforts.filter((effort) => listed.includes(effort))
     : runtimeEfforts;
   const options = [
-    { value: "", label: "Runtime default" },
+    { value: "", label: "Default" },
     ...efforts.map((effort) => ({ value: effort, label: effort })),
   ];
   if (current && !efforts.includes(current)) {
@@ -104,7 +104,7 @@ export function effortOptions(
   return options;
 }
 
-/** The effort a role keeps when its runtime changes: its effort while the new runtime takes it, else the runtime default, so no effort is chosen for the person. */
+/** The effort a role keeps when its runtime changes: its effort while the new runtime takes it, else fold's default, so no effort is chosen for the person. */
 export function effortOnRuntime(
   list: Pick<WorkerList, "runtimes">,
   effort: WorkerEffort | null,
@@ -123,7 +123,7 @@ export function shownEffort(
   return draft?.effort === undefined ? entry.effort : draft.effort;
 }
 
-/** The text an effort select value stands for: an empty value is the runtime default. */
+/** The text an effort select value stands for: an empty value is fold's default. */
 export function parseEffort(
   list: Pick<WorkerList, "runtimes">,
   value: string,
@@ -137,7 +137,7 @@ export function parseEffort(
 
 /** How a role's effort reads next to its destination. */
 export function effortText(effort: WorkerEffort | null): string {
-  return effort ? `Effort ${effort}` : "Runtime default effort";
+  return effort ? `Effort ${effort}` : "Default effort";
 }
 
 /** Whether a draft changes anything the person saw: the runtime, the model or the effort. */
@@ -366,7 +366,7 @@ export function settingsFailure(error: unknown): Failure {
     case "omp_effort_not_listed":
       return {
         code,
-        text: "omp does not run this model at the chosen effort. Choose an effort the model lists, or the runtime default.",
+        text: "omp does not run this model at the chosen effort. Choose an effort the model lists, or the default.",
       };
     case "worker_busy":
       return {

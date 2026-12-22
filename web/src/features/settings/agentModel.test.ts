@@ -144,7 +144,7 @@ describe("agentModel", () => {
     });
     expect(effortOptions(list(), "claude", null, undefined, null)[0]).toEqual({
       value: "",
-      label: "Runtime default",
+      label: "Default",
     });
   });
 
@@ -157,10 +157,10 @@ describe("agentModel", () => {
     expect(parseEffort(list(), "")).toBeNull();
     expect(parseEffort(list(), "auto")).toBeNull();
     expect(effortText("medium")).toBe("Effort medium");
-    expect(effortText(null)).toBe("Runtime default effort");
+    expect(effortText(null)).toBe("Default effort");
   });
 
-  it("shows a draft's effort, the runtime default included, and else the saved one", () => {
+  it("shows a draft's effort, fold's default included, and else the saved one", () => {
     const saved = { effort: "high" as const };
     expect(shownEffort(saved, undefined)).toBe("high");
     expect(shownEffort(saved, {})).toBe("high");

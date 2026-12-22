@@ -142,7 +142,7 @@ supervised = false                   # true: fold runs the main agent as a super
 runtime = "claude"                   # default for every role
 model = "sonnet"                     # passed to Claude Code as --model; without it, fold's default of the role
 cache_ttl = "5m"                     # "1h" or "5m": "1h" for leads and "5m" for reviewers and task workers by default
-effort = "medium"                    # optional: low, medium, high, xhigh or max, passed as --effort from Claude Code 2.1.352; without it the runtime's own default
+effort = "medium"                    # optional: low, medium, high, xhigh or max, passed as --effort from Claude Code 2.1.352; without it fold passes medium, and an omp model that lists no medium runs at omp's own default
 idle_minutes = 15                    # task_worker and reviewer only: an idle worker stops after this long
 mcp = ["fold", "pencil"]             # the servers the role may load: fold and servers of the project's .mcp.json
 

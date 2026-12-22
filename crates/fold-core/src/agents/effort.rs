@@ -17,8 +17,8 @@ crate::tasks::define_names!(
 );
 
 impl Effort {
-    /// The effort an omp worker runs at when its role and its experiment arm name none. Without a level that fold sets, omp runs a reasoning model at its own default, `high`, which costs more than a worker needs by default.
-    pub const OMP_DEFAULT: Self = Self::Medium;
+    /// The effort every agent fold starts runs at when neither its role nor its experiment arm names one: each Claude Code worker and the supervised main, each omp worker whose model lists the level, and the omp main window. A runtime's own default can be higher, such as omp's `high` for a reasoning model, and costs more than an agent needs by default. An omp model that lists no such level runs at omp's own default, as omp would lower or refuse it.
+    pub const DEFAULT: Self = Self::Medium;
 
     /// omp's thinking level for this effort, which fold sets with omp's `set_thinking_level`. fold's efforts are named as omp's levels, so each maps to the level of the same name.
     pub fn omp_level(self) -> &'static str {
@@ -54,7 +54,7 @@ impl Effort {
     }
 }
 
-/// The role's effort for an assignment pinned to `runtime` and `model`. The effort was checked against the role's own runtime and, for omp, its model, so an assignment pinned to another one runs at its runtime's default.
+/// The role's effort for an assignment pinned to `runtime` and `model`. The effort was checked against the role's own runtime and, for omp, its model, so an assignment pinned to another one gets none and runs at fold's default.
 pub fn for_assignment(
     role: &RoleSettings,
     runtime: Runtime,
@@ -120,12 +120,14 @@ mod tests {
     }
 
     #[test]
-    fn each_effort_is_the_omp_thinking_level_of_its_name_and_the_omp_default_is_medium() {
+    fn each_effort_is_the_omp_thinking_level_of_its_name_and_the_default_is_medium_on_both_runtimes()
+     {
         let levels = ["minimal", "low", "medium", "high", "xhigh", "max"];
         let mapped: Vec<&str> = Effort::ALL.into_iter().map(Effort::omp_level).collect();
         assert_eq!(mapped, levels);
-        assert_eq!(Effort::OMP_DEFAULT.omp_level(), "medium");
-        assert!(Effort::OMP_DEFAULT.accepted(Runtime::Omp));
+        assert_eq!(Effort::DEFAULT.omp_level(), "medium");
+        assert!(Effort::DEFAULT.accepted(Runtime::Omp));
+        assert!(Effort::DEFAULT.accepted(Runtime::Claude));
     }
 
     #[test]
