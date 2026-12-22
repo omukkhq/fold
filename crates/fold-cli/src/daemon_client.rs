@@ -571,7 +571,24 @@ mod tests {
         };
         let error = request(DaemonClient::new(config("none.sock"), None)).await;
         assert!(matches!(error, ClientError::NoDaemon { .. }), "{error}");
-        assert!(error.to_string().ends_with("none.sock"));
+        // A run inside a fold check carries the daemon's marker, which adds the hint after the path.
+        assert!(error.to_string().contains("none.sock"), "{error}");
+        let child = ClientError::NoDaemon {
+            path: "/run/fold.sock".into(),
+            daemon_child: true,
+        };
+        assert!(
+            child
+                .to_string()
+                .starts_with("no daemon listens on /run/fold.sock; ")
+                && child.to_string().contains("`fld restart`"),
+            "{child}"
+        );
+        let person = ClientError::NoDaemon {
+            path: "/run/fold.sock".into(),
+            daemon_child: false,
+        };
+        assert_eq!(person.to_string(), "no daemon listens on /run/fold.sock");
 
         let _listener =
             std::os::unix::net::UnixListener::bind(dir.path().join("live.sock")).unwrap();
