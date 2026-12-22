@@ -32,7 +32,7 @@ test("Settings shows the project's accounts and the runtime, model and effort of
     const effort = agents.getByRole("combobox", { name: `${role} effort` });
     await expect(effort).toHaveValue("");
     await expect(effort.getByRole("option")).toHaveText([
-      "Runtime default",
+      "Default",
       "low",
       "medium",
       "high",
