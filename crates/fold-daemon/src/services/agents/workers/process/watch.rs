@@ -852,10 +852,11 @@ pub(super) async fn watch_done(
                 }
             });
         }
-        // A message to a stopped worker starts it; one sent while it was stopping waits for its stop.
+        // A message to a stopped worker starts it; one sent while it was stopping waits for its stop, and one the limits hold waits for a freed place or a raised limit.
         if event.event_type == types::MESSAGE_SENT
             || event.event_type == types::WORKER_STOPPED
             || event.event_type == types::WORKER_FAILED
+            || event.event_type == types::WORKERS_LIMITS_CHANGED
         {
             tokio::spawn(supervisor.clone().resume_owed_messages());
         }

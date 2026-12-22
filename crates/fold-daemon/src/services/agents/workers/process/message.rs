@@ -47,7 +47,7 @@ impl Supervisor {
         }
     }
 
-    /// Resumes the worker of `agent` in its own session for one turn that names the messages it owes. A parked worker starts only for a message from the agent that parked it or from a person, or for the review lead's message to a reviewer that fold's notice of an unanswered ask told it may ask (see [`Supervisor::review_lead_go`]); the turn then names every message it owes. Whether the worker starts, waits or sends the messages on is [`message_start`]'s decision. A worker whose own resume is owed, such as requested changes to a task worker or a new version to a reviewer, waits for that resume, which moves its start, and answers once it stops again: a start for a message first would move the start too and leave the owed work untold. A task worker that is not coding starts beyond full worker limits and stops again once it has answered. A worker whose newest turn stopped at a spend limit or a full context does not start, because the same session would stop again: its messages wait for a restart, which tells them (see [`Supervisor::holds_for_stop`]). When the worker cannot start, because a worker limit refuses it or the owed resume, because its session is gone or because its process ends before it runs, every message goes on to a lead; see [`forward_in_tx`].
+    /// Resumes the worker of `agent` in its own session for one turn that names the messages it owes. A parked worker starts only for a message from the agent that parked it or from a person, or for the review lead's message to a reviewer that fold's notice of an unanswered ask told it may ask (see [`Supervisor::review_lead_go`]); the turn then names every message it owes. Whether the worker starts, waits or sends the messages on is [`message_start`]'s decision. A worker whose own resume is owed, such as requested changes to a task worker or a new version to a reviewer, waits for that resume, which moves its start, and answers once it stops again: a start for a message first would move the start too and leave the owed work untold. A task worker that is not coding starts beyond full worker limits and stops again once it has answered. A worker whose newest turn stopped at a spend limit or a full context does not start, because the same session would stop again: its messages wait for a restart, which tells them (see [`Supervisor::holds_for_stop`]). When the worker cannot start, because a worker limit refuses it or the owed resume, because its session is gone or because its process ends before it runs, every message goes on to a lead; see [`forward_in_tx`]. The one exception is the review lead's go to a reviewer that parked itself: a worker limit leaves it owed, and the stop or the raised limit that frees a place starts the reviewer with it.
     async fn answer_messages(&self, agent: &AgentName) -> Result<(), AgentError> {
         if !self.start_ticket().await {
             return Ok(());
@@ -85,11 +85,15 @@ impl Supervisor {
         if row.stop.is_some() {
             return Ok(());
         }
+        // The review lead's go to a reviewer that parked itself waits for a place, as fold's notice of an unanswered ask does, and is never sent on: the review lead would only get its own go back.
+        let mut lead_go = false;
         if let Some(park) = &row.park
             && !owed.iter().any(|owed| is_go(&owed.sender, &park.by))
-            && !self.review_lead_go(&row, &owed).await?
         {
-            return Ok(());
+            if !self.review_lead_go(&row, &owed).await? {
+                return Ok(());
+            }
+            lead_go = true;
         }
         if session_lost(&row) {
             drop(resuming);
@@ -97,7 +101,7 @@ impl Supervisor {
         }
         if self.owes_own_resume(&row).await? {
             drop(resuming);
-            return self.after_own_resume(&row, &owed).await;
+            return self.after_own_resume(&row, &owed, lead_go).await;
         }
         // An omp reviewer runs only on its review pin, which its launch reads too: without one, such as after its verdict or once its proposal integrated, no turn of its can answer, so the messages go on to a lead without a start that would only stop or fail it.
         if row.planned_runtime == Runtime::Omp
@@ -140,7 +144,7 @@ impl Supervisor {
             Ok(Resumed::Owed) => {
                 self.forget_answering(agent);
                 drop(resuming);
-                return self.after_own_resume(&row, &owed).await;
+                return self.after_own_resume(&row, &owed, lead_go).await;
             }
             Err(error) => {
                 self.forget_answering(agent);
@@ -161,6 +165,12 @@ impl Supervisor {
                                 self.record_told(agent, owed).await;
                             }
                         }
+                        Ok(())
+                    }
+                    // The go stays owed: the stop or the raised limit that frees a place serves it.
+                    AgentError::Fold(error)
+                        if error.code() == codes::WORKER_LIMIT_REACHED && lead_go =>
+                    {
                         Ok(())
                     }
                     AgentError::Fold(error) if error.code() == codes::WORKER_LIMIT_REACHED => {
@@ -199,14 +209,15 @@ impl Supervisor {
         }
     }
 
-    /// The messages `owed` of the worker of `row`, whose own resume is owed: they wait for that resume, which tells them once the worker stops again, unless [`message_start`] sends them on. The owed resumes are served now, as far as the limits let them start.
+    /// The messages `owed` of the worker of `row`, whose own resume is owed: they wait for that resume, which tells them once the worker stops again, unless [`message_start`] sends them on. With `lead_go`, the review lead's go to a reviewer that parked itself, they are never sent on. The owed resumes are served now, as far as the limits let them start.
     async fn after_own_resume(
         &self,
         row: &WorkerProcessRow,
         owed: &[OwedMessage],
+        lead_go: bool,
     ) -> Result<(), AgentError> {
         let limits_refuse = self.limits_refuse(row).await?;
-        if self.message_start(row, true, limits_refuse).await? == MessageStart::Forward {
+        if !lead_go && self.message_start(row, true, limits_refuse).await? == MessageStart::Forward {
             return self.forward(row, owed, false).await;
         }
         tokio::spawn(self.clone().resume_pending());
