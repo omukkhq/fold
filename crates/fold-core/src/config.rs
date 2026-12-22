@@ -139,7 +139,7 @@ impl Runtime {
         }
     }
 
-    /// Whether a worker of `role` can run on this runtime. Every gate of a runtime by role reads this one answer, the config check, the Settings choices and the API, so a role moves to omp by changing it alone once its seat works. The main agent runs on omp only as the supervised main, which this answer cannot tell from the user's own session: `fld claude` refuses a main whose role runs on omp.
+    /// Whether a worker of `role` can run on this runtime. Every gate of a runtime by role reads this one answer, the config check, the Settings choices and the API, so a role moves to omp by changing it alone once its seat works. The main agent runs on omp as the supervised main or in the person's own omp window that `fld omp` starts, which this answer cannot tell from a Claude Code session of the person: `fld claude` refuses a main whose role runs on omp.
     pub fn supports(self, role: Role) -> bool {
         match self {
             Self::Claude => true,
