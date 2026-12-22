@@ -747,7 +747,7 @@ impl Turn {
                 _ => return Err(Failure::Protocol),
             },
             Some("host_tool_call" | "tool_execution_start" | "tool_execution_end") => {
-                let mut dispatched = frame["arguments"].take();
+                let dispatched = frame["arguments"].take();
                 let id = identifier(&frame["toolCallId"])?;
                 let call = self.active.get_mut(id).ok_or(Failure::Protocol)?;
                 if frame["toolName"] != call.name {
@@ -757,9 +757,8 @@ impl Turn {
                     "host_tool_call" if !call.offered => return Err(Failure::Protocol),
                     "host_tool_call" => {
                         let mut arguments = call.arguments.take().ok_or(Failure::Protocol)?;
-                        // Codex emits null for omitted optional fields. omp removes those fields before dispatch. Compare canonical bodies, retaining every required and every non-null value.
-                        normalize_optional(&call.name, &mut arguments);
-                        normalize_optional(&call.name, &mut dispatched);
+                        // Codex emits null for omitted optional fields. omp removes those fields before dispatch, at any depth where the tool's schema refuses null, such as a list inside a proposal's intent. Compare canonical bodies, retaining every required and every non-null value.
+                        without_dropped_nulls(&mut arguments, &dispatched);
                         let request = identifier(&frame["id"])?;
                         if arguments != dispatched || !requests.insert(request.to_owned()) {
                             return Err(Failure::Protocol);
@@ -893,14 +892,23 @@ impl Turn {
     }
 }
 
-fn normalize_optional(name: &str, value: &mut Value) {
-    let optional: &[&str] = match name {
-        "submit_review" => &["comments"],
-        "send_message" => &["reply_to", "choices", "questions", "asks_human", "no_reply"],
-        _ => return,
-    };
-    if let Some(fields) = value.as_object_mut() {
-        fields.retain(|key, field| !field.is_null() || !optional.contains(&key.as_str()));
+/// Removes from the model's `arguments` each null member that omp left out of the `dispatched` body at the same place. A null that omp kept, a value it changed and a member it added stay, so they still fail the comparison.
+fn without_dropped_nulls(arguments: &mut Value, dispatched: &Value) {
+    match (arguments, dispatched) {
+        (Value::Object(fields), Value::Object(sent)) => {
+            fields.retain(|key, field| !field.is_null() || sent.contains_key(key));
+            for (key, field) in fields.iter_mut() {
+                if let Some(sent) = sent.get(key) {
+                    without_dropped_nulls(field, sent);
+                }
+            }
+        }
+        (Value::Array(items), Value::Array(sent)) => {
+            for (item, sent) in items.iter_mut().zip(sent) {
+                without_dropped_nulls(item, sent);
+            }
+        }
+        _ => (),
     }
 }
 

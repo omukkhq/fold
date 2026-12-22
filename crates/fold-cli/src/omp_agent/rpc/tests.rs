@@ -226,6 +226,53 @@ fn codex_null_comments_can_be_absent_but_the_submitted_decision_must_match() {
 }
 
 #[test]
+fn codex_nulls_inside_a_proposal_intent_can_be_absent_but_every_other_value_must_match() {
+    let intent = json!({"summary":"Adds beta.","parts":[{"name":"Notes","does":"Adds a line.","files":["notes.txt"]}]});
+    let mut raw_intent = intent.clone();
+    for field in ["contracts", "decisions", "not_changed"] {
+        raw_intent[field] = Value::Null;
+    }
+    let raw = json!({"task":"T-1","title":"Append beta","intent":raw_intent,"evidence":null});
+    let body = json!({"task":"T-1","title":"Append beta","intent":intent,"evidence":null});
+    let mut kept = body.clone();
+    kept["intent"]["decisions"] = Value::Null;
+    let mut changed = body.clone();
+    changed["intent"]["parts"][0]["files"] = json!(["notes.txt", "secret.txt"]);
+    let mut invented = body.clone();
+    invented["intent"]["decisions"] = json!(["invented"]);
+    let mut added = body.clone();
+    added["intent"]["parts"][0]["extra"] = json!("added");
+    for (wire, accept) in [
+        (changed, false),
+        (invented, false),
+        (added, false),
+        (kept.clone(), true),
+        (body.clone(), true),
+    ] {
+        let mut turn = Turn::default();
+        let mut calls = HashSet::new();
+        let mut requests = HashSet::new();
+        let tools = ["create_proposal".to_owned()];
+        let response = message(
+            "toolUse",
+            json!([{"type":"toolCall","id":"c","name":"create_proposal","arguments":raw}]),
+        );
+        turn.accept(response, &route(), &tools, &mut calls, &mut requests, 1024)
+            .unwrap();
+        let host = json!({"type":"host_tool_call","id":"h","toolName":"create_proposal","toolCallId":"c","arguments":wire});
+        assert_eq!(
+            turn.accept(host, &route(), &tools, &mut calls, &mut requests, 1024)
+                .is_ok(),
+            accept
+        );
+        assert_eq!(
+            turn.queue.front().map(|r| &r.arguments),
+            accept.then_some(&wire)
+        );
+    }
+}
+
+#[test]
 fn a_verdict_cannot_depend_on_a_read_from_the_same_response() {
     for decision_first in [true, false] {
         let mut blocks = [
