@@ -9,7 +9,7 @@ use tokio::process::Command;
 
 use super::Launcher;
 use super::claude::{AuthStatus, ClaudeVersion};
-use crate::support::{SERVICE_ENV, SESSION_ENV, remove_daemon_context};
+use crate::support::{SERVICE_ENV, is_session_variable, remove_daemon_context};
 
 /// Where the environment that the daemon gives its workers came from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -107,7 +107,7 @@ pub fn worker_variables(
                 && !FOLD_SET.contains(&name)
                 && !DAEMON_ROUTE.contains(&name)
                 && !SHELL_STATE.contains(&name)
-                && !SESSION_ENV.contains(&name)
+                && !is_session_variable(name)
                 && !SERVICE_ENV.contains(&name)
         })
         .collect();
@@ -212,6 +212,10 @@ mod tests {
             ("FOLD_AGENT_TAGS", "main"),
             ("CLAUDE_CODE_PROMPT_CACHE_TTL", "1h"),
             ("CLAUDECODE", "1"),
+            ("CLAUDE_CODE_SESSION_ID", "parent"),
+            ("CLAUDE_CODE_CHILD_SESSION", "1"),
+            ("CLAUDE_CODE_SESSION_ATTENDED", "1"),
+            ("CLAUDE_PID", "42"),
             ("XDG_RUNTIME_DIR", "/run/other"),
             ("XDG_CONFIG_HOME", "/cfg"),
             ("FOLD_SOCKET", "/tmp/other.sock"),

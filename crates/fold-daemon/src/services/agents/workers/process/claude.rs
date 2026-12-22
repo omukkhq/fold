@@ -16,7 +16,7 @@ use tokio::process::Command;
 use super::launch::starts_apart;
 use super::{Control, Launcher, own_binary, project_claude};
 use crate::services::agents::claude::{
-    ADVISOR_OFF_ENV, ClaudeInput, ControlResponseBody, OutgoingRequest,
+    ADVISOR_OFF_ENV, ClaudeInput, ControlResponseBody, OutgoingRequest, PERMISSION_MODE,
 };
 use crate::support::{confine_git, remove_daemon_context};
 
@@ -82,7 +82,7 @@ impl Launch<'_> {
         command
             .args([
                 "--permission-mode",
-                "auto",
+                PERMISSION_MODE,
                 "--permission-prompt-tool",
                 "stdio",
             ])

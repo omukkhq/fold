@@ -36,6 +36,7 @@ const FAILED_REASONS: Readonly<Record<string, string>> = {
   mcp_unavailable: "no fold connection",
   fld_missing: "fld not found",
   claude_not_found: "claude not found",
+  claude_permission_mode: "not in auto mode",
   account_not_found: "account not found",
   account_runtime_mismatch: "no login of its harness",
   omp_unsupported: "omp too old",

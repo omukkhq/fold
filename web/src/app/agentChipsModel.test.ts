@@ -223,6 +223,9 @@ describe("agentStateText of a supervised agent", () => {
     expect(failedText("omp_effort_not_listed")).toBe(
       "failed: effort not listed for the model",
     );
+    expect(failedText("claude_permission_mode")).toBe(
+      "failed: not in auto mode",
+    );
   });
 
   it("reads a live session by the presence rules once the process has ended, and the process without one", () => {

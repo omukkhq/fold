@@ -233,12 +233,18 @@ pub const FLD_MISSING: &str = "fld_missing";
 /// The `worker.failed` reason of a worker whose `claude` the daemon did not find on the `PATH` it gives workers. The daemon reads that `PATH` from the user's login shell once at its start, so a restart is what makes a newly installed Claude Code or a changed shell file count.
 pub const CLAUDE_NOT_FOUND: &str = "claude_not_found";
 
+/// The `worker.failed` reason of a Claude Code worker that reported another permission mode than the `auto` mode fold starts it with. In another mode each edit waits for a person, so fold stops the worker at its turn's start instead. Claude Code falls back so when it runs as the child of another Claude Code session, or when the user's settings or account turn auto mode off.
+pub const CLAUDE_PERMISSION_MODE: &str = "claude_permission_mode";
+
 /// The `worker.failed` reason of an omp reviewer whose `omp --version` is not a release at or above the oldest omp fold supports.
 pub const OMP_UNSUPPORTED: &str = "omp_unsupported";
 
-/// A worker that failed for `reason` cannot reach fold or cannot run Claude Code, and starting it again fails the same way until the daemon starts again. Such a worker keeps its claims, as in a pause, and a daemon start resumes it in its own session: its cause lies outside the agent, and a start of the installed fld, which reads the shell's `PATH` again, removes it.
+/// A worker that failed for `reason` cannot reach fold, cannot run Claude Code or cannot run it in auto mode, and starting it again fails the same way until the daemon starts again. Such a worker keeps its claims, as in a pause, and a daemon start resumes it in its own session: its cause lies outside the agent, and a start of the installed fld, which reads the shell's `PATH` again, removes it.
 pub fn needs_restart(reason: &str) -> bool {
-    reason == MCP_UNAVAILABLE || reason == FLD_MISSING || reason == CLAUDE_NOT_FOUND
+    reason == MCP_UNAVAILABLE
+        || reason == FLD_MISSING
+        || reason == CLAUDE_NOT_FOUND
+        || reason == CLAUDE_PERMISSION_MODE
 }
 
 /// What a human does about a failure that [`needs_restart`] accepts, or about a worker that could not start with the project's account; `None` for any other reason.
@@ -265,6 +271,9 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
         MCP_UNAVAILABLE => Some("run `fld restart`; the daemon then resumes the worker"),
         FLD_MISSING => Some(
             "install fld and run `fld restart`; the daemon then resumes the worker, or an agent resumes it with `resume_worker`",
+        ),
+        CLAUDE_PERMISSION_MODE => Some(
+            "Claude Code did not run the worker in auto mode: check that `claude --permission-mode auto` works for the host's login and that no Claude Code setting turns auto mode off, then run `fld restart` from a terminal outside any Claude Code session; the daemon then resumes the worker",
         ),
         CLAUDE_NOT_FOUND => Some(
             "install Claude Code or add its folder to PATH in your shell's startup files, then run `fld restart`; the daemon then resumes the worker, and `fld doctor` shows where it looks for claude",
@@ -698,6 +707,11 @@ mod tests {
         assert!(needs_restart(MCP_UNAVAILABLE));
         assert!(needs_restart(FLD_MISSING));
         assert!(needs_restart(CLAUDE_NOT_FOUND));
+        assert!(needs_restart(CLAUDE_PERMISSION_MODE));
+        assert!(
+            restart_hint(CLAUDE_PERMISSION_MODE)
+                .is_some_and(|hint| hint.contains("auto mode") && hint.contains("fld restart"))
+        );
         for reason in ["exited", "spawn", "daemon_restart"] {
             assert!(!needs_restart(reason), "{reason}");
         }

@@ -230,6 +230,12 @@ impl Supervisor {
                 self.fail_unreachable(process).await;
                 return;
             }
+            RowChange::PermissionMode => {
+                tracing::warn!(agent = %process.agent, "a Claude Code worker runs in another permission mode than fold started it with");
+                self.fail_registration(process, fold_core::roles::CLAUDE_PERMISSION_MODE)
+                    .await;
+                return;
+            }
             RowChange::Unsupported => {
                 tracing::warn!(agent = %process.agent, "the omp on the host is older than the oldest supported release");
                 self.fail_registration(process, fold_core::roles::OMP_UNSUPPORTED)

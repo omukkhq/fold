@@ -555,6 +555,9 @@ pub enum UserRole {
     User,
 }
 
+/// The permission mode fold starts every Claude Code worker with: its classifier runs the safe calls of the worker and the hooks and rules refuse the rest, so no call waits for a person.
+pub const PERMISSION_MODE: &str = "auto";
+
 /// `initialize` is the first line fold sends; Claude Code answers it before the first user turn.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "subtype", rename_all = "snake_case")]

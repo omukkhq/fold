@@ -57,6 +57,8 @@ pub enum ToolEvent {
 pub enum RowChange {
     None,
     RegistrationFailed,
+    /// Claude Code reported another permission mode than the one fold starts it with, so its edits would wait for a person instead of running.
+    PermissionMode,
     /// The omp on the host is older than the oldest supported release.
     Unsupported,
     /// omp lists no such model for the bound login.

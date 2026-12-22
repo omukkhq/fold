@@ -2227,6 +2227,58 @@ async fn a_task_worker_that_cannot_reach_fold_keeps_its_claim_until_a_daemon_sta
 }
 
 #[tokio::test]
+async fn a_worker_that_claude_code_runs_outside_auto_mode_fails_keeps_its_claim_and_a_daemon_start_resumes_it()
+ {
+    let mut fake = FakeClaude::new("default_mode");
+    let turns = tempfile::TempDir::new().unwrap();
+    let turn = writable_turn(&mut fake, &turns, "default_mode");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    harness.make_main(MAIN).await;
+    areas(&harness).await;
+    give_role(
+        &harness.handle.store,
+        "backend",
+        Role::AreaLead,
+        Some("web"),
+    )
+    .await;
+    let started = harness
+        .call(
+            "backend",
+            "start_worker",
+            json!({"role": "task_worker", "tasks": ["T-1"]}),
+        )
+        .await;
+    assert_eq!(started["worker"]["name"], "web-worker", "{started}");
+
+    let failed = until_state(&harness, "web-worker", WorkerState::Failed).await;
+    assert_eq!(
+        failed.failed_reason.as_deref(),
+        Some("claude_permission_mode")
+    );
+    assert_eq!(failed.turns, 0, "no edit of the turn waited for a person");
+    let runs = fake.runs_of("web-worker");
+    assert_eq!(runs[0].flag("--permission-mode"), Some("auto"));
+    let questions = fold_store::agents::questions_of_worker(harness.handle.store.read(), failed.id)
+        .await
+        .unwrap();
+    assert!(questions.is_empty(), "{questions:?}");
+    let view = harness.call(MAIN, "get_task", json!({"id": "T-1"})).await;
+    assert_eq!(view["claim"]["holder"], "web-worker", "{view}");
+
+    std::fs::copy(crate::workers_support::fixture("result"), &turn).unwrap();
+    harness.restart().await;
+    let runs = until_runs(&fake, "web-worker", 2, 2).await;
+    assert_eq!(runs[1].flag("--resume"), Some(failed.session_id.as_str()));
+    assert!(
+        runs[1].stdin[1].contains("outside auto mode") && !runs[1].stdin[1].contains("MCP"),
+        "{:?}",
+        runs[1].stdin
+    );
+    until_state(&harness, "web-worker", WorkerState::Idle).await;
+}
+
+#[tokio::test]
 async fn a_daemon_start_during_a_pause_leaves_a_worker_that_could_not_reach_fold_to_the_resume() {
     let mut fake = FakeClaude::new("mcp_failed");
     let turns = tempfile::TempDir::new().unwrap();
