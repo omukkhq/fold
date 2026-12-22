@@ -391,6 +391,44 @@ mod tests {
         assert!(!turns.is_open());
     }
 
+    /// Recorded from Claude Code 2.1.355 with `claude-haiku-5-5`: two user lines written before Claude Code reported the start of the first turn ran as two turns, each with its own `system/init` and result, and the first answer named only the first line's word.
+    #[test]
+    fn a_line_written_before_the_first_turn_started_gets_a_turn_of_its_own_as_claude_code_runs_it()
+    {
+        use crate::services::agents::claude::ClaudeMessage;
+        use crate::services::agents::workers::output::{RowChange, effect_of};
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/claude/queued_before_init.jsonl");
+        let turns = turns();
+        turns.written(Some(1));
+        turns.written(Some(2));
+        let mut read = Vec::new();
+        let mut open_at_results = Vec::new();
+        for line in std::fs::read_to_string(path).unwrap().lines() {
+            let effect = effect_of(ClaudeMessage::parse(line).unwrap(), true);
+            if effect.input {
+                turns.boundary(false);
+            }
+            match effect.change {
+                RowChange::TurnStarted { .. } => turns.boundary(true),
+                RowChange::Context { tokens, .. } if tokens > 0 => read.push(turns.answered()),
+                RowChange::TurnEnded { .. } => {
+                    read.push(turns.ended(true, true).taken);
+                    open_at_results.push(turns.is_open());
+                }
+                _ => {}
+            }
+        }
+        read.retain(|receipts| !receipts.is_empty());
+        assert_eq!(read, [[1], [2]], "each line is read by its own turn");
+        assert_eq!(
+            open_at_results,
+            [true, false],
+            "the first turn's end leaves the turn of the second line open until it starts"
+        );
+    }
+
     #[test]
     fn a_line_that_missed_its_turn_is_owed_again_when_the_process_ends_first() {
         let turns = turns();
