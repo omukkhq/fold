@@ -177,11 +177,16 @@ pub(super) enum FilesError {
     FldMissing,
     /// A file could not be written; its error never reaches a log, because it can name a path of the user's.
     Io,
+    /// A file could not be written because the disk or the user's quota is full, which a person fixes on the host.
+    DiskFull,
 }
 
 impl From<std::io::Error> for FilesError {
-    fn from(_: std::io::Error) -> Self {
-        Self::Io
+    fn from(error: std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Self::DiskFull,
+            _ => Self::Io,
+        }
     }
 }
 
@@ -534,6 +539,23 @@ fn mcp_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_disk_or_quota_is_told_apart_from_other_write_errors() {
+        use std::io::{Error, ErrorKind};
+        for kind in [ErrorKind::StorageFull, ErrorKind::QuotaExceeded] {
+            assert!(matches!(
+                FilesError::from(Error::from(kind)),
+                FilesError::DiskFull
+            ));
+        }
+        for kind in [ErrorKind::PermissionDenied, ErrorKind::NotFound] {
+            assert!(matches!(
+                FilesError::from(Error::from(kind)),
+                FilesError::Io
+            ));
+        }
+    }
 
     #[tokio::test]
     async fn a_resumed_worker_uses_its_session_and_does_not_inherit_the_main_session() {

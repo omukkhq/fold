@@ -236,6 +236,9 @@ pub const CLAUDE_NOT_FOUND: &str = "claude_not_found";
 /// The `worker.failed` reason of a Claude Code worker that reported another permission mode than the `auto` mode fold starts it with. In another mode each edit waits for a person, so fold stops the worker at its turn's start instead. Claude Code falls back so when it runs as the child of another Claude Code session, or when the user's settings or account turn auto mode off.
 pub const CLAUDE_PERMISSION_MODE: &str = "claude_permission_mode";
 
+/// The `worker.failed` reason of a worker whose files fold could not write because the disk or the user's quota is full. Any other write error of those files fails it with `files`.
+pub const DISK_FULL: &str = "disk_full";
+
 /// The `worker.failed` reason of an omp reviewer whose `omp --version` is not a release at or above the oldest omp fold supports.
 pub const OMP_UNSUPPORTED: &str = "omp_unsupported";
 
