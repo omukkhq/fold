@@ -38,14 +38,20 @@ async fn copy(mut stderr: impl AsyncRead + Unpin, dir: PathBuf, limit: u64) {
             let Some(open) = file.as_mut() else {
                 continue;
             };
-            if open.write_all(bytes).await.is_err() {
+            if write(open, bytes).await.is_err() {
                 file = None;
             }
-        } else if open.write_all(bytes).await.is_err() {
+        } else if write(open, bytes).await.is_err() {
             file = None;
         }
         written = written.saturating_add(size);
     }
+}
+
+/// Writes `bytes` and waits until they are in the file: a tokio file writes in the background, and omp's last lines matter most when the process ends right after them.
+async fn write(file: &mut tokio::fs::File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes).await?;
+    file.flush().await
 }
 
 /// Moves [`FILE`] to [`OLDER`] and opens a new, empty [`FILE`], private to the user. A link planted at either name is replaced or refused, never followed.
