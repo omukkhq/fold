@@ -341,9 +341,10 @@ impl Supervisor {
                 }
                 ended = Some((windows, first));
                 // A turn that ended well and reached the model read the notices it showed the model, even without a reported context; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread. A turn that never reached the model, waits, or ended in an interrupt or error gives the messages it did not settle back to the wakes.
-                let settled = process
-                    .turns
-                    .ended(error.is_none() && turns::reached_model(&totals));
+                let settled = process.turns.ended(
+                    error.is_none() && turns::reached_model(&totals),
+                    process.runtime == Runtime::Claude,
+                );
                 for receipt in settled.taken {
                     receipt.taken().await;
                 }
