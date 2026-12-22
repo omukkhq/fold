@@ -21,7 +21,7 @@ const TOP_TASKS: usize = 10;
 const DAYS_NOTE: &str = "Today and the last 7 days start at midnight in your time zone.";
 
 /// The cost view's note: the main agent's session is outside fold's view, and fold guesses no number for it. A project whose `[main] supervised` setting is on has fold run the main agent as a worker, so its cost is in the numbers and the note is left out.
-const MAIN_NOTE: &str = "The main agent runs in your own Claude Code session, which fold does not supervise, so its cost is not in these numbers.";
+const MAIN_NOTE: &str = "The main agent runs in your own Claude Code session or omp window, which fold does not supervise, so its cost is not in these numbers.";
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Split {
