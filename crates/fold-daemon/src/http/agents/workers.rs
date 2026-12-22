@@ -643,7 +643,7 @@ pub struct RoleEntry {
     /// The model of the role's workers from `[roles.<role>] model`; null when the role sets none, so fold's default for the role applies, and for the main agent Claude Code's own choice.
     #[schema(required = true, example = "sonnet")]
     pub model: Option<String>,
-    /// The effort fold passes at each launch of the role's workers, from `[roles.<role>] effort`; null when the role sets none, so the runtime's own default applies.
+    /// The effort fold passes at each launch of the role's workers, from `[roles.<role>] effort`; null when the role sets none, so a Claude Code worker runs at Claude Code's own default, and an omp worker at medium when its model lists that level, else at omp's own default.
     #[schema(required = true)]
     pub effort: Option<WorkerEffort>,
 }
@@ -701,7 +701,7 @@ pub struct RoleSettingsChange {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required = true)]
     pub model: Option<String>,
-    /// Null passes no effort, so the runtime's own default applies. Left out together with `expected_effort`, the role keeps the effort the file has.
+    /// Null sets no effort for the role, so a Claude Code worker runs at Claude Code's own default, and an omp worker at medium when its model lists that level, else at omp's own default. Left out together with `expected_effort`, the role keeps the effort the file has.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<WorkerEffort>, required = false)]
     pub effort: Option<Option<WorkerEffort>>,

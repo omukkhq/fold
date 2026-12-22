@@ -27,7 +27,7 @@ fn protocol_text(frame: Option<&str>, tool: Option<&str>) -> String {
         (None, _) => "before omp sent a frame".to_owned(),
     };
     format!(
-        "fold's omp adapter stopped {last}: omp sent something the adapter does not accept. omp's own error output is in omp-stderr.log in the worker's folder; restart this worker to run it again."
+        "fold's omp adapter stopped {last}: omp sent something the adapter does not accept. omp's own error output is in omp-stderr.log in the worker's folder; message this worker to resume it in its session, or restart it in a new session."
     )
 }
 
@@ -214,7 +214,9 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("omp-stderr.log") && !text.contains("login"),
+            text.contains("omp-stderr.log")
+                && text.contains("resume it in its session")
+                && !text.contains("login"),
             "{text}"
         );
         assert!(failed(Some("closed"), None).contains("after omp's output ended"));

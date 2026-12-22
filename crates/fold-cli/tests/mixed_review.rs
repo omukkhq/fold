@@ -87,6 +87,10 @@ if args == ['models', '--json', '--no-extensions', '--config', 'offline.yml']:
     window = home / 'omp-window'
     if window.exists():
         listed['contextWindow'] = int(window.read_text())
+    # A test of fold's default effort lists the model's thinking levels.
+    thinking = home / 'omp-thinking'
+    if thinking.exists():
+        listed['thinking'] = thinking.read_text().split()
     print(json.dumps({'models': [listed]}))
     sys.exit()
 
@@ -544,6 +548,7 @@ main_seat = worker and prompt.startswith('# Main agent')
 
 send('ready', protocolVersion=1, supportedProtocolVersions=[1, 2],
      maxFrameBytes=1 << 20, maxReassembledFrameBytes=64 << 20)
+level = None
 while True:
     req = receive()
     cmd = req['type']
@@ -564,6 +569,11 @@ while True:
         respond(req, cancelled=False, sessionId=session, resumed=resumed)
     elif cmd == 'set_event_filter':
         respond(req, events=req['events'])
+    elif cmd == 'set_thinking_level':
+        level = req['level']
+        with (home / 'thinking-levels').open('a') as levels:
+            levels.write(level + '\n')
+        respond(req)
     elif cmd == 'set_host_tools':
         tools = req['tools']
         names = [t['name'] for t in tools]
@@ -603,7 +613,8 @@ while True:
         respond(req, sessionId=session, dumpTools=[t for t in tools if t['name'] != 'search'], isSettled=True,
                 hasPendingAsyncWork=False, queuedMessageCount=0, autoCompactionEnabled=False,
                 model=dict(provider=provider, id=model, api='openai-codex-responses',
-                           baseUrl='https://chatgpt.com/backend-api'))
+                           baseUrl='https://chatgpt.com/backend-api'),
+                **({'thinkingLevel': level} if level else {}))
     elif cmd == 'get_session_stats':
         saved.write_text(str(count))
         respond(req, sessionId=session, tokens=usage(count), cost=count/1000)
@@ -1903,6 +1914,11 @@ async fn a_person_continues_an_omp_task_worker_with_its_role_settings() {
         }
     })
     .await;
+    assert!(
+        worker(&view, "builder")["route"].get("effort").is_none(),
+        "a model that lists no thinking level runs at omp's own default"
+    );
+    assert!(!run.home.join("thinking-levels").exists());
     let session = worker(&view, "builder")["session_id"].clone();
     let response = run
         .api
@@ -1917,6 +1933,25 @@ async fn a_person_continues_an_omp_task_worker_with_its_role_settings() {
         .await
         .unwrap();
     assert!(response.is_success(), "{response:?}");
+}
+
+/// An omp task worker whose role sets no effort runs at fold's default effort, medium, when its model lists that level, and its route records that effort, so the cost and the route show what ran.
+#[tokio::test]
+async fn an_omp_task_worker_without_an_effort_runs_and_records_medium_when_its_model_lists_it() {
+    let run = building_with("build", &[("omp-thinking", "low medium high")]).await;
+    let view = eventually(WAIT, async || {
+        let errors = run.errors();
+        assert!(errors.is_empty(), "{errors}");
+        fs::read_to_string(run.home.join("worker-v1")).map_err(|_| ())?;
+        Ok::<_, ()>(get(&run.api, "/workers").await)
+    })
+    .await;
+    assert_eq!(worker(&view, "builder")["route"]["effort"], "medium");
+    let levels = fs::read_to_string(run.home.join("thinking-levels")).unwrap();
+    assert!(
+        !levels.is_empty() && levels.lines().all(|level| level == "medium"),
+        "{levels}"
+    );
 }
 
 /// A message that comes while the omp task worker's turn runs keeps that turn going once, as Claude Code's Stop hook does: omp gets one more prompt, and fold counts one turn.

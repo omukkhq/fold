@@ -269,7 +269,7 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
             "omp does not run the role's model at the role's effort for the selected login: choose an effort that `omp models` lists for the model, or another model, in Settings → Agents, then message the worker to resume it",
         ),
         OMP_PROTOCOL => Some(
-            "fold's omp adapter refused what omp sent: read the worker's last error and omp-stderr.log in its folder, then restart the worker; the restart runs it again in its session",
+            "fold's omp adapter refused what omp sent: read the worker's last error and omp-stderr.log in its folder, then message the worker to resume it in its session, or restart it in a new session",
         ),
         OMP_UNSUPPORTED => Some(
             "install omp 19.8.2 or later on the host PATH, then message the worker to resume it",
@@ -716,8 +716,9 @@ mod tests {
         assert!(needs_restart(CLAUDE_PERMISSION_MODE));
         assert!(!needs_restart(OMP_PROTOCOL));
         assert!(
-            restart_hint(OMP_PROTOCOL)
-                .is_some_and(|hint| hint.contains("omp-stderr.log") && !hint.contains("login"))
+            restart_hint(OMP_PROTOCOL).is_some_and(|hint| hint.contains("omp-stderr.log")
+                && hint.contains("message the worker to resume it in its session")
+                && !hint.contains("login"))
         );
         assert!(
             restart_hint(CLAUDE_PERMISSION_MODE)

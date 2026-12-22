@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use fold_core::accounts::{AccountName, AccountStamp};
 use fold_core::config::{RoleSettings, Runtime};
+use fold_core::effort::Effort;
 use fold_core::events::types;
 use fold_core::experiments::Setting;
 use fold_core::roles::{
@@ -30,6 +31,7 @@ use super::{
 };
 use crate::services::agents::accounts::lifecycle::LoginKey;
 use crate::services::agents::claude::effort_supported;
+use crate::services::agents::workers::account::omp_levels;
 use crate::services::agents::workers::code_of;
 use crate::services::agents::workers::new_session;
 use crate::services::agents::{AgentError, Told, accounts};
@@ -152,18 +154,23 @@ impl Supervisor {
         // The arm's value applies to this launch only; the project's config stays as it is.
         let mut arm_settings = role_settings.clone();
         arm_settings.effort = role_effort;
+        // An arm whose effort is the runtime's own default runs without fold's default for omp, so the experiment's two arms differ.
+        let mut arm_effort = false;
         match launch_arm
             .as_ref()
             .and_then(|arm| arm.variable.setting(&arm.value, runtime))
         {
-            Some(Setting::Effort(effort)) => arm_settings.effort = effort,
+            Some(Setting::Effort(effort)) => {
+                arm_settings.effort = effort;
+                arm_effort = true;
+            }
             Some(Setting::CacheTtl(ttl)) => settings.cache_ttl = ttl,
             None => {}
         }
         // Every Claude Code launch but the supervised main's turns the advisor tool off, so the route records that its turns made no advisor call.
         let advisor_disabled = runtime == Runtime::Claude && row.role != Role::Main;
         // The route records only an effort the launch passes: a Claude Code too old for `--effort` runs at its own default.
-        let effort = arm_settings.effort.filter(|effort| {
+        let mut effort = arm_settings.effort.filter(|effort| {
             effort.accepted(runtime)
                 && (runtime == Runtime::Omp || effort_supported(launcher.claude_version))
         });
@@ -194,6 +201,9 @@ impl Supervisor {
                     return Ok(None);
                 }
             };
+            if effort.is_none() && !arm_effort {
+                effort = self.omp_default_effort(&binding, model).await;
+            }
             let destination = agents::routes::destination(self.inner.store.read(), row.id).await?;
             (Some(binding), Some(seat), pin, destination)
         } else {
@@ -765,6 +775,32 @@ impl Supervisor {
             .await?;
         self.inner.bus.publish(buffer);
         Ok(failed)
+    }
+
+    /// fold's effort for an omp launch whose role and experiment arm name none: [`Effort::OMP_DEFAULT`] when omp lists it for `model` under `binding`'s login, so the launch passes it and the route records the effort that runs. A model that lists no such level, or a list that cannot be read, leaves none, and omp runs at its own default.
+    async fn omp_default_effort(
+        &self,
+        binding: &accounts::omp::Binding,
+        model: Option<&str>,
+    ) -> Option<Effort> {
+        let levels = omp_levels(
+            self.accounts_dir().as_deref(),
+            binding.profile.as_deref(),
+            model?,
+        )
+        .await;
+        match levels {
+            Ok(levels) => levels
+                .filter(|levels| Effort::OMP_DEFAULT.listed(levels))
+                .map(|_| Effort::OMP_DEFAULT),
+            Err(error) => {
+                tracing::info!(
+                    code = error.code(),
+                    "an omp launch without an effort runs at omp's own default, as omp's levels for its model cannot be read"
+                );
+                None
+            }
+        }
     }
 
     /// Whether the fld binary that a worker's MCP configuration starts is there.

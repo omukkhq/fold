@@ -244,9 +244,6 @@ pub(crate) struct Args {
     /// The thinking level the worker runs at; the model must list it
     #[arg(long, value_parser = parse_effort)]
     effort: Option<Effort>,
-    /// The thinking level the worker runs at without `--effort` when the model lists it; a model that does not list it runs at omp's own default
-    #[arg(long, value_parser = parse_effort, conflicts_with = "effort")]
-    default_effort: Option<Effort>,
 }
 
 fn parse_effort(text: &str) -> std::result::Result<Effort, String> {
@@ -487,23 +484,16 @@ struct Native {
     priced: bool,
     /// The model's context window that omp's catalog lists, which each turn reports for the hand-off point.
     window: Option<u64>,
+    /// The copy of omp's stderr into its log file, which reads omp's last lines only after omp ended.
+    stderr: Option<tokio::task::JoinHandle<()>>,
 }
 
-/// The effort a launch runs at: the one fold set, else `default` when the model lists it, else none, so omp's own default applies.
-fn effective_effort<S: AsRef<str>>(
-    set: Option<Effort>,
-    default: Option<Effort>,
-    levels: &[S],
-) -> Option<Effort> {
-    set.or_else(|| default.filter(|effort| effort.listed(levels)))
-}
-
-/// Whether the login's own catalog lists the model, whether omp knows its price, the model's context window there and the thinking levels it lists. A model omp does not list never starts, and neither does one that does not list the effort: omp would run it at another level.
+/// Whether the login's own catalog lists the model, whether omp knows its price, and the model's context window there. A model omp does not list never starts, and neither does one that does not list the effort: omp would run it at another level.
 async fn listed(
     binding: &Binding,
     model: &str,
     effort: Option<Effort>,
-) -> Result<(bool, Option<u64>, Vec<String>)> {
+) -> Result<(bool, Option<u64>)> {
     let models = omp::catalog(binding.profile.as_deref())
         .await
         .map_err(|_| Failure::Protocol)?;
@@ -517,7 +507,6 @@ async fn listed(
     Ok((
         found.priced(),
         found.context_window.filter(|window| *window > 0),
-        found.thinking.clone(),
     ))
 }
 
@@ -537,12 +526,7 @@ impl Native {
         tokio::task::spawn_blocking(move || configure(&at, &config))
             .await
             .map_err(|_| Failure::Protocol)??;
-        let (priced, window, levels) = listed(&binding, &model, route.effort()).await?;
-        let route = route.clone().with_effort(effective_effort(
-            route.effort(),
-            args.default_effort,
-            &levels,
-        ));
+        let (priced, window) = listed(&binding, &model, route.effort()).await?;
         let mut child = omp::command(&binding)
             .await
             .map_err(|_| Failure::Protocol)?
@@ -578,9 +562,10 @@ impl Native {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        if let Some(stderr) = child.stderr.take() {
-            stderr_log::keep(stderr, args.worker_dir()?);
-        }
+        let stderr = match child.stderr.take() {
+            Some(stderr) => Some(stderr_log::keep(stderr, args.worker_dir()?)),
+            None => None,
+        };
         let reader = BufReader::new(child.stdout.take().ok_or(Failure::Protocol)?);
         let mut rpc = Rpc::new(
             reader,
@@ -598,6 +583,7 @@ impl Native {
             usage,
             priced,
             window,
+            stderr,
         })
     }
 
@@ -732,14 +718,19 @@ impl Native {
             self.rpc.close(abort).await;
             self.child.wait().await
         };
-        match timeout(DRAIN, closing).await {
+        let closed = match timeout(DRAIN, closing).await {
             Ok(Ok(status)) if status.success() => Ok(()),
             Ok(_) => Err(invalid()),
             Err(_) => {
                 self.child.kill().await?;
                 Err(invalid())
             }
+        };
+        // The adapter's runtime ends with the adapter and would cancel the copy before it wrote what omp wrote last.
+        if let Some(copy) = self.stderr.take() {
+            let _ = timeout(DRAIN, copy).await;
         }
+        closed
     }
 }
 
@@ -1010,26 +1001,6 @@ async fn supervise(args: &Args) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_worker_without_an_effort_runs_at_folds_default_only_when_its_model_lists_it() {
-        let codex = ["low", "medium", "high", "xhigh", "max"];
-        let none: [&str; 0] = [];
-        assert_eq!(
-            effective_effort(None, Some(Effort::OMP_DEFAULT), &codex),
-            Some(Effort::Medium)
-        );
-        assert_eq!(
-            effective_effort(Some(Effort::Low), Some(Effort::OMP_DEFAULT), &codex),
-            Some(Effort::Low)
-        );
-        assert_eq!(
-            effective_effort(None, Some(Effort::OMP_DEFAULT), &none),
-            None,
-            "a model without levels runs at omp's own default"
-        );
-        assert_eq!(effective_effort(None, None, &codex), None);
-    }
 
     #[test]
     fn rejects_an_unpinned_or_truncated_supervisor_turn_and_stops_at_abort() {

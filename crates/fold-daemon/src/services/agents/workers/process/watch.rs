@@ -130,7 +130,9 @@ impl Supervisor {
     /// A process the daemon lets go of at its stop changes no row: the interrupted turn's result would make a working worker look idle, and the next start resumes the worker by the state it had.
     async fn on_line(&self, process: &Process, line: &str, detached: bool, usage: &mut TurnUsage) {
         let decoded = match process.runtime {
-            Runtime::Claude => claude::decode(line, process.resumed, usage).map_err(|_| ()),
+            Runtime::Claude => {
+                claude::decode(line, process.resumed, process.confined, usage).map_err(|_| ())
+            }
             Runtime::Omp => super::super::output::omp::decode(
                 line,
                 process.resumed,

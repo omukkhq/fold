@@ -14,8 +14,11 @@ pub(super) const OLDER: &str = "omp-stderr.1.log";
 const LIMIT: u64 = 64 * 1024;
 
 /// Copies `stderr` into [`FILE`] in `dir` in a task of its own until omp closes it. The file of the previous process becomes [`OLDER`]. A file that cannot be written stops the copy, never the worker, and the pipe is drained to its end, so omp never blocks on a full pipe.
-pub(super) fn keep(stderr: impl AsyncRead + Unpin + Send + 'static, dir: PathBuf) {
-    tokio::spawn(copy(stderr, dir, LIMIT));
+pub(super) fn keep(
+    stderr: impl AsyncRead + Unpin + Send + 'static,
+    dir: PathBuf,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(copy(stderr, dir, LIMIT))
 }
 
 async fn copy(mut stderr: impl AsyncRead + Unpin, dir: PathBuf, limit: u64) {

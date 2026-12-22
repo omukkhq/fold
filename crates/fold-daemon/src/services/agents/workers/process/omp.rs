@@ -430,7 +430,9 @@ impl Supervisor {
         if resume {
             command.arg("--resume");
         }
-        command.args(effort_args(effort));
+        if let Some(effort) = effort {
+            command.arg("--effort").arg(effort.as_str());
+        }
         Ok((command, fingerprint))
     }
 
@@ -562,28 +564,9 @@ pub(super) fn control(command: Control) -> Result<String, serde_json::Error> {
     })
 }
 
-/// The adapter's arguments for the launch's `effort`: the effort the role or the experiment arm set, which the model must list, or else fold's default for omp, which applies only when the model lists it, so omp never runs a worker at its own default of `high` unseen.
-fn effort_args(effort: Option<fold_core::effort::Effort>) -> [&'static str; 2] {
-    match effort {
-        Some(effort) => ["--effort", effort.as_str()],
-        None => [
-            "--default-effort",
-            fold_core::effort::Effort::OMP_DEFAULT.as_str(),
-        ],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn an_omp_launch_passes_the_set_effort_or_folds_default() {
-        use fold_core::effort::Effort;
-        assert_eq!(effort_args(Some(Effort::Low)), ["--effort", "low"]);
-        assert_eq!(effort_args(Some(Effort::Max)), ["--effort", "max"]);
-        assert_eq!(effort_args(None), ["--default-effort", "medium"]);
-    }
 
     fn agent() -> AgentName {
         AgentName::parse("inspector").unwrap()
