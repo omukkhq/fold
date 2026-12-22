@@ -165,6 +165,7 @@ async fn a_panicking_write_rolls_back_and_frees_the_writer() {
 }
 
 /// SQLite rolls a transaction back by itself on errors such as `SQLITE_FULL` when the disk fills; the `ROLLBACK` in the body stands in for that rollback. The writer must still take the next write.
+#[cfg(test)]
 async fn the_writer_takes_writes_after_sqlite_rolled_back_by_itself(ok: bool) {
     let (_dir, _paths, store) = open().await;
     let lost = store
