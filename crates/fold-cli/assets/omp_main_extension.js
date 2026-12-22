@@ -21,7 +21,7 @@ export default function fold(pi) {
     );
   }
   if (typeof pi.on !== "function" || typeof pi.sendMessage !== "function") {
-    throw new Error("this omp has no extension events or messages; install omp 19.8.6 or later");
+    throw new Error("this omp has no extension events or messages; install omp 19.8.9 or later");
   }
   const fld = env.FOLD_OMP_FLD;
   const inbox = env.FOLD_OMP_INBOX;

@@ -52,8 +52,8 @@ impl From<&claude::ClaudeArgs> for OmpArgs {
     }
 }
 
-/// The oldest omp whose extension events, MCP settings and session flags the main window was checked against. A later release is accepted.
-const MIN_OMP: (u32, u32, u32) = (19, 8, 6);
+/// The oldest omp whose extension events, MCP settings, session flags and `PI_SHELL_PREFIX`, through which the agent's shell gets the person's environment, the main window was checked against. A later release is accepted.
+const MIN_OMP: (u32, u32, u32) = (19, 8, 9);
 
 /// fold's extension of the main window, which `fld omp` writes into the project's fold folder at each start and omp loads with `--trusted-extension`.
 const EXTENSION: &str = include_str!("../assets/omp_main_extension.js");
@@ -177,6 +177,7 @@ const TERMINAL_VARS: [&str; 15] = [
 fn overlay(theme: &serde_json::Map<String, Value>) -> Value {
     let mut overlay = json!({
         "mcp": {"shared": false, "namespaceThreshold": 0, "enableProjectConfig": false},
+        // Without cross-instance messages omp starts no daemon of its own for the window, which would outlive the window with the window's environment.
         "task": {"crossInstance": false, "peerMessaging": false},
         "collab": {"autoStart": "off"},
         "input": {"continueShortcuts": []},
@@ -1017,6 +1018,21 @@ mod tests {
             assert_eq!(error.code(), codes::INVALID_REQUEST, "{other:?}");
             assert!(error.hint().unwrap().contains("anthropic/<id>"));
         }
+    }
+
+    #[test]
+    fn an_omp_older_than_the_checked_one_is_refused_with_both_versions() {
+        let old = omp_refused(Some((19, 8, 6)));
+        assert_eq!(old.code(), Some(codes::INVALID_CONFIG));
+        assert!(
+            old.to_string().contains("omp 19.8.6 is older than 19.8.9"),
+            "{old}"
+        );
+        assert_eq!(
+            old.hint(),
+            Some("install omp 19.8.9 or later, so that omp is on your PATH")
+        );
+        assert!(omp_refused(None).hint().unwrap().contains("19.8.9"));
     }
 
     #[test]

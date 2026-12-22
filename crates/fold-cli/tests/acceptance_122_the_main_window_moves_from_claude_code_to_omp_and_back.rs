@@ -29,7 +29,7 @@ mkdir -p "$folder" && : > "$folder/$session.jsonl"
 
 /// A stand-in for `omp`: it prints its version, the person's theme settings when fold reads them, and otherwise its arguments, its folder, the shell text of its bash tool in hex, and the rest of its environment, one per line.
 const FAKE_OMP: &str = r#"#!/bin/sh
-if [ "$1" = "--version" ]; then printf 'omp/19.8.6\n'; exit 0; fi
+if [ "$1" = "--version" ]; then printf 'omp/19.8.9\n'; exit 0; fi
 if [ "$1" = "config" ]; then printf '{"theme.dark":{"value":"dracula","type":"string"},"compaction.enabled":{"value":false}}\n'; exit 0; fi
 for arg in "$@"; do printf 'arg %s\n' "$arg"; done
 printf 'cwd %s\n' "$(pwd -P)"
