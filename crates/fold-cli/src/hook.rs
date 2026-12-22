@@ -389,13 +389,26 @@ fn stop(
     carried: &mut Option<Carried>,
 ) -> Result<Option<Value>, String> {
     let mut config = None;
-    let (decision, delivered) =
-        stop_answer(&input()?, agent, shared_project::caller_uid(), |body| {
-            let running = ClientConfig::running(socket(options, &Dirs::from_env())?);
-            let answer = exchange(running.clone(), ANSWER_TIMEOUT, STOP_ROUTE, body);
-            config = Some(running);
-            answer
-        })?;
+    let input = input()?;
+    let uid = shared_project::caller_uid();
+    let send = |body: &Value| {
+        let running = ClientConfig::running(socket(options, &Dirs::from_env())?);
+        let answer = exchange(running.clone(), ANSWER_TIMEOUT, STOP_ROUTE, body);
+        config = Some(running);
+        answer
+    };
+    let (decision, delivered) = if options.runtime == Runtime::Omp {
+        omp::stop_answer(
+            &input,
+            agent,
+            uid,
+            messaging(crate::mcp::OMP_INBOX_ENV).as_deref(),
+            |body| ask_main_role(options, body),
+            send,
+        )?
+    } else {
+        stop_answer(&input, agent, uid, send)?
+    };
     if let (Some(body), Some(config)) = (delivered, config) {
         *carried = Some(Carried { config, body });
     }

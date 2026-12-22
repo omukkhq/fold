@@ -269,6 +269,25 @@ fn block(reason: &str) -> Value {
     json!({"block": true, "reason": reason})
 }
 
+/// The stop of the omp main window for the user `caller_uid`: nothing for a window that lost the main role, whose fold tools refuse every call, so the agent's unread messages neither keep the lost window going nor count as delivered to it, and stay with the new main session. `role` asks whether the window with the inbox `inbox` lost the role; a question that gets no answer lets the stop go on. Every other stop is the Stop hook's [`super::stop_answer`] with `send`.
+pub(super) fn stop_answer(
+    input: &Value,
+    agent: &str,
+    caller_uid: u32,
+    inbox: Option<&str>,
+    role: impl FnOnce(&Value) -> Result<Value, String>,
+    send: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<(Option<Value>, Option<Value>), String> {
+    match main_role_lost_at(input, agent, caller_uid, inbox, role) {
+        Ok(Some(_)) => return Ok((None, None)),
+        Ok(None) => {}
+        Err(code) => {
+            let _ = report_failure("stop", &code);
+        }
+    }
+    super::stop_answer(input, agent, caller_uid, send)
+}
+
 /// The compaction of the omp main window: `{"context": …}`, the newest main hand-off note with the instruction to keep its decisions, which the extension gives the summary and the session's next turn; nothing for a window without a session record or without a note.
 pub(super) fn pre_compact(options: &HookOptions, agent: &str) -> Result<Option<Value>, String> {
     let input = input()?;
@@ -409,6 +428,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(unanswered, None);
+    }
+
+    #[test]
+    fn a_window_that_lost_the_role_takes_no_unread_message_at_its_stop() {
+        let (_dir, root) = project();
+        let input = json!({"cwd": root, "stop_hook_active": false});
+        let unread =
+            |_: &Value| Ok(json!({"unread": 1, "reason": "1 unread", "messages": ["m-3"]}));
+        let uid = shared_project::caller_uid();
+        let lost = stop_answer(
+            &input,
+            "main",
+            uid,
+            Some("/run/inbox.sock"),
+            |_| Ok(json!({"lost": true, "lost_at": 1_790_000_000_000_i64})),
+            |_| panic!("a lost window never asks for the unread messages"),
+        )
+        .unwrap();
+        assert_eq!(lost, (None, None));
+        for role in [not_lost as fn(&Value) -> Result<Value, String>, |_| {
+            Err(codes::DAEMON_UNREACHABLE.to_owned())
+        }] {
+            let (decision, delivered) =
+                stop_answer(&input, "main", uid, Some("/run/inbox.sock"), role, unread).unwrap();
+            assert_eq!(
+                decision,
+                Some(json!({"decision": "block", "reason": "1 unread"}))
+            );
+            assert_eq!(delivered.unwrap()["messages"], json!(["m-3"]));
+        }
     }
 
     #[test]
