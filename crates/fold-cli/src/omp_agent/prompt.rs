@@ -40,16 +40,19 @@ pub(super) fn compose(
     prompt
 }
 
+/// What every omp worker's prompt says about omp's own working directory: omp names its private session folder as the working directory, and a relative path or a path built from it reaches no project file.
+pub(super) const SESSION_FOLDER_NOTE: &str = "The working directory that omp names for you is omp's private session folder, not a project folder: never build a path from it or give a relative path. Your shell and file tools work only with the absolute paths this part gives.";
+
 /// The part that names the worker's folders by their absolute paths. The supervised main works in the project folder without a start folder, and writes only in its main workspace.
 fn folders(root: &Path, start: Option<&Path>) -> String {
     let root = root.display();
     match start {
         Some(start) => format!(
-            "# Your folders\n\nThe project folder, fold main, is `{root}`; you only read it. Your start folder is `{start}`. Your workspaces are below `{root}/{WS_DIR}/`: fold's results, such as those of create_workspace and get_workspace, give a workspace's path relative to the project folder, so the workspace `{WS_DIR}/t-12` is `{root}/{WS_DIR}/t-12`. Give every path of `read_file`, `glob`, `grep`, `write_file` and `edit_file`, and the `cwd` of `bash`, as an absolute path.\n",
+            "# Your folders\n\nThe project folder, fold main, is `{root}`; you only read it. Your start folder is `{start}`. Your workspaces are below `{root}/{WS_DIR}/`: fold's results, such as those of create_workspace and get_workspace, give a workspace's path relative to the project folder, so the workspace `{WS_DIR}/t-12` is `{root}/{WS_DIR}/t-12`. Give every path of `read_file`, `glob`, `grep`, `write_file` and `edit_file`, and the `cwd` of `bash`, as an absolute path. {SESSION_FOLDER_NOTE}\n",
             start = start.display()
         ),
         None => format!(
-            "# Your folders\n\nThe project folder, fold main, is `{root}`; your file tools only read it, and your shell runs there unless you give it another `cwd` below it. You write files only in your main workspace below `{root}/{WS_DIR}/`: open_main_workspace gives its path relative to the project folder, so the workspace `{WS_DIR}/main` is `{root}/{WS_DIR}/main`. Give every path of `read_file`, `glob`, `grep`, `write_file` and `edit_file`, and the `cwd` of `bash`, as an absolute path.\n"
+            "# Your folders\n\nThe project folder, fold main, is `{root}`; your file tools only read it, and your shell runs there unless you give it another `cwd` below it. You write files only in your main workspace below `{root}/{WS_DIR}/`: open_main_workspace gives its path relative to the project folder, so the workspace `{WS_DIR}/main` is `{root}/{WS_DIR}/main`. Give every path of `read_file`, `glob`, `grep`, `write_file` and `edit_file`, and the `cwd` of `bash`, as an absolute path. {SESSION_FOLDER_NOTE}\n"
         ),
     }
 }
@@ -186,6 +189,15 @@ mod tests {
             ) < at(&prompt, OMP_TOOL_NOTE)
         );
         assert!(prompt.ends_with(&folders(Path::new(ROOT), Some(Path::new(START)))));
+    }
+
+    #[test]
+    fn every_seat_hears_that_omps_working_directory_is_no_project_folder() {
+        for start in [Some(Path::new(START)), None] {
+            let part = folders(Path::new(ROOT), start);
+            assert!(part.contains(SESSION_FOLDER_NOTE), "{part}");
+        }
+        assert!(SESSION_FOLDER_NOTE.contains("not a project folder"));
     }
 
     #[test]

@@ -103,10 +103,10 @@ impl Seat {
     }
 
     /// The options that give omp the seat's system prompt.
-    fn prompt(&self) -> [&std::ffi::OsStr; 2] {
+    fn prompt(&self) -> [std::ffi::OsString; 2] {
         match self {
-            Self::Reviewer(_) => ["--system-prompt".as_ref(), review::PROMPT.as_ref()],
-            Self::Worker(_, file) => ["--append-system-prompt".as_ref(), file.as_os_str()],
+            Self::Reviewer(tools) => ["--system-prompt".into(), tools.system_prompt().into()],
+            Self::Worker(_, file) => ["--append-system-prompt".into(), file.clone().into()],
         }
     }
 

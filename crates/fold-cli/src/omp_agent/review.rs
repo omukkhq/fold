@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fold_core::layout::START_DIR_ENV;
@@ -20,6 +20,16 @@ On every review (including after a restart or revision) first call get_proposal(
 Only after receiving and reviewing all the diffs, submit your own verdict with submit_review(id,version,verdict,body) in a separate response without any other tool calls. Use request_changes for verified defects introduced here, missing agreed work or mismatched intent. Rank blockers first and give file:line, evidence, impact and the needed fix. Do not block on taste or unrelated preexisting issues. Approve with approve only after completing the review; explain what you checked. Never guess at missing evidence or duplicate a decision. If a necessary product decision is missing, ask the humans through send_message with asks_human=true. A text response is not a verdict. Stop after a successful submission, fix or question.\n\
 Fix a verified defect yourself, in place of request_changes, only when the task's agreed scope settles the fix and it needs no new product decision: a bug in the proposal's own code, wrong docs, comments or texts, a broken project rule or a missing test of what the proposal adds. After reading every diff, call create_review_checkout(id,version): your checkout is the folder at its path below the project folder, and it is the only folder you may change. Read with read_file, glob and grep, and change files there with edit_file or write_file, always with absolute paths. A batch checkout (review-rb-) is never edited. Run only the narrow tests of your fix with bash, with the checkout's absolute path as cwd. Then call submit_review_fix(id,version,fixes,checks,intent): each changed file once with its reason, in checks the commands you ran with their results and which checks fold runs, and the intent of the fixed version as a whole, from the intent you read with your fix in its summary and part. Then stop without a verdict: fold gives you the fixed version in a new turn, where you review it like any version and approve it with submit_review.";
 
+/// [`PROMPT`] with the part that names the reviewer's folders.
+fn folders_prompt(root: &Path, start: &Path) -> String {
+    let root = root.display();
+    format!(
+        "{PROMPT}\n\n# Your folders\n\nThe project folder, fold main, is `{root}`; you only read it. Your start folder is `{start}`. create_review_checkout gives your checkout's path relative to the project folder, so the checkout `.fold/ws/review-p-12` is `{root}/.fold/ws/review-p-12`. Give every path of `read_file`, `glob`, `grep`, `write_file` and `edit_file`, and the `cwd` of `bash`, as an absolute path. {}\n",
+        super::prompt::SESSION_FOLDER_NOTE,
+        start = start.display()
+    )
+}
+
 /// The reviewer seat's tools: the daemon's review and message tools, bound to one proposal and the version the supervisor's turn names; the file tools, which read its review checkout as their own workspace and write only where the daemon confirms the checkout is the reviewer's, as Claude Code's hook does; and the shell, with the checks of a Claude Code reviewer's shell, which runs in that checkout or in the start folder.
 pub(super) struct Tools {
     fold: Connection,
@@ -29,6 +39,8 @@ pub(super) struct Tools {
     shell: shell::Shell,
     /// The project folder, the adapter's working directory.
     root: PathBuf,
+    /// The reviewer's start folder, where its shell runs without a `cwd`.
+    start: PathBuf,
 }
 
 /// What the reviewer's shell needs from the adapter's arguments.
@@ -38,6 +50,11 @@ pub(super) struct Shell<'a> {
 }
 
 impl Tools {
+    /// The reviewer's system prompt: [`PROMPT`] and its folders by their absolute paths.
+    pub(super) fn system_prompt(&self) -> String {
+        folders_prompt(&self.root, &self.start)
+    }
+
     /// Connects to fold. The project folder is the adapter's working directory, and the start folder comes from the worker's environment, as the daemon set both.
     pub(super) async fn connect(
         agent: &str,
@@ -60,7 +77,12 @@ impl Tools {
         })
         .await
         .map_err(|_| Error)?;
-        let shell = shell::Shell::new(start, tmp, launch.run_tag.to_owned(), launch.deny.to_vec());
+        let shell = shell::Shell::new(
+            start.clone(),
+            tmp,
+            launch.run_tag.to_owned(),
+            launch.deny.to_vec(),
+        );
         let (fold, listed) = Connection::open(agent).await?;
         let mut host = Self {
             fold,
@@ -69,6 +91,7 @@ impl Tools {
             files,
             shell,
             root,
+            start,
         };
         host.recheck(version).await?;
         Ok(host)
@@ -498,6 +521,32 @@ mod tests {
     use rmcp::model::ContentBlock;
 
     use super::*;
+
+    #[test]
+    fn the_reviewers_prompt_names_its_folders_and_that_omps_working_directory_is_no_project_folder()
+    {
+        let prompt = folders_prompt(
+            Path::new("/srv/app"),
+            Path::new("/srv/app/.fold/workers/r/start"),
+        );
+        assert!(prompt.starts_with(PROMPT));
+        assert!(
+            prompt.contains("The project folder, fold main, is `/srv/app`"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("`/srv/app/.fold/ws/review-p-12`"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("`/srv/app/.fold/workers/r/start`"),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(super::super::prompt::SESSION_FOLDER_NOTE),
+            "{prompt}"
+        );
+    }
 
     fn listed() -> Vec<Tool> {
         let mut tools = fold_daemon::mcp::reviews::tools();
