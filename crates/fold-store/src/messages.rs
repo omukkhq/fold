@@ -1611,6 +1611,34 @@ pub async fn record_ask_notice(
     Ok(done.rows_affected() == 1)
 }
 
+/// Whether fold sent a person's message to `agent` on to `lead` at or after `since`, because `agent` could not start to answer it.
+pub async fn person_message_sent_on_to(
+    conn: &mut SqliteConnection,
+    agent: &AgentName,
+    lead: &AgentName,
+    since: Timestamp,
+) -> Result<bool, StoreError> {
+    let (agent, lead, since) = (agent.as_str(), lead.as_str(), since.as_millis());
+    let found = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM message_recipients r
+               JOIN messages m ON m.id = r.message_id
+               JOIN workers w ON w.id = r.worker_id
+               JOIN agents a ON a.id = w.agent_id
+               JOIN workers fw ON fw.id = r.forwarded_to
+               JOIN agents fa ON fa.id = fw.agent_id
+               WHERE a.name = ?1 AND fa.name = ?2 AND m.sender_kind = 'human'
+                 AND r.forwarded_at >= ?3
+           ) AS "found!: bool""#,
+        agent,
+        lead,
+        since
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(found)
+}
+
 /// The open asks of `agent` to the humans, by the rule of the `open_human_questions` view, that fold's notice of no answer told it of, in number order.
 pub async fn noticed_open_asks(
     conn: &mut SqliteConnection,

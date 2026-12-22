@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM message_recipients r\n               JOIN messages m ON m.id = r.message_id\n               JOIN workers w ON w.id = r.worker_id\n               JOIN agents a ON a.id = w.agent_id\n               JOIN workers fw ON fw.id = r.forwarded_to\n               JOIN agents fa ON fa.id = fw.agent_id\n               WHERE a.name = ?1 AND fa.name = ?2 AND m.sender_kind = 'human'\n                 AND r.forwarded_at >= ?3\n           ) AS \"found!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "found!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cf77ec54921a538e114493b8161b8f0942fd728a7def725a6beb04279cc0606a"
+}
