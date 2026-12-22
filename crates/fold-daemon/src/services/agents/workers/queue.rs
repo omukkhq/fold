@@ -1367,7 +1367,7 @@ impl AgentService {
                 if resumed.is_ok()
                     && let Some(worker) = self.relaunch_failed_on_files(&agent).await?
                 {
-                    return self.requeue(row, &worker).await;
+                    return self.requeue(row, &worker, true).await;
                 }
                 resumed
             }
@@ -1394,7 +1394,7 @@ impl AgentService {
                         if restarted.is_ok()
                             && let Some(worker) = self.relaunch_failed_on_files(&agent).await?
                         {
-                            return self.requeue(row, &worker).await;
+                            return self.requeue(row, &worker, true).await;
                         }
                         restarted
                     }
@@ -1406,7 +1406,7 @@ impl AgentService {
                     .await
                 {
                     Ok(started) if failed_on_files(&started.worker) => {
-                        return self.requeue(row, &started.worker).await;
+                        return self.requeue(row, &started.worker, false).await;
                     }
                     other => other.map(|_| ()),
                 }
@@ -1450,11 +1450,12 @@ impl AgentService {
         }
     }
 
-    /// Puts the queued start `row`, whose launch of `worker` failed on the worker files, back in the queue in its place, tells its starter, and holds the queue for the back-off of [`QueueRetries`].
+    /// Puts the queued start `row`, whose launch of `worker` failed on the worker files, back in the queue in its place with `worker.start_queued` by fold, which has `requeued: true` and `restart` when `row` ran as a restart or resume, tells its starter, and holds the queue for the back-off of [`QueueRetries`] before the event can start a pass.
     async fn requeue(
         &self,
         row: &QueuedStartRow,
         worker: &WorkerProcessRow,
+        restart: bool,
     ) -> Result<Ran, AgentError> {
         let now = self.clock.now();
         let why = match worker.failed_reason.as_deref() {
@@ -1464,9 +1465,30 @@ impl AgentService {
         let mut buffer = EventBuffer::new();
         self.store
             .write(async |tx| {
-                if agents::requeue_started(tx, row.id, worker.id).await?.is_none() {
+                let Some(id) = agents::requeue_started(tx, row.id, worker.id).await? else {
                     return Ok(());
-                }
+                };
+                let position = ordered(tx.conn())
+                    .await?
+                    .iter()
+                    .position(|waiting| waiting.id == id)
+                    .map_or(0, |at| at + 1);
+                let event = NewEvent::new(types::WORKER_START_QUEUED, EventActor::fold())?.data(
+                    json!({
+                        "role": row.role.as_str(),
+                        "area": row.area.as_ref().map(AreaName::as_str),
+                        "name": row.name,
+                        "tasks": ids(&row.tasks),
+                        "proposals": ids(&row.proposals),
+                        "plan": row.review_plan.map(|plan| plan.to_string()),
+                        "restart": restart,
+                        "priority": row.priority,
+                        "position": position,
+                        "resumes_session": row.resumes_session,
+                        "requeued": true,
+                    }),
+                )?;
+                buffer.append(tx, &event, now).await?;
                 if let Ok(by) = EventActor::parse(&row.queued_by) {
                     let text = format!(
                         "@{} could not start{}: {why}. Your start waits in the queue again in its place. fold tries it once it can write worker files, and after repeated failed launches only once a person starts or queues a worker.",
@@ -1487,8 +1509,9 @@ impl AgentService {
                 Ok::<_, AgentError>(())
             })
             .await?;
-        self.bus.publish(buffer);
+        // The hold comes before the event, whose pass would otherwise launch the next start.
         self.retries.note_launch_try(now, true);
+        self.bus.publish(buffer);
         tracing::warn!(agent = %worker.agent, "a queued worker start failed at launch on its files; it waits in the queue again");
         Ok(Ran::LaunchFailed)
     }

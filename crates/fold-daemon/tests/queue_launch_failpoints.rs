@@ -69,6 +69,20 @@ async fn queue(harness: &Harness) -> Vec<Value> {
         .clone()
 }
 
+/// The `worker.start_queued` events that fold wrote when it put a failed launch's start back in the queue.
+async fn requeued(harness: &Harness) -> Vec<Value> {
+    harness
+        .events()
+        .await
+        .into_iter()
+        .filter(|event| event.kind == "worker.start_queued" && event.data["requeued"] == true)
+        .map(|event| {
+            assert_eq!(event.actor, "fold", "{:?}", event.data);
+            event.data
+        })
+        .collect()
+}
+
 /// The workers `list_workers` shows, by name.
 async fn workers(harness: &Harness) -> Vec<Value> {
     harness.call(MAIN, "list_workers", json!({})).await["workers"]
@@ -143,6 +157,11 @@ async fn a_full_disk_holds_the_queued_starts_instead_of_failing_each_and_they_st
         .await;
     }
     assert_eq!(failed_reasons(&harness).await, [json!("disk_full")]);
+    let events = requeued(&harness).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["tasks"], json!(["T-2"]));
+    assert_eq!(events[0]["position"], 1);
+    assert_eq!(events[0]["restart"], false);
     assert!(
         harness
             .fold_messages(LEAD)
@@ -272,6 +291,10 @@ async fn a_queued_restart_that_fails_on_a_full_disk_waits_in_the_queue_again() {
         .await;
     }
     assert_eq!(failed_reasons(&harness).await, [json!("disk_full")]);
+    let events = requeued(&harness).await;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["name"], restarted.as_str());
+    assert_eq!(events[0]["restart"], true);
 
     fail::remove(FILES_WRITE);
     harness
