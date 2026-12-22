@@ -592,7 +592,7 @@ enum Ran {
     LaunchFailed,
 }
 
-/// Whether a start failed for a cause that passes, such as a config file that does not parse for a moment, a file system error, or a login that the host drains or disabled until an enable or another selection, so its queued start waits instead of dropping. A launch that fails on the worker files after the start's transaction, such as on a full disk, is such a cause too: [`AgentService::requeue`] puts its start back in the queue.
+/// Whether a start failed for a cause that passes, such as a config file that does not parse for a moment, a file system error, or a login that the host drains or disabled until an enable or another selection, so its queued start waits instead of dropping. A launch that fails on the worker files after the start's transaction, such as on a full disk, never reaches this check: the start succeeds with a failed worker, and [`AgentService::requeue`] puts it back in the queue.
 fn passing(error: &FoldError) -> bool {
     [
         codes::INVALID_CONFIG,
@@ -604,7 +604,7 @@ fn passing(error: &FoldError) -> bool {
     .contains(&error.code())
 }
 
-/// How many queued starts in a row may fail at launch on the worker files, each after a write check of the workers' folder passed, before the queue stops trying by itself until a person starts or queues a worker.
+/// How many queued starts in a row may fail at launch on the worker files after a write check of the workers' folder passed, following the first such failure, before the queue stops trying by itself until a person starts or queues a worker.
 pub const LAUNCH_FAILURES_MAX: u32 = 3;
 
 /// The longest wait between two tries of the queue after launches that failed on the worker files.
@@ -620,7 +620,7 @@ pub struct QueueRetries {
 /// The queue's hold after queued starts failed at launch on the worker files, such as on a full disk: the cause is the host's, so every waiting start would fail the same way.
 #[derive(Debug, Default)]
 struct LaunchHold {
-    /// The launches in a row that failed so; [`LAUNCH_FAILURES_MAX`] of them stop the tries.
+    /// The launches in a row that failed so after a write check passed, which every launch after the first failure follows; [`LAUNCH_FAILURES_MAX`] of them stop the tries.
     failures: u32,
     /// The tries since the first failure, launches and write checks, which set the back-off.
     tries: u32,
@@ -658,13 +658,13 @@ impl QueueRetries {
         hold.failures >= LAUNCH_FAILURES_MAX || hold.until.is_some_and(|until| now < until)
     }
 
-    /// Notes a try that failed at `now`, a launch with `launched`, and holds the queue for the next back-off: [`QUEUE_PASS_EVERY`], doubled for each try, at most [`LAUNCH_BACKOFF_MAX`].
+    /// Notes a try that failed at `now`, a launch with `launched`, and holds the queue for the next back-off: [`QUEUE_PASS_EVERY`], doubled for each try, at most [`LAUNCH_BACKOFF_MAX`]. The first failed launch had no write check before it, so it does not count toward [`LAUNCH_FAILURES_MAX`].
     fn note_launch_try(&self, now: Timestamp, launched: bool) {
         let mut hold = lock(&self.launch);
-        hold.tries = hold.tries.saturating_add(1);
-        if launched {
+        if launched && hold.tries > 0 {
             hold.failures = hold.failures.saturating_add(1);
         }
+        hold.tries = hold.tries.saturating_add(1);
         let doubled = QUEUE_PASS_EVERY.saturating_mul(1 << hold.tries.saturating_sub(1).min(16));
         hold.until = now.checked_add(doubled.min(LAUNCH_BACKOFF_MAX));
     }
@@ -1435,7 +1435,6 @@ impl AgentService {
         }
     }
 
-    /// Ends the waiting `row` without a worker for `reason` ([`drop_in_tx`]).
     /// Puts the queued start `row`, whose launch of `worker` failed on the worker files, back in the queue in its place, tells its starter, and holds the queue for the back-off of [`QueueRetries`].
     async fn requeue(
         &self,
@@ -1455,7 +1454,7 @@ impl AgentService {
                 }
                 if let Ok(by) = EventActor::parse(&row.queued_by) {
                     let text = format!(
-                        "@{} could not start{}: {why}. Your start waits in the queue again in its place, and fold tries it once it can write worker files.",
+                        "@{} could not start{}: {why}. Your start waits in the queue again in its place. fold tries it once it can write worker files, and after repeated failed launches only once a person starts or queues a worker.",
                         worker.agent,
                         work_text(&row.tasks, &row.proposals)
                     );
@@ -1489,6 +1488,7 @@ impl AgentService {
             .unwrap_or(false)
     }
 
+    /// Ends the waiting `row` without a worker for `reason` ([`drop_in_tx`]).
     async fn drop_start(
         &self,
         row: &QueuedStartRow,
@@ -1648,6 +1648,31 @@ mod tests {
 
     fn area(text: &str) -> AreaName {
         AreaName::parse(text).unwrap()
+    }
+
+    #[test]
+    fn the_queue_stops_after_three_launches_that_failed_although_the_write_check_passed() {
+        let retries = QueueRetries::default();
+        let later = |at: Timestamp| at.checked_add(LAUNCH_BACKOFF_MAX).unwrap();
+        // The first failed launch had no write check before it, so it holds the queue only for its back-off.
+        let mut at = Timestamp::from_millis(1_000).unwrap();
+        retries.note_launch_try(at, true);
+        assert!(retries.launch_failing());
+        assert!(retries.launch_held(at));
+        at = later(at);
+        assert!(!retries.launch_held(at));
+        retries.note_launch_try(at, false);
+        for _ in 1..LAUNCH_FAILURES_MAX {
+            at = later(at);
+            assert!(!retries.launch_held(at));
+            retries.note_launch_try(at, true);
+        }
+        assert!(!retries.launch_held(later(at)));
+        retries.note_launch_try(later(at), true);
+        assert!(retries.launch_held(later(later(at))));
+        retries.clear_launch_hold();
+        assert!(!retries.launch_failing());
+        assert!(!retries.launch_held(at));
     }
 
     #[test]

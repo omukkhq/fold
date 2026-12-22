@@ -242,14 +242,14 @@ pub const DISK_FULL: &str = "disk_full";
 /// The `worker.failed` reason of a worker whose files fold could not write for any cause but a full disk.
 pub const FILES: &str = "files";
 
-/// What a person does about a worker that failed with [`DISK_FULL`] or [`FILES`]; `None` for any other reason. fold keeps the start of a queued worker that failed so in the queue and tries it again once it can write a file in the workers' folder.
+/// What a person does about a worker that failed with [`DISK_FULL`] or [`FILES`]; `None` for any other reason. fold keeps the start of a queued worker that failed so in the queue and tries it again once it can write a file in the workers' folder, until repeated failed launches stop the tries until a person starts or queues a worker. A worker that failed so outside the queue, such as a lead or a resume, starts again only through a restart.
 pub fn files_hint(reason: &str) -> Option<&'static str> {
     match reason {
         DISK_FULL => Some(
-            "the disk or the quota that holds the project is full: free space on the host; fold starts the queued workers again by itself once it can write their files",
+            "the disk or the quota that holds the project is full: free space on the host. fold tries the queued worker starts again by itself once it can write their files, and after repeated failed launches only once a person starts or queues a worker; restart a worker that failed outside the queue",
         ),
         FILES => Some(
-            "fold could not write the worker's files in .fold/workers: check that folder's permissions and free space on the host; fold starts the queued workers again by itself once it can write there",
+            "fold could not write the worker's files in .fold/workers: check that folder's permissions and free space on the host. fold tries the queued worker starts again by itself once it can write there, and after repeated failed launches only once a person starts or queues a worker; restart a worker that failed outside the queue",
         ),
         _ => None,
     }
