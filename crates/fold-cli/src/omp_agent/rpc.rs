@@ -297,7 +297,7 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
             return Err(Failure::Protocol);
         }
         if let Some(effort) = self.route.effort {
-            self.call("set_thinking_level", json!({"level": effort.as_str()}))
+            self.call("set_thinking_level", json!({"level": effort.omp_level()}))
                 .await?;
         }
         self.state(session).await?;
@@ -334,7 +334,7 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
         if self
             .route
             .effort
-            .is_some_and(|effort| data["thinkingLevel"] != effort.as_str())
+            .is_some_and(|effort| data["thinkingLevel"] != effort.omp_level())
         {
             return Err(Failure::Effort);
         }

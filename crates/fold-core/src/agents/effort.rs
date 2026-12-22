@@ -17,6 +17,14 @@ crate::tasks::define_names!(
 );
 
 impl Effort {
+    /// The effort an omp worker runs at when its role and its experiment arm name none. Without a level that fold sets, omp runs a reasoning model at its own default, `high`, which costs more than a worker needs by default.
+    pub const OMP_DEFAULT: Self = Self::Medium;
+
+    /// omp's thinking level for this effort, which fold sets with omp's `set_thinking_level`. fold's efforts are named as omp's levels, so each maps to the level of the same name.
+    pub fn omp_level(self) -> &'static str {
+        self.as_str()
+    }
+
     /// Whether `runtime` takes this effort at all. Claude Code has no `minimal`. omp takes every effort here, but each omp model lists its own levels and omp lowers a level above the model's highest without an error, so a launch also checks the model's list (see [`Self::listed`]).
     pub fn accepted(self, runtime: Runtime) -> bool {
         match runtime {
@@ -109,6 +117,15 @@ mod tests {
         assert!(Effort::Xhigh.listed(&levels));
         assert!(!Effort::Max.listed(&levels));
         assert!(!Effort::Minimal.listed::<&str>(&[]));
+    }
+
+    #[test]
+    fn each_effort_is_the_omp_thinking_level_of_its_name_and_the_omp_default_is_medium() {
+        let levels = ["minimal", "low", "medium", "high", "xhigh", "max"];
+        let mapped: Vec<&str> = Effort::ALL.into_iter().map(Effort::omp_level).collect();
+        assert_eq!(mapped, levels);
+        assert_eq!(Effort::OMP_DEFAULT.omp_level(), "medium");
+        assert!(Effort::OMP_DEFAULT.accepted(Runtime::Omp));
     }
 
     #[test]

@@ -302,7 +302,7 @@ pub struct RoleConfig {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_ttl: Option<CacheTtl>,
-    /// The reasoning effort fold passes at each launch of the role's workers. Without it fold passes none, so the runtime's own default applies.
+    /// The reasoning effort fold passes at each launch of the role's workers. Without it a Claude Code worker runs at Claude Code's own default, and an omp worker at `medium` when its model lists that level, else at omp's own default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     /// Only for the short-lived roles.
@@ -390,7 +390,7 @@ pub struct RoleSettings {
     pub runtime: Runtime,
     pub model: Option<String>,
     pub cache_ttl: CacheTtl,
-    /// `None` leaves the effort to the runtime.
+    /// `None` leaves the effort to Claude Code, and runs omp at its default `medium` when the model lists it.
     pub effort: Option<Effort>,
     /// `None` for a long-lived role, which never stops for being idle.
     pub idle_minutes: Option<u64>,
