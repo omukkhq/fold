@@ -1167,3 +1167,76 @@ async fn an_omp_worker_from_before_registered_sessions_starts_fresh_until_it_reg
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn a_runtime_move_waits_for_its_session_and_keeps_the_runtime_it_left_until_settled() {
+    use fold_store::agents::moves;
+    let (_dir, store) = seeded().await;
+    store
+        .write(async |tx| moves::request(tx, 1, "s1", Runtime::Omp, Some(ASTRA), at(30)).await)
+        .await
+        .unwrap();
+    let pending = moves::find(store.read(), 1).await.unwrap().unwrap();
+    assert!(pending.is_pending() && pending.changes_runtime());
+    assert_eq!(pending.session_id, "s1");
+    assert_eq!(pending.from_runtime, Runtime::Claude);
+    assert_eq!(pending.asked_turns, None);
+    // The planned route moves only when fold applies the move.
+    assert_eq!(selection(&store, "builder").await.0, Runtime::Claude);
+    let asked = |session: &'static str, turns: u64| {
+        let store = &store;
+        async move {
+            store
+                .write(async |tx| moves::ask(tx, 1, session, turns).await)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(!asked("other", 2).await, "another session's ask");
+    assert!(asked("s1", 2).await);
+    assert!(!asked("s1", 3).await, "the first ask stays");
+    assert_eq!(
+        moves::find(store.read(), 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .asked_turns,
+        Some(2)
+    );
+    store
+        .write(async |tx| moves::apply(tx, 1, Runtime::Omp, Some(ASTRA), at(40)).await)
+        .await
+        .unwrap();
+    let applied = moves::find(store.read(), 1).await.unwrap().unwrap();
+    assert_eq!(applied.applied_at, Some(at(40)));
+    assert_eq!(applied.requested_at, at(30));
+    assert_eq!(applied.from_runtime, Runtime::Claude);
+    assert_eq!(
+        selection(&store, "builder").await,
+        (Runtime::Omp, Some(ASTRA.to_owned()))
+    );
+    // An applied move is no longer asked for.
+    assert!(!asked("s1", 5).await);
+    assert_eq!(moves::all(store.read()).await.unwrap().len(), 1);
+    // A move fold applies without a request records the route it leaves as well.
+    store
+        .write(async |tx| moves::apply(tx, 3, Runtime::Claude, Some("opus"), at(50)).await)
+        .await
+        .unwrap();
+    let direct = moves::find(store.read(), 3).await.unwrap().unwrap();
+    assert!(!direct.changes_runtime());
+    assert_eq!(direct.requested_at, at(50));
+    store
+        .write(async |tx| {
+            moves::forget(tx, 1).await?;
+            agents::record_previous_session(tx, 1, SessionEnd::RuntimeChanged, at(60)).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(moves::find(store.read(), 1).await.unwrap(), None);
+    let previous = agents::previous_sessions(store.read()).await.unwrap();
+    assert_eq!(
+        previous[&AgentName::parse("builder").unwrap()][0].reason,
+        SessionEnd::RuntimeChanged
+    );
+}

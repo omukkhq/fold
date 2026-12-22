@@ -280,7 +280,7 @@ describe("needsYouGroups", () => {
     expect(new Set(Object.values(GROUP_OF))).toEqual(
       new Set(["ask", "wait", "project"]),
     );
-    expect(Object.keys(GROUP_OF)).toHaveLength(30);
+    expect(Object.keys(GROUP_OF)).toHaveLength(31);
   });
 
   it("drops an empty group and words a missing tool", () => {
@@ -1188,6 +1188,35 @@ describe("needsYouGroups", () => {
       restart: "review",
       selection: null,
       actions: [],
+    });
+  });
+
+  it("names the runtime a moved worker could not start on and what the person does", () => {
+    const groups = needsYouGroups("demo", [
+      needsItem({
+        kind: "runtime_move_failed",
+        screen: "worker",
+        agent: "builder",
+        runtime: "omp",
+        title: "omp_unsupported",
+        reason:
+          "fold kept its claims, tasks and proposals and does not move it back to Claude Code by itself",
+      }),
+      needsItem({ kind: "runtime_move_failed", screen: "worker", agent: null }),
+    ]);
+    expect(groups.map((group) => group.id)).toEqual(["wait"]);
+    expect(allLines(groups)[0]).toMatchObject({
+      key: "runtime_move_failed:builder",
+      person: "builder",
+      text: "could not start on omp",
+      title:
+        "fold kept its claims, tasks and proposals and does not move it back to Claude Code by itself",
+      href: "/p/demo/agents",
+      wholeTitle: true,
+      actions: [],
+    });
+    expect(allLines(groups)[1]).toMatchObject({
+      text: "could not start on its new runtime",
     });
   });
 

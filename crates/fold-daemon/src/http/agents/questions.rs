@@ -153,6 +153,8 @@ pub enum NeedsYouItemKind {
     CleanupFailed,
     /// The worker `agent` failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. Starting it again fails the same way until the daemon runs the installed fld; `reason` says what the human does. A daemon start resumes the worker once fld is there. The item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read; `reason` says to add the account or choose another, then to message the worker, which resumes it.
     WorkerUnreachable,
+    /// The worker `agent`, which a person moved to another runtime, failed to start on it: `runtime` names that runtime, `title` the failure's code and `reason` what the human does. fold kept its claims, tasks and proposals and never moves it back by itself. The item ends when the worker runs again.
+    RuntimeMoveFailed,
     /// The worker `agent` repeatedly failed before reaching the model; `title` holds its error and `reason` what to check. With a null `agent`, `agents` names the workers waiting for the same provider and account to answer.
     WorkerModelUnreachable,
     /// The worker `agent` failed because the daemon found no `claude` on the `PATH` it gives workers, which it reads from the user's login shell at its start. `reason` says what the human does; a daemon start resumes the worker, and the item ends when the worker runs again.
@@ -447,6 +449,7 @@ impl From<NeedsYouItem> for NeedsYouEntry {
             NeedsYouKind::SetupPreflightFailed => NeedsYouItemKind::SetupPreflightFailed,
             NeedsYouKind::CleanupFailed => NeedsYouItemKind::CleanupFailed,
             NeedsYouKind::WorkerUnreachable => NeedsYouItemKind::WorkerUnreachable,
+            NeedsYouKind::RuntimeMoveFailed => NeedsYouItemKind::RuntimeMoveFailed,
             NeedsYouKind::WorkerModelUnreachable => NeedsYouItemKind::WorkerModelUnreachable,
             NeedsYouKind::ClaudeNotFound => NeedsYouItemKind::ClaudeNotFound,
             NeedsYouKind::NotifyTargetOff => NeedsYouItemKind::NotifyTargetOff,

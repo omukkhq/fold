@@ -22,7 +22,7 @@ use crate::common::Session;
 
 pub(crate) const WAIT: Duration = Duration::from_secs(30);
 // The only model the fake omp lists, so a substituted model fails the review.
-const MODEL: &str = "openai-codex/gpt-review-test";
+pub(crate) const MODEL: &str = "openai-codex/gpt-review-test";
 // The fake omp's model when it serves Anthropic.
 const SHARED_MODEL: &str = "anthropic/gpt-review-test";
 
@@ -719,7 +719,7 @@ pub(crate) async fn get(api: &DaemonClient, path: &str) -> Value {
     response.body
 }
 
-fn script(root: &Path, name: &str, turns: &Value) {
+pub(crate) fn script(root: &Path, name: &str, turns: &Value) {
     let path = root.join(".fold/dev-stub").join(format!("{name}.json"));
     fs::write(path, json!({"turns": turns}).to_string()).unwrap();
 }
@@ -1616,7 +1616,12 @@ pub(crate) async fn interactive_omp_main() -> Building {
 }
 
 /// A host with the fake omp in `mode` and `files`, and a project with `config`, `checks` as its fold-checks.toml, the area `web` and one task of it, where nothing runs yet.
-async fn project(mode: &str, files: &[(&str, &str)], config: &str, checks: &str) -> Building {
+pub(crate) async fn project(
+    mode: &str,
+    files: &[(&str, &str)],
+    config: &str,
+    checks: &str,
+) -> Building {
     let dir = TempDir::new().unwrap();
     let home = dir.path().canonicalize().unwrap();
     for path in ["bin", "app", "run", "config/fold"] {

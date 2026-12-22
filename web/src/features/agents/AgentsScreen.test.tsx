@@ -479,13 +479,20 @@ describe("AgentsScreen", () => {
         ],
         workers: [
           worker,
-          { ...worker, name: "busy", state: "working" },
+          {
+            ...worker,
+            name: "busy",
+            state: "working",
+            pending_move: { runtime: "claude", model: "opus" },
+          },
           { ...worker, name: "pinned", requested_model: "sonnet" },
         ],
       }),
     );
     await screen.findByText("Answer the permission request first.");
-    expect(row("busy").textContent).toContain("Wait until the worker is idle.");
+    expect(row("busy").textContent).toContain(
+      "The move waits for the worker's next safe boundary.",
+    );
     expect(row("pinned").textContent).toContain(
       "A model override takes precedence.",
     );

@@ -6,7 +6,7 @@ import { Button } from "@/components/button/Button";
 import { Dialog } from "@/components/overlay/Dialog";
 import { settingsFailure } from "../settings/agentModel";
 import { ErrorNote } from "./parts";
-import type { TeamRow } from "./team";
+import { handoffWords, type TeamRow } from "./team";
 
 /** The parent keys the dialog to one assignment session and destination. */
 export function RoleHandoff({
@@ -23,6 +23,7 @@ export function RoleHandoff({
   canWrite: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const words = handoffWords(handoff);
   const client = useQueryClient();
   const move = useMutation({
     mutationFn: () => applyRoleSettings(slug, name, handoff.body),
@@ -60,11 +61,7 @@ export function RoleHandoff({
             </Button>
           }
           title={`Move @${name} to the saved role settings?`}
-          description={
-            handoff.atRest
-              ? "The assignment has no process. Fold keeps it stopped and uses these settings when a person resumes it, in a fresh session when the runtime or login changes. Fold keeps its work and messages."
-              : "This starts a fresh session for the same assignment. Fold keeps its work and messages. Private provider conversations are not transferred."
-          }
+          description={words.description}
           footer={
             <div className="flex flex-wrap justify-end gap-8">
               <Button
@@ -111,13 +108,7 @@ export function RoleHandoff({
           ) : null}
         </Dialog>
       ) : null}
-      {move.isSuccess ? (
-        <span role="status">
-          {handoff.atRest
-            ? "Settings pinned. They apply when the assignment resumes."
-            : "Handoff accepted. Check the next launch."}
-        </span>
-      ) : null}
+      {move.isSuccess ? <span role="status">{words.accepted}</span> : null}
     </div>
   );
 }

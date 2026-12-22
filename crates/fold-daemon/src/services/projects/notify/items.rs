@@ -27,6 +27,7 @@ pub fn item_key(item: &NeedsYouItem) -> String {
             .or_else(|| item.task.map(|id| id.to_string())),
         NeedsYouKind::WorkerModelUnreachable if item.agent.is_none() => item.about.clone(),
         NeedsYouKind::WorkerUnreachable
+        | NeedsYouKind::RuntimeMoveFailed
         | NeedsYouKind::WorkerModelUnreachable
         | NeedsYouKind::ClaudeNotFound
         | NeedsYouKind::ContextExhausted => item.agent.as_ref().map(ToString::to_string),
@@ -129,6 +130,11 @@ fn title(item: &NeedsYouItem) -> String {
         }
         NeedsYouKind::CleanupFailed => "A cleanup of the checks file failed".to_owned(),
         NeedsYouKind::WorkerUnreachable => format!("{agent} cannot reach fold"),
+        NeedsYouKind::RuntimeMoveFailed => format!(
+            "{agent} could not start on {}",
+            item.runtime
+                .map_or("its new runtime", |runtime| runtime.label())
+        ),
         NeedsYouKind::WorkerModelUnreachable => match &item.agent {
             Some(_) => format!("{agent} cannot reach the model"),
             None if omp.is_some() => format!("fold cannot reach {}", omp.unwrap_or_default()),
@@ -229,6 +235,7 @@ fn path(item: &NeedsYouItem) -> String {
         | NeedsYouKind::AgentChange
         | NeedsYouKind::SharedChanged => "repository".to_owned(),
         NeedsYouKind::WorkerUnreachable
+        | NeedsYouKind::RuntimeMoveFailed
         | NeedsYouKind::WorkerModelUnreachable
         | NeedsYouKind::ClaudeNotFound
         | NeedsYouKind::UsageLimit

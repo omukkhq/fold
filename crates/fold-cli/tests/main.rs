@@ -28,6 +28,8 @@ mod acceptance_118_an_omp_area_lead_and_claude_code_workers_lead_each_other;
 mod acceptance_119_an_omp_review_lead_assigns_reviewers_and_an_omp_reviewer_fixes_its_checkout;
 #[cfg(all(feature = "dev-seed", target_os = "linux"))]
 mod acceptance_120_a_supervised_omp_main_plans_starts_leads_and_changes_main;
+#[cfg(all(feature = "dev-seed", target_os = "linux"))]
+mod acceptance_121_a_person_moves_workers_between_runtimes_at_a_safe_boundary;
 mod account;
 mod adapter;
 mod agents_section;

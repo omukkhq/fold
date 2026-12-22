@@ -948,6 +948,9 @@ pub struct WorkerEntry {
     /// Role model pinned to this assignment, absent for the role default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_model: Option<String>,
+    /// The role settings a person moved this running assignment to, which fold applies at its next safe boundary: once its turn ends and nothing waits in it, and for a lead or the supervised main that changes runtime once the turn after fold asked for its hand-off note ends. Absent when no move waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_move: Option<PendingMoveEntry>,
     /// Where omp sends this assignment's model requests, as omp reported it at the assignment's first launch; a later launch that reports another one fails with `omp_route_changed`. Absent before that launch and for Claude Code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_destination: Option<WorkerDestinationEntry>,
@@ -1053,7 +1056,16 @@ pub struct WorkerParkEntry {
     pub since: fold_core::Timestamp,
 }
 
-/// Why a worker left a session: a hand-off, lost session, explicit restart or change of login.
+/// The runtime and model a running assignment moves to at its next safe boundary.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PendingMoveEntry {
+    pub runtime: WorkerRuntime,
+    /// The model of the move, absent for the role default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Why a worker left a session: a hand-off, lost session, explicit restart, change of login or a person's move to another runtime.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionEndReason {
@@ -1061,6 +1073,7 @@ pub enum SessionEndReason {
     Lost,
     Requested,
     AccountChanged,
+    RuntimeChanged,
 }
 
 impl From<fold_store::agents::SessionEnd> for SessionEndReason {
@@ -1071,6 +1084,7 @@ impl From<fold_store::agents::SessionEnd> for SessionEndReason {
             E::Lost => Self::Lost,
             E::Requested => Self::Requested,
             E::AccountChanged => Self::AccountChanged,
+            E::RuntimeChanged => Self::RuntimeChanged,
         }
     }
 }
@@ -1141,6 +1155,10 @@ impl WorkerEntry {
                 running,
             });
         let previous_sessions = facts.take_previous(&row).map(Into::into).collect();
+        let pending_move = facts.pending_move(&row).map(|found| PendingMoveEntry {
+            runtime: found.runtime.into(),
+            model: found.model.clone(),
+        });
         Self {
             name: row.agent.to_string(),
             role: row.role.into(),
@@ -1151,6 +1169,7 @@ impl WorkerEntry {
             planned_model: row
                 .planned_model
                 .filter(|name| row.planned_runtime.admits_model(name)),
+            pending_move,
             planned_destination: row
                 .planned_destination
                 .filter(|_| omp)
@@ -1906,7 +1925,7 @@ pub async fn set_agent_settings(
     Ok(Json(role_entries(&config)))
 }
 
-/// Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A stopped or failed one keeps no process: the settings apply when a person resumes it.
+/// Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A working one moves once its turn ends and nothing waits in it, and a lead or the supervised main that changes runtime once the turn after fold asked it for its hand-off note ends, so its new session starts with that note; until then `pending_move` shows the move. A stopped or failed one, or an idle one without a process, keeps no process: the settings apply at its next start.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/workers/{name}/apply-settings",
@@ -1921,7 +1940,7 @@ pub async fn set_agent_settings(
         (status = 400, description = "`invalid_request` or `invalid_name`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found`, `worker_process_not_found` or `account_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`worker_busy` when the assignment, selection or pause changed or the worker is neither idle, stopped nor failed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config`", body = ErrorEnvelope),
+        (status = 409, description = "`worker_busy` when the assignment, selection or pause changed or the worker is starting or stopping, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )

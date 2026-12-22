@@ -21,13 +21,13 @@ use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
 
-struct MoveTo {
-    session: String,
-    runtime: Runtime,
-    model: Option<String>,
+pub(super) struct MoveTo {
+    pub(super) session: String,
+    pub(super) runtime: Runtime,
+    pub(super) model: Option<String>,
 }
 
-fn moved() -> AgentError {
+pub(super) fn moved() -> AgentError {
     FoldError::new(
         codes::WORKER_BUSY,
         "the assignment, selection or safe restart boundary changed",
@@ -51,10 +51,11 @@ impl AgentService {
         let row = self.get_worker(agent).await?;
         let config = load_config(supervisor.paths()).await?;
         let settings = config.role(row.role);
-        // A stopped or failed assignment takes the settings for its next start and stays as it is until a person resumes it.
-        let at_rest = matches!(row.state, WorkerState::Stopped | WorkerState::Failed);
+        // A stopped or failed assignment takes the settings for its next start and stays as it is until a person resumes it, as does an idle one that fold keeps without a process.
+        let at_rest = matches!(row.state, WorkerState::Stopped | WorkerState::Failed)
+            || (row.state == WorkerState::Idle && !supervisor.is_running(agent));
         if row.session_id != expected_session
-            || !(row.state == WorkerState::Idle || at_rest)
+            || !matches!(row.state, WorkerState::Idle | WorkerState::Working) && !at_rest
             || row.requested_model.is_some()
             || settings.runtime.as_str() != expected_runtime
             || settings.model.as_deref() != expected_model
@@ -155,6 +156,14 @@ impl AgentService {
                 .plan_at_rest(actor, &row, settings.runtime, settings.model)
                 .await;
         }
+        // A working worker moves once its turn ends, and a lead or the supervised main that changes runtime once it wrote its hand-off note for the new runtime's first turn.
+        if row.state == WorkerState::Working
+            || (row.role.is_long_lived() && settings.runtime != row.planned_runtime)
+        {
+            return supervisor
+                .request_move(&row, settings.runtime, settings.model.as_deref())
+                .await;
+        }
         let destination = MoveTo {
             session: expected_session.to_owned(),
             runtime: settings.runtime,
@@ -196,7 +205,7 @@ impl AgentService {
                 {
                     return Ok(false);
                 }
-                agents::routes::plan(tx, current.id, runtime, model.as_deref()).await?;
+                agents::moves::apply(tx, current.id, runtime, model.as_deref(), now).await?;
                 buffer.append(tx, &event, now).await?;
                 Ok(true)
             })
@@ -322,6 +331,16 @@ impl Supervisor {
         let supervisor = self.clone();
         let agent = agent.clone();
         tokio::spawn(async move {
+            if relogin.is_none() {
+                match supervisor.apply_pending_move(&agent).await {
+                    Ok(true) => return,
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(%agent, code = code_of(&error), "could not move a worker to its role's runtime");
+                        return;
+                    }
+                }
+            }
             if let Err(error) = supervisor.switch_account(&agent, relogin, None).await {
                 tracing::warn!(%agent, code = code_of(&error), "could not give a worker the project's account");
             }
@@ -374,7 +393,7 @@ impl Supervisor {
     }
 
     /// Ends the idle process of `agent` that started with another account than the project's, without changing its row, and runs Claude Code again in the same session with `--resume` and the project's account, as a daemon start resumes an idle worker. Its first turn holds the turns that waited for the switch (see [`Supervisor::holds_for_switch`]) and the notices that came while the process changed; without them it runs no turn, unless work waits for a lead. A working worker, one with a turn still queued, one that waits for a person's answer, one that fold started to answer a message and one under another restart keep their process, which takes the turns that waited, and the end of their next turn looks again. A worker that was stopped meanwhile ends `stopped`; in a paused project the row stays for the resume, which reads the account again.
-    async fn switch_account(
+    pub(super) async fn switch_account(
         &self,
         agent: &AgentName,
         relogin: Option<u64>,
@@ -588,11 +607,12 @@ impl Supervisor {
                         agents::restart_worker_process(tx, current.id, started).await?;
                         let mut updated = current;
                         if let Some(next) = target {
-                            agents::routes::plan(
+                            agents::moves::apply(
                                 tx,
                                 updated.id,
                                 next.runtime,
                                 next.model.as_deref(),
+                                now,
                             )
                             .await?;
                             updated.planned_runtime = next.runtime;

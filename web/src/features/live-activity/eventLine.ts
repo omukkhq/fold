@@ -1089,6 +1089,9 @@ const SPECS: Record<EventType, Spec> = {
       if (e.data.requested === true) {
         return `started ${workerOf(e)} again in a new session`;
       }
+      if (e.data.reason === "runtime_changed") {
+        return `moved ${workerOf(e)} to a new session on its new runtime`;
+      }
       return e.data.handoff === true
         ? `gave ${workerOf(e)} a fresh context with its hand-off note`
         : `gave ${workerOf(e)} a fresh context`;

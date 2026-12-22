@@ -50,6 +50,8 @@ impl Supervisor {
         resume: bool,
         turn: Option<String>,
     ) -> Result<Option<StartWatch>, AgentError> {
+        let moved = self.move_at_start(row).await?;
+        let row = moved.as_ref().unwrap_or(row);
         let config = match load_config(&self.inner.paths).await {
             Ok(config) => config,
             Err(error) => {
@@ -610,11 +612,12 @@ impl Supervisor {
         let removed = agents::removed_session(read, row.id).await?.as_deref()
             == Some(row.session_id.as_str());
         let previous = agents::routes::latest(read, row.id, &row.session_id).await?;
+        let runtime_changed = previous
+            .as_ref()
+            .map_or(Runtime::Claude, |route| route.runtime)
+            != row.planned_runtime;
         if !removed
-            && previous
-                .as_ref()
-                .map_or(Runtime::Claude, |route| route.runtime)
-                == row.planned_runtime
+            && !runtime_changed
             && previous
                 .as_ref()
                 .and_then(|route| route.native_key.as_deref())
@@ -632,7 +635,11 @@ impl Supervisor {
             (
                 "This is a new runtime or account session for the same assignment. Use current fold records, open questions and your inbox. Reconcile any earlier decisions before continuing. Do not repeat an accepted submission.",
                 "The account changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn.",
-                "account_changed",
+                if runtime_changed {
+                    "runtime_changed"
+                } else {
+                    "account_changed"
+                },
             )
         };
         let session = new_session()?;
@@ -669,6 +676,8 @@ impl Supervisor {
                 let now = crate::services::start_ordered_now(tx, &*self.inner.clock).await?;
                 let end = if removed {
                     agents::SessionEnd::Lost
+                } else if runtime_changed {
+                    agents::SessionEnd::RuntimeChanged
                 } else {
                     agents::SessionEnd::AccountChanged
                 };
@@ -694,7 +703,7 @@ impl Supervisor {
         Ok(Some((session, context)))
     }
 
-    /// Records a worker whose process could not start. A row that another start replaced, or that has ended already, is left as it is. A worker that failed before its first turn gives its claims back, unless it failed because it cannot reach fold: then it keeps them, as in a pause, for the daemon start that resumes it. An omp worker also keeps them when its failure shows Needs you, such as its login, an omp too old, a model or an effort omp does not list, or a changed destination: the person's step resumes it on its own work.
+    /// Records a worker whose process could not start. A row that another start replaced, or that has ended already, is left as it is. A worker that failed before its first turn gives its claims back, unless it failed because it cannot reach fold: then it keeps them, as in a pause, for the daemon start that resumes it. An omp worker also keeps them when its failure shows Needs you, such as its login, an omp too old, a model or an effort omp does not list, or a changed destination: the person's step resumes it on its own work. So does a worker whose start fails on the runtime a person moved it to.
     pub(super) async fn fail(
         &self,
         id: i64,
@@ -731,7 +740,12 @@ impl Supervisor {
                 let event = NewEvent::new(types::WORKER_FAILED, EventActor::fold())?
                     .data(json!({"agent": agent.as_str(), "reason": reason}))?;
                 buffer.append(tx, &event, now).await?;
+                // A start that fails on the runtime a person moved the worker to keeps its work for the person's next step.
+                let moved = agents::moves::find(tx.conn(), id)
+                    .await?
+                    .is_some_and(|found| !found.is_pending() && found.changes_runtime());
                 if current.turns == 0
+                    && !moved
                     && !needs_restart(reason)
                     && !(current.planned_runtime == Runtime::Omp && restart_hint(reason).is_some())
                 {

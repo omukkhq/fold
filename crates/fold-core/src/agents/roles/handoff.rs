@@ -31,6 +31,9 @@ pub const MAIN_HANDOFF_NOTE: &str = "fold: your context is large. Call write_han
 /// The turn fold sends an area lead or the review lead whose session started under another fold: its role, skill and tool text came from an older fold, and a long session keeps the habits of that text whatever a reload note says, so it goes on in a fresh session instead.
 pub const UPGRADE_HANDOFF_REQUEST: &str = "fold: fold was updated, and your session holds the old role, skill and tool text, so fold will start you again in a fresh session. Call write_handoff now with a short hand-off note for your next session: what you are doing, your open decisions and what comes next. Tasks, proposals, reviews and messages stay in fold, so do not copy them. Then end your turn.";
 
+/// The turn fold sends a lead or the supervised main that a person moved to another runtime: the new runtime cannot continue this session's transcript, so the note carries what the fold summary does not.
+pub const RUNTIME_HANDOFF_REQUEST: &str = "fold: a person moved you to another runtime, and its session cannot continue this one, so fold will start you again in a fresh session there. Call write_handoff now with a short hand-off note for your next session: what you are doing, your open decisions and what comes next. Tasks, proposals, reviews and messages stay in fold, so do not copy them. Then end your turn.";
+
 /// The smallest window, in tokens, for which a lead hands off by default at [`DEFAULT_HANDOFF_LARGE_PERCENT`] instead of [`DEFAULT_HANDOFF_SMALL_PERCENT`].
 pub const DEFAULT_HANDOFF_LARGE_WINDOW: u64 = 220_000;
 
@@ -273,6 +276,8 @@ mod tests {
         let steps =
             |text: &'static str| text.split_once("Call write_handoff").map(|(_, rest)| rest);
         assert_eq!(steps(UPGRADE_HANDOFF_REQUEST), steps(HANDOFF_REQUEST));
+        assert_eq!(steps(RUNTIME_HANDOFF_REQUEST), steps(HANDOFF_REQUEST));
+        assert!(RUNTIME_HANDOFF_REQUEST.contains("another runtime"));
         assert!(steps(HANDOFF_REQUEST).is_some());
     }
 

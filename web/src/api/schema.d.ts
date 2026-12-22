@@ -3086,7 +3086,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A stopped or failed one keeps no process: the settings apply when a person resumes it. */
+        /** Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A working one moves once its turn ends and nothing waits in it, and a lead or the supervised main that changes runtime once the turn after fold asked it for its hand-off note ends, so its new session starts with that note; until then `pending_move` shows the move. A stopped or failed one, or an idle one without a process, keeps no process: the settings apply at its next start. */
         post: operations["apply_role_settings"];
         delete?: never;
         options?: never;
@@ -7308,7 +7308,7 @@ export interface components {
          * @description Why an item waits for a human.
          * @enum {string}
          */
-        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "cost_cap" | "context_exhausted" | "integration_blocked" | "knowledge_rule" | "goal_approval" | "goal_paused" | "goal_cancelled";
+        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "runtime_move_failed" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "cost_cap" | "context_exhausted" | "integration_blocked" | "knowledge_rule" | "goal_approval" | "goal_paused" | "goal_cancelled";
         /** @description Every item that waits for a human, oldest first. */
         NeedsYouList: {
             items: components["schemas"]["NeedsYouEntry"][];
@@ -7631,6 +7631,12 @@ export interface components {
              * @description UTC milliseconds of the pause; null while the agents are not paused.
              */
             paused_since: number | null;
+        };
+        /** @description The runtime and model a running assignment moves to at its next safe boundary. */
+        PendingMoveEntry: {
+            /** @description The model of the move, absent for the role default. */
+            model?: string | null;
+            runtime: components["schemas"]["WorkerRuntime"];
         };
         /**
          * @description What a person does about a stalled worker or a stale claim: `restart_worker` starts the worker again in a new session, because fold runs it and its process runs or stalled; `message_worker` messages it, because its process ended, so the message resumes it in its own session, or because fold does not run its session.
@@ -9464,10 +9470,10 @@ export interface components {
             note: string;
         };
         /**
-         * @description Why a worker left a session: a hand-off, lost session, explicit restart or change of login.
+         * @description Why a worker left a session: a hand-off, lost session, explicit restart, change of login or a person's move to another runtime.
          * @enum {string}
          */
-        SessionEndReason: "handoff" | "lost" | "requested" | "account_changed";
+        SessionEndReason: "handoff" | "lost" | "requested" | "account_changed" | "runtime_changed";
         /** @description A token, or the secret of a sign-in link. */
         SessionRequest: components["schemas"]["TokenSignIn"] | components["schemas"]["LinkSignIn"];
         SessionStartContext: {
@@ -10968,6 +10974,7 @@ export interface components {
             /** @description The worker is idle or working in a session that last read other skill text than the fld that runs the daemon writes for its role. Its next turn starts with a note to load its role skill again, and once fold writes that turn this is false; false for a worker that is starting or stopping or does not run. */
             older_fold: boolean;
             parked: components["schemas"]["WorkerParkEntry"] | null;
+            pending_move?: components["schemas"]["PendingMoveEntry"] | null;
             planned_destination?: components["schemas"]["WorkerDestinationEntry"] | null;
             /** @description Role model pinned to this assignment, absent for the role default. */
             planned_model?: string | null;
@@ -28008,7 +28015,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `worker_busy` when the assignment, selection or pause changed or the worker is neither idle, stopped nor failed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config` */
+            /** @description `worker_busy` when the assignment, selection or pause changed or the worker is starting or stopping, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config` */
             409: {
                 headers: {
                     [name: string]: unknown;

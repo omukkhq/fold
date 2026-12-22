@@ -63,6 +63,8 @@ pub enum NeedsYouKind {
     CleanupFailed,
     /// A worker failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. A new start fails the same way until the daemon runs the installed fld, so `reason` names `fld restart`, after which the daemon start resumes the worker once fld is there; the item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read: `reason` names `fld account add` or another account, then a message that resumes the worker.
     WorkerUnreachable,
+    /// A worker that a person moved to another runtime failed to start on it: `agent` names it, `runtime` the runtime it was moved to, `title` the failure's code and `reason` what the human does. fold kept its claims, tasks and proposals and never moves it back by itself. The item ends when the worker runs again.
+    RuntimeMoveFailed,
     /// A worker failed several turns before any token reached the model. Without an `agent`, this groups the workers waiting for the same provider and account to answer.
     WorkerModelUnreachable,
     /// A worker failed because the daemon found no `claude` on the `PATH` it gives workers. The daemon reads that `PATH` from the user's login shell at its start, so `reason` names `fld restart`, after which the daemon start resumes the worker; the item ends when the worker runs again.
@@ -143,6 +145,7 @@ impl NeedsYouKind {
             NeedsYouKind::SetupPreflightFailed => "setup_preflight_failed",
             NeedsYouKind::CleanupFailed => "cleanup_failed",
             NeedsYouKind::WorkerUnreachable => "worker_unreachable",
+            NeedsYouKind::RuntimeMoveFailed => "runtime_move_failed",
             NeedsYouKind::WorkerModelUnreachable => "worker_model_unreachable",
             NeedsYouKind::ClaudeNotFound => "claude_not_found",
             NeedsYouKind::NotifyTargetOff => "notify_target_off",
@@ -182,6 +185,7 @@ impl NeedsYouKind {
             | NeedsYouKind::AgentChange
             | NeedsYouKind::SharedChanged => Screen::Repository,
             NeedsYouKind::WorkerUnreachable
+            | NeedsYouKind::RuntimeMoveFailed
             | NeedsYouKind::WorkerModelUnreachable
             | NeedsYouKind::ClaudeNotFound
             | NeedsYouKind::UsageLimit
@@ -222,6 +226,7 @@ impl NeedsYouKind {
             | NeedsYouKind::SetupPreflightFailed
             | NeedsYouKind::CleanupFailed
             | NeedsYouKind::WorkerUnreachable
+            | NeedsYouKind::RuntimeMoveFailed
             | NeedsYouKind::WorkerModelUnreachable
             | NeedsYouKind::ClaudeNotFound
             | NeedsYouKind::NotifyTargetOff
@@ -868,7 +873,16 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
             running.get(&holder).copied(),
         ));
     }
+    let moved: HashMap<i64, agents::moves::RuntimeMove> =
+        agents::moves::all(&mut *conn).await?.into_iter().collect();
     for row in processes {
+        if let Some(item) = moved
+            .get(&row.id)
+            .and_then(|found| runtime_move_failed(&row, found))
+        {
+            items.push(item);
+            continue;
+        }
         if model_unreachable(row.failed_turns, row.state) {
             let mut item = NeedsYouItem::new(
                 NeedsYouKind::WorkerModelUnreachable,
@@ -1200,6 +1214,38 @@ fn wait_items(
             item
         })
         .collect()
+}
+
+/// The item of `row` when it failed to start on the runtime of `found`, the move a person confirmed and fold applied: the move stays until a turn on the new runtime ends, the row is still planned on that runtime, and it failed after the move. A move a person pins to a row that failed already waits for its next start instead.
+fn runtime_move_failed(
+    row: &agents::WorkerProcessRow,
+    found: &agents::moves::RuntimeMove,
+) -> Option<NeedsYouItem> {
+    let failed_after = match (row.stopped_at, found.applied_at) {
+        (Some(stopped), Some(applied)) => stopped >= applied,
+        _ => false,
+    };
+    if row.state != WorkerState::Failed
+        || !failed_after
+        || !found.changes_runtime()
+        || found.runtime != row.planned_runtime
+    {
+        return None;
+    }
+    let mut item = NeedsYouItem::new(NeedsYouKind::RuntimeMoveFailed, row.stopped_at?);
+    item.agent = Some(row.agent.clone());
+    item.runtime = Some(found.runtime);
+    item.provider = found
+        .runtime
+        .provider_of(found.model.as_deref())
+        .map(str::to_owned);
+    item.title = row.failed_reason.clone();
+    item.reason = Some(format!(
+        "fold kept its claims, tasks and proposals and does not move it back to {} by itself. Fix the failure and resume the worker, or set the role back to {} in Settings → Agents and continue the worker with the role settings",
+        found.from_runtime.label(),
+        found.from_runtime.label(),
+    ));
+    Some(item)
 }
 
 /// The items of workers whose newest turn stopped for a cause no timed retry passes: idle ones, and ended ones that a message waits for (the caller passes only those). A spend limit groups the workers by the launch's runtime, provider and account, as a usage limit does, since the human acts on the account; a full context is the one worker's. Each item starts at the oldest stop and quotes the newest.

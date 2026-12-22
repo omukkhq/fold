@@ -1374,6 +1374,7 @@ mod tests {
             generations: HashMap::new(),
             routes,
             previous: HashMap::new(),
+            moves: HashMap::new(),
         };
         let switches = account_switches(
             &config,

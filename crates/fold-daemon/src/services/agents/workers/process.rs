@@ -46,6 +46,7 @@ mod logins;
 pub use logins::LoginsApplied;
 mod main;
 mod message;
+mod moves;
 mod omp;
 mod own_work;
 mod permission_waits;

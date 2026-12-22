@@ -25,6 +25,7 @@ import {
   Layers,
   MessagesSquare,
   OctagonAlert,
+  Repeat,
   SearchX,
   ShieldAlert,
   Target,
@@ -126,6 +127,7 @@ const ICONS: Record<NeedsYouKind, LucideIcon> = {
   login_refused: KeyRound,
   cost_cap: CircleDollarSign,
   context_exhausted: Layers,
+  runtime_move_failed: Repeat,
 };
 
 const MINUTE_MS = 60_000;

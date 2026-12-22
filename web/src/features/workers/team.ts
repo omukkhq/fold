@@ -258,6 +258,8 @@ export interface TeamRow {
     blocked: string | null;
     /** The assignment has no process: the move pins the settings for its next start. */
     atRest: boolean;
+    /** The move waits for the worker's next safe boundary: the end of its turn, and for a lead or the supervised main that changes runtime the turn after fold asks it for its hand-off note. */
+    atBoundary: boolean;
   } | null;
   /** The main agent that fold runs as a supervised worker, with no terminal. */
   supervised: boolean;
@@ -409,6 +411,7 @@ const SESSION_END: Record<PreviousSession["reason"], string> = {
   handoff: "handoff",
   lost: "session lost",
   requested: "restart requested",
+  runtime_changed: "runtime changed · new session, same assignment",
 };
 
 export function sessionsFact(previous: readonly PreviousSession[]): string {
@@ -419,6 +422,30 @@ export function sessionsFact(previous: readonly PreviousSession[]): string {
         `${session.session_id.slice(0, 8)} · ${session.runtime ? `${runtimeNames[session.runtime]} · ` : ""}${session.account ?? "account unknown"} · ${SESSION_END[session.reason]}`,
     )
     .join("; ");
+}
+
+/** What the confirmation of a move says happens, and what the page says once the daemon accepted it. */
+export function handoffWords(handoff: NonNullable<TeamRow["handoff"]>): {
+  description: string;
+  accepted: string;
+} {
+  if (handoff.atRest)
+    return {
+      description:
+        "The assignment has no process. Fold keeps it stopped and uses these settings when a person resumes it, in a fresh session when the runtime or login changes. Fold keeps its work and messages.",
+      accepted: "Settings pinned. They apply when the assignment resumes.",
+    };
+  if (handoff.atBoundary)
+    return {
+      description:
+        "Fold moves the assignment at its next safe boundary: when its current turn ends, and for a lead or the main agent after it writes a hand-off note for its next session. Then a fresh session starts for the same assignment. Fold keeps its work and messages. Private provider conversations are not transferred.",
+      accepted: "Move accepted. It happens at the worker's next safe boundary.",
+    };
+  return {
+    description:
+      "This starts a fresh session for the same assignment. Fold keeps its work and messages. Private provider conversations are not transferred.",
+    accepted: "Handoff accepted. Check the next launch.",
+  };
 }
 
 /** Compare assignment inputs, not the most recent model reported by the provider. */
@@ -456,6 +483,7 @@ function roleHandoff(
     blocked = "Wait for current review batch details.";
   else if (
     runtime === "omp" &&
+    worker.role === "reviewer" &&
     (worker.proposals.length !== 1 ||
       input.batches.some(
         (batch) =>
@@ -469,8 +497,13 @@ function roleHandoff(
   ) {
     blocked = "omp requires one proposal outside a review batch.";
   } else if (asks) blocked = "Answer the permission request first.";
-  else if (!atRest && worker.state !== "idle")
-    blocked = "Wait until the worker is idle.";
+  else if (!atRest && worker.state !== "idle" && worker.state !== "working")
+    blocked = "Wait until the worker has started.";
+  else if (
+    worker.pending_move?.runtime === runtime &&
+    (worker.pending_move.model ?? null) === entry.model
+  )
+    blocked = "The move waits for the worker's next safe boundary.";
   const planned = worker.planned_model ?? null;
   const from =
     worker.route?.runtime === worker.planned_runtime
@@ -482,6 +515,13 @@ function roleHandoff(
     destination: destination(list, runtime, entry.model, account),
     blocked,
     atRest,
+    atBoundary:
+      !atRest &&
+      (worker.state === "working" ||
+        (runtime !== worker.planned_runtime &&
+          (worker.role === "area_lead" ||
+            worker.role === "review_lead" ||
+            worker.role === "main"))),
     body: {
       expected_session: worker.session_id,
       expected_runtime: runtime,

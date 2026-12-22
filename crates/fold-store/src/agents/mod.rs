@@ -16,6 +16,7 @@ use crate::workspaces::WorkspaceState;
 mod activity;
 pub mod experiments;
 mod handoffs;
+pub mod moves;
 mod pause;
 mod previous_sessions;
 mod questions;
