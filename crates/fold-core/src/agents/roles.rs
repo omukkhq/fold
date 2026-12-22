@@ -239,6 +239,9 @@ pub const CLAUDE_PERMISSION_MODE: &str = "claude_permission_mode";
 /// The `worker.failed` reason of an omp reviewer whose `omp --version` is not a release at or above the oldest omp fold supports.
 pub const OMP_UNSUPPORTED: &str = "omp_unsupported";
 
+/// The `worker.failed` reason of an omp worker whose adapter refused what omp sent, or could not answer it. The row's last error names the last frame and its tool, and omp's own error output is in `omp-stderr.log` in the worker's folder.
+pub const OMP_PROTOCOL: &str = "omp_protocol";
+
 /// A worker that failed for `reason` cannot reach fold, cannot run Claude Code or cannot run it in auto mode, and starting it again fails the same way until the daemon starts again. Such a worker keeps its claims, as in a pause, and a daemon start resumes it in its own session: its cause lies outside the agent, and a start of the installed fld, which reads the shell's `PATH` again, removes it.
 pub fn needs_restart(reason: &str) -> bool {
     reason == MCP_UNAVAILABLE
@@ -264,6 +267,9 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
         ),
         codes::OMP_EFFORT_NOT_LISTED => Some(
             "omp does not run the role's model at the role's effort for the selected login: choose an effort that `omp models` lists for the model, or another model, in Settings → Agents, then message the worker to resume it",
+        ),
+        OMP_PROTOCOL => Some(
+            "fold's omp adapter refused what omp sent: read the worker's last error and omp-stderr.log in its folder, then restart the worker; the restart runs it again in its session",
         ),
         OMP_UNSUPPORTED => Some(
             "install omp 19.8.2 or later on the host PATH, then message the worker to resume it",
@@ -708,6 +714,11 @@ mod tests {
         assert!(needs_restart(FLD_MISSING));
         assert!(needs_restart(CLAUDE_NOT_FOUND));
         assert!(needs_restart(CLAUDE_PERMISSION_MODE));
+        assert!(!needs_restart(OMP_PROTOCOL));
+        assert!(
+            restart_hint(OMP_PROTOCOL)
+                .is_some_and(|hint| hint.contains("omp-stderr.log") && !hint.contains("login"))
+        );
         assert!(
             restart_hint(CLAUDE_PERMISSION_MODE)
                 .is_some_and(|hint| hint.contains("auto mode") && hint.contains("fld restart"))

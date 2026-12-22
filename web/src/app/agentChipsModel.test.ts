@@ -223,6 +223,9 @@ describe("agentStateText of a supervised agent", () => {
     expect(failedText("omp_effort_not_listed")).toBe(
       "failed: effort not listed for the model",
     );
+    expect(failedText("omp_protocol")).toBe(
+      "failed: omp sent what fold refuses",
+    );
     expect(failedText("claude_permission_mode")).toBe(
       "failed: not in auto mode",
     );

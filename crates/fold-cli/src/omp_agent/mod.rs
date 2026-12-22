@@ -25,6 +25,7 @@ mod prompt;
 mod review;
 mod rpc;
 mod shell;
+mod stderr_log;
 mod worker;
 
 pub(crate) use prompt::skill_body;
@@ -325,6 +326,13 @@ fn read_input(
 }
 
 impl Args {
+    /// The worker's own folder below the project folder, which is the adapter's working directory.
+    fn worker_dir(&self) -> Result<PathBuf> {
+        let agent = fold_core::AgentName::parse(&self.agent).map_err(|_| Failure::Protocol)?;
+        let root = std::env::current_dir()?;
+        Ok(fold_core::ProjectPaths::new(&root).worker_dir(&agent))
+    }
+
     /// The login the daemon bound, checked against the host's registration and omp's own status. omp's own login has no registration: its identity is the one the daemon checked at launch.
     async fn verified(&self, provider: &str) -> Result<Binding> {
         let expected = Binding {
@@ -549,9 +557,12 @@ impl Native {
             .arg(&sessions)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
+        if let Some(stderr) = child.stderr.take() {
+            stderr_log::keep(stderr, args.worker_dir()?);
+        }
         let reader = BufReader::new(child.stdout.take().ok_or(Failure::Protocol)?);
         let mut rpc = Rpc::new(
             reader,
@@ -945,6 +956,12 @@ async fn supervise(args: &Args) -> io::Result<()> {
             turn.partial(None, error)
         };
         emit(event)?;
+    }
+    if matches!(result, Err(Failure::Protocol))
+        && let Some(child) = &native
+    {
+        let (frame, tool) = child.rpc.last_frame();
+        emit(Event::ProtocolFailed { frame, tool })?;
     }
     if let Some(native) = native {
         let closed = native

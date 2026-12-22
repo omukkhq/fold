@@ -714,7 +714,7 @@ impl Supervisor {
         agent: &AgentName,
         reason: &str,
     ) -> Result<(), AgentError> {
-        self.fail_when(id, agent, reason, |_| true)
+        self.fail_when(id, agent, reason, None, |_| true)
             .await
             .map(|_| ())
     }
@@ -725,6 +725,7 @@ impl Supervisor {
         id: i64,
         agent: &AgentName,
         reason: &str,
+        error: Option<&str>,
         still: impl Fn(&WorkerProcessRow) -> bool,
     ) -> Result<bool, AgentError> {
         let now = self.inner.clock.now();
@@ -739,6 +740,9 @@ impl Supervisor {
                 }) else {
                     return Ok(false);
                 };
+                if let Some(error) = error {
+                    agents::set_exit_error(tx, id, error, now).await?;
+                }
                 agents::record_exit(tx, id, ProcessEnd::Failed(reason), None, now).await?;
                 agents::close_open_questions(tx, id, now).await?;
                 let event = NewEvent::new(types::WORKER_FAILED, EventActor::fold())?

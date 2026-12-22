@@ -896,3 +896,27 @@ fn omp_answers_a_tool_it_does_not_offer_and_the_turn_goes_on() {
         assert!(turn.queue.is_empty());
     }
 }
+
+#[tokio::test]
+async fn the_last_frame_names_its_type_and_tool_but_never_a_long_or_odd_text() {
+    let mut rpc = wire(&[
+        json!({"type":"host_tool_call","id":"h","toolName":"create_proposal","toolCallId":"c","arguments":{"title":"secret"}}),
+        json!({"type":"tool_execution_start","toolName":"a tool with spaces","toolCallId":"c"}),
+    ]);
+    assert_eq!(rpc.last_frame(), (None, None));
+    rpc.next().await.unwrap();
+    assert_eq!(
+        rpc.last_frame(),
+        (
+            Some("host_tool_call".to_owned()),
+            Some("create_proposal".to_owned())
+        )
+    );
+    rpc.next().await.unwrap();
+    assert_eq!(
+        rpc.last_frame(),
+        (Some("tool_execution_start".to_owned()), None)
+    );
+    assert!(matches!(rpc.next().await, Err(Failure::Protocol)));
+    assert_eq!(rpc.last_frame(), (Some("closed".to_owned()), None));
+}

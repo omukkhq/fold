@@ -64,6 +64,11 @@ pub enum WorkerEvent {
     EffortNotListed,
     /// omp reported another wire API or base URL for the model than the assignment's first launch did. The process sends nothing to the model after it.
     RouteChanged,
+    /// The adapter refused what omp sent, or could not answer it, and ends the process. `frame` is the type of the last frame omp sent, or `closed` when omp's output ended, and `tool` the tool that frame names; both are names only, never content.
+    ProtocolFailed {
+        frame: Option<String>,
+        tool: Option<String>,
+    },
 }
 #[cfg(test)]
 mod tests;

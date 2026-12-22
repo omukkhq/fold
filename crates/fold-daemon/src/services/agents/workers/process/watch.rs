@@ -258,6 +258,12 @@ impl Supervisor {
                     .await;
                 return;
             }
+            RowChange::ProtocolFailed(text) => {
+                tracing::warn!(agent = %process.agent, "the omp adapter of a worker refused what omp sent");
+                self.fail_registration_with(process, fold_core::roles::OMP_PROTOCOL, Some(&text))
+                    .await;
+                return;
+            }
             RowChange::RouteChanged => {
                 tracing::warn!(agent = %process.agent, "an omp reviewer found its model's destination changed");
                 self.fail_registration(process, codes::OMP_ROUTE_CHANGED)
@@ -581,6 +587,11 @@ impl Supervisor {
 
     /// [`Supervisor::fail_unreachable`] with another failure `reason`, for a process that registered where it must not run.
     async fn fail_registration(&self, process: &Process, reason: &str) {
+        self.fail_registration_with(process, reason, None).await;
+    }
+
+    /// [`Supervisor::fail_registration`] that also leaves `error` as the row's last error.
+    async fn fail_registration_with(&self, process: &Process, reason: &str, error: Option<&str>) {
         let run = lock(&self.inner.running)
             .get(&process.agent)
             .filter(|run| run.generation == process.generation)
@@ -593,7 +604,7 @@ impl Supervisor {
             return;
         }
         let failed = self
-            .fail_when(process.id, &process.agent, reason, |row| {
+            .fail_when(process.id, &process.agent, reason, error, |row| {
                 row.state != WorkerState::Stopping
             })
             .await;
@@ -632,7 +643,7 @@ impl Supervisor {
         }
         let stderr = match code {
             Some(0) => None,
-            _ if process.runtime==Runtime::Omp => Some("The omp process stopped unexpectedly. Check the login, then restart this worker.".to_owned()),
+            _ if process.runtime==Runtime::Omp => Some("The omp process stopped unexpectedly. omp's own error output is in omp-stderr.log in the worker's folder; check it and the login, then restart this worker.".to_owned()),
             _ if process.native => Some("Claude Code exited unsuccessfully on the named native login. Check the account on the host.".to_owned()),
             _ => process.stderr.text(LAST_LINES).await,
         };

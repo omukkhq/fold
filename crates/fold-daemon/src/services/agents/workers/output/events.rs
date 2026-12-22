@@ -67,6 +67,8 @@ pub enum RowChange {
     EffortNotListed,
     /// An omp process found its model's destination changed since the assignment's first launch.
     RouteChanged,
+    /// The adapter of an omp process refused what omp sent, with the row's text that names the last frame and its tool.
+    ProtocolFailed(String),
     /// An omp process registered and reported where its model's requests go.
     Destination {
         api: String,

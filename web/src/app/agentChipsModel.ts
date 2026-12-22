@@ -41,6 +41,7 @@ const FAILED_REASONS: Readonly<Record<string, string>> = {
   account_runtime_mismatch: "no login of its harness",
   omp_unsupported: "omp too old",
   omp_route_changed: "model destination changed",
+  omp_protocol: "omp sent what fold refuses",
   omp_model_not_listed: "model not listed by omp",
   omp_effort_not_listed: "effort not listed for the model",
 };

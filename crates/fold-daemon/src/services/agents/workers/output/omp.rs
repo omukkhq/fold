@@ -9,6 +9,28 @@ use fold_store::agents::TurnTotals;
 use super::{Activity, LineEffect, RowChange, Step, ToolEvent, TurnError, micro_usd, tools};
 use crate::services::agents::omp::WorkerEvent;
 
+/// The row's text for an omp process whose adapter refused what omp sent. The names come from the adapter, so only a plain name of at most 64 characters is shown.
+fn protocol_text(frame: Option<&str>, tool: Option<&str>) -> String {
+    fn name(text: Option<&str>) -> Option<&str> {
+        text.filter(|text| {
+            !text.is_empty()
+                && text.len() <= 64
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        })
+    }
+    let last = match (name(frame), name(tool)) {
+        (Some("closed"), _) => "after omp's output ended".to_owned(),
+        (Some(frame), Some(tool)) => format!("at omp's {frame} frame for the tool {tool}"),
+        (Some(frame), None) => format!("at omp's {frame} frame"),
+        (None, _) => "before omp sent a frame".to_owned(),
+    };
+    format!(
+        "fold's omp adapter stopped {last}: omp sent something the adapter does not accept. omp's own error output is in omp-stderr.log in the worker's folder; restart this worker to run it again."
+    )
+}
+
 /// `now` is when the daemon reads the line: a usage limit's delay counts from it.
 pub(in crate::services::agents::workers) fn decode(
     line: &str,
@@ -50,6 +72,10 @@ pub(in crate::services::agents::workers) fn decode(
         },
         WorkerEvent::RouteChanged => LineEffect {
             change: RowChange::RouteChanged,
+            ..plain("system")
+        },
+        WorkerEvent::ProtocolFailed { frame, tool } => LineEffect {
+            change: RowChange::ProtocolFailed(protocol_text(frame.as_deref(), tool.as_deref())),
             ..plain("system")
         },
         WorkerEvent::Ready { .. } | WorkerEvent::RegistrationFailed => LineEffect {
@@ -167,6 +193,38 @@ mod tests {
     use super::*;
 
     const NOW: Timestamp = Timestamp::EPOCH;
+
+    #[test]
+    fn a_refused_omp_frame_fails_with_its_frame_and_tool_and_never_names_the_login() {
+        let failed = |frame: Option<&str>, tool: Option<&str>| {
+            let line = serde_json::to_string(&WorkerEvent::ProtocolFailed {
+                frame: frame.map(str::to_owned),
+                tool: tool.map(str::to_owned),
+            })
+            .unwrap();
+            let (_, effect) = decode(&line, false, None, NOW).unwrap();
+            let RowChange::ProtocolFailed(text) = effect.change else {
+                panic!("a refused frame fails the worker");
+            };
+            text
+        };
+        let text = failed(Some("host_tool_call"), Some("create_proposal"));
+        assert!(
+            text.contains("at omp's host_tool_call frame for the tool create_proposal"),
+            "{text}"
+        );
+        assert!(
+            text.contains("omp-stderr.log") && !text.contains("login"),
+            "{text}"
+        );
+        assert!(failed(Some("closed"), None).contains("after omp's output ended"));
+        assert!(failed(None, None).contains("before omp sent a frame"));
+        let odd = failed(Some("frame\nwith text"), Some(&"t".repeat(65)));
+        assert!(
+            odd.contains("before omp sent a frame") && !odd.contains("with text"),
+            "{odd}"
+        );
+    }
 
     #[test]
     fn substitute_models_and_silent_session_replacement_never_register() {

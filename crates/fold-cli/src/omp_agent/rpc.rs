@@ -107,6 +107,8 @@ pub(super) struct Rpc<W> {
     requests: HashSet<String>,
     /// The most tool calls this process answers.
     max_calls: usize,
+    /// The type of the last frame omp sent, or `closed` once its output ended, with the tool the frame names; names only, for the row of a process the adapter ends.
+    last: Option<(String, Option<String>)>,
 }
 
 impl<W: AsyncWrite + Unpin> Rpc<W> {
@@ -145,7 +147,15 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
             calls: HashSet::new(),
             requests: HashSet::new(),
             max_calls,
+            last: None,
         }
+    }
+
+    /// The type of the last frame omp sent, or `closed`, and the tool it names.
+    pub(super) fn last_frame(&self) -> (Option<String>, Option<String>) {
+        self.last
+            .clone()
+            .map_or((None, None), |(frame, tool)| (Some(frame), tool))
     }
 
     /// The model's destination that this process checked against omp's session state.
@@ -154,7 +164,20 @@ impl<W: AsyncWrite + Unpin> Rpc<W> {
     }
 
     pub(super) async fn next(&mut self) -> Result<Value> {
-        self.frames.recv().await.ok_or(Failure::Protocol)
+        let Some(frame) = self.frames.recv().await else {
+            self.last = Some(("closed".to_owned(), None));
+            return Err(Failure::Protocol);
+        };
+        let tool = frame["toolName"].as_str().and_then(name);
+        self.last = Some((
+            frame["type"]
+                .as_str()
+                .and_then(name)
+                .unwrap_or("other")
+                .to_owned(),
+            tool.map(str::to_owned),
+        ));
+        Ok(frame)
     }
 
     async fn send(&mut self, frame: &Value) -> Result<()> {
@@ -910,6 +933,16 @@ fn without_dropped_nulls(arguments: &mut Value, dispatched: &Value) {
         }
         _ => (),
     }
+}
+
+/// `text` when it is a plain name of at most 64 characters, such as a frame type or a tool name.
+fn name(text: &str) -> Option<&str> {
+    (!text.is_empty()
+        && text.len() <= 64
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')))
+    .then_some(text)
 }
 
 fn identifier(id: &Value) -> Result<&str> {
