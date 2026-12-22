@@ -634,7 +634,11 @@ impl Supervisor {
         } else {
             (
                 "This is a new runtime or account session for the same assignment. Use current fold records, open questions and your inbox. Reconcile any earlier decisions before continuing. Do not repeat an accepted submission.",
-                "The account changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn.",
+                if runtime_changed {
+                    "The runtime changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn."
+                } else {
+                    "The account changed. You have a new session only to answer messages. Check your inbox; leave other work for your next assignment turn."
+                },
                 if runtime_changed {
                     "runtime_changed"
                 } else {

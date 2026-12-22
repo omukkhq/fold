@@ -51,9 +51,11 @@ impl AgentService {
         let row = self.get_worker(agent).await?;
         let config = load_config(supervisor.paths()).await?;
         let settings = config.role(row.role);
-        // A stopped or failed assignment takes the settings for its next start and stays as it is until a person resumes it, as does an idle one that fold keeps without a process.
+        // A stopped or failed assignment takes the settings for its next start and stays as it is until a person resumes it, as does an idle one that fold keeps without a process outside a pause. A pause ends every process, and the resume would start a lead on the new runtime without its hand-off note.
         let at_rest = matches!(row.state, WorkerState::Stopped | WorkerState::Failed)
-            || (row.state == WorkerState::Idle && !supervisor.is_running(agent));
+            || (row.state == WorkerState::Idle
+                && !supervisor.is_running(agent)
+                && !supervisor.is_paused().await?);
         if row.session_id != expected_session
             || !matches!(row.state, WorkerState::Idle | WorkerState::Working) && !at_rest
             || row.requested_model.is_some()
@@ -197,11 +199,16 @@ impl AgentService {
                 else {
                     return Ok::<_, AgentError>(false);
                 };
+                // An idle row without a process that a wake started meanwhile has another pid and start; a pause makes it no longer at rest.
                 if current.id != row.id
                     || current.session_id != row.session_id
                     || current.state != row.state
+                    || current.pid != row.pid
+                    || current.started_at != row.started_at
                     || current.planned_runtime != row.planned_runtime
                     || current.planned_model != row.planned_model
+                    || (current.state == WorkerState::Idle
+                        && agents::pause_state(tx.conn()).await?.is_paused())
                 {
                     return Ok(false);
                 }
@@ -496,9 +503,12 @@ impl Supervisor {
         let Some(row) = found else {
             return none();
         };
-        if target
-            .is_some_and(|next| row.session_id != next.session || row.pid != run.pid.map(i64::from))
-        {
+        // A move that another boundary applied already, such as a switch that ran first, leaves the new process as it is.
+        if target.is_some_and(|next| {
+            row.session_id != next.session
+                || row.pid != run.pid.map(i64::from)
+                || (row.planned_runtime == next.runtime && row.planned_model == next.model)
+        }) {
             return Err(moved());
         }
         let waits_for_login = row
@@ -642,5 +652,93 @@ impl Supervisor {
         };
         tokio::spawn(self.clone().restart_lost(agent.clone(), watch, None));
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use fold_core::config::Runtime;
+    use fold_core::{Actor, AgentName, Role, WorkerState, codes};
+    use fold_store::agents::{self, NewWorkerProcess};
+    use fold_store::testing::TestProject;
+
+    use crate::services::agents::workers::code_of;
+    use crate::services::agents::{AgentError, AgentService};
+    use crate::services::events::EventBus;
+
+    const ASTRA: &str = "openai-codex/gpt-6.3-astra";
+
+    #[tokio::test]
+    async fn a_pin_at_rest_refuses_an_idle_row_whose_process_started_since_the_person_saw_it() {
+        let project = TestProject::new().await;
+        let service = AgentService::new(
+            project.store().clone(),
+            EventBus::new(),
+            Arc::new(project.clock().clone()),
+        );
+        let name = AgentName::parse("review-lead").unwrap();
+        let now = project.now();
+        project
+            .store()
+            .write(async |tx| {
+                let agent_id = agents::insert_agent(tx, &name, now).await?;
+                let id = agents::insert_worker_process(
+                    tx,
+                    &NewWorkerProcess {
+                        agent_id,
+                        role: Role::ReviewLead,
+                        area_id: None,
+                        model: None,
+                        session_id: "lead-session",
+                        started_by: "main",
+                        now,
+                    },
+                )
+                .await?;
+                agents::set_worker_state(tx, id, WorkerState::Idle, now).await?;
+                Ok::<_, AgentError>(())
+            })
+            .await
+            .unwrap();
+        let find = async || {
+            let mut conn = project.store().read().acquire().await.unwrap();
+            agents::find_worker_process(&mut conn, &name)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        // The person saw it dormant; a wake of the lead then gave the same row a process.
+        let seen = find().await;
+        assert_eq!(seen.pid, None);
+        project
+            .store()
+            .write(async |tx| agents::set_worker_pid(tx, seen.id, Some(4242)).await)
+            .await
+            .unwrap();
+
+        let refused = service
+            .plan_at_rest(&Actor::System, &seen, Runtime::Omp, Some(ASTRA.to_owned()))
+            .await
+            .unwrap_err();
+        assert_eq!(code_of(&refused), codes::WORKER_BUSY);
+        let row = find().await;
+        assert_eq!(row.planned_runtime, Runtime::Claude);
+        assert_eq!(
+            agents::moves::find(project.store().read(), row.id)
+                .await
+                .unwrap(),
+            None
+        );
+
+        // The row as it is now takes the pin.
+        service
+            .plan_at_rest(&Actor::System, &row, Runtime::Omp, Some(ASTRA.to_owned()))
+            .await
+            .unwrap();
+        let pinned = find().await;
+        assert_eq!(pinned.planned_runtime, Runtime::Omp);
+        assert_eq!(pinned.planned_model.as_deref(), Some(ASTRA));
     }
 }

@@ -364,6 +364,52 @@ async fn a_stopped_assignment_takes_the_role_settings_for_its_next_start_and_sta
 }
 
 #[tokio::test]
+async fn an_idle_assignment_in_a_paused_project_refuses_the_role_settings_and_keeps_its_route() {
+    let (_accounts, dir) = accounts_with_two(&ManualClock::new());
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = lead_running(&fake, WorkerState::Idle).await;
+    let (status, body) = harness
+        .http(Method::POST, "/api/v1/projects/demo/pause", None, HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    crate::project_pause::until_not_running(&harness, LEAD).await;
+    let paused = worker(&harness, LEAD).await;
+    assert_eq!(paused.state, WorkerState::Idle, "a pause keeps the row");
+    let request = json!({"roles":[change("area_lead", "haiku")], "confirm_provider_change":false});
+    let (status, body) = harness
+        .http(Method::PUT, SETTINGS, Some(&request), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The resume would start it without a hand-off note, so no move is pinned to it.
+    let confirmed = json!({
+        "expected_session": paused.session_id, "expected_runtime":"claude",
+        "expected_model":"haiku", "expected_account":"default",
+    });
+    let (status, body) = harness
+        .http(
+            Method::POST,
+            &format!("{WORKERS}/{LEAD}/apply-settings"),
+            Some(&confirmed),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], codes::WORKER_BUSY);
+    let row = worker(&harness, LEAD).await;
+    assert_eq!(row.planned_model, None);
+    assert_eq!(row.session_id, paused.session_id);
+    assert!(
+        harness
+            .events()
+            .await
+            .iter()
+            .all(|e| e.kind != "worker.route_planned")
+    );
+}
+
+#[tokio::test]
 async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_login() {
     let (_accounts, dir) = accounts_with_two(&ManualClock::new());
     let mut fake = FakeClaude::new("result");
