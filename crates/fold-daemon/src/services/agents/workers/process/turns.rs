@@ -58,6 +58,11 @@ impl<R> Turns<R> {
         lock(&self.0).open
     }
 
+    /// Whether a turn was open, and closes it without settling its lines: for the result of a turn whose process fold let go of, which counts once.
+    pub(super) fn take_open(&self) -> bool {
+        std::mem::take(&mut lock(&self.0).open)
+    }
+
     /// The lines written while the open turn ran, which wait for its end.
     pub(super) fn joined(&self) -> u64 {
         let ledger = lock(&self.0);

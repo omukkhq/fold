@@ -636,6 +636,62 @@ async fn a_stored_advisor_turn_of_40_cents_keeps_its_10_cents_of_advisor_inside_
     assert_eq!(row["advisor"]["tokens"]["total"], 940);
 }
 
+/// A pause lets go of a working worker's process and interrupts its turn. The result of that turn comes after fold let go of the process, but it still counts what the turn spent: once, as an interrupted turn, so the cost and the spend cap see it.
+#[tokio::test]
+async fn the_turn_a_pause_interrupts_counts_its_cost_once() {
+    let fake = FakeClaude::new("init")
+        .interrupted_at("0.25", 1_200)
+        .late_with("late_frames");
+    let mut harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    web_area(&mut harness).await;
+    eventually(WAIT, async || {
+        let row = worker(&harness, "web-lead").await;
+        if row.state == WorkerState::Working {
+            Ok(())
+        } else {
+            Err(row.state)
+        }
+    })
+    .await;
+    let before = worker(&harness, "web-lead").await;
+    assert_eq!((before.turns, before.cost_micro_usd), (0, 0));
+
+    let ana = Actor::human(HumanName::parse("ana").unwrap());
+    harness.handle.agents().pause_project(&ana).await.unwrap();
+    let after = eventually(WAIT, async || {
+        let row = worker(&harness, "web-lead").await;
+        if row.pid.is_none() {
+            Ok(row)
+        } else {
+            Err(row.pid)
+        }
+    })
+    .await;
+    assert!(
+        fake.runs_of("web-lead")[0]
+            .stdin
+            .iter()
+            .any(|line| line.contains(r#""subtype":"interrupt""#)),
+        "the pause interrupts the turn"
+    );
+    assert_eq!(
+        after.cost_micro_usd, 250_000,
+        "the late frames' $5 adds nothing"
+    );
+    assert_eq!(after.turns, 0, "an interrupted turn is no finished turn");
+    let report = get(&harness, &format!("/api/v1/projects/{SLUG}/cost")).await;
+    let lead: Vec<&Value> = report["measurements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["worker"] == "web-lead")
+        .collect();
+    assert_eq!(lead.len(), 1, "{report}");
+    assert_eq!(lead[0]["interrupted"], 1);
+    assert_eq!(lead[0]["cost_reports"], 1);
+    assert_eq!(lead[0]["cost_micro_usd"], 250_000);
+}
+
 /// A pause lets go of each worker's process. What such a process writes after fold let it go, a new session start on another model, a request of 900k tokens, a permission request and a result whose session total is $5, comes from a process fold no longer follows: it adds no cost and no turn, opens no question, and leaves the row's state, model and context as they were.
 #[tokio::test]
 async fn a_late_result_and_permission_request_of_a_process_let_go_change_nothing() {

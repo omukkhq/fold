@@ -202,8 +202,12 @@ impl Supervisor {
         let id = process.id;
         let mut ended = None;
         let mut waits = false;
+        // The result of a turn that a pause or a stop interrupted after fold let go of its process still counts what the turn spent. An omp process reports only a turn it ran; a Claude Code process also writes a result fold no longer follows, so only the result of the turn that was open when fold let go of it counts, once.
+        let interrupted = detached
+            && matches!(change, RowChange::TurnEnded { .. })
+            && (process.runtime == Runtime::Omp || process.turns.take_open());
         let written: Result<(), AgentError> = match change {
-            RowChange::TurnEnded { totals, .. } if detached && process.runtime == Runtime::Omp => {
+            RowChange::TurnEnded { totals, .. } if interrupted => {
                 let now = self.inner.clock.now();
                 self.inner
                     .store
