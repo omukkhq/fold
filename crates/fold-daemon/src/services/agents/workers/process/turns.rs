@@ -7,7 +7,7 @@ use crate::support::lock;
 
 /// The turn of one worker process and the lines fold wrote into it, with the receipts of their notices.
 ///
-/// Claude Code runs one turn at a time and ends it with one result. A user line that reaches it while a turn runs never starts a turn of its own: Claude Code queues it and adds it to the next request of the running turn, which comes after the next user frame of the session's own loop, such as a tool result. A line that comes as the turn ends can miss it, and Claude Code then starts a new turn for it with its own result. So a line that opened its turn has been read by the model's first answer in that turn, and a line that joined a running turn only by an answer after a later request boundary: a turn start or such a user frame. A joined line that no boundary followed before its turn ended waits for the next turn, so its message is never marked read before the model was shown it.
+/// Claude Code runs one turn at a time and ends it with one result. A user line that reaches it while a turn runs never starts a turn of its own: Claude Code queues it and adds it to the next request of the running turn, which comes after the next user frame of the session's own loop, such as a tool result. A line that comes as the turn ends can miss it, and Claude Code then starts a new turn for it with its own result. So a line that opened its turn has been read by the model's first answer in that turn, and a line that joined a running turn only by an answer after a later request boundary: such a user frame, or the start of a later turn. The start of the turn that its opening line asked for shows the model only that line and the lines carried from an earlier turn, never a line that joined before that start. A joined line that no boundary followed before its turn ended waits for the next turn, so its message is never marked read before the model was shown it, and the ledger counts that turn as open until Claude Code starts it.
 pub(super) struct Turns<R = Receipt>(Mutex<Ledger<R>>);
 
 impl<R> Default for Turns<R> {
@@ -39,7 +39,7 @@ struct Ledger<R> {
 }
 
 struct Line<R> {
-    /// The line opened its turn, or waited for the turn that Claude Code started without a new line.
+    /// The line opened its turn, or it was carried from an earlier turn into the turn that Claude Code started for it or that a new line opened.
     opened: bool,
     /// The line missed the turn it joined and waits for the next one.
     carried: bool,
