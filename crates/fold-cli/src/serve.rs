@@ -249,7 +249,8 @@ pub(crate) fn client_config(flag: Option<&Path>, dirs: &Dirs) -> Result<ClientCo
     Ok(ClientConfig {
         socket: std::path::absolute(&socket).map_err(ClientError::io("resolve the socket path"))?,
         runtime_dir: runtime_dir(dirs).ok(),
-        fold_exe: Some(std::env::current_exe().map_err(ClientError::io("find the fld binary"))?),
+        fold_exe: fold_cli::daemon_client::daemon_exe()
+            .map_err(ClientError::io("find the fld binary"))?,
     })
 }
 

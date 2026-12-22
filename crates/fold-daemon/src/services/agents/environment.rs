@@ -76,8 +76,9 @@ pub struct WorkerEnvironment {
 }
 
 /// The variables that fold sets or removes itself on every worker process, so the shell's value never replaces fold's.
-const FOLD_SET: [&str; 4] = [
+const FOLD_SET: [&str; 5] = [
     AGENT_ENV,
+    fold_core::layout::DAEMON_CHILD_ENV,
     AGENT_TAGS_ENV,
     "CLAUDE_CODE_PROMPT_CACHE_TTL",
     "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL",

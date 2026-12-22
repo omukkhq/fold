@@ -5,7 +5,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fold_core::layout::{AGENT_ENV, AGENT_TAGS_ENV};
+use fold_core::layout::{AGENT_ENV, AGENT_TAGS_ENV, DAEMON_CHILD_ENV};
 use fold_core::reviews::checks::{
     BUILD_SLOT_WAIT, CHECK_TIMEOUT, ChecksFile, FolderKind, Outcome, Planned, Stage,
 };
@@ -1429,6 +1429,7 @@ fn shell(dir: &Path, run: &str, nice: u8, env: &[(&'static str, String)]) -> Com
         command.env_remove(name);
     }
     command.envs(env.iter().map(|(name, value)| (*name, value)));
+    command.env(DAEMON_CHILD_ENV, "1");
     // Every check folder is a folder of fold's without a `.git`, below the project's repository; its parent as the ceiling keeps `git` out of that repository wherever fold puts the folder.
     confine_git(&mut command, dir.parent().unwrap_or(dir));
     lower_priority(&mut command, nice);
@@ -1610,6 +1611,14 @@ mod tests {
             removed
                 .iter()
                 .any(|gone| gone == "CLAUDE_CODE_MESSAGING_TOKEN")
+        );
+        assert!(
+            command
+                .as_std()
+                .get_envs()
+                .any(|(name, value)| name == DAEMON_CHILD_ENV
+                    && value.is_some_and(|value| value == "1")),
+            "a check's fld never starts a daemon"
         );
     }
 

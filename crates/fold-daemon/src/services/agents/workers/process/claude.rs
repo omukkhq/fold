@@ -5,9 +5,9 @@ use fold_core::accounts::{ACCOUNT_ENV, AccountStamp};
 use fold_core::config::RoleSettings;
 use fold_core::effort::Effort;
 use fold_core::layout::{
-    AGENT_ENV, AGENT_TAGS_ENV, LOCAL_SETTINGS_FILE, MAINTAIN_DIR_ENV, MCP_COMMAND, MCP_SERVER_NAME,
-    MCP_SERVERS_KEY, SKILLS_DIR, START_DIR_ENV, WS_DIR, fold_skills, session_settings,
-    worker_settings,
+    AGENT_ENV, AGENT_TAGS_ENV, DAEMON_CHILD_ENV, LOCAL_SETTINGS_FILE, MAINTAIN_DIR_ENV,
+    MCP_COMMAND, MCP_SERVER_NAME, MCP_SERVERS_KEY, SKILLS_DIR, START_DIR_ENV, WS_DIR, fold_skills,
+    session_settings, worker_settings,
 };
 use fold_core::{AgentName, AreaName, ProjectPaths, Role};
 use serde_json::{Map, Value, json};
@@ -107,6 +107,7 @@ impl Launch<'_> {
             .env("CLAUDE_CODE_PROMPT_CACHE_TTL", ttl)
             .env("CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL", ttl)
             .envs(launcher.env.iter().map(|(key, value)| (key, value)))
+            .env(DAEMON_CHILD_ENV, "1")
             // A daemon that `fld claude`'s session started inherits its `main` tag request, which a worker never makes.
             .env_remove(AGENT_TAGS_ENV);
         if let Some((stamp, binding)) = self.account {

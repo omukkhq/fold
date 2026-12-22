@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fold_core::accounts::ACCOUNT_ENV;
 use fold_core::config::ProjectConfig;
-use fold_core::layout::{AGENT_ENV, AGENT_TAGS_ENV, START_DIR_ENV};
+use fold_core::layout::{AGENT_ENV, AGENT_TAGS_ENV, DAEMON_CHILD_ENV, START_DIR_ENV};
 use fold_core::{AgentName, AreaName, FoldError, ProposalId, Role, codes};
 use fold_store::StoreError;
 use fold_store::agents::WorkerProcessRow;
@@ -379,6 +379,7 @@ impl Supervisor {
         }
         command
             .env(AGENT_ENV, row.agent.as_str())
+            .env(DAEMON_CHILD_ENV, "1")
             .current_dir(self.inner.paths.root())
             .arg("omp-agent")
             .arg("--agent")

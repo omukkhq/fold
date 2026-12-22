@@ -291,6 +291,10 @@ async fn an_area_lead_starts_task_workers_only_for_tasks_of_its_own_area() {
     for (run, ttl) in [(&lead_run, "1h"), (&task_worker_run, "5m")] {
         assert_eq!(run.env["CLAUDE_CODE_PROMPT_CACHE_TTL"], ttl);
         assert_eq!(run.env["CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL"], ttl);
+        assert_eq!(
+            run.env["FOLD_DAEMON_CHILD"], "1",
+            "a worker's fld never starts a daemon"
+        );
         for name in [
             "FOLD_SERVICE",
             "INVOCATION_ID",

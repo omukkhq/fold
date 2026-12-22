@@ -460,7 +460,7 @@ impl SharedProject {
                 .request(method, path, body)
                 .await
                 .map_err(|error| match error {
-                    ClientError::NoDaemon { path } => SharedError::DaemonNotRunning {
+                    ClientError::NoDaemon { path, .. } => SharedError::DaemonNotRunning {
                         owner: self.owner.clone(),
                         socket: path,
                     },

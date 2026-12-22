@@ -190,7 +190,7 @@ fn session_start(options: &HookOptions, agent: &str) -> Result<Option<Value>, St
             let starting = ClientConfig {
                 socket: socket(options, &dirs)?,
                 runtime_dir: serve::runtime_dir(&dirs).ok(),
-                fold_exe: std::env::current_exe().ok(),
+                fold_exe: daemon_client::daemon_exe().ok().flatten(),
             };
             exchange(starting, START_TIMEOUT, "/api/v1/hooks/session-start", body)
         },

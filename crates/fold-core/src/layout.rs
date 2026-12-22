@@ -171,6 +171,9 @@ pub const AGENT_ENV: &str = "FOLD_AGENT";
 /// The environment variable that names the daemon's socket for `fld mcp`, `fld hook` and an omp worker's adapter: `fld claude --socket` sets it for its session, and the daemon sets it for every worker to the socket it serves, so a worker reaches the daemon that started it and never one on the default path.
 pub const SOCKET_ENV: &str = "FOLD_SOCKET";
 
+/// The environment variable that the daemon sets to `1` for every process it starts: each worker, the supervised main and each check command, and so every command they run. An `fld` that finds it never starts a daemon: the daemon that started it has ended, and a daemon started from there would outlive the worker or the check that started it, with that process's identity. Only a person's own `fld` starts one.
+pub const DAEMON_CHILD_ENV: &str = "FOLD_DAEMON_CHILD";
+
 /// The environment variable that names the start folder of a supervised worker whose shell fold confines (see [`ProjectPaths::worker_start_dir`]); `fld hook` refuses that worker's shell commands that would run in the project folder outside a workspace.
 pub const START_DIR_ENV: &str = "FOLD_START_DIR";
 

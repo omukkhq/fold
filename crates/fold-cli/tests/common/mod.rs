@@ -173,6 +173,8 @@ impl Host {
             .env_remove("FOLD_SOCKET")
             // The service files set this marker, and a daemon run as a service passes it to every process it starts, check commands too. A daemon started here would then report itself as the service.
             .env_remove("FOLD_SERVICE")
+            // A daemon sets this for its workers and check commands, whose `fld` never starts a daemon, and a test run inside one would start none here.
+            .env_remove("FOLD_DAEMON_CHILD")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

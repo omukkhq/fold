@@ -58,7 +58,7 @@ pub enum GcError {
 impl From<ClientError> for GcError {
     fn from(error: ClientError) -> Self {
         match error {
-            ClientError::NoDaemon { path } => Self::NoDaemon { path },
+            ClientError::NoDaemon { path, .. } => Self::NoDaemon { path },
             other => Self::Client(other),
         }
     }
@@ -335,6 +335,7 @@ mod tests {
     fn only_a_missing_daemon_suggests_starting_one() {
         let none = GcError::from(ClientError::NoDaemon {
             path: "/run/fold.sock".into(),
+            daemon_child: false,
         });
         assert_eq!(
             none.to_string(),

@@ -54,7 +54,7 @@ pub(super) fn session_start(options: &HookOptions, agent: &str) -> Result<Option
         let config = ClientConfig {
             socket: socket(options, &dirs)?,
             runtime_dir: serve::runtime_dir(&dirs).ok(),
-            fold_exe: std::env::current_exe().ok(),
+            fold_exe: fold_cli::daemon_client::daemon_exe().ok().flatten(),
         };
         exchange(config, START_TIMEOUT, path, body)
     };
