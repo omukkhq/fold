@@ -63,7 +63,13 @@ pub fn run(args: &McpArgs) -> Result<(), McpError> {
         inbox: session_inbox(
             std::env::var_os(MESSAGING_SOCKET_ENV),
             std::env::var(MESSAGING_TOKEN_ENV).ok(),
-        ),
+        )
+        .or_else(|| {
+            session_inbox(
+                std::env::var_os(OMP_INBOX_ENV),
+                std::env::var(OMP_INBOX_KEY_ENV).ok(),
+            )
+        }),
     };
     let keep_others = keeps_others(&hello.tags, std::env::var_os(KEEP_OTHERS_ENV));
     let hello = HelloLine {
@@ -83,6 +89,10 @@ pub fn run(args: &McpArgs) -> Result<(), McpError> {
 /// Claude Code sets these for a session's hooks; the adapter sends them too whenever Claude Code passed them to it, so a session reaches a restarted daemon even before its next start hook.
 pub(crate) const MESSAGING_SOCKET_ENV: &str = "CLAUDE_CODE_MESSAGING_SOCKET";
 pub(crate) const MESSAGING_TOKEN_ENV: &str = "CLAUDE_CODE_MESSAGING_TOKEN";
+
+/// The inbox socket that fold's extension serves for the whole process of the omp main window that `fld omp` starts, and its key. The adapter sends them as the window's inbox, so the daemon tells the window's own connections from those of other windows. Their names hold no word that omp counts in an MCP server's identity.
+pub(crate) const OMP_INBOX_ENV: &str = "FOLD_OMP_INBOX";
+pub(crate) const OMP_INBOX_KEY_ENV: &str = "FOLD_OMP_INBOX_KEY";
 
 /// The session's inbox when both values are set and not empty.
 fn session_inbox(

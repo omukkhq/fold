@@ -673,7 +673,36 @@ fn each_way_beyond_the_terms_escalates() {
     check(&terms, &under_feature, &usage, vec![R::ParentNotPermitted]);
     let mut adoption = change(vec![Operation::Adopt { task: t(9) }], vec![], vec![]);
     adoption.kind = CandidateKind::Adoption;
+    check(&terms, &adoption, &usage, vec![]);
+    adoption.operations.clear();
     check(&terms, &adoption, &usage, vec![R::OperationNotPermitted]);
+}
+
+#[test]
+fn a_standing_grant_covers_an_adoption_inside_its_boundaries() {
+    use EscalationReason as R;
+    let mut adoption = change(vec![Operation::Adopt { task: t(9) }], vec![], vec![]);
+    adoption.kind = CandidateKind::Adoption;
+    let mut narrow = wide_terms();
+    narrow.operations = [DelegatedOp::Retry].into_iter().collect();
+    narrow.areas.clear();
+    let spent = DelegationUsage {
+        revisions: narrow.limits.max_revisions,
+        ..DelegationUsage::default()
+    };
+    assert_eq!(escalations(&narrow, &adoption, &spent), vec![]);
+    let mut elsewhere = adoption.clone();
+    elsewhere.criteria = vec!["C9".to_owned()];
+    assert_eq!(
+        escalations(&narrow, &elsewhere, &spent),
+        vec![R::CriterionOutsideMilestone]
+    );
+    let mut bringing = adoption;
+    bringing.exposure.providers.insert("together".to_owned());
+    assert_eq!(
+        escalations(&narrow, &bringing, &spent),
+        vec![R::ProviderNotPermitted]
+    );
 }
 
 #[test]

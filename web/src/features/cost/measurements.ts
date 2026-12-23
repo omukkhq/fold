@@ -1,6 +1,6 @@
 import type { ProjectCost } from "@/api/cost";
 import { detailHref } from "@/features/proposals/view";
-import { goalPath } from "@/routes/paths";
+import { goalPath, idHref } from "@/routes/paths";
 
 type Measurement = ProjectCost["measurements"][number];
 
@@ -67,6 +67,9 @@ export interface Coverage {
 export interface Usage extends Coverage {
   cost: number;
   tokens: number;
+  /** The requests of the workers' own models in the `callReports` turns that reported them. */
+  modelCalls: number;
+  callReports: number;
   advisor: Helper;
   subagent: Helper;
 }
@@ -79,6 +82,8 @@ function emptyUsage(): Usage {
     costReports: 0,
     tokens: 0,
     tokenReports: 0,
+    modelCalls: 0,
+    callReports: 0,
     advisor: emptyHelper(),
     subagent: emptyHelper(),
   };
@@ -142,6 +147,8 @@ function add(usage: Usage, row: Measurement) {
   addCoverage(usage, row);
   usage.cost += row.cost_micro_usd ?? 0;
   usage.tokens += row.tokens.total;
+  usage.modelCalls += row.model_calls ?? 0;
+  usage.callReports += row.call_reports;
   for (const key of HELPERS) addHelper(usage[key], row[key], row.turns);
 }
 
@@ -237,7 +244,7 @@ export function loginLabel(
   return `${row.account}${added} · ${harness}`;
 }
 
-/** A goal spans versions. A milestone belongs to the goal version recorded at the time of the work. */
+/** A goal and a milestone each span goal versions, so the work of every version adds into one row. A milestone row links to the milestone, which opens the last goal version that holds it. */
 export function usageRows(
   slug: string,
   rows: readonly Measurement[],
@@ -267,7 +274,7 @@ export function usageRows(
       }
       case "Goal":
       case "Milestone": {
-        const { goal, goal_version: version, milestone } = row;
+        const { goal, milestone } = row;
         if (goal === null) {
           return row.phase === "shared" ? "Shared" : "Unattributed";
         }
@@ -275,10 +282,10 @@ export function usageRows(
           if (!links.has(goal)) links.set(goal, goalPath(slug, goal));
           return goal;
         }
-        if (version === null || milestone === null) return "Unattributed";
-        const label = `${goal} v${String(version)} · ${milestone}`;
+        if (milestone === null) return "Unattributed";
+        const label = `${goal} · ${milestone}`;
         if (!links.has(label)) {
-          links.set(label, goalPath(slug, goal, version, milestone));
+          links.set(label, idHref(slug, "milestone", milestone));
         }
         return label;
       }

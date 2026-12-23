@@ -11,7 +11,7 @@ use serde_json::json;
 
 use crate::common::acceptance::Harness;
 use crate::worker_models::{
-    LEAD, advisor_of, lead_after_its_turn, project, until_runs, until_state, worker, write_config,
+    LEAD, lead_after_its_turn, project, until_runs, until_state, worker, write_config,
 };
 
 fn code(error: &AgentError) -> &'static str {
@@ -274,15 +274,10 @@ async fn the_routes_start_show_and_decide_and_adoption_leaves_the_config_alone()
 }
 
 #[tokio::test]
-async fn an_advisor_experiment_skips_a_launch_that_gets_no_advisor_either_way() {
-    use fold_core::roles::{DEFAULT_ADVISOR, DEFAULT_TASK_WORKER_MODEL};
-
-    let (fake, mut h) = project(Some(ClaudeVersion::new(2, 1, 352))).await;
-    write_config(
-        &h,
-        &format!("[roles.task_worker]\nmodel = \"{DEFAULT_ADVISOR}\"\n"),
-    );
-    h.handle
+async fn an_advisor_experiment_cannot_start() {
+    let (_fake, h) = project(Some(ClaudeVersion::new(2, 1, 352))).await;
+    let refused = h
+        .handle
         .agents()
         .start_experiment(
             &human(),
@@ -295,18 +290,6 @@ async fn an_advisor_experiment_skips_a_launch_that_gets_no_advisor_either_way() 
             },
         )
         .await
-        .unwrap();
-    lead_after_its_turn(&fake, &mut h, json!({"role": "area_lead", "area": "web"})).await;
-    // A worker on its advisor's model runs without one in both arms, so it takes none.
-    let same = task_worker(&h, "T-1").await;
-    until_runs(&fake, &same, 1).await;
-    until_state(&h, &same, WorkerState::Idle).await;
-    assert_eq!(arm_of(&h, &same).await, None);
-    crate::worker_models::set_task_model(&h, 2, DEFAULT_TASK_WORKER_MODEL).await;
-    let weaker = task_worker(&h, "T-2").await;
-    let run = until_runs(&fake, &weaker, 1).await.remove(0);
-    assert_eq!(run.flag("--model"), Some(DEFAULT_TASK_WORKER_MODEL));
-    assert_eq!(advisor_of(&run).as_deref(), Some(DEFAULT_ADVISOR));
-    until_state(&h, &weaker, WorkerState::Idle).await;
-    assert!(arm_of(&h, &weaker).await.is_some());
+        .unwrap_err();
+    assert_eq!(code(&refused), codes::INVALID_REQUEST);
 }

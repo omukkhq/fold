@@ -25,7 +25,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(decide_experiment))
 }
 
-/// The launch setting an experiment varies. Only `advisor`, `effort` and `cache_ttl` can start.
+/// The launch setting an experiment varies. Only `effort` and `cache_ttl` can start; `advisor` names a stored experiment on the advisor, which reads and reports but cannot start, since fold gives no worker an advisor.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ExperimentVariable {
@@ -296,7 +296,7 @@ pub struct StartExperimentBody {
     /// `task_worker` or `reviewer`: the arms are assigned by task.
     pub role: WorkerRole,
     pub variable: ExperimentVariable,
-    /// The value to compare with: for `effort` a level or `default`, for `advisor` `on` or `off`, for `cache_ttl` `1h` or `5m`.
+    /// The value to compare with: for `effort` a level or `default`, fold's default effort medium, which is no other value than `medium`; for `cache_ttl` `1h` or `5m`.
     #[schema(example = "high")]
     pub control: String,
     /// The value under test, of the same kind as `control`.

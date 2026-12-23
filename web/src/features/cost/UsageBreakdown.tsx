@@ -7,7 +7,14 @@ import {
 } from "@/components/segments/segmentStyles";
 import { cn } from "@/lib/cn";
 import { focusRing } from "@/lib/focus";
-import { fixesText, helperText, measuredCost, measuredTokens } from "./cost";
+import {
+  fixesText,
+  helperText,
+  measuredCost,
+  measuredTokens,
+  modelCallsText,
+  showsAdvisor,
+} from "./cost";
 import {
   coverageText,
   type Group,
@@ -16,11 +23,11 @@ import {
   usageRows,
 } from "./measurements";
 
-function Helpers({ usage }: { usage: Usage }) {
+function Helpers({ usage, advisor }: { usage: Usage; advisor: boolean }) {
   return (
     <p className="text-13 text-text-2 tabular-nums">
-      Advisor: {helperText(usage.advisor, usage.turns)} · Native subagent:{" "}
-      {helperText(usage.subagent, usage.turns, "request")}
+      {advisor ? `Advisor: ${helperText(usage.advisor, usage.turns)} · ` : null}
+      Native subagent: {helperText(usage.subagent, usage.turns, "request")}
     </p>
   );
 }
@@ -42,7 +49,8 @@ export function UsageBreakdown({
     () => usageRows(slug, measurements, group),
     [slug, measurements, group],
   );
-  const helpers = total.advisor.reports > 0 || total.subagent.reports > 0;
+  const advisor = showsAdvisor(total);
+  const helpers = advisor || total.subagent.reports > 0;
   return (
     <div className="flex min-w-0 flex-col gap-10 text-14">
       <div className="flex flex-col gap-4 text-13 text-text-2">
@@ -59,7 +67,7 @@ export function UsageBreakdown({
         {helpers ? (
           <p>Helper counts are separate. They do not increase the totals.</p>
         ) : (
-          <Helpers usage={total} />
+          <Helpers usage={total} advisor={advisor} />
         )}
       </div>
       <div
@@ -94,7 +102,8 @@ export function UsageBreakdown({
                 {href ? <Id href={href}>{label}</Id> : label}
               </span>
               <span className="text-text-2 tabular-nums">
-                Tokens: {measuredTokens(usage.tokens, usage)} · Cost:{" "}
+                Tokens: {measuredTokens(usage.tokens, usage)} · Model calls:{" "}
+                {modelCallsText(usage)} · Cost:{" "}
                 <strong className="font-semibold text-text">
                   {measuredCost(usage.cost, usage)}
                 </strong>
@@ -105,7 +114,7 @@ export function UsageBreakdown({
                 {coverageText(usage)}
               </p>
             ) : null}
-            {helpers ? <Helpers usage={usage} /> : null}
+            {helpers ? <Helpers usage={usage} advisor={advisor} /> : null}
           </li>
         ))}
       </ul>

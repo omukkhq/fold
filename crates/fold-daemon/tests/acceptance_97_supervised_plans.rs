@@ -254,7 +254,7 @@ async fn acceptance_97_a_draft_dry_run_and_a_quoted_approval_are_not_consent() {
         MAIN,
         "create_task_plan",
         json!({"draft": "board", "tasks": [
-            {"key": "index", "title": "Index", "description": "Index the board."}
+            {"key": "index", "title": "Index", "description": "Index the board.", "model": "opus"}
         ]}),
     )
     .await;
@@ -273,6 +273,13 @@ async fn acceptance_97_a_draft_dry_run_and_a_quoted_approval_are_not_consent() {
     assert_eq!(staged["state"], "awaiting_approval");
     let frozen = read(&h, "/board-search/versions/1").await;
     assert_eq!(frozen["summary"]["source_draft"], "board");
+    let models: Vec<&Value> = frozen["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| &task["model"])
+        .collect();
+    assert_eq!(models, [&Value::Null, &json!("opus")], "{frozen}");
     h.refused(MAIN, "discard_task_plan", json!({"draft": "board"}))
         .await;
     h.refused(
@@ -298,5 +305,9 @@ async fn acceptance_97_a_draft_dry_run_and_a_quoted_approval_are_not_consent() {
         json!([{"key": "box", "id": "T-1"}, {"key": "index", "id": "T-2"}])
     );
     assert_eq!(graph(&h).await[0]["status"], "backlog");
+    assert_eq!(
+        h.call(MAIN, "get_task", json!({"id": "T-2"})).await["model"],
+        "opus"
+    );
     assert_consistent(&h.project).await;
 }

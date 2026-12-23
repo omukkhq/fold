@@ -349,7 +349,7 @@ async fn the_stop_route_counts_unread_messages_and_refuses_a_directory_outside_t
         post(socket.clone(), path, &body).await,
         (
             StatusCode::OK,
-            json!({"unread": 0, "reason": null, "messages": []})
+            json!({"unread": 0, "reason": null, "messages": [], "named": []})
         )
     );
     fixture.send_to_frontend().await;
@@ -357,6 +357,7 @@ async fn the_stop_route_counts_unread_messages_and_refuses_a_directory_outside_t
         "unread": 1,
         "reason": "fold: 1 new message. [m-1 from backend] \"text\"",
         "messages": ["m-1"],
+        "named": ["m-1"],
     });
     assert_eq!(
         post(socket.clone(), path, &body).await,
@@ -381,7 +382,7 @@ async fn the_stop_route_counts_unread_messages_and_refuses_a_directory_outside_t
         post(socket.clone(), path, &body).await,
         (
             StatusCode::OK,
-            json!({"unread": 1, "reason": null, "messages": []})
+            json!({"unread": 1, "reason": null, "messages": [], "named": ["m-1"]})
         ),
         "the reported message counts as delivered and stays unread until acknowledged"
     );
@@ -412,6 +413,62 @@ async fn the_stop_route_counts_unread_messages_and_refuses_a_directory_outside_t
 }
 
 #[tokio::test]
+async fn a_stop_names_a_shown_message_once_and_a_new_message_names_them_again() {
+    let fixture = Fixture::new().await;
+    let socket = socket_router(fixture.state.clone());
+    let path = "/api/v1/hooks/stop";
+    let body = json!({"cwd": fixture.root, "agent": "frontend"});
+    fixture.send_to_frontend().await;
+    fixture.messages().inbox(&agent("frontend")).await.unwrap();
+    let shown = json!({"unread": 1, "reason": null, "messages": [], "named": ["m-1"]});
+    assert_eq!(
+        post(socket.clone(), path, &body).await,
+        (StatusCode::OK, shown.clone()),
+        "an inbox read showed the message, so the stop names it without carrying it"
+    );
+    assert_eq!(
+        post(socket.clone(), path, &body).await,
+        (StatusCode::OK, shown),
+        "a hook that never reported its block leaves the message for the next stop"
+    );
+    let used = json!({"cwd": fixture.root, "agent": "frontend", "messages": [], "named": ["m-1"]});
+    assert_eq!(
+        post(socket.clone(), "/api/v1/hooks/stop/delivered", &used).await,
+        (StatusCode::OK, json!({"delivered": 0}))
+    );
+    let none = json!({"unread": 0, "reason": null, "messages": [], "named": []});
+    assert_eq!(
+        post(socket.clone(), path, &body).await,
+        (StatusCode::OK, none.clone()),
+        "a stop named the unacknowledged message once, so it keeps no later turn going"
+    );
+
+    fixture.send_to_frontend().await;
+    let (status, again) = post(socket.clone(), path, &body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(again["unread"], 2);
+    assert_eq!(again["messages"], json!(["m-2"]));
+    assert_eq!(again["named"], json!(["m-1", "m-2"]));
+    let used = json!({"cwd": fixture.root, "agent": "frontend", "messages": ["m-2"], "named": ["m-1", "m-2"]});
+    post(socket.clone(), "/api/v1/hooks/stop/delivered", &used).await;
+    assert_eq!(
+        post(socket.clone(), path, &body).await,
+        (StatusCode::OK, none)
+    );
+
+    fixture
+        .messages()
+        .acknowledge(&agent("frontend"), "m-1".parse().unwrap(), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        post(socket, path, &body).await.1["unread"],
+        0,
+        "acknowledging one of them brings no named message back"
+    );
+}
+
+#[tokio::test]
 async fn the_stop_route_leaves_out_what_the_agent_sent_itself_and_the_inbox_keeps_it() {
     let fixture = Fixture::new().await;
     let agents = fixture.handle.agents();
@@ -428,7 +485,7 @@ async fn the_stop_route_leaves_out_what_the_agent_sent_itself_and_the_inbox_keep
         post(socket.clone(), path, &body).await,
         (
             StatusCode::OK,
-            json!({"unread": 0, "reason": null, "messages": []})
+            json!({"unread": 0, "reason": null, "messages": [], "named": []})
         )
     );
 
@@ -441,6 +498,7 @@ async fn the_stop_route_leaves_out_what_the_agent_sent_itself_and_the_inbox_keep
                 "unread": 1,
                 "reason": "fold: 1 new message. [m-2 from backend] \"text\"",
                 "messages": ["m-2"],
+                "named": ["m-2"],
             })
         )
     );
@@ -484,7 +542,7 @@ async fn the_stop_route_neither_counts_nor_carries_a_no_reply_message_to_the_mai
         post(socket.clone(), path, &body).await,
         (
             StatusCode::OK,
-            json!({"unread": 0, "reason": null, "messages": []})
+            json!({"unread": 0, "reason": null, "messages": [], "named": []})
         ),
         "a no_reply message waits in the main agent's digest and keeps no turn going"
     );
@@ -512,6 +570,7 @@ async fn the_stop_route_neither_counts_nor_carries_a_no_reply_message_to_the_mai
                 "unread": 1,
                 "reason": "fold: 1 new message. [m-2 from backend] \"Noted: the fixture moved.\"",
                 "messages": ["m-2"],
+                "named": ["m-2"],
             })
         ),
         "an agent without a digest gets a no_reply message as any message"

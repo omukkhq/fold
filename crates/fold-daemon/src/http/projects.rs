@@ -118,7 +118,7 @@ pub struct ProjectOverview {
     pub cost: ProjectCostTotals,
 }
 
-/// What the project's supervised workers cost, in millionths of a US dollar, from the values Claude Code reported. The main agent is the user's own Claude Code session, which fold does not supervise, so its cost is in none of them.
+/// What the project's supervised workers cost, in millionths of a US dollar, from the values their runtimes reported. The main agent is the user's own `fld claude` session or `fld omp` window, which fold does not supervise, so its cost is in none of them.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ProjectCostTotals {
     pub all_time_micro_usd: u64,

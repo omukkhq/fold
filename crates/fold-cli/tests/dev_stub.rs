@@ -26,23 +26,36 @@ struct Host {
 #[cfg(test)]
 impl Host {
     async fn new() -> Self {
+        Self::serving(false).await
+    }
+
+    /// With `apart`, the daemon serves a socket outside its runtime folder and its launcher names no socket, as for `fld serve --socket`.
+    async fn serving(apart: bool) -> Self {
         let dir = TempDir::new().unwrap();
         let runtime = dir.path().join("run");
         std::fs::create_dir_all(&runtime).unwrap();
-        let socket = runtime.join("fold.sock");
+        let socket = if apart {
+            std::fs::create_dir_all(dir.path().join("apart")).unwrap();
+            dir.path().join("apart").join("fold.sock")
+        } else {
+            runtime.join("fold.sock")
+        };
         let env =
             |name: &str, path: PathBuf| (name.to_owned(), path.to_string_lossy().into_owned());
         // The workers' `fld mcp` reaches this daemon only, and a missing socket never makes it start one of the user's.
+        let mut variables = vec![
+            env("HOME", dir.path().to_owned()),
+            env("XDG_DATA_HOME", dir.path().join("data")),
+            env("XDG_CONFIG_HOME", dir.path().join("config")),
+            env("XDG_RUNTIME_DIR", runtime.clone()),
+        ];
+        if !apart {
+            variables.push(env("FOLD_SOCKET", socket.clone()));
+        }
         let launcher = Launcher {
             claude: dir.path().join("no-claude"),
             fold: Some(PathBuf::from(env!("CARGO_BIN_EXE_fld"))),
-            env: vec![
-                env("FOLD_SOCKET", socket.clone()),
-                env("HOME", dir.path().to_owned()),
-                env("XDG_DATA_HOME", dir.path().join("data")),
-                env("XDG_CONFIG_HOME", dir.path().join("config")),
-                env("XDG_RUNTIME_DIR", runtime.clone()),
-            ],
+            env: variables,
             ..Launcher::default()
         };
         let daemon = Daemon::start_with(
@@ -246,5 +259,46 @@ async fn a_failed_step_fails_the_stub_worker() {
         .await;
     let log = std::fs::read_to_string(host.worker_file("web-lead", "stub.log")).unwrap();
     assert!(log.contains("get_task failed: task_not_found"), "{log}");
+    host.stop().await;
+}
+
+/// A daemon on a socket of its own, as `fld serve --socket` starts it, gives its workers that socket: a worker's `fld mcp` reaches it and never the default path of the runtime folder, where another daemon could listen.
+#[tokio::test]
+async fn a_worker_of_a_daemon_on_its_own_socket_reaches_that_daemon() {
+    let host = Host::serving(true).await;
+    let default = host._dir.path().join("run").join("fold");
+    std::fs::create_dir_all(&default).unwrap();
+    let decoy = tokio::net::UnixListener::bind(default.join("fold.sock")).unwrap();
+    let reached = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = reached.clone();
+    let listening = tokio::spawn(async move {
+        while decoy.accept().await.is_ok() {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    let main = host.main_agent().await;
+    main.ok("create_label", json!({"name": "web", "color": "slate"}))
+        .await;
+    main.ok("define_area", json!({"name": "web", "label": "web"}))
+        .await;
+    host.script(
+        "web-lead",
+        &json!({"turns": [{"steps": [{"call": {"tool": "list_workers", "arguments": {}}}], "reply": "Listed."}]}),
+    );
+    main.ok(
+        "start_worker",
+        json!({"role": "area_lead", "area": "web", "name": "web-lead"}),
+    )
+    .await;
+    let lead = main
+        .worker_when("web-lead", |worker| {
+            worker["state"] == "idle" || worker["state"] == "failed"
+        })
+        .await;
+    assert_eq!(lead["state"], "idle", "{lead}");
+    let log = std::fs::read_to_string(host.worker_file("web-lead", "stub.log")).unwrap();
+    assert!(log.contains("turn 0, step 0: done"), "{log}");
+    assert_eq!(reached.load(std::sync::atomic::Ordering::SeqCst), 0);
+    listening.abort();
     host.stop().await;
 }

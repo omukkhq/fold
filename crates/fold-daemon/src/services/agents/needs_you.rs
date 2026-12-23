@@ -6,7 +6,7 @@ use fold_core::policy::RequesterStanding;
 use fold_core::recovery::TurnStop;
 use fold_core::requests::{RequestState, Requester};
 use fold_core::reviews::checks::CHECKS_FILE;
-use fold_core::roles::{CLAUDE_NOT_FOUND, restart_hint};
+use fold_core::roles::{CLAUDE_NOT_FOUND, files_hint, restart_hint};
 use fold_core::turn_errors::{MODEL_UNREACHABLE_HINT, model_unreachable};
 use fold_core::turn_waits::{
     LIMIT_WAIT_HINT, LimitKind, NETWORK_WAIT_HINT, WaitReason, limit_wait_hint, login_wait_hint,
@@ -61,8 +61,10 @@ pub enum NeedsYouKind {
     SetupPreflightFailed,
     /// The `[cleanup]` of a closed task workspace or review checkout, or of fold's check folder after a check run, failed or ran out of time, and no later run of it passed: `folder` names the workspace or `checks`, `code` is `workspace_cleanup_failed` or `workspace_cleanup_timed_out`, `title` names the folder and the exit code, `log` holds the end of the cleanup's log, `paths` names the checks file and `reason` what the human does. The workspace closed all the same. `fld gc` runs the same command again, and a pass ends the item.
     CleanupFailed,
-    /// A worker failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. A new start fails the same way until the daemon runs the installed fld, so `reason` names `fld restart`, after which the daemon start resumes the worker once fld is there; the item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read: `reason` names `fld account add` or another account, then a message that resumes the worker.
+    /// A worker failed because it cannot reach fold: its fold MCP server did not connect, or the fld binary it would start is gone. A new start fails the same way until the daemon runs the installed fld, so `reason` names `fld restart`, after which the daemon start resumes the worker once fld is there; the item ends when the worker runs again, through that resume or through `resume_worker`. The same kind holds a worker that could not start because the project's account is missing or its token cannot be read: `reason` names `fld account add` or another account, then a message that resumes the worker. It also holds the newest worker whose launch failed because fold could not write its files, such as on a full disk: `reason` names the fix on the host, the queue tries its start again by itself, and the item ends once another worker took the work on (see [`fold_store::agents::WorkerProcessRow::work_moved_on`]).
     WorkerUnreachable,
+    /// A worker that a person moved to another runtime failed to start on it: `agent` names it, `runtime` the runtime it was moved to, `from_runtime` and `from_model` the ones it ran before, `title` the failure's code and `reason` what the human does. fold kept its claims, tasks and proposals and never moves it back by itself; the `SwitchBack` action does on the person's word. The item ends when the worker runs again.
+    RuntimeMoveFailed,
     /// A worker failed several turns before any token reached the model. Without an `agent`, this groups the workers waiting for the same provider and account to answer.
     WorkerModelUnreachable,
     /// A worker failed because the daemon found no `claude` on the `PATH` it gives workers. The daemon reads that `PATH` from the user's login shell at its start, so `reason` names `fld restart`, after which the daemon start resumes the worker; the item ends when the worker runs again.
@@ -108,6 +110,8 @@ pub enum NeedsYouAction {
     RunSetupAgain,
     /// Let task workers start despite the failed setup preflight.
     LetStartsContinue,
+    /// Set the role of a worker whose start failed on the runtime a person moved it to back to the runtime and model it ran before, then continue and restart the worker on them.
+    SwitchBack,
 }
 
 /// The screen on which a human answers an item.
@@ -143,6 +147,7 @@ impl NeedsYouKind {
             NeedsYouKind::SetupPreflightFailed => "setup_preflight_failed",
             NeedsYouKind::CleanupFailed => "cleanup_failed",
             NeedsYouKind::WorkerUnreachable => "worker_unreachable",
+            NeedsYouKind::RuntimeMoveFailed => "runtime_move_failed",
             NeedsYouKind::WorkerModelUnreachable => "worker_model_unreachable",
             NeedsYouKind::ClaudeNotFound => "claude_not_found",
             NeedsYouKind::NotifyTargetOff => "notify_target_off",
@@ -182,6 +187,7 @@ impl NeedsYouKind {
             | NeedsYouKind::AgentChange
             | NeedsYouKind::SharedChanged => Screen::Repository,
             NeedsYouKind::WorkerUnreachable
+            | NeedsYouKind::RuntimeMoveFailed
             | NeedsYouKind::WorkerModelUnreachable
             | NeedsYouKind::ClaudeNotFound
             | NeedsYouKind::UsageLimit
@@ -222,6 +228,7 @@ impl NeedsYouKind {
             | NeedsYouKind::SetupPreflightFailed
             | NeedsYouKind::CleanupFailed
             | NeedsYouKind::WorkerUnreachable
+            | NeedsYouKind::RuntimeMoveFailed
             | NeedsYouKind::WorkerModelUnreachable
             | NeedsYouKind::ClaudeNotFound
             | NeedsYouKind::NotifyTargetOff
@@ -475,6 +482,9 @@ pub struct NeedsYouItem {
     pub account: Option<AccountName>,
     /// The current selection for a same-provider switch, separate from the failure.
     pub selected_account: Option<AccountName>,
+    /// The runtime and model a `RuntimeMoveFailed` worker ran before the move, which its `SwitchBack` sets the role back to.
+    pub from_runtime: Option<Runtime>,
+    pub from_model: Option<String>,
     /// The end of the setup's log of a `SetupPreflightFailed`, or of the cleanup's log of a `CleanupFailed`.
     pub log: Option<String>,
     /// The folder of a `CleanupFailed`: a workspace id, or `checks` for fold's check folder.
@@ -553,6 +563,8 @@ impl NeedsYouItem {
             provider: None,
             account: None,
             selected_account: None,
+            from_runtime: None,
+            from_model: None,
             log: None,
             folder: None,
             code: None,
@@ -868,7 +880,17 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
             running.get(&holder).copied(),
         ));
     }
+    let moved: HashMap<i64, agents::moves::RuntimeMove> =
+        agents::moves::all(&mut *conn).await?.into_iter().collect();
+    let mut files_item: Option<NeedsYouItem> = None;
     for row in processes {
+        if let Some(item) = moved
+            .get(&row.id)
+            .and_then(|found| runtime_move_failed(&row, found))
+        {
+            // The failure's own item, such as a missing omp login, still names its fix.
+            items.push(item);
+        }
         if model_unreachable(row.failed_turns, row.state) {
             let mut item = NeedsYouItem::new(
                 NeedsYouKind::WorkerModelUnreachable,
@@ -884,16 +906,30 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
             item.reason = Some(match row.planned_runtime {
                 Runtime::Claude => MODEL_UNREACHABLE_HINT.to_owned(),
                 Runtime::Omp => {
-                    "check omp's login and usage limit for the provider of this reviewer's model"
+                    "check omp's login and usage limit for the provider of this worker's model"
                         .to_owned()
                 }
             });
             items.push(item);
         }
+        // A failed worker whose work went on without it needs nobody.
         let reason = row
             .failed_reason
             .as_deref()
-            .filter(|_| row.state == WorkerState::Failed);
+            .filter(|_| row.state == WorkerState::Failed && !row.work_moved_on);
+        // Launches that failed on the worker files share one cause on the host, so only the newest is an item.
+        if let (Some(hint), Some(since)) = (reason.and_then(files_hint), row.stopped_at) {
+            if files_item
+                .as_ref()
+                .is_none_or(|item: &NeedsYouItem| item.since <= since)
+            {
+                let mut item = NeedsYouItem::new(NeedsYouKind::WorkerUnreachable, since);
+                item.agent = Some(row.agent.clone());
+                item.reason = Some(hint.to_owned());
+                files_item = Some(item);
+            }
+            continue;
+        }
         // The account hint of Claude Code names its own commands; an omp reviewer's login is omp's.
         let omp_login = row
             .planned_runtime
@@ -921,6 +957,7 @@ pub async fn needs_you(store: &Store, now: Timestamp) -> Result<Vec<NeedsYouItem
         item.reason = Some(hint);
         items.push(item);
     }
+    items.extend(files_item);
     for question in agents::open_questions(&mut *conn).await? {
         if question.kind != QuestionKind::Tool {
             continue;
@@ -1200,6 +1237,41 @@ fn wait_items(
             item
         })
         .collect()
+}
+
+/// The item of `row` when it failed to start on the runtime of `found`, the move a person confirmed and fold applied: the move stays until a turn on the new runtime ends, the row is still planned on that runtime, and it failed after the move. A move a person pins to a row that failed already waits for its next start instead.
+fn runtime_move_failed(
+    row: &agents::WorkerProcessRow,
+    found: &agents::moves::RuntimeMove,
+) -> Option<NeedsYouItem> {
+    let failed_after = match (row.stopped_at, found.applied_at) {
+        (Some(stopped), Some(applied)) => stopped >= applied,
+        _ => false,
+    };
+    if row.state != WorkerState::Failed
+        || !failed_after
+        || !found.changes_runtime()
+        || found.runtime != row.planned_runtime
+    {
+        return None;
+    }
+    let mut item = NeedsYouItem::new(NeedsYouKind::RuntimeMoveFailed, row.stopped_at?);
+    item.agent = Some(row.agent.clone());
+    item.runtime = Some(found.runtime);
+    item.provider = found
+        .runtime
+        .provider_of(found.model.as_deref())
+        .map(str::to_owned);
+    item.title = row.failed_reason.clone();
+    item.reason = Some(format!(
+        "fold kept its claims, tasks and proposals and does not move it back to {} by itself. Fix the failure and restart the worker, or switch it back: its role goes back to {} and the worker starts again there",
+        found.from_runtime.label(),
+        found.from_runtime.label(),
+    ));
+    item.from_runtime = Some(found.from_runtime);
+    item.from_model.clone_from(&found.from_model);
+    item.actions.push(NeedsYouAction::SwitchBack);
+    Some(item)
 }
 
 /// The items of workers whose newest turn stopped for a cause no timed retry passes: idle ones, and ended ones that a message waits for (the caller passes only those). A spend limit groups the workers by the launch's runtime, provider and account, as a usage limit does, since the human acts on the account; a full context is the one worker's. Each item starts at the oldest stop and quotes the newest.

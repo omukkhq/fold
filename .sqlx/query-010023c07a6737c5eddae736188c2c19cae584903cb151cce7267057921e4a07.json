@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"count!: i64\"\n           FROM workers w\n           JOIN message_recipients r ON r.worker_id = w.id\n           JOIN messages m ON m.id = r.message_id\n           WHERE w.agent_id = ? AND w.parent_worker_id IS NULL AND r.acked_at IS NULL\n            AND NOT EXISTS (\n                SELECT 1 FROM workers recipient\n                JOIN worker_processes wp ON wp.agent_id = recipient.agent_id\n                WHERE recipient.id = r.worker_id AND wp.role = 'reviewer'\n                  AND (wp.planned_runtime = 'omp' OR (\n                      SELECT runtime FROM worker_session_routes\n                      WHERE worker_process_id = wp.id AND session_id = wp.session_id\n                      ORDER BY id DESC LIMIT 1\n                  ) = 'omp')\n                  AND NOT EXISTS (\n                      SELECT 1 FROM worker_proposals b\n                      JOIN proposals proposal ON proposal.id = b.proposal_id\n                      JOIN claims c ON c.proposal_id = b.proposal_id AND c.worker_id = recipient.id\n                      WHERE b.worker_process_id = wp.id AND wp.role = 'reviewer'\n                        AND c.kind = 'review' AND c.released_at IS NULL AND c.stale_at IS NULL\n                        AND proposal.state = 'open'\n                        AND (m.proposal_id IS NULL OR m.proposal_id = b.proposal_id)\n                        AND (m.task_id IS NULL OR m.task_id = proposal.task_id)\n                        AND m.request_id IS NULL\n                        AND NOT EXISTS (SELECT 1 FROM worker_proposals other\n                                        WHERE other.worker_process_id = wp.id AND other.proposal_id <> b.proposal_id)\n                  )\n            )\n            ",
+  "describe": {
+    "columns": [
+      {
+        "name": "count!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "010023c07a6737c5eddae736188c2c19cae584903cb151cce7267057921e4a07"
+}

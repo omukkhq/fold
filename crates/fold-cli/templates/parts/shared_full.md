@@ -1,6 +1,6 @@
 ## Messaging
 
-Use fold's `send_message`, `get_inbox`, `get_thread`, `acknowledge_message`, `mark_answered` and, as the main agent, `list_open_asks` for communication between fold agents and with humans. Native messages between your Claude Code subagents do not replace fold messages, claims or task state. Terminal output is not a message to a lead.
+Use fold's `send_message`, `get_inbox`, `get_thread`, `acknowledge_message`, `mark_answered` and, as the main agent, `list_open_asks` for communication between fold agents and with humans. Native messages between your subagents do not replace fold messages, claims or task state. Terminal output is not a message to a lead.
 
 Addresses for `send_message(to[], body, task?, proposal?, request?, reply_to?, choices?, asks_human?, questions?, no_reply?)`:
 
@@ -50,7 +50,7 @@ The requester and its deputy decide a draft; once an agent requester has stopped
 
 ## Subagents
 
-A worker may spawn Claude Code subagents for small, atomic tasks inside its own session. fold does not know them: claims, workspaces, checkpoints, event cursors and messages belong to the worker. Give a subagent a bounded piece of the work and check its result yourself before you record, propose or report. A subagent asks you through Claude Code's own channel; when only a human can answer, ask the human yourself with `send_message` and `asks_human`, then give the answer to the subagent. Leads give tasks to workers with `start_worker`, never to subagents.
+When its runtime offers subagents, as Claude Code does, a worker may spawn them for small, atomic tasks inside its own session. fold does not know them: claims, workspaces, checkpoints, event cursors and messages belong to the worker. Give a subagent a bounded piece of the work and check its result yourself before you record, propose or report. A subagent asks you through its runtime's own channel; when only a human can answer, ask the human yourself with `send_message` and `asks_human`, then give the answer to the subagent. Leads give tasks to workers with `start_worker`, never to subagents.
 
 ## Recovery
 

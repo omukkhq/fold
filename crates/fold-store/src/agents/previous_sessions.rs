@@ -18,6 +18,8 @@ pub enum SessionEnd {
     Requested,
     /// The new login uses a different Claude configuration directory.
     AccountChanged,
+    /// A person moved the worker to another runtime, whose session cannot continue the old runtime's transcript.
+    RuntimeChanged,
 }
 
 impl SessionEnd {
@@ -27,6 +29,7 @@ impl SessionEnd {
             Self::Lost => "lost",
             Self::Requested => "requested",
             Self::AccountChanged => "account_changed",
+            Self::RuntimeChanged => "runtime_changed",
         }
     }
 
@@ -36,6 +39,7 @@ impl SessionEnd {
             "lost" => Ok(Self::Lost),
             "requested" => Ok(Self::Requested),
             "account_changed" => Ok(Self::AccountChanged),
+            "runtime_changed" => Ok(Self::RuntimeChanged),
             _ => Err(StoreError::Corrupt("worker_previous_sessions.reason")),
         }
     }

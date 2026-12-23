@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use fold_cli::daemon_client::{ClientConfig, DaemonClient};
 use fold_daemon::services::agents::claude::{
-    ClaudeVersion, MIN_ADVISOR_VERSION, MIN_CLAUDE_VERSION, MIN_EFFORT_VERSION, advisor_supported,
+    ClaudeVersion, MIN_CLAUDE_VERSION, MIN_EFFORT_VERSION,
 };
 use fold_daemon::services::agents::environment::is_sign_in_variable;
 use hyper::Method;
@@ -17,7 +17,7 @@ use crate::shell_env::SHELL_TIMEOUT;
 const DAEMON_TIMEOUT: Duration = Duration::from_secs(15);
 
 const CLAUDE_NAME: &str = "daemon claude";
-const ADVISOR_NAME: &str = "advisor";
+const IGNORED_NAME: &str = "ignored config keys";
 const EFFORT_NAME: &str = "effort";
 const ENV_NAME: &str = "daemon environment";
 const MODELS_NAME: &str = "models";
@@ -30,8 +30,6 @@ pub(crate) struct WorkerEnvironment {
     pub(crate) claude: Option<String>,
     pub(crate) git: Option<String>,
     pub(crate) version: Option<String>,
-    /// The version the daemon read at its start; an absent field reads as null.
-    pub(crate) launch_version: Option<String>,
     pub(crate) signed_in: Option<bool>,
     pub(crate) sign_in_variables: Vec<String>,
 }
@@ -193,107 +191,7 @@ pub(crate) fn daemon_claude_verdict(report: &DaemonReport, terminal: &BTreeSet<S
     }
 }
 
-/// What the advisor line says about the workers' `claude`, from the version it prints now and the version the daemon read at its start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AdvisorState {
-    /// The daemon read the installed version at its start, and it takes the advisor.
-    Takes(ClaudeVersion),
-    /// The installed version takes the advisor, but the daemon read another one, or none, at its start: only a restart makes the workers match the installed `claude`.
-    RestartOwed {
-        live: ClaudeVersion,
-        launch: Option<ClaudeVersion>,
-    },
-    /// The installed version is older than [`MIN_ADVISOR_VERSION`].
-    TooOld(ClaudeVersion),
-    /// `claude --version` gave no version fold can read.
-    Unreadable,
-}
-
-/// Decides the advisor state of `live`, the version of the `claude` now, against `launch`, the version the daemon read at its start. Only a launch version equal to the live one that takes the advisor is `Takes`.
-fn advisor_state(live: Option<ClaudeVersion>, launch: Option<ClaudeVersion>) -> AdvisorState {
-    match live {
-        Some(live) if advisor_supported(Some(live)) => {
-            if launch == Some(live) {
-                AdvisorState::Takes(live)
-            } else {
-                AdvisorState::RestartOwed { live, launch }
-            }
-        }
-        Some(live) => AdvisorState::TooOld(live),
-        None => AdvisorState::Unreadable,
-    }
-}
-
-/// Whether the workers get their advisor model: fold gives it only to a Claude Code from [`MIN_ADVISOR_VERSION`], read from the `claude` and the environment of the workers. The daemon reads that version once at its start, so its fix ends with a restart.
-pub(crate) fn advisor_verdict(report: &DaemonReport) -> Check {
-    const FIX: &str = "claude update, then `fld restart`, so the daemon reads the new version";
-    const RESTART: &str = "`fld restart`, so the daemon reads the installed version";
-    let environment = match report {
-        DaemonReport::NotRunning => {
-            return Check::ok(
-                ADVISOR_NAME,
-                "no daemon answers on the socket; this check runs while one does",
-            );
-        }
-        DaemonReport::Unknown => {
-            return Check::ok(
-                ADVISOR_NAME,
-                "the running daemon does not say which claude its workers run; the daemon claude line names the fix",
-            );
-        }
-        DaemonReport::Report(environment) => environment,
-    };
-    if environment.claude.is_none() {
-        return Check::ok(
-            ADVISOR_NAME,
-            "the daemon finds no claude for its workers; the daemon claude line names the fix",
-        );
-    }
-    let live = environment
-        .version
-        .as_deref()
-        .and_then(ClaudeVersion::parse);
-    let launch = environment
-        .launch_version
-        .as_deref()
-        .and_then(ClaudeVersion::parse);
-    match advisor_state(live, launch) {
-        AdvisorState::Takes(version) => Check::ok(
-            ADVISOR_NAME,
-            format!(
-                "workers run claude {version}, which takes the advisor model; the daemon reads the version at its start, so run `fld restart` after claude update"
-            ),
-        ),
-        AdvisorState::RestartOwed { live, launch } => {
-            let read = match launch {
-                None => "the daemon read no claude version at its start, so the workers run without an advisor".to_owned(),
-                Some(launch) if !advisor_supported(Some(launch)) => format!(
-                    "the daemon read claude {launch} at its start, older than {MIN_ADVISOR_VERSION}, so the workers run without an advisor"
-                ),
-                Some(launch) => format!("the daemon read claude {launch} at its start"),
-            };
-            Check::warn(
-                ADVISOR_NAME,
-                format!("claude {live} is installed now, but {read}"),
-                RESTART,
-            )
-        }
-        AdvisorState::TooOld(version) => Check::warn(
-            ADVISOR_NAME,
-            format!(
-                "workers run claude {version}, older than {MIN_ADVISOR_VERSION}, so they run without an advisor"
-            ),
-            FIX,
-        ),
-        AdvisorState::Unreadable => Check::warn(
-            ADVISOR_NAME,
-            "the workers' claude gives the daemon no version fold can read, so they run without an advisor",
-            FIX,
-        ),
-    }
-}
-
-/// The effort each role that sets one passes at launch; a role without one runs at its runtime's own default and gets no line. Claude Code takes `--effort` only from [`MIN_EFFORT_VERSION`]; an older one runs at its own default, and the route then records no effort.
+/// The effort each role that sets one passes at launch; a role without one runs at fold's default effort and gets no line. Claude Code takes `--effort` only from [`MIN_EFFORT_VERSION`]; an older one runs at its own default, and the route then records no effort.
 pub(super) fn role_efforts(config: &fold_core::ProjectConfig) -> impl Iterator<Item = Check> {
     fold_core::Role::ALL.into_iter().filter_map(|role| {
         let settings = config.role(role);
@@ -312,14 +210,18 @@ pub(super) fn role_efforts(config: &fold_core::ProjectConfig) -> impl Iterator<I
     })
 }
 
-/// The host check reports Claude Code's capabilities; a project can opt out independently.
-pub(super) fn disabled_advisors(config: &fold_core::ProjectConfig) -> impl Iterator<Item = Check> {
-    config.roles.iter().filter(|(_, settings)| settings.advisor_enabled == Some(false)).map(|(role, _)| {
-         Check::ok(
-             ADVISOR_NAME,
-             format!("roles.{role}.advisor_enabled is false: advisor off for this role at its next start, restart or resume"),
-         )
-     })
+/// One warning that names every key of `.fold/config.toml` that fold reads past, so a person can delete them; none when the file has none.
+pub(super) fn ignored_keys(config: &fold_core::ProjectConfig) -> Option<Check> {
+    (!config.ignored_keys.is_empty()).then(|| {
+        Check::warn(
+            IGNORED_NAME,
+            format!(
+                "{} in .fold/config.toml have no effect: fold gives no worker an advisor",
+                config.ignored_keys.join(", ")
+            ),
+            "delete these keys from .fold/config.toml",
+        )
+    })
 }
 
 /// The sign-in variables that `terminal` sets and the workers' environment lacks, as a clause of the check's message; empty when it lacks none.
@@ -405,7 +307,7 @@ pub(crate) fn is_claude_model(model: &str) -> bool {
     MODEL_ALIASES.contains(&alias) || model.to_ascii_lowercase().contains("claude")
 }
 
-/// Warns about each model and advisor of the project's role settings and area profiles, given as `(where, model)`, that has no form Claude Code takes. A gateway that names its own models can take others, so it is a warning.
+/// Warns about each model of the project's role settings and area profiles, given as `(where, model)`, that has no form Claude Code takes. A gateway that names its own models can take others, so it is a warning.
 pub(crate) fn model_names_verdict(models: &[(String, String)]) -> Check {
     let odd: Vec<String> = models
         .iter()
@@ -416,7 +318,7 @@ pub(crate) fn model_names_verdict(models: &[(String, String)]) -> Check {
         return Check::ok(
             MODELS_NAME,
             match models.len() {
-                0 => "no applicable model or advisor names to check".to_owned(),
+                0 => "no applicable model names to check".to_owned(),
                 1 => "the one model name has a form claude takes".to_owned(),
                 count => format!("all {count} model names have a form claude takes"),
             },
@@ -444,7 +346,6 @@ mod tests {
             claude: Some("/home/ana/.local/bin/claude".to_owned()),
             git: Some("/usr/bin/git".to_owned()),
             version: Some("2.1.301".to_owned()),
-            launch_version: Some("2.1.301".to_owned()),
             signed_in: Some(true),
             sign_in_variables: vec!["ANTHROPIC_API_KEY".to_owned(), "HOME".to_owned()],
         };
@@ -549,16 +450,6 @@ mod tests {
         assert!(!check.message.contains("PATH"));
     }
 
-    fn advisor_report(live: Option<&str>, launch: Option<&str>) -> DaemonReport {
-        report(|environment| {
-            environment.version = live.map(str::to_owned);
-            environment.launch_version = launch.map(str::to_owned);
-        })
-    }
-
-    const RESTART_FIX: Option<&str> =
-        Some("`fld restart`, so the daemon reads the installed version");
-
     #[test]
     fn the_effort_line_names_each_role_that_sets_one_and_its_carrier() {
         assert_eq!(
@@ -583,104 +474,22 @@ mod tests {
     }
 
     #[test]
-    fn the_advisor_line_is_ok_when_the_daemon_read_the_installed_version_that_takes_it() {
-        let min = MIN_ADVISOR_VERSION.to_string();
-        let check = advisor_verdict(&advisor_report(Some(&min), Some(&min)));
-        assert_eq!(
-            (check.status, check.fix.as_deref()),
-            (Status::Ok, None),
-            "{check:?}"
-        );
-        assert!(
-            check
-                .message
-                .starts_with(&format!("workers run claude {min}, which takes")),
-            "{check:?}"
-        );
-    }
-
-    #[test]
-    fn the_advisor_line_warns_of_a_restart_when_the_daemon_read_an_older_version() {
-        let check = advisor_verdict(&advisor_report(Some("2.1.340"), Some("2.1.334")));
-        assert_eq!(
-            (check.status, check.fix.as_deref()),
-            (Status::Warn, RESTART_FIX)
-        );
+    fn one_warning_names_the_advisor_keys_that_have_no_effect() {
+        assert_eq!(ignored_keys(&fold_core::ProjectConfig::default()), None);
+        let config = fold_core::ProjectConfig::from_toml(
+            "[roles.task_worker]\nadvisor = \"opus\"\n[roles.reviewer]\nadvisor_enabled = false\n",
+        )
+        .unwrap();
+        let check = ignored_keys(&config).unwrap();
+        assert_eq!(check.status, Status::Warn);
         assert_eq!(
             check.message,
-            format!(
-                "claude 2.1.340 is installed now, but the daemon read claude 2.1.334 at its start, older than {MIN_ADVISOR_VERSION}, so the workers run without an advisor"
-            )
-        );
-        let newer = advisor_verdict(&advisor_report(Some("2.1.350"), Some("2.1.340")));
-        assert_eq!(
-            (newer.status, newer.fix.as_deref()),
-            (Status::Warn, RESTART_FIX)
+            "roles.reviewer.advisor_enabled, roles.task_worker.advisor in .fold/config.toml have no effect: fold gives no worker an advisor"
         );
         assert_eq!(
-            newer.message,
-            "claude 2.1.350 is installed now, but the daemon read claude 2.1.340 at its start"
+            check.fix.as_deref(),
+            Some("delete these keys from .fold/config.toml")
         );
-    }
-
-    #[test]
-    fn the_advisor_line_warns_of_a_restart_when_the_daemon_read_no_version() {
-        let expected = "claude 2.1.340 is installed now, but the daemon read no claude version at its start, so the workers run without an advisor";
-        for launch in [None, Some("no version here")] {
-            let check = advisor_verdict(&advisor_report(Some("2.1.340"), launch));
-            assert_eq!(
-                (check.status, check.fix.as_deref()),
-                (Status::Warn, RESTART_FIX)
-            );
-            assert_eq!(check.message, expected, "{launch:?}");
-        }
-    }
-
-    #[test]
-    fn the_advisor_line_keeps_its_text_when_the_installed_version_does_not_take_the_advisor() {
-        let fix = Some("claude update, then `fld restart`, so the daemon reads the new version");
-        let old = advisor_verdict(&advisor_report(Some("2.1.334"), Some("2.1.334")));
-        assert_eq!((old.status, old.fix.as_deref()), (Status::Warn, fix));
-        assert_eq!(
-            old.message,
-            format!(
-                "workers run claude 2.1.334, older than {MIN_ADVISOR_VERSION}, so they run without an advisor"
-            )
-        );
-        for launch in [None, Some("2.1.340")] {
-            let check = advisor_verdict(&advisor_report(Some("2.1.334"), launch));
-            assert_eq!(check.status, Status::Warn, "{launch:?}");
-            assert_eq!(check.message, old.message);
-        }
-    }
-
-    #[test]
-    fn the_advisor_line_warns_of_an_unreadable_version_and_stays_quiet_without_a_claude() {
-        let unreadable = advisor_verdict(&advisor_report(Some("no version here"), Some("2.1.340")));
-        assert_eq!(
-            (unreadable.status, unreadable.fix.as_deref()),
-            (
-                Status::Warn,
-                Some("claude update, then `fld restart`, so the daemon reads the new version")
-            )
-        );
-        assert!(
-            unreadable.message.contains("without an advisor"),
-            "{unreadable:?}"
-        );
-        let current = advisor_verdict(&advisor_report(
-            Some(&format!("{MIN_ADVISOR_VERSION} (Claude Code)")),
-            Some(&MIN_ADVISOR_VERSION.to_string()),
-        ));
-        assert_eq!(current.status, Status::Ok, "{current:?}");
-        for quiet in [
-            DaemonReport::NotRunning,
-            DaemonReport::Unknown,
-            report(|environment| environment.claude = None),
-        ] {
-            let check = advisor_verdict(&quiet);
-            assert_eq!((check.status, check.fix), (Status::Ok, None), "{quiet:?}");
-        }
     }
 
     #[test]

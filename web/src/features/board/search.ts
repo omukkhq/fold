@@ -41,6 +41,7 @@ export const boardSearchSchema = z.object({
     .refine((id) => id === "unassigned" || parseId(id)?.kind === "goal")
     .optional()
     .catch(undefined),
+  /** Read from an older link and never applied: the board scopes work by goal and milestone, across every goal version. */
   goalVersion: z
     .number()
     .int()
@@ -63,24 +64,17 @@ export const boardSearchSchema = z.object({
 export type BoardSearch = z.infer<typeof boardSearchSchema>;
 
 /** Ownership selects the daemon's Done window. Only the remaining filters reduce its column totals to visible cards. */
-export function splitBoardSearch({
-  goal,
-  goalVersion,
-  milestone,
-  ...filters
-}: BoardSearch) {
+export function splitBoardSearch(search: BoardSearch) {
+  const { goal, milestone, label, owner, blocked, needs, q } = search;
   const scope: BoardScope | undefined =
-    goal || goalVersion || milestone
-      ? { goal, goal_version: goalVersion, milestone }
-      : undefined;
-  return { scope, filters };
+    goal || milestone ? { goal, milestone } : undefined;
+  return { scope, filters: { label, owner, blocked, needs, q } };
 }
 
 /** The search with every unset filter removed, so an unfiltered board has a clean URL. */
 export function cleanSearch(search: BoardSearch): BoardSearch {
   const clean: BoardSearch = {};
   if (search.goal) clean.goal = search.goal;
-  if (search.goalVersion) clean.goalVersion = search.goalVersion;
   if (search.milestone) clean.milestone = search.milestone;
   const label = readNames(search.label);
   if (label) clean.label = label;

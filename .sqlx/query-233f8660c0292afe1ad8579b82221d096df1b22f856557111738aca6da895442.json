@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT key, model AS \"model!: String\"\n           FROM task_plan_draft_tasks\n           WHERE plan_id = ? AND model IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "key",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "model!: String",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "task_plan_draft_tasks",
+            "name": "model"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "233f8660c0292afe1ad8579b82221d096df1b22f856557111738aca6da895442"
+}

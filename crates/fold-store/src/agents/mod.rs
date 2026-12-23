@@ -16,6 +16,7 @@ use crate::workspaces::WorkspaceState;
 mod activity;
 pub mod experiments;
 mod handoffs;
+pub mod moves;
 mod pause;
 mod previous_sessions;
 mod questions;
@@ -51,7 +52,7 @@ pub use session_files::{SessionFilesRow, mark_session_removed, removed_session, 
 pub use start_queue::{
     DropReason, NewQueuedStart, QueueEnd, QueuedStartRow, drop_queued_start, insert_queued_start,
     last_queued_starts_by_area, mark_queued_start_started, merge_into_queued_start,
-    queued_resume_holders, queued_start, waiting_starts,
+    queued_resume_holders, queued_start, requeue_started, waiting_starts,
 };
 pub use team_modes::{TeamModeRow, record_team_mode, team_mode};
 pub use tool_schemas::{record_tool_schema_hashes, tool_schema_hashes};
@@ -420,12 +421,16 @@ pub async fn list_agents(executor: impl SqliteExecutor<'_>) -> Result<Vec<AgentR
     )
 }
 
-/// The agents the screens show, in registration order: an agent that fold does not run (no worker process), an agent whose process is not `stopped`, and the [`RECENTLY_STOPPED_WORKERS`] agents whose `stopped` process stopped last. An older ended agent is left out. The set matches the agents of [`list_current_worker_processes`] plus the agents without a process.
-pub async fn list_current_agents(
-    executor: impl SqliteExecutor<'_>,
-) -> Result<Vec<AgentRow>, StoreError> {
+/// The agents the screens show, in registration order: an agent that fold does not run (no worker process) and the agent of each row of [`list_current_worker_processes`]. An older ended agent is left out.
+pub async fn list_current_agents(conn: &mut SqliteConnection) -> Result<Vec<AgentRow>, StoreError> {
+    let shown: std::collections::HashSet<i64> = list_current_worker_processes(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|row| row.agent_id)
+        .collect();
     let rows = sqlx::query!(
-        r#"SELECT g.id AS "id!: i64", g.name, g.created_at
+        r#"SELECT g.id AS "id!: i64", g.name, g.created_at,
+                  EXISTS (SELECT 1 FROM worker_processes w WHERE w.agent_id = g.id) AS "has_process!: bool"
            FROM agents g
            WHERE NOT EXISTS (SELECT 1 FROM worker_processes w WHERE w.agent_id = g.id)
               OR g.id IN (
@@ -438,10 +443,11 @@ pub async fn list_current_agents(
            ORDER BY g.id"#,
         RECENTLY_STOPPED_WORKERS
     )
-    .fetch_all(executor)
+    .fetch_all(&mut *conn)
     .await?;
     agent_rows(
         rows.into_iter()
+            .filter(|row| !row.has_process || shown.contains(&row.id))
             .map(|row| (row.id, row.name, row.created_at)),
     )
 }

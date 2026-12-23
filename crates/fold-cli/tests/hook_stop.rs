@@ -125,11 +125,21 @@ async fn unread_messages_keep_the_turn_going_once() {
         "the reason carries the messages, so the agent needs no get_inbox call"
     );
     let output = hook(&host, Some(&socket), Some("frontend"), &input).await;
-    assert_eq!(
-        text(&output.stdout),
-        "{\"decision\":\"block\",\"reason\":\"2 unread fold messages. Call get_inbox.\"}\n",
-        "carried messages count as delivered; unacknowledged ones still keep the turn going"
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        output.stdout.is_empty() && output.stderr.is_empty(),
+        "a stop keeps the turn going once for a message: the carried ones are delivered and named, so they keep no later turn going while unacknowledged"
     );
+    send_to_frontend(&daemon, &handle).await;
+    let output = hook(&host, Some(&socket), Some("frontend"), &input).await;
+    let answer: serde_json::Value = serde_json::from_str(text(&output.stdout)).unwrap();
+    assert_eq!(
+        answer,
+        json!({"decision": "block", "reason": "fold: 1 new message. [m-3 from backend] \"text\""}),
+        "a new message keeps the turn going again"
+    );
+    let output = hook(&host, Some(&socket), Some("frontend"), &input).await;
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
 
     let continued = stop_input(&host.root, true);
     let output = hook(&host, Some(&socket), Some("frontend"), &continued).await;

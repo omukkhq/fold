@@ -277,7 +277,7 @@ async fn acceptance_113_a_moved_task_keeps_its_earlier_charges_and_charges_its_n
     let (before, shared_before, _) = project_cost(&h).await;
     assert!(shared_before >= worker(&h, &reviewer).await.cost_micro_usd);
 
-    // Agents read who owns the task; only a person moves it, and each agent's refusal names its own step.
+    // Agents read who owns the task. Without the user's words or a goal's delegation only a person moves it, and each agent's refusal names its own step.
     let owned = ownership(&h, "T-2").await;
     assert_eq!(owned["milestone"], "MS-1", "{owned}");
     assert_eq!(owned["records"][0]["kind"], "receipt");
@@ -286,14 +286,17 @@ async fn acceptance_113_a_moved_task_keeps_its_earlier_charges_and_charges_its_n
         to: MilestoneId::from_number(2).unwrap(),
         reason: "The cache belongs to the sync work.",
         request_key: "agent-move",
+        approval: None,
     };
-    for (agent, hint) in [
+    for (agent, code, hint) in [
         (
             actor(MAIN, &["main"]),
-            "ask a person to move the task in Goals or with fld goal transfer",
+            codes::INVALID_REQUEST,
+            "show the move to the user and pass their words as approval",
         ),
         (
             actor(LEAD, &[]),
+            codes::HUMAN_REQUIRED,
             "call send_message to ask the main agent to ask a person in Goals",
         ),
     ] {
@@ -304,7 +307,7 @@ async fn acceptance_113_a_moved_task_keeps_its_earlier_charges_and_charges_its_n
                 .await
                 .unwrap_err(),
         );
-        assert_eq!(refused.code(), codes::HUMAN_REQUIRED);
+        assert_eq!(refused.code(), code);
         assert_eq!(refused.hint(), Some(hint));
     }
 

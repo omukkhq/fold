@@ -41,6 +41,18 @@ pub enum WorkerEvent {
         /// The reset instant of a usage limit in UTC milliseconds, as the provider's message named it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resets_at: Option<i64>,
+        /// The context of the turn's latest request that the model answered, its input read from the cache or not; absent when no request was answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_tokens: Option<u64>,
+        /// The context of the turn's first request that the model answered: what the session held as the turn began; absent when no request was answered.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opening_context_tokens: Option<u64>,
+        /// The model's context window as omp's catalog lists it; absent when it lists none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_window: Option<u64>,
+        /// The responses of the model that the turn saw, one for each assistant message omp ended; absent when it saw none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_calls: Option<u64>,
     },
     Lost,
     RegistrationFailed,
@@ -52,6 +64,11 @@ pub enum WorkerEvent {
     EffortNotListed,
     /// omp reported another wire API or base URL for the model than the assignment's first launch did. The process sends nothing to the model after it.
     RouteChanged,
+    /// The adapter refused what omp sent, or could not answer it, and ends the process. `frame` is the type of the last frame omp sent, or `closed` when omp's output ended, and `tool` the tool that frame names; both are names only, never content.
+    ProtocolFailed {
+        frame: Option<String>,
+        tool: Option<String>,
+    },
 }
 #[cfg(test)]
 mod tests;

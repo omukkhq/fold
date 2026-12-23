@@ -301,7 +301,8 @@ pub(super) fn fit_reason(change: &Change<'_>) -> String {
     let scope = change.scope;
     let what = match change.kind {
         CandidateKind::Plan => format!("the first plan of {}", scope.milestone),
-        _ => {
+        CandidateKind::Adoption => format!("an adoption into {}", scope.milestone),
+        CandidateKind::Amendment => {
             let mut names: Vec<&str> = Vec::new();
             for op in change.operations.iter().filter_map(Operation::delegated_op) {
                 if !names.contains(&op.as_str()) {

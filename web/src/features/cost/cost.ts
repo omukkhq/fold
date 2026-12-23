@@ -103,12 +103,26 @@ export function measuredTokens(
   return usage.tokenReports < usage.turns ? `${amount} (partial)` : amount;
 }
 
+/** The requests of the workers' own models, partial when some turns did not report them; unavailable, never 0, when no turn did. */
+export function modelCallsText(
+  usage: Pick<Usage, "modelCalls" | "callReports" | "turns">,
+): string {
+  if (usage.callReports === 0) return "Unavailable";
+  const amount = usage.modelCalls.toLocaleString("en-US");
+  return usage.callReports < usage.turns ? `${amount} (partial)` : amount;
+}
+
 /** `claude-opus-5-5 ×2, unnamed model ×1`: the calls by model, the most first. */
 function modelsText(models: Map<string, number>): string {
   return Array.from(models)
     .sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
     .map(([model, calls]) => `${model || "unnamed model"} ×${String(calls)}`)
     .join(", ");
+}
+
+/** Whether the cost view names the advisor: only when stored turns made advisor calls. fold gives no worker an advisor and records no advisor call for a new turn, so only stored turns that hold advisor calls show it, to explain their part of the cost. */
+export function showsAdvisor(usage: Pick<Usage, "advisor">): boolean {
+  return usage.advisor.calls > 0;
 }
 
 /** A helper's line: none when every turn's runtime or launch runs without it, unavailable without a measured turn, else its calls, tokens, models, own cost and coverage. Unknown tokens and dollars read as unknown, never as zero. */

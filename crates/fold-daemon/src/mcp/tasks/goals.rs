@@ -12,7 +12,7 @@ use crate::goal_wire::{GoalDraftBody, GoalPageView, GoalVersionView};
 use crate::mcp::error::{from_agent, from_task};
 use crate::mcp::parse;
 use crate::services::agents::AgentService;
-use crate::services::tasks::{EvidenceSource, LinkEvidence, TaskService};
+use crate::services::tasks::{EvidenceSource, LinkEvidence, TaskService, TransferCommand};
 
 const DRAFT_GOAL: &str = "draft_goal";
 const SUBMIT_GOAL: &str = "submit_goal";
@@ -22,6 +22,24 @@ const LINK_GOAL_EVIDENCE: &str = "link_goal_evidence";
 const LIST_GOALS: &str = "list_goals";
 const GET_MILESTONE: &str = "get_milestone";
 const GET_GOAL_COST: &str = "get_goal_cost";
+const TRANSFER_TASK: &str = "transfer_task";
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(deny_unknown_fields)]
+struct TransferTaskInput {
+    /// The open task to move, such as T-4. A milestone must own it now; get_task_ownership shows which.
+    task: String,
+    /// The milestone of a goal's active approved version that the task moves to, such as MS-3.
+    milestone: String,
+    /// Why the task's work belongs to the other milestone, for the people who read the goal's history: 1 to 1000 characters.
+    reason: String,
+    /// A unique key for this move, 1 to 128 characters. Reuse it only to retry the same move after a lost reply.
+    #[schemars(length(min = 1, max = 128))]
+    request_key: String,
+    /// Personal main only: the user's words approving this exact move, quoted from the conversation. Leave it out when the granted delegations of both goals cover the move.
+    approval: Option<String>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
@@ -179,7 +197,7 @@ impl LinkGoalEvidenceInput {
     }
 }
 
-pub(super) fn tools() -> [Tool; 8] {
+pub(super) fn tools() -> [Tool; 9] {
     [
         Tool::new(
             DRAFT_GOAL,
@@ -220,6 +238,11 @@ pub(super) fn tools() -> [Tool; 8] {
             GET_GOAL_COST,
             "Read the reported cost equivalents of a goal's work in all time, in millionths of a US dollar: owned, the turns whose recorded owner is a milestone of the goal, by goal version, milestone and phase; unattributed, the turns of the goal's tasks that have no recorded owner, by task; and total, both added up. Shared work of leads, main and review batches is in no goal, and a turn counts in one goal at most. turns_without_cost counts the turns and stops that reported no cost: their cost is unknown, not zero. Not a bill.",
             schema_for_type::<GetGoalCostInput>(),
+        ),
+        Tool::new(
+            TRANSFER_TASK,
+            "Main agent only: move an open task from the milestone that owns it to a milestone of a goal's active version, in the same goal or another. Supervised main moves it while the granted delegations of the goal it leaves and the goal it joins hold and neither goal is paused; otherwise a person moves it in Goals or with fld goal transfer, so ask the user. Personal main moves it under those delegations too, and otherwise with the user's words for this move as approval. The earlier owner stays in the task's history, turns already recorded keep their owner, and later turns count for the new milestone; statuses, claims and workspaces stay as they are. Returns the move with by, the actor that made it.",
+            schema_for_type::<TransferTaskInput>(),
         ),
     ]
 }
@@ -379,6 +402,24 @@ pub(super) async fn run(
                 .await
                 .map_err(from_task)?;
             return Ok(Some(json!(GoalPageView::from(page))));
+        }
+        TRANSFER_TASK => {
+            let input: TransferTaskInput = parse(arguments)?;
+            let command = TransferCommand {
+                task: id(&input.task)
+                    .map_err(|error| error.with_hint("name a task id such as T-4"))?,
+                to: id(&input.milestone).map_err(|error| {
+                    error.with_hint("call get_goal for a milestone id such as MS-3")
+                })?,
+                reason: &input.reason,
+                request_key: &input.request_key,
+                approval: input.approval.as_deref(),
+            };
+            let transfer = tasks
+                .transfer_task(actor, command)
+                .await
+                .map_err(from_task)?;
+            return Ok(Some(json!(transfer)));
         }
         GET_MILESTONE => {
             let input: GetMilestoneInput = parse(arguments)?;

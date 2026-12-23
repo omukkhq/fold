@@ -20,6 +20,9 @@ export type ChangeDelegation = Schemas["GoalDelegationBody"];
 export type AdoptionPreview = Schemas["AdoptionPreviewView"];
 export type AdoptionTask = Schemas["AdoptionTaskView"];
 export type AdoptionGroup = Schemas["AdoptionGroupView"];
+export type TaskOwnership = Schemas["TaskOwnershipView"];
+export type TransferTask = Schemas["TransferTaskBody"];
+type TaskTransfer = Schemas["TaskTransferView"];
 export type AdoptTasks = Schemas["AdoptTasksBody"];
 type PlanCandidate = Schemas["PlanCandidateView"];
 export type GoalLifecycle = Schemas["GoalLifecycleView"];
@@ -232,6 +235,32 @@ export function adoptTasks(
 ): Promise<PlanCandidate> {
   return unwrap(
     api.POST("/api/v1/projects/{slug}/milestones/{id}/adoptions", {
+      params: { path: { slug, id: milestone } },
+      body,
+    }),
+  );
+}
+
+/** Which milestone owns a task now, under the task's key, so the event of a move reads it again. */
+export const taskOwnershipQuery = (slug: string, task: string) =>
+  queryOptions({
+    queryKey: keys.taskOwnership(slug, task),
+    queryFn: ({ signal }) =>
+      unwrap<TaskOwnership>(
+        api.GET("/api/v1/projects/{slug}/tasks/{task}/ownership", {
+          signal,
+          params: { path: { slug, task } },
+        }),
+      ),
+  });
+
+export function transferTask(
+  slug: string,
+  milestone: string,
+  body: TransferTask,
+): Promise<TaskTransfer> {
+  return unwrap(
+    api.POST("/api/v1/projects/{slug}/milestones/{id}/transfers", {
       params: { path: { slug, id: milestone } },
       body,
     }),

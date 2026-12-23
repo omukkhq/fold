@@ -67,7 +67,7 @@ function tickItems(
   ];
 }
 
-function ScopeFilter<T extends string | number>({
+function ScopeFilter({
   title,
   clear,
   value,
@@ -76,16 +76,12 @@ function ScopeFilter<T extends string | number>({
 }: {
   title: string;
   clear: string;
-  value: T | undefined;
-  options: readonly T[];
-  choose: (value: T | undefined) => void;
+  value: string | undefined;
+  options: readonly string[];
+  choose: (value: string | undefined) => void;
 }) {
-  const name = (entry: string | number) =>
-    entry === "unassigned"
-      ? "Unassigned work"
-      : typeof entry === "number"
-        ? `v${String(entry)}`
-        : entry;
+  const name = (entry: string) =>
+    entry === "unassigned" ? "Unassigned work" : entry;
   return (
     <Menu
       trigger={
@@ -144,20 +140,9 @@ function OtherFilters({
         value={search.goal}
         options={["unassigned", ...goals.goals]}
         choose={(goal) => {
-          set({ goal, goalVersion: undefined, milestone: undefined });
+          set({ goal, milestone: undefined });
         }}
       />
-      {goals.versions.length > 0 || search.goalVersion !== undefined ? (
-        <ScopeFilter
-          title="Goal version"
-          clear="All versions"
-          value={search.goalVersion}
-          options={goals.versions}
-          choose={(goalVersion) => {
-            set({ goalVersion, milestone: undefined });
-          }}
-        />
-      ) : null}
       {goals.milestones.length > 0 || search.milestone !== undefined ? (
         <ScopeFilter
           title="Milestone"
@@ -238,7 +223,6 @@ export function BoardToolbar({
   };
   const othersSet = Boolean(
     search.goal ||
-      search.goalVersion ||
       search.milestone ||
       search.label ||
       search.owner ||
@@ -320,8 +304,8 @@ export function BoardToolbar({
               <IconButton
                 aria-label={
                   othersSet
-                    ? "Filters: goal, goal version, milestone, labels, owner, blocked only; a filter is set"
-                    : "Filters: goal, goal version, milestone, labels, owner, blocked only"
+                    ? "Filters: goal, milestone, labels, owner, blocked only; a filter is set"
+                    : "Filters: goal, milestone, labels, owner, blocked only"
                 }
                 className={cn(
                   SURFACE,
@@ -345,14 +329,13 @@ export function BoardToolbar({
           filters
         )}
       </div>
-      {phone && (search.goal || search.goalVersion || search.milestone) ? (
+      {phone && (search.goal || search.milestone) ? (
         <p className="flex flex-wrap items-center gap-6 text-14 font-medium text-text tabular-nums">
           {search.goal === "unassigned" ? (
             "Unassigned work"
           ) : search.goal ? (
             <Id>{search.goal}</Id>
           ) : null}
-          {search.goalVersion ? <span>v{search.goalVersion}</span> : null}
           {search.milestone ? <Id>{search.milestone}</Id> : null}
         </p>
       ) : null}

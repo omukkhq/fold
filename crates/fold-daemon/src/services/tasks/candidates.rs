@@ -18,7 +18,7 @@ use fold_store::{SqliteConnection, Store, StoreError, WriteTx, agents, projects,
 use serde_json::json;
 
 use super::dependencies::add_edge_in_tx;
-use super::plans::{PlanGate, insert_plan_in_tx};
+use super::plans::{PlanGate, insert_plan_in_tx, set_plan_models};
 use super::{ReviewAll, TaskError, TaskService, area_labels, drafts, recompute};
 use crate::services::agents::{starter_in, starter_of};
 use crate::services::events::EventBuffer;
@@ -52,6 +52,8 @@ pub struct PlanOptions {
     pub operations: Vec<Operation>,
     /// The providers, payers, spending and external resources the revision brings in, besides the providers of its tasks' models.
     pub exposure: Exposure,
+    /// For an adoption main publishes itself: the digest of the adoption preview of exactly its tasks, so it adopts them only as main saw them.
+    pub preview_digest: Option<String>,
 }
 
 /// A narrow change of a milestone's published work: the operations, the new tasks they name by key, and why.
@@ -70,6 +72,8 @@ pub struct ReplanInput {
     pub thread: Option<MessageId>,
     pub dry_run: bool,
     pub approval: Option<String>,
+    /// For adopt operations: the digest of the adoption preview of exactly those tasks.
+    pub preview_digest: Option<String>,
 }
 
 pub enum PlanSource<'a> {
@@ -518,7 +522,8 @@ impl TaskService {
                     if !latest.as_ref().is_some_and(|p| p.source_draft.as_deref() == Some(name) && p.decision.is_none()) {
                         require_unfrozen(tx, name).await?;
                     }
-                    (plan, BTreeMap::new(), Some(name.to_owned()))
+                    let models = plans::draft_models(tx.conn(), row.id).await?;
+                    (plan, models, Some(name.to_owned()))
                 }
             };
             let count = plan.len();
@@ -548,7 +553,7 @@ impl TaskService {
                     match route::route(&starter, mode, scope, &facts, &terms, words) {
                         Ok(routing) => {
                             escalations = routing.escalations.into_iter()
-                                .map(|e| { let hint = policy::escalation_hint(&starter, mode, options.kind, e.reason); (e, hint) })
+                                .map(|e| { let hint = policy::escalation_hint(&starter, mode, e.reason); (e, hint) })
                                 .collect();
                             route = Some(routing.route);
                         }
@@ -637,7 +642,11 @@ impl TaskService {
                 }),
             };
             if let Some(decision) = decision {
-                candidate.decision = Some(publish(tx, &mut buffer, actor, &candidate, (plan, models), context.review_all, decision).await?);
+                candidate.decision = Some(if candidate.kind == CandidateKind::Adoption {
+                    adoption::publish(tx, &mut buffer, &candidate, options.preview_digest.as_deref(), decision).await?
+                } else {
+                    publish(tx, &mut buffer, actor, &candidate, (plan, models), context.review_all, decision).await?
+                });
             }
             let mut saved = PlanPreview::saved(candidate, count);
             saved.route = route;
@@ -656,14 +665,14 @@ impl TaskService {
         Ok(preview)
     }
 
-    /// Prepares an amendment through the same route as a plan: under a granted delegation that covers it, main publishes it; otherwise a person decides it, or personal main publishes it with the user's words.
+    /// Prepares an amendment or an adoption through the same route as a plan: under a granted delegation that covers it, main publishes it; otherwise a person decides it, or personal main publishes it with the user's words.
     pub async fn propose_replan(
         &self,
         actor: &Actor,
         input: ReplanInput,
         registry: Option<&Store>,
     ) -> Result<PlanPreview, TaskError> {
-        // Only adopt operations make an adoption, which a person always decides; a mix is refused by the amendment rules.
+        // Only adopt operations make an adoption; a mix is refused by the amendment rules.
         let kind = if !input.operations.is_empty()
             && input
                 .operations
@@ -689,6 +698,7 @@ impl TaskService {
             criteria: input.criteria,
             operations: input.operations,
             exposure: input.exposure,
+            preview_digest: input.preview_digest,
         };
         self.prepare_plan(
             actor,
@@ -1063,11 +1073,7 @@ async fn publish(
         now,
     )
     .await?;
-    for (key, id) in &created {
-        if let Some(model) = models.get(key) {
-            tasks::set_model(tx, *id, Some(model), now).await?;
-        }
-    }
+    set_plan_models(tx, &created, &models, now).await?;
     if let Some(name) = &candidate.source_draft {
         let draft = plans::find_plan(tx.conn(), name)
             .await?

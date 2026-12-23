@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoardCard, TaskStatus } from "@/api/board";
+import type { RoleEntry } from "@/api/workers";
 import { agent, worker, workspace } from "@/test/agents";
 import { boardCard } from "@/test/payloads";
 import {
@@ -46,6 +47,7 @@ import {
   roleModel,
   showsSupervisedMain,
   roleName,
+  handoffWords,
   sessionsFact,
   stepHoverText,
   stepOf,
@@ -263,6 +265,7 @@ describe("steps", () => {
       {
         role: "area_lead",
         runtime: "claude",
+        runtime_choices: ["claude"],
         cache_ttl: "1h",
         effort: null,
         model: "opus",
@@ -270,11 +273,12 @@ describe("steps", () => {
       {
         role: "task_worker",
         runtime: "claude",
+        runtime_choices: ["claude"],
         cache_ttl: "5m",
         effort: null,
         model: null,
       },
-    ] as const;
+    ] satisfies RoleEntry[];
     expect(roleModel(roles, "area_lead")).toBe("opus");
     expect(roleModel(roles, "task_worker")).toBeNull();
     expect(roleModel(roles, "review_lead")).toBeNull();
@@ -419,6 +423,35 @@ describe("steps", () => {
     );
   });
 
+  it("shows a failed worker whose work went on without it as ended, with no restart", () => {
+    const workers = [
+      workerProcess("web-lead", { state: "working" }),
+      workerProcess("web-worker-2", {
+        state: "failed",
+        role: "task_worker",
+        tasks: ["T-2"],
+        failed_reason: "disk_full",
+        work_moved_on: true,
+      }),
+      workerProcess("web-worker-3", {
+        state: "failed",
+        role: "task_worker",
+        tasks: ["T-3"],
+        failed_reason: "disk_full",
+      }),
+    ];
+    const [group] = teamGroups(input({ workers: workerList({ workers }) }));
+    const row = (name: string) => group?.rows.find((r) => r.name === name);
+    expect(row("web-worker-2")).toMatchObject({
+      pill: { label: "ended", tone: "stopped" },
+      restart: false,
+      error: null,
+      step: { tool: null, text: "its work went on without it" },
+    });
+    expect(row("web-worker-3")?.pill).toEqual(workerPill("failed"));
+    expect(row("web-worker-3")?.restart).toBe(true);
+  });
+
   it("marks a worker whose session still holds an older fold's skill, and never the main agent", () => {
     const older = workerProcess("web-lead", { older_fold: true });
     const [group] = teamGroups(
@@ -527,6 +560,7 @@ describe("steps", () => {
           {
             role: "reviewer",
             runtime: "omp",
+            runtime_choices: ["claude", "omp"],
             model: "openai-codex/gpt-6.3-astra",
             cache_ttl: "1h",
             effort: null,
@@ -582,6 +616,7 @@ describe("steps", () => {
           {
             role: "reviewer",
             runtime: "claude",
+            runtime_choices: ["claude", "omp"],
             model: "opus",
             cache_ttl: "1h",
             effort: null,
@@ -628,7 +663,141 @@ describe("steps", () => {
       route: { ...route, running: true },
     });
     expect(working?.atRest).toBe(false);
-    expect(working?.blocked).toBe("Wait until the worker is idle.");
+    expect(working?.atBoundary).toBe(true);
+    expect(working?.blocked).toBeNull();
+    expect(
+      handoff({
+        ...reviewer,
+        state: "working",
+        route: { ...route, running: true },
+        pending_move: { runtime: "claude", model: "opus" },
+      })?.blocked,
+    ).toBe("The move waits for the worker's next safe boundary.");
+    // A move to other settings than the pending one is offered again.
+    expect(
+      handoff({
+        ...reviewer,
+        state: "working",
+        route: { ...route, running: true },
+        pending_move: { runtime: "claude", model: "sonnet" },
+      })?.blocked,
+    ).toBeNull();
+    expect(
+      handoff({
+        ...reviewer,
+        state: "starting",
+        route: { ...route, running: true },
+      })?.blocked,
+    ).toBe("Wait until the worker has started.");
+    const idle = handoff({
+      ...reviewer,
+      state: "idle",
+      route: { ...route, running: true },
+    });
+    expect(idle?.atBoundary).toBe(false);
+  });
+
+  it("offers every role a move to omp, and holds only a reviewer to one free proposal", () => {
+    const route = {
+      runtime: "claude" as const,
+      account: "default",
+      running: true,
+      native: false,
+    };
+    const builder = workerProcess("builder", {
+      role: "task_worker",
+      state: "idle",
+      tasks: ["T-4"],
+      proposals: [],
+      planned_runtime: "claude",
+      planned_model: "sonnet",
+      route,
+    });
+    const lead = workerProcess("web-lead", {
+      role: "area_lead",
+      state: "idle",
+      planned_runtime: "claude",
+      planned_model: "sonnet",
+      route,
+    });
+    const role = (name: RoleEntry["role"]): RoleEntry => ({
+      role: name,
+      runtime: "omp",
+      runtime_choices: ["claude", "omp"],
+      model: "openai-codex/gpt-6.3-astra",
+      cache_ttl: "1h",
+      effort: null,
+    });
+    const groups = teamGroups(
+      input({
+        human: "ana",
+        workers: workerList({
+          workers: [builder, lead],
+          providers: [
+            providerAccount("anthropic", "default", ["default"]),
+            providerAccount("openai-codex", "gpt-1", ["gpt-1"]),
+          ],
+          roles: [role("task_worker"), role("area_lead")],
+        }),
+      }),
+    );
+    const rows = groups.flatMap((group) => group.rows);
+    const of = (name: string) => rows.find((row) => row.name === name)?.handoff;
+    expect(of("builder")?.blocked).toBeNull();
+    expect(of("builder")?.atBoundary).toBe(false);
+    expect(of("web-lead")?.blocked).toBeNull();
+    expect(of("web-lead")?.atBoundary).toBe(true);
+    // A lead's change of model on its own runtime resumes its session at once.
+    const sameRuntime = teamGroups(
+      input({
+        human: "ana",
+        workers: workerList({
+          workers: [lead],
+          providers: [providerAccount("anthropic", "default", ["default"])],
+          roles: [
+            {
+              role: "area_lead",
+              runtime: "claude",
+              runtime_choices: ["claude", "omp"],
+              model: "opus",
+              cache_ttl: "1h",
+              effort: null,
+            },
+          ],
+        }),
+      }),
+    )
+      .flatMap((group) => group.rows)
+      .find((row) => row.name === "web-lead")?.handoff;
+    expect(sameRuntime?.atBoundary).toBe(false);
+  });
+
+  it("says when a move happens", () => {
+    const handoff = {
+      body: {
+        expected_session: "s",
+        expected_runtime: "omp" as const,
+        expected_model: null,
+        expected_account: "gpt-1",
+      },
+      source: "a",
+      destination: "b",
+      blocked: null,
+      atRest: false,
+      atBoundary: false,
+    };
+    expect(handoffWords(handoff).accepted).toBe(
+      "Handoff accepted. Check the next launch.",
+    );
+    expect(handoffWords({ ...handoff, atBoundary: true }).accepted).toBe(
+      "Move accepted. It happens at the worker's next safe boundary.",
+    );
+    expect(
+      handoffWords({ ...handoff, atBoundary: true }).description,
+    ).toContain("hand-off note");
+    expect(handoffWords({ ...handoff, atRest: true }).accepted).toBe(
+      "Settings pinned. They apply when the assignment resumes.",
+    );
   });
 
   it("shows where omp sends an assignment's requests once omp reported it", () => {
@@ -675,9 +844,16 @@ describe("steps", () => {
           reason: "account_changed",
           account: "work-a",
         },
+        {
+          session_id: "77c1e0aa-cccc",
+          ended_at: 3,
+          reason: "runtime_changed",
+          runtime: "claude",
+          account: "work-a",
+        },
       ]),
     ).toBe(
-      "2a8f6309 · account unknown · session lost; d94cb4d2 · work-a · binding changed · new session, same assignment",
+      "2a8f6309 · account unknown · session lost; d94cb4d2 · work-a · binding changed · new session, same assignment; 77c1e0aa · Claude Code · work-a · runtime changed · new session, same assignment",
     );
   });
 

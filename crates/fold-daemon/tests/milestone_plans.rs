@@ -608,6 +608,7 @@ async fn a_change_that_waits_for_the_writer_past_the_expiry_waits_for_a_person()
         thread: None,
         dry_run: false,
         approval: None,
+        preview_digest: None,
     };
     let options = SqliteConnectOptions::new()
         .filename(h.project.paths().db())

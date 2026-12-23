@@ -430,6 +430,7 @@ async fn baseline_creates_every_table_of_the_data_model() {
         "worker_processes",
         "worker_proposals",
         "worker_question_messages",
+        "worker_runtime_moves",
         "worker_session_routes",
         "worker_start_queue",
         "worker_start_queue_proposals",

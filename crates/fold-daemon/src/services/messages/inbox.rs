@@ -236,7 +236,7 @@ impl MessageService {
         Ok(read)
     }
 
-    /// What the Stop hook of `agent` gets: how many messages that another sender sent to its worker are unacknowledged, without those that wait in a main agent's digest (see [`without_digest`]), and the text that carries those of them that no inbox, notice or wait has shown yet, as many as fit. A message the worker sent itself is in neither. Nothing is marked: the hook may not get the answer to its session in time, so it reports the ids it used with [`MessageService::mark_carried`].
+    /// What the Stop hook of `agent` gets: how many messages that another sender sent to its worker are unacknowledged, without those that wait in a main agent's digest (see [`without_digest`]), and the text that carries those of them that no inbox, notice or wait has shown yet, as many as fit. A message the worker sent itself is in neither. A stop keeps the turn going at most once for a message the agent has seen: when every unacknowledged message has been shown and an earlier stop already named it, the answer is empty, and a new message, or one no stop or read has shown yet, makes it name them all again. Nothing is marked: the hook may not get the answer to its session in time, so it reports the ids it used with [`MessageService::mark_carried`].
     pub async fn carry_for_stop(&self, agent: &AgentName) -> Result<StopCarry, MessageError> {
         let mut conn = self
             .store
@@ -261,11 +261,19 @@ impl MessageService {
         if self.holds_owed_work(agent) {
             from_others = without_owed_work(&mut conn, agent, from_others).await?;
         }
+        if from_others
+            .iter()
+            .all(|row| row.delivered_at.is_some() && row.stop_named_at.is_some())
+        {
+            return Ok(StopCarry::default());
+        }
         let unread = from_others.len() as u64;
+        let named = from_others.iter().map(|row| row.message.id).collect();
         let rows = to_carry(&mut conn, &worker, from_others).await?;
         let Some(head) = new_messages_head(&rows) else {
             return Ok(StopCarry {
                 unread,
+                named,
                 ..StopCarry::default()
             });
         };
@@ -274,14 +282,16 @@ impl MessageService {
             unread,
             text: Some(carried.text),
             messages: carried.messages.into_iter().map(|(id, _)| id).collect(),
+            named,
         })
     }
 
-    /// Marks `agent`'s rows of `messages` delivered, as an inbox read does, once the Stop hook has given its text to the session. Rows read or acknowledged since keep their times; an id the agent has no unacknowledged row of is skipped. Returns how many rows it marked.
+    /// Marks `agent`'s rows of `carried` delivered, as an inbox read does, and its rows of `named` named by a stop, once the Stop hook has given its reason to the session. Rows read or acknowledged since keep their times; an id the agent has no unacknowledged row of is skipped. Returns how many rows it marked delivered.
     pub async fn mark_carried(
         &self,
         agent: &AgentName,
         carried: &[MessageId],
+        named: &[MessageId],
     ) -> Result<u64, MessageError> {
         let now = self.clock.now();
         self.store
@@ -289,13 +299,19 @@ impl MessageService {
                 let Some(worker) = agent_worker(tx.conn(), agent).await? else {
                     return Ok(0);
                 };
-                let rows: Vec<i64> = messages::inbox(tx.conn(), &[worker.id])
-                    .await?
-                    .into_iter()
+                let inbox = messages::inbox(tx.conn(), &[worker.id]).await?;
+                let rows: Vec<i64> = inbox
+                    .iter()
                     .filter(|row| row.delivered_at.is_none() && carried.contains(&row.message.id))
                     .map(|row| row.row)
                     .collect();
                 messages::mark_delivered(tx, &rows, now).await?;
+                let stopped: Vec<i64> = inbox
+                    .iter()
+                    .filter(|row| named.contains(&row.message.id))
+                    .map(|row| row.row)
+                    .collect();
+                messages::mark_stop_named(tx, &stopped, now).await?;
                 Ok::<_, MessageError>(rows.len() as u64)
             })
             .await
@@ -447,8 +463,8 @@ pub(crate) async fn record_pushed(
     Ok(store
         .write(async |tx| {
             // The route may have changed since the push was prepared. An omp
-            // pointer is not a receipt, including a restart's message turn.
-            if agents::routes::is_omp(tx.conn(), agent).await? {
+            // reviewer's pointer is not a receipt, including a restart's message turn.
+            if agents::routes::is_omp_reviewer(tx.conn(), agent).await? {
                 return Ok(Vec::new());
             }
             messages::mark_delivered(tx, carried, now).await?;
@@ -474,6 +490,8 @@ pub struct StopCarry {
     pub unread: u64,
     pub text: Option<String>,
     pub messages: Vec<MessageId>,
+    /// Every unacknowledged message the stop keeps the turn going for, which no later stop names again once the hook reports it with [`MessageService::mark_carried`].
+    pub named: Vec<MessageId>,
 }
 
 /// What a wake carries: its text, the recipient rows of the messages in it, which count as delivered once the text reaches the agent, the messages it gives in full, which count as read once the agent has read the text (for a worker's stdin, once the model answered the turn that carried it; see [`crate::push::Receipt`]), and each message with its thread.

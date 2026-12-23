@@ -41,6 +41,7 @@ export function workerProcess(
     last_error_at: null,
     failed_turns: 0,
     model_unreachable: false,
+    work_moved_on: false,
     waits_for: null,
     wait_reset: null,
     wait_resets_at: null,

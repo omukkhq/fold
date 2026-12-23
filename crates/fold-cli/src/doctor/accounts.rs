@@ -165,7 +165,7 @@ pub(crate) fn project_account_verdict(
         return Check::fail(
             PROJECT_NAME,
             format!(
-                "the project names the account {name}, which has no omp login on this host, so its omp reviewers cannot start"
+                "the project names the account {name}, which has no omp login on this host, so its omp workers cannot start"
             ),
             format!(
                 "add one with `fld account login {name} --provider anthropic --runtime omp`, or select default in the project's Settings → Accounts"

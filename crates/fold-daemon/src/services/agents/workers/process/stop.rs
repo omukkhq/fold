@@ -219,7 +219,7 @@ impl Supervisor {
 
     /// Stops `agent` in a task of its own, as a worker whose work is done, once its turn has settled (see [`Supervisor::until_turn_settled`]).
     ///
-    /// A worker that kept working meanwhile is stopped only while it is still done by the rule of [`Supervisor::stop_done_workers`] and no user turn waits in its stdin, since a requested change or a message can have given it work again. An omp reviewer's process instead holds every turn that comes while it finishes (see [`super::omp::FinishingTurns`]) and stops: one whose proposal has its verdict can take no turn, and a version added meanwhile is owed to it after the stop. The review that the stop owes it takes the held turns; without one they are dropped, as a notice to a stopped worker is, and a message they were about is served as any message to a stopped reviewer is. A stop that leaves it running gives them to its process. While the stop waits, the worker's `wait_for_events` returns at once.
+    /// A worker that kept working meanwhile is stopped only while it is still done by the rule of [`Supervisor::stop_done_workers`] and no user turn waits in its stdin, since a requested change or a message can have given it work again. An omp reviewer's process, which carries its review pin, instead holds every turn that comes while it finishes (see [`super::omp::FinishingTurns`]) and stops: one whose proposal has its verdict can take no turn, and a version added meanwhile is owed to it after the stop. The review that the stop owes it takes the held turns; without one they are dropped, as a notice to a stopped worker is, and a message they were about is served as any message to a stopped reviewer is. A stop that leaves it running gives them to its process. While the stop waits, the worker's `wait_for_events` returns at once.
     ///
     /// The worker is marked finishing before the task runs, so a handoff that the next event of the bus gives it, such as the conflict of the integration its approval started, sees the stop and waits for it (see [`Supervisor::until_stop_settled`]).
     pub(super) fn spawn_stop(&self, agent: AgentName) {
@@ -228,7 +228,7 @@ impl Supervisor {
         });
         let omp = lock(&self.inner.running)
             .get(&agent)
-            .filter(|run| run.runtime == Runtime::Omp)
+            .filter(|run| run.runtime == Runtime::Omp && run.review.is_some())
             .map(|run| run.generation);
         if let Some(generation) = omp {
             lock(&self.inner.finishing_turns).begin(&agent, generation);
@@ -380,7 +380,7 @@ impl Supervisor {
         // An omp reviewer takes no turn while fold finishes it, and its review pin refuses every turn once its proposal has a verdict: it stops, and a version that came meanwhile waits for the owed review after the stop.
         if lock(&self.inner.running)
             .get(agent)
-            .is_some_and(|run| run.runtime == Runtime::Omp)
+            .is_some_and(|run| run.runtime == Runtime::Omp && run.review.is_some())
         {
             return true;
         }

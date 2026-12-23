@@ -72,6 +72,11 @@ impl Supervisor {
                 }
             }
         };
+        // An omp worker's adapter ends what its shell commands started; when it could not, such as after a SIGKILL, the processes that still carry the run's tag end here.
+        if process.runtime == Runtime::Omp {
+            let tag = super::omp::run_tag(&self.inner.run_space, process.id, process.generation);
+            let _ = tokio::task::spawn_blocking(move || super::omp::kill_tagged(&tag)).await;
+        }
         self.inner
             .tool_windows
             .close_all(&process.agent, file_clock_now());
@@ -125,7 +130,9 @@ impl Supervisor {
     /// A process the daemon lets go of at its stop changes no row: the interrupted turn's result would make a working worker look idle, and the next start resumes the worker by the state it had.
     async fn on_line(&self, process: &Process, line: &str, detached: bool, usage: &mut TurnUsage) {
         let decoded = match process.runtime {
-            Runtime::Claude => claude::decode(line, process.resumed, usage).map_err(|_| ()),
+            Runtime::Claude => {
+                claude::decode(line, process.resumed, process.confined, usage).map_err(|_| ())
+            }
             Runtime::Omp => super::super::output::omp::decode(
                 line,
                 process.resumed,
@@ -197,8 +204,12 @@ impl Supervisor {
         let id = process.id;
         let mut ended = None;
         let mut waits = false;
+        // The result of a turn that a pause or a stop interrupted after fold let go of its process still counts what the turn spent. An omp process reports only a turn it ran; a Claude Code process also writes a result fold no longer follows, so only the result of the turn that was open when fold let go of it counts, once.
+        let interrupted = detached
+            && matches!(change, RowChange::TurnEnded { .. })
+            && (process.runtime == Runtime::Omp || process.turns.take_open());
         let written: Result<(), AgentError> = match change {
-            RowChange::TurnEnded { totals, .. } if detached && process.runtime == Runtime::Omp => {
+            RowChange::TurnEnded { totals, .. } if interrupted => {
                 let now = self.inner.clock.now();
                 self.inner
                     .store
@@ -225,6 +236,12 @@ impl Supervisor {
                 self.fail_unreachable(process).await;
                 return;
             }
+            RowChange::PermissionMode => {
+                tracing::warn!(agent = %process.agent, "a Claude Code worker runs in another permission mode than fold started it with");
+                self.fail_registration(process, fold_core::roles::CLAUDE_PERMISSION_MODE)
+                    .await;
+                return;
+            }
             RowChange::Unsupported => {
                 tracing::warn!(agent = %process.agent, "the omp on the host is older than the oldest supported release");
                 self.fail_registration(process, fold_core::roles::OMP_UNSUPPORTED)
@@ -240,6 +257,12 @@ impl Supervisor {
             RowChange::EffortNotListed => {
                 tracing::warn!(agent = %process.agent, "an omp reviewer's model does not run at the role's effort");
                 self.fail_registration(process, codes::OMP_EFFORT_NOT_LISTED)
+                    .await;
+                return;
+            }
+            RowChange::ProtocolFailed(text) => {
+                tracing::warn!(agent = %process.agent, "the omp adapter of a worker refused what omp sent");
+                self.fail_registration_with(process, fold_core::roles::OMP_PROTOCOL, Some(&text))
                     .await;
                 return;
             }
@@ -296,18 +319,32 @@ impl Supervisor {
                 totals,
                 windows,
                 mut error,
+                context,
+                opening,
             } => {
+                // The opening context counts only for the session's first measured turn: no turn of the session recorded a context before.
+                let mut first = None;
+                // A runtime that reports the context only at the turn's end records it before the end, as Claude Code's answers record theirs during the turn.
+                if let Some(tokens) = context {
+                    if opening.is_some() && !self.context_measured(process).await {
+                        first = opening;
+                    }
+                    if let Err(error) = self.record_context(process, tokens, None).await {
+                        tracing::warn!(agent = %process.agent, code = code_of(&error), "could not record a worker's context");
+                    }
+                }
                 if process.native
                     && process.runtime == Runtime::Claude
                     && let Some(error) = &mut error
                 {
                     error.text = "Claude Code reported an error on the named native login. Check the account on the host.".to_owned();
                 }
-                ended = Some(windows);
+                ended = Some((windows, first));
                 // A turn that ended well and reached the model read the notices it showed the model, even without a reported context; this comes before the turn counts as ended, so no check of an answered worker finds the messages unread. A turn that never reached the model, waits, or ended in an interrupt or error gives the messages it did not settle back to the wakes.
-                let settled = process
-                    .turns
-                    .ended(error.is_none() && turns::reached_model(&totals));
+                let settled = process.turns.ended(
+                    error.is_none() && turns::reached_model(&totals),
+                    process.runtime == Runtime::Claude,
+                );
                 for receipt in settled.taken {
                     receipt.taken().await;
                 }
@@ -335,11 +372,11 @@ impl Supervisor {
             self.inner.bus.publish_live(event);
         }
         // A turn that waits asks for no hand-off and is no answer: fold owes the worker the turn.
-        if let Some(windows) = ended
+        if let Some((windows, opening)) = ended
             && written.is_ok()
             && !waits
         {
-            self.after_turn(&process.agent, &windows).await;
+            self.after_turn(&process.agent, &windows, opening).await;
             if !process.confined {
                 tokio::spawn(self.clone().offer_main_message());
             }
@@ -364,6 +401,22 @@ impl Supervisor {
                 ToolEvent::Closed { id } => windows.close(agent, id, file_clock_now()),
             }
         }
+    }
+
+    /// Whether the row of `process` holds a context that a turn of its current session recorded. A row that fold cannot read, or that another process or session owns now, counts as measured.
+    async fn context_measured(&self, process: &Process) -> bool {
+        let Ok(mut conn) = self.inner.store.read().acquire().await else {
+            return true;
+        };
+        agents::find_worker_process(&mut conn, &process.agent)
+            .await
+            .ok()
+            .flatten()
+            .is_none_or(|row| {
+                row.id != process.id
+                    || row.session_id != process.session_id
+                    || row.context_tokens > 0
+            })
     }
 
     /// Records the context size of a request the model answered. A model that answers ends the worker's wait for the network, a usage limit or a working login at once, with the wait's error and with `worker.wait_ended`, and releases the turns that wait for the same cause, so the turn that runs again shows as work while it works.
@@ -537,6 +590,11 @@ impl Supervisor {
 
     /// [`Supervisor::fail_unreachable`] with another failure `reason`, for a process that registered where it must not run.
     async fn fail_registration(&self, process: &Process, reason: &str) {
+        self.fail_registration_with(process, reason, None).await;
+    }
+
+    /// [`Supervisor::fail_registration`] that also leaves `error` as the row's last error.
+    async fn fail_registration_with(&self, process: &Process, reason: &str, error: Option<&str>) {
         let run = lock(&self.inner.running)
             .get(&process.agent)
             .filter(|run| run.generation == process.generation)
@@ -549,7 +607,7 @@ impl Supervisor {
             return;
         }
         let failed = self
-            .fail_when(process.id, &process.agent, reason, |row| {
+            .fail_when(process.id, &process.agent, reason, error, |row| {
                 row.state != WorkerState::Stopping
             })
             .await;
@@ -588,7 +646,7 @@ impl Supervisor {
         }
         let stderr = match code {
             Some(0) => None,
-            _ if process.runtime==Runtime::Omp => Some("The omp process stopped unexpectedly. Check the login, then restart this reviewer.".to_owned()),
+            _ if process.runtime==Runtime::Omp => Some("The omp process stopped unexpectedly. omp's own error output is in omp-stderr.log in the worker's folder; check it and the login, then restart this worker.".to_owned()),
             _ if process.native => Some("Claude Code exited unsuccessfully on the named native login. Check the account on the host.".to_owned()),
             _ => process.stderr.text(LAST_LINES).await,
         };
@@ -795,10 +853,11 @@ pub(super) async fn watch_done(
                 }
             });
         }
-        // A message to a stopped worker starts it; one sent while it was stopping waits for its stop.
+        // A message to a stopped worker starts it; one sent while it was stopping waits for its stop, and one the limits hold waits for a freed place or a raised limit.
         if event.event_type == types::MESSAGE_SENT
             || event.event_type == types::WORKER_STOPPED
             || event.event_type == types::WORKER_FAILED
+            || event.event_type == types::WORKERS_LIMITS_CHANGED
         {
             tokio::spawn(supervisor.clone().resume_owed_messages());
         }

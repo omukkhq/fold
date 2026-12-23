@@ -270,6 +270,116 @@ async fn after_the_notice_the_review_lead_resumes_the_parked_reviewer_and_anothe
     assert_eq!(worker(&harness, REVIEWER).await.park, None);
 }
 
+/// A person's answer that a full reviewer limit sends on to the review lead leaves the reviewer parked without an open ask: the review lead's message then resumes it, as after fold's notice.
+#[tokio::test]
+async fn after_a_person_answer_went_on_to_the_review_lead_its_message_resumes_the_parked_reviewer()
+{
+    let fake = FakeClaude::new("result");
+    let mut harness = reviewer_of_p1(&fake).await;
+    let asked = ask(&harness, "Must the form name the password rules?").await;
+    let session = park(&mut harness, LEAD).await;
+    harness
+        .call(MAIN, "set_worker_limits", json!({"reviewer": 0}))
+        .await;
+
+    let (status, reply) = harness
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/feedback"),
+            Some(&json!({"reply_to": asked, "body": "Yes, list them."})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{reply}");
+    let forwarded = format!("@{REVIEWER} cannot start now, so fold sent");
+    eventually(WAIT, async || {
+        let told = harness.fold_messages(LEAD).await;
+        if told.iter().any(|body| body.starts_with(&forwarded)) {
+            Ok(())
+        } else {
+            Err(told)
+        }
+    })
+    .await;
+    assert!(worker(&harness, REVIEWER).await.park.is_some());
+
+    harness
+        .call(MAIN, "set_worker_limits", json!({"reviewer": 1}))
+        .await;
+    let go = harness
+        .send(LEAD, &[REVIEWER], "The person said yes: list them.")
+        .await;
+    let runs = until_runs(&fake, REVIEWER, 2).await;
+    assert_eq!(runs[1].flag("--resume"), Some(session.as_str()));
+    assert!(
+        runs[1]
+            .stdin
+            .iter()
+            .any(|line| line.contains(&format!("{go} from {LEAD}"))),
+        "{:?}",
+        runs[1].stdin
+    );
+    assert_eq!(worker(&harness, REVIEWER).await.park, None);
+}
+
+/// The P-305 shape: the person's answer goes on to the review lead while the reviewer limit is full, and the review lead's go comes while it is still full. The go stays owed, nothing sends it back to the review lead, and the place that frees resumes the reviewer with it.
+#[tokio::test]
+async fn the_review_lead_go_under_a_full_limit_waits_for_a_place_and_then_resumes_the_reviewer() {
+    let fake = FakeClaude::new("result");
+    let mut harness = reviewer_of_p1(&fake).await;
+    let asked = ask(&harness, "Must the form name the password rules?").await;
+    let session = park(&mut harness, LEAD).await;
+    harness
+        .call(MAIN, "set_worker_limits", json!({"reviewer": 0}))
+        .await;
+    let (status, reply) = harness
+        .http(
+            Method::POST,
+            &format!("/api/v1/projects/{SLUG}/feedback"),
+            Some(&json!({"reply_to": asked, "body": "Yes, list them."})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{reply}");
+    let forwarded = format!("@{REVIEWER} cannot start now, so fold sent");
+    eventually(WAIT, async || {
+        let told = harness.fold_messages(LEAD).await;
+        if told.iter().any(|body| body.starts_with(&forwarded)) {
+            Ok(())
+        } else {
+            Err(told)
+        }
+    })
+    .await;
+
+    let go = harness
+        .send(LEAD, &[REVIEWER], "The person said yes: list them.")
+        .await;
+    harness
+        .call(MAIN, "set_worker_limits", json!({"reviewer": 1}))
+        .await;
+    let runs = until_runs(&fake, REVIEWER, 2).await;
+    assert_eq!(runs[1].flag("--resume"), Some(session.as_str()));
+    assert!(
+        runs[1]
+            .stdin
+            .iter()
+            .any(|line| line.contains(&format!("{go} from {LEAD}"))),
+        "{:?}",
+        runs[1].stdin
+    );
+    let unread = format!("cannot start now to answer {go}");
+    assert!(
+        !harness
+            .fold_messages(LEAD)
+            .await
+            .iter()
+            .any(|body| body.contains(&unread)),
+        "the go went back to the review lead"
+    );
+    assert_eq!(worker(&harness, REVIEWER).await.park, None);
+}
+
 /// A full reviewer limit refuses the notice's resume and leaves the notice owed: a worker stop does not start the reviewer, and the raised limit resumes it in its own session with the notice.
 #[tokio::test]
 async fn a_full_reviewer_limit_keeps_the_notice_owed_until_the_limit_rises() {

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE worker_runtime_moves SET asked_turns = ?3\n         WHERE worker_process_id = ?1 AND session_id = ?2 AND asked_turns IS NULL AND applied_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "857ad2e959203e619817c8e96ca16fa731e113b42c279ac1969735ddd1d71e35"
+}
