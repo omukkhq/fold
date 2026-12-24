@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod projects;
 pub mod push;
 pub mod services;
+mod shared_read;
 pub mod shared_socket;
 pub mod shutdown;
 pub mod socket;

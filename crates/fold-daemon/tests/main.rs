@@ -288,6 +288,7 @@ mod message_answer_owed_work_failpoints;
 mod message_answer_start_window_failpoints;
 mod milestone_plans;
 mod needs_you_clock;
+mod needs_you_shared;
 mod no_proposal_tasks;
 mod notifications;
 mod omp_settings_probe;

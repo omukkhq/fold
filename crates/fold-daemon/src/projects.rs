@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
+use axum::body::Bytes;
 use fold_core::{Actor, Clock, FoldError, ProjectConfig, ProjectPaths, TaskId, codes};
 use fold_store::Store;
 use fold_store::projects::ProjectRow;
@@ -16,12 +17,13 @@ use crate::live::{LiveConfig, LiveState, WatchStart, follow_watch_owners};
 use crate::push::{self, PushTargets, PushTask};
 use crate::services::agents::environment::WorkerEnvironment;
 use crate::services::agents::{
-    AgentService, Launcher, QueueRetries, ResumeGroups, SeenPresence, Supervisor, code_of,
-    follow_park_waits, follow_queued_starts,
+    AgentService, Launcher, NeedsYouItem, QueueRetries, ResumeGroups, SeenPresence, Supervisor,
+    code_of, follow_park_waits, follow_queued_starts,
 };
 use crate::services::events::EventBus;
 use crate::services::messages::MessageService;
 use crate::services::projects::closing::FolderLock;
+use crate::services::projects::notify::NotifySettings;
 use crate::services::projects::sharing::{Sharing, check_database_owner};
 use crate::services::projects::{
     FoldSkills, GitAttention, ProjectError, RemoteContext, ToolWindows, keep_fold_skills_out,
@@ -34,9 +36,21 @@ use crate::services::workspaces::{
     BatchMergeCache, CarryCache, WorkspaceLocks, WorkspaceService, follow_closed_workspaces,
     follow_stall_turns,
 };
+use crate::shared_read::SharedRead;
 use crate::shared_socket::SharedSocketSlot;
 use crate::shutdown;
 use crate::support::unpoisoned;
+
+/// One read of [`ProjectHandle::needs_you`], which every caller that waited for it shares.
+#[derive(Debug)]
+pub struct NeedsYouRead {
+    /// Oldest first.
+    pub items: Vec<NeedsYouItem>,
+    /// The answer of the Needs you route for `items`, which the first request that sends it makes for all of them.
+    pub(crate) body: tokio::sync::OnceCell<Bytes>,
+}
+
+type SharedNeedsYou = SharedRead<Result<Arc<NeedsYouRead>, FoldError>>;
 
 /// An open project: its database, its clock and the live state shared by every request. Later domains add their state here.
 pub struct ProjectHandle {
@@ -112,6 +126,10 @@ pub struct ProjectHandle {
     database_file: Option<(u64, u64)>,
     /// The socket in `.fold/` that serves the project to the other users of its group, and what became of it.
     pub shared_socket: SharedSocketSlot,
+    /// The Needs you reads with the notice targets fold turned off, which the web app, the notifier and the main agent ask for after each event.
+    needs_you: SharedNeedsYou,
+    /// The Needs you reads of the callers without notice settings, whose list has no item of a target.
+    needs_you_without_targets: SharedNeedsYou,
 }
 
 impl std::fmt::Debug for ProjectHandle {
@@ -338,6 +356,8 @@ impl ProjectHandle {
             park_waits,
             database_file,
             shared_socket: SharedSocketSlot::default(),
+            needs_you: SharedRead::default(),
+            needs_you_without_targets: SharedRead::default(),
         })
     }
 
@@ -501,11 +521,30 @@ impl ProjectHandle {
         self.cancel_reviews().waits_for(task).await
     }
 
-    /// Every item that waits for a human, oldest first: the stored items with the stalls, the integrations fold's own step blocks, the project folder's items and, with `notify`, the notice targets fold turned off. The web app's Needs you, the notices and the main agent's `get_needs_you` read this one list, so they name the same items.
+    /// Every item that waits for a human, oldest first: the stored items with the stalls, the integrations fold's own step blocks, the project folder's items and, with `notify`, the daemon's notice settings, the notice targets fold turned off. The web app's Needs you, the notices and the main agent's `get_needs_you` read this one list, so they name the same items. Callers at the same moment share one read, which always starts after the call of each of them ([`SharedRead`]).
     pub async fn needs_you(
         &self,
-        notify: Option<&crate::services::projects::notify::NotifySettings>,
-    ) -> Result<Vec<crate::services::agents::NeedsYouItem>, FoldError> {
+        notify: Option<&NotifySettings>,
+    ) -> Result<Arc<NeedsYouRead>, FoldError> {
+        let shared = if notify.is_some() {
+            &self.needs_you
+        } else {
+            &self.needs_you_without_targets
+        };
+        shared
+            .read(async || {
+                Ok(Arc::new(NeedsYouRead {
+                    items: self.read_needs_you(notify).await?,
+                    body: tokio::sync::OnceCell::new(),
+                }))
+            })
+            .await
+    }
+
+    async fn read_needs_you(
+        &self,
+        notify: Option<&NotifySettings>,
+    ) -> Result<Vec<NeedsYouItem>, FoldError> {
         let mut items = self.agents().needs_you().await.map_err(FoldError::from)?;
         items.extend(
             self.cancel_reviews()
@@ -513,7 +552,7 @@ impl ProjectHandle {
                 .await
                 .map_err(FoldError::from)?
                 .into_iter()
-                .map(crate::services::agents::NeedsYouItem::integration_blocked),
+                .map(NeedsYouItem::integration_blocked),
         );
         let items = crate::services::agents::with_folder_attention(
             items,
@@ -533,14 +572,14 @@ impl ProjectHandle {
     pub async fn needs_you_for(
         &self,
         actor: &Actor,
-        notify: Option<&crate::services::projects::notify::NotifySettings>,
-    ) -> Result<Vec<crate::services::agents::NeedsYouItem>, FoldError> {
+        notify: Option<&NotifySettings>,
+    ) -> Result<Vec<NeedsYouItem>, FoldError> {
         let standing = fold_store::agents::standing_of(self.store.read(), actor)
             .await
             .map_err(crate::services::error::from_store)?;
         fold_core::policy::can_list_open_asks(actor, standing)?;
         Ok(crate::services::agents::for_the_main_agent(
-            self.needs_you(notify).await?,
+            &self.needs_you(notify).await?.items,
         ))
     }
 
