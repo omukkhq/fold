@@ -123,6 +123,7 @@ async function setup(
   queryClient.setQueryData(keys.agents("demo"), agents);
   queryClient.setQueryData(keys.session(), session);
   queryClient.setQueryData(keys.workers("demo"), workers);
+  queryClient.setQueryData(keys.areas("demo"), workers);
   const root = createRootRoute();
   const index = createRoute({
     getParentRoute: () => root,

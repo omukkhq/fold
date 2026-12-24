@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { messagesQuery, workersQuery } from "../api/queries";
+import { messagesQuery, areasQuery } from "../api/queries";
 import {
   MessagesPending,
   MessagesScreen,
@@ -16,7 +16,7 @@ export const Route = createFileRoute("/p/$slug/messages")({
         staleTime: "static",
       }),
       context.queryClient
-        .query({ ...workersQuery(params.slug), staleTime: "static" })
+        .query({ ...areasQuery(params.slug), staleTime: "static" })
         .catch(() => undefined),
     ]);
   },

@@ -176,7 +176,7 @@ describe("AgentsControl", () => {
       frontend,
     ]);
     client.setQueryData(
-      keys.workers("demo"),
+      keys.areas("demo"),
       workerList({
         areas: [areaEntry("api", "backend", { lead: "api-lead" })],
       }),
@@ -201,25 +201,25 @@ describe("AgentsControl", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("reads the workers only while its panel is open", async () => {
+  it("reads the areas only while its panel is open", async () => {
     liveStatusStore.set({ state: "live" });
     const client = cacheOnly();
     client.setQueryData(keys.agentBar("demo"), [frontend]);
-    client.setQueryData(keys.workers("demo"), workerList());
+    client.setQueryData(keys.areas("demo"), workerList());
     await renderChips(client, false);
-    const workers = () =>
-      client.getQueryCache().find({ queryKey: keys.workers("demo") });
-    expect(workers()?.isDisabled()).toBe(true);
+    const areas = () =>
+      client.getQueryCache().find({ queryKey: keys.areas("demo") });
+    expect(areas()?.isDisabled()).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: /work/ }));
     await screen.findByRole("list", { name: "Agents" });
-    expect(workers()?.isDisabled()).toBe(false);
+    expect(areas()?.isDisabled()).toBe(false);
   });
 
   it("opens the Agents screen from a task worker's row and closes", async () => {
     liveStatusStore.set({ state: "live" });
     const client = cacheOnly();
     client.setQueryData(keys.agentBar("demo"), [frontend]);
-    client.setQueryData(keys.workers("demo"), workerList());
+    client.setQueryData(keys.areas("demo"), workerList());
     const router = await renderChips(client);
     const row = screen.getByRole("link", { name: /frontend/ });
     expect(row.getAttribute("href")).toBe("/p/demo/agents");

@@ -7,6 +7,7 @@ import { cardChip } from "@/features/board/chip";
 import { boardCard } from "@/test/payloads";
 import { applyEvent } from "./apply";
 import { isEventEnvelope, type EventEnvelope } from "./envelope";
+import { HEAVY_READ_WINDOW_MS } from "./readLimit";
 
 const slug = "demo";
 
@@ -104,7 +105,9 @@ describe("the board card and the check run events", () => {
 
       served = null;
       applyEvent(client, slug, event("checks.finished", run));
-      await expect.poll(shown).toBeNull();
+      await expect
+        .poll(shown, { timeout: 2 * HEAVY_READ_WINDOW_MS })
+        .toBeNull();
     },
   );
 });

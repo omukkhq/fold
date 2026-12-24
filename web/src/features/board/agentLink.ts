@@ -1,5 +1,5 @@
 import { MAIN_TAG, type AgentView } from "@/api/agents";
-import type { WorkerList } from "@/api/workers";
+import type { AreaList } from "@/api/queries";
 import { projectPath, withQuery } from "@/routes/paths";
 import { areaOwner, MAIN_OWNER } from "./owners";
 
@@ -13,11 +13,11 @@ export interface AgentLinks {
 export const NO_AGENT_LINKS: AgentLinks = { leads: new Map(), main: new Set() };
 
 export function agentLinksOf(
-  workers: WorkerList | undefined,
+  list: Pick<AreaList, "areas"> | undefined,
   agents: readonly AgentView[] | undefined,
 ): AgentLinks {
   const leads = new Map<string, string>();
-  for (const area of workers?.areas ?? []) {
+  for (const area of list?.areas ?? []) {
     if (area.lead !== null) leads.set(area.lead, area.name);
   }
   const main = new Set(
