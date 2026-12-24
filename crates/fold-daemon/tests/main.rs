@@ -242,6 +242,7 @@ mod http_review_batches;
 mod http_review_checkouts;
 mod http_reviews;
 mod http_tasks;
+mod http_transport;
 mod http_workspaces;
 mod human_changes;
 mod human_edits;
