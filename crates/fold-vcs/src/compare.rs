@@ -766,7 +766,7 @@ fn read_working(root: &Path, path: &RepoPath, expected: &ObjectHash) -> Result<V
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(changed()),
         Err(error) => return Err(failed(error)),
     };
-    let (bytes, hash) = if meta.file_type().is_symlink() {
+    let (bytes, hash) = if meta.is_symlink() {
         let target = match dir.read_link(name) {
             Ok(Some(target)) => target,
             Ok(None) => return Err(changed()),

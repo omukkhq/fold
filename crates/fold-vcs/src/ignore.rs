@@ -9,6 +9,7 @@ use fold_core::tree::FlatTree;
 
 use crate::lock;
 use crate::paths::{RepoPath, entries_at_or_below, open_parent, os_path};
+use crate::platform::DirHandle;
 
 pub const GITIGNORE: &str = ".gitignore";
 pub const FOLDIGNORE: &str = ".foldignore";
@@ -139,6 +140,28 @@ impl IgnoreRules {
         self.rules_in(dir.map_or(&[][..], RepoPath::as_bytes))
     }
 
+    /// [`IgnoreRules::dir_rules`] for a walk that listed `names` from the open directory `handle` of `dir`. The directory's own ignore files are read from that handle, and only the listed ones, so a directory without one costs no call: reaching each file from the root again would open every folder above it twice for each directory of the tree.
+    pub(crate) fn listed_rules(
+        &self,
+        dir: Option<&RepoPath>,
+        handle: &DirHandle,
+        names: &[Vec<u8>],
+    ) -> DirRules {
+        let folder = dir.map_or(&[][..], RepoPath::as_bytes);
+        for name in [FOLDIGNORE, GITIGNORE] {
+            let mut cache = lock(&self.cache);
+            cache.entry((folder.to_vec(), name)).or_insert_with(|| {
+                names
+                    .iter()
+                    .any(|listed| listed == name.as_bytes())
+                    .then(|| self.read_rules(dir, handle, name))
+                    .flatten()
+                    .map(Arc::new)
+            });
+        }
+        self.rules_in(folder)
+    }
+
     fn rules_in(&self, dir: &[u8]) -> DirRules {
         let mut folders: Vec<&[u8]> = vec![&[]];
         if !dir.is_empty() {
@@ -203,11 +226,22 @@ impl IgnoreRules {
             Some(RepoPath::parse(dir).ok()?)
         };
         let file = RepoPath::child(folder.as_ref(), name.as_bytes()).ok()?;
-        let (parent, file_name) = open_parent(root, &file).ok()??;
-        let (mut opened, _) = parent.open_regular(file_name).ok()??;
+        let (parent, _) = open_parent(root, &file).ok()??;
+        self.read_rules(folder.as_ref(), &parent, name)
+    }
+
+    /// The ignore file `name` of the folder `dir`, opened once in the folder's own `handle` with no symlink followed.
+    fn read_rules(
+        &self,
+        dir: Option<&RepoPath>,
+        handle: &DirHandle,
+        name: &str,
+    ) -> Option<Gitignore> {
+        let root = self.root.as_ref()?;
+        let (mut opened, _) = handle.open_regular(name.as_bytes()).ok()??;
         let mut text = Vec::new();
         opened.read_to_end(&mut text).ok()?;
-        let folder = match &folder {
+        let folder = match dir {
             Some(folder) => root.join(os_path(folder)),
             None => root.clone(),
         };

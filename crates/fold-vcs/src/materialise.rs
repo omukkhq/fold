@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,7 +10,9 @@ use fold_core::tree::{EntryKind, FlatEntry, Tree, TreeError};
 use crate::index::{StatEntry, StatIndex};
 use crate::objects::ObjectStore;
 use crate::paths::{RepoPath, WorkspaceError};
-use crate::platform::{Capabilities, DirHandle, SymlinkOutcome, set_file_mode, sync_dir};
+use crate::platform::{
+    Capabilities, DirHandle, EntryMeta, SymlinkOutcome, set_file_mode, sync_dir,
+};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -234,7 +236,7 @@ impl Batch {
             self.hold(file)?;
         }
         Ok(Written {
-            stat: StatEntry::from_metadata(&meta, entry.kind, entry.hash, &opts.caps),
+            stat: StatEntry::from_metadata(meta, entry.kind, entry.hash, &opts.caps),
             degraded: outcome == SymlinkOutcome::Emulated,
         })
     }
@@ -479,7 +481,7 @@ fn stage(
     tmp: &[u8],
     entry: &FlatEntry,
     opts: &MaterialiseOptions,
-) -> Result<(SymlinkOutcome, Option<File>, Metadata), WorkspaceError> {
+) -> Result<(SymlinkOutcome, Option<File>, EntryMeta), WorkspaceError> {
     let mut blob = objects.open_blob(&entry.hash)?;
     if entry.kind == EntryKind::Symlink {
         let mut target = Vec::new();
@@ -491,7 +493,7 @@ fn stage(
         let mut file = staging.create_file(tmp, 0o666)?;
         file.write_all(&target)?;
         set_file_mode(&file, false, opts.read_only, opts.group_write, &opts.caps)?;
-        let meta = file.metadata()?;
+        let meta = EntryMeta::from(&file.metadata()?);
         return Ok((SymlinkOutcome::Emulated, Some(file), meta));
     }
     let mut file = staging.create_file(tmp, 0o666)?;
@@ -503,6 +505,6 @@ fn stage(
         opts.group_write,
         &opts.caps,
     )?;
-    let meta = file.metadata()?;
+    let meta = EntryMeta::from(&file.metadata()?);
     Ok((SymlinkOutcome::Created, Some(file), meta))
 }

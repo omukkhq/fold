@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,7 +9,7 @@ use fold_core::object::{ObjectHash, varint};
 use fold_core::tree::EntryKind;
 
 use crate::paths::{RepoPath, entries_at_or_below};
-use crate::platform::{Capabilities, DirHandle, file_identity, file_mode};
+use crate::platform::{Capabilities, DirHandle, EntryMeta, file_identity, file_mode};
 
 const MAGIC: &[u8; 4] = b"FIDX";
 const VERSION: u8 = 1;
@@ -34,13 +34,14 @@ pub struct StatEntry {
 }
 
 impl StatEntry {
-    /// `meta` must come from `symlink_metadata`, so a link is described and never followed.
+    /// A std `meta` must come from `symlink_metadata`, so a link is described and never followed.
     pub fn from_metadata(
-        meta: &Metadata,
+        meta: impl Into<EntryMeta>,
         kind: EntryKind,
         hash: ObjectHash,
         caps: &Capabilities,
     ) -> Self {
+        let meta = meta.into();
         Self {
             kind,
             size: meta.len(),
@@ -52,8 +53,8 @@ impl StatEntry {
     }
 }
 
-pub fn mtime_ns(meta: &Metadata) -> u64 {
-    meta.modified().map_or(0, system_time_ns)
+pub fn mtime_ns(meta: impl Into<EntryMeta>) -> u64 {
+    meta.into().modified().map_or(0, system_time_ns)
 }
 
 fn system_time_ns(time: SystemTime) -> u64 {
@@ -188,11 +189,12 @@ impl StatIndex {
     }
 
     /// The stored hash, only when the file type fits the recorded kind and size, modification time and mode match, and the inode too when both sides have one. An entry whose modification time is not older than the boundary is never fresh: an edit in the same clock tick as the last recorded write would otherwise go unseen. Without symlink support a symlink entry is a regular file on disk.
-    pub fn is_fresh(&self, path: &RepoPath, meta: &Metadata) -> Option<ObjectHash> {
+    pub fn is_fresh(&self, path: &RepoPath, meta: impl Into<EntryMeta>) -> Option<ObjectHash> {
+        let meta = meta.into();
         let entry = self.entries.get(path)?;
         let kind_fits = match entry.kind {
-            EntryKind::Symlink if self.caps.symlinks => meta.file_type().is_symlink(),
-            _ => meta.file_type().is_file(),
+            EntryKind::Symlink if self.caps.symlinks => meta.is_symlink(),
+            _ => meta.is_file(),
         };
         if !kind_fits {
             return None;
