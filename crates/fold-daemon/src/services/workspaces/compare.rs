@@ -11,7 +11,9 @@ use fold_store::workspaces::{self, WorkspaceState};
 use fold_store::{Store, StoreError};
 use fold_vcs::batch::{BatchConflict, BatchMember, MergedBatch, merged_batch_state};
 use fold_vcs::browse::FileContent;
-use fold_vcs::compare::{self as vcs, CarriedState, FileChange, FileDiff, State, Totals};
+use fold_vcs::compare::{
+    self as vcs, CarriedState, Comparison, FileChange, FileDiff, State, Totals,
+};
 use fold_vcs::objects::ObjectStore;
 use fold_vcs::paths::RepoPath;
 use fold_vcs::snapshot::Warning;
@@ -154,14 +156,27 @@ pub(crate) const CARRY_CACHE_ENTRIES: usize = 32;
 /// How many merged batches a [`BatchMergeCache`] keeps. An entry holds main's flat tree and the batch's merged one, so it is larger than a carried state; a few open batches are read at the same time at most.
 pub(crate) const BATCH_MERGE_CACHE_ENTRIES: usize = 8;
 
-/// The states the project's reads last built by a merge, by the stored trees they were merged from, so a file list and each file read of one comparison run one merge between them. The trees are content addresses, so an entry never goes stale; the least recently used one leaves when the cache is full. The merged files stay in memory and never reach the object store.
+/// The values the project's reads last built from stored trees, by the trees they were built from, such as the merge that a file list and each file read of one comparison share. The trees are content addresses, so an entry never goes stale; the least recently used ones leave when the cache holds too many entries or too much weight. A built value stays in memory and never reaches the object store.
 pub struct MergeCache<K, V> {
-    /// The most recently used first.
-    entries: Mutex<VecDeque<(K, Arc<V>)>>,
+    entries: Mutex<Entries<K, V>>,
     capacity: usize,
+    /// The most bytes the values hold together, as `weigh` counts them. A value above it is given to its readers and not kept, so it never pushes every other one out.
+    max_weight: usize,
+    weigh: fn(&V) -> usize,
     hits: AtomicU64,
     misses: AtomicU64,
 }
+
+struct Entries<K, V> {
+    /// The most recently used first, each with its weight.
+    held: VecDeque<(K, Arc<V>, usize)>,
+    weight: usize,
+    /// The builds in progress, so a second read of the same key waits for the first instead of building the value again.
+    building: Vec<(K, Slot<V>)>,
+}
+
+/// Locked while its value is built, and empty afterwards when the build failed.
+type Slot<V> = Arc<Mutex<Option<Arc<V>>>>;
 
 /// The carried states of revised proposals, by their three trees.
 pub type CarryCache = MergeCache<Carry, CarriedState>;
@@ -185,7 +200,7 @@ impl Default for BatchMergeCache {
 impl<K, V> fmt::Debug for MergeCache<K, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MergeCache")
-            .field("entries", &lock(&self.entries).len())
+            .field("entries", &lock(&self.entries).held.len())
             .field("hits", &self.hits())
             .field("misses", &self.misses())
             .finish()
@@ -193,62 +208,128 @@ impl<K, V> fmt::Debug for MergeCache<K, V> {
 }
 
 impl<K, V> MergeCache<K, V> {
-    /// The reads the cache answered without a merge.
+    /// The reads the cache answered without building the value.
     pub fn hits(&self) -> u64 {
         self.hits.load(Ordering::Relaxed)
     }
 
-    /// The reads that ran the merge.
+    /// The reads that built the value.
     pub fn misses(&self) -> u64 {
         self.misses.load(Ordering::Relaxed)
     }
 }
 
-impl<K: PartialEq, V> MergeCache<K, V> {
+impl<K: PartialEq + Clone, V> MergeCache<K, V> {
+    /// A cache bounded by its entries alone.
     fn with_capacity(capacity: usize) -> Self {
+        Self::weighted(capacity, usize::MAX, |_| 0)
+    }
+
+    /// A cache of at most `capacity` entries, whose lookup walks them all, and of at most `max_weight` bytes by `weigh`.
+    pub(super) fn weighted(capacity: usize, max_weight: usize, weigh: fn(&V) -> usize) -> Self {
         Self {
-            entries: Mutex::new(VecDeque::new()),
+            entries: Mutex::new(Entries {
+                held: VecDeque::new(),
+                weight: 0,
+                building: Vec::new(),
+            }),
             capacity,
+            max_weight,
+            weigh,
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
         }
     }
 
-    /// The state of `key`, built by `build` when the cache does not hold it. The lock is free while `build` runs, so a slow merge never holds up another read; two reads that miss the same key at once both build it and keep one. Blocking: call it through `spawn_blocking`.
+    /// The value of `key` when the cache holds it. It never waits for a build, so an async caller asks it before it goes to the blocking pool.
+    pub(super) fn get(&self, key: &K) -> Option<Arc<V>> {
+        let found = lock(&self.entries).take(key)?;
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        Some(found)
+    }
+
+    /// The value of `key`, built by `build` when the cache does not hold it. The cache stays free while `build` runs, so a slow build holds up only the reads of the same key, which take its value. A failed build is not kept: each read that waited for it builds for itself. Blocking: call it through `spawn_blocking`.
     pub fn get_or_build(
         &self,
         key: K,
         build: impl FnOnce() -> Result<V, FoldError>,
     ) -> Result<Arc<V>, FoldError> {
-        if let Some(found) = self.take(&key) {
+        let slot = {
+            let mut entries = lock(&self.entries);
+            if let Some(found) = entries.take(&key) {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(found);
+            }
+            entries.slot(&key)
+        };
+        let mut value = lock(&slot);
+        if let Some(built) = &*value {
             self.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(found);
+            return Ok(Arc::clone(built));
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let built = Arc::new(build()?);
+        let built = build().map(Arc::new);
+        if let Ok(built) = &built {
+            *value = Some(Arc::clone(built));
+        }
         let mut entries = lock(&self.entries);
-        entries.retain(|(held, _)| *held != key);
-        entries.push_front((key, Arc::clone(&built)));
-        entries.truncate(self.capacity);
-        Ok(built)
+        entries
+            .building
+            .retain(|(_, held)| !Arc::ptr_eq(held, &slot));
+        if let Ok(built) = &built {
+            self.keep(&mut entries, key, Arc::clone(built));
+        }
+        built
     }
 
     /// Keeps `value` as the state of `key` without a read, for a command that built it anyway.
     pub fn insert(&self, key: K, value: V) {
-        let mut entries = lock(&self.entries);
-        entries.retain(|(held, _)| *held != key);
-        entries.push_front((key, Arc::new(value)));
-        entries.truncate(self.capacity);
+        self.keep(&mut lock(&self.entries), key, Arc::new(value));
     }
 
-    /// The entry of `key`, moved to the front.
-    fn take(&self, key: &K) -> Option<Arc<V>> {
-        let mut entries = lock(&self.entries);
-        let position = entries.iter().position(|(held, _)| held == key)?;
-        let entry = entries.remove(position)?;
+    fn keep(&self, entries: &mut Entries<K, V>, key: K, value: Arc<V>) {
+        entries.remove(&key);
+        let weight = (self.weigh)(&value);
+        if weight > self.max_weight {
+            return;
+        }
+        entries.weight += weight;
+        entries.held.push_front((key, value, weight));
+        while entries.held.len() > self.capacity || entries.weight > self.max_weight {
+            let Some((_, _, weight)) = entries.held.pop_back() else {
+                break;
+            };
+            entries.weight -= weight;
+        }
+    }
+}
+
+impl<K: PartialEq + Clone, V> Entries<K, V> {
+    /// The value of `key`, moved to the front.
+    fn take(&mut self, key: &K) -> Option<Arc<V>> {
+        let position = self.held.iter().position(|(held, _, _)| held == key)?;
+        let entry = self.held.remove(position)?;
         let found = Arc::clone(&entry.1);
-        entries.push_front(entry);
+        self.held.push_front(entry);
         Some(found)
+    }
+
+    fn remove(&mut self, key: &K) {
+        if let Some(position) = self.held.iter().position(|(held, _, _)| held == key)
+            && let Some((_, _, weight)) = self.held.remove(position)
+        {
+            self.weight -= weight;
+        }
+    }
+
+    /// The build of `key` in progress, or a new one that the caller fills.
+    fn slot(&mut self, key: &K) -> Slot<V> {
+        if let Some((_, slot)) = self.building.iter().find(|(held, _)| held == key) {
+            return Arc::clone(slot);
+        }
+        let slot = Slot::default();
+        self.building.push((key.clone(), Arc::clone(&slot)));
+        slot
     }
 }
 
@@ -299,10 +380,43 @@ enum Source {
     },
 }
 
+/// Both sides of a comparison before any file is read: see [`WorkspaceService::compared_sides`].
+enum ComparedSides {
+    Stored {
+        from: StateSummary,
+        to: StateSummary,
+        old: ObjectHash,
+        new: ObjectHash,
+    },
+    /// At least one side has working files.
+    Working(Box<(ResolvedState, ResolvedState)>),
+}
+
+/// Two stored trees as the sides of a comparison, with only the entries in which they differ.
+fn stored_sides(
+    objects: &ObjectStore,
+    old: &ObjectHash,
+    new: &ObjectHash,
+) -> Result<(State, State), FoldError> {
+    let differing = vcs::load_differing(objects, old, new)?;
+    Ok((
+        State::recorded(differing.old),
+        State::recorded(differing.new),
+    ))
+}
+
 impl WorkspaceService {
     /// Reads the tree of a recorded state from its row, or scans the working files of a workspace with the project's largest file. Unknown numbers give `revision_not_found`, `workspace_not_found`, or `not_found` naming the changeset or checkpoint; an archived, abandoned or missing workspace, or one whose directory is gone, is `workspace_not_active`.
     pub async fn resolve_state(&self, state: StateRef) -> Result<ResolvedState, WorkspaceError> {
         let (summary, source) = self.locate(state).await?;
+        self.load_state(summary, source).await
+    }
+
+    async fn load_state(
+        &self,
+        summary: StateSummary,
+        source: Source,
+    ) -> Result<ResolvedState, WorkspaceError> {
         let max_file_bytes = match &source {
             Source::Working { .. } => load_config(&self.paths).await?.max_file_bytes,
             Source::Tree(_) => 0,
@@ -383,10 +497,19 @@ impl WorkspaceService {
         from: StateRef,
         to: StateRef,
     ) -> Result<StateComparison, WorkspaceError> {
-        let (from, to) = (
-            self.resolve_state(from).await?,
-            self.resolve_state(to).await?,
-        );
+        let (from, to) = match self.compared_sides(from, to).await? {
+            ComparedSides::Stored { from, to, old, new } => {
+                let comparison = self.stored_comparison(old, new).await?;
+                return Ok(StateComparison {
+                    from,
+                    to,
+                    files: comparison.files.clone(),
+                    totals: comparison.totals,
+                    warnings: Vec::new(),
+                });
+            }
+            ComparedSides::Working(sides) => *sides,
+        };
         let paths = self.paths.clone();
         let (from_state, to_state) = (from.state, to.state);
         let mut warnings = from.warnings;
@@ -405,6 +528,28 @@ impl WorkspaceService {
         })
     }
 
+    /// The files that differ between two stored trees, from the project's [`TreeReads`](super::TreeReads).
+    async fn stored_comparison(
+        &self,
+        old: ObjectHash,
+        new: ObjectHash,
+    ) -> Result<Arc<Comparison>, WorkspaceError> {
+        let key = (old, new);
+        if let Some(comparison) = self.tree_reads.compared.get(&key) {
+            return Ok(comparison);
+        }
+        let paths = self.paths.clone();
+        let reads = Arc::clone(&self.tree_reads);
+        blocking(move || {
+            reads.compared.get_or_build(key, || {
+                let objects = open_objects(&paths)?;
+                let (from, to) = stored_sides(&objects, &old, &new)?;
+                vcs::compare(&objects, &from, &to)
+            })
+        })
+        .await
+    }
+
     /// The hunks of one changed file. A path the comparison does not list is `path_not_in_comparison`.
     pub async fn diff_file(
         &self,
@@ -413,16 +558,38 @@ impl WorkspaceService {
         path: &str,
     ) -> Result<FileDiff, WorkspaceError> {
         let path = RepoPath::parse(path.as_bytes()).map_err(FoldError::from)?;
-        let (from, to) = (
-            self.resolve_state(from).await?,
-            self.resolve_state(to).await?,
-        );
+        let sides = self.compared_sides(from, to).await?;
         let paths = self.paths.clone();
         blocking(move || {
             let objects = open_objects(&paths)?;
-            vcs::file_diff(&objects, &from.state, &to.state, &path)
+            let (from, to) = match sides {
+                ComparedSides::Stored { old, new, .. } => stored_sides(&objects, &old, &new)?,
+                ComparedSides::Working(sides) => (sides.0.state, sides.1.state),
+            };
+            vcs::file_diff(&objects, &from, &to, &path)
         })
         .await
+    }
+
+    /// Both sides of a comparison. Two stored trees stay unread, because their comparison needs only the entries in which they differ; a side with working files needs both states whole.
+    async fn compared_sides(
+        &self,
+        from: StateRef,
+        to: StateRef,
+    ) -> Result<ComparedSides, WorkspaceError> {
+        let (from, from_source) = self.locate(from).await?;
+        let Source::Tree(old) = from_source else {
+            let from = self.load_state(from, from_source).await?;
+            let to = self.resolve_state(to).await?;
+            return Ok(ComparedSides::Working(Box::new((from, to))));
+        };
+        let (to, to_source) = self.locate(to).await?;
+        let Source::Tree(new) = to_source else {
+            let from = self.load_state(from, Source::Tree(old)).await?;
+            let to = self.load_state(to, to_source).await?;
+            return Ok(ComparedSides::Working(Box::new((from, to))));
+        };
+        Ok(ComparedSides::Stored { from, to, old, new })
     }
 
     /// The files that differ from the carried state `from` to the stored tree `to`, with line counts, and the paths where the carried change conflicts. A read: it writes nothing, the line-merged files stay in memory, and the service's [`CarryCache`] keeps the carried state for the next read of the same carry.
@@ -683,6 +850,7 @@ fn batch_merge_view(
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::sync::mpsc;
 
     use fold_core::object::{ObjectKind, hash_object};
     use fold_core::tree::FlatTree;
@@ -739,6 +907,82 @@ mod tests {
         assert_eq!(failed.unwrap_err().code(), codes::NOT_FOUND);
         cache.get_or_build(key(2), || Ok(carried("a"))).unwrap();
         assert_eq!((cache.hits(), cache.misses()), (0, 2));
+        assert!(lock(&cache.entries).building.is_empty());
+    }
+
+    #[test]
+    fn reads_of_one_key_at_the_same_time_build_it_once() {
+        let cache = CarryCache::default();
+        let (started, first_builds) = mpsc::channel();
+        let (go, may_end) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                cache
+                    .get_or_build(key(2), move || {
+                        started.send(()).unwrap();
+                        may_end.recv().unwrap();
+                        Ok(carried("a"))
+                    })
+                    .unwrap()
+            });
+            first_builds.recv().unwrap();
+            let second = scope.spawn(|| {
+                cache
+                    .get_or_build(key(2), || panic!("the second read built it again"))
+                    .unwrap()
+            });
+            // The build in progress is held by the list, the first read and, once it waits, the second one.
+            while lock(&cache.entries)
+                .building
+                .first()
+                .is_some_and(|(_, slot)| Arc::strong_count(slot) < 3)
+            {
+                std::thread::yield_now();
+            }
+            cache
+                .get_or_build(key(3), || Ok(carried("b")))
+                .expect("another key does not wait");
+            go.send(()).unwrap();
+            assert!(Arc::ptr_eq(&first.join().unwrap(), &second.join().unwrap()));
+        });
+        assert_eq!((cache.hits(), cache.misses()), (1, 2));
+    }
+
+    #[test]
+    fn a_read_that_waited_for_a_failed_build_builds_for_itself() {
+        let cache = CarryCache::default();
+        let slot = lock(&cache.entries).slot(&key(2));
+        let failing = lock(&slot);
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| cache.get_or_build(key(2), || Ok(carried("a"))));
+            while Arc::strong_count(&slot) < 3 {
+                std::thread::yield_now();
+            }
+            drop(failing);
+            waiting.join().unwrap().unwrap();
+        });
+        assert_eq!((cache.hits(), cache.misses()), (0, 1));
+        assert!(cache.get(&key(2)).is_some());
+    }
+
+    #[test]
+    fn a_weighted_cache_stays_under_its_weight() {
+        let cache: MergeCache<usize, Vec<u8>> = MergeCache::weighted(100, 10, Vec::len);
+        let put = |n: usize, bytes: usize| cache.get_or_build(n, || Ok(vec![0; bytes])).unwrap();
+        put(1, 4);
+        put(2, 4);
+        put(1, 0);
+        put(3, 4);
+        assert!(cache.get(&2).is_none(), "the least recently used one left");
+        assert!(cache.get(&1).is_some() && cache.get(&3).is_some());
+        assert_eq!(put(4, 11).len(), 11);
+        assert!(cache.get(&4).is_none(), "a value above the bound is kept");
+        assert!(
+            cache.get(&1).is_some() && cache.get(&3).is_some(),
+            "a value above the bound pushed the others out"
+        );
+        cache.insert(1, vec![0; 6]);
+        assert_eq!(lock(&cache.entries).weight, 10);
     }
 
     #[test]
@@ -764,6 +1008,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(merges.get(), 1, "the least recently used carry stayed");
-        assert_eq!(lock(&cache.entries).len(), CARRY_CACHE_ENTRIES);
+        assert_eq!(lock(&cache.entries).held.len(), CARRY_CACHE_ENTRIES);
     }
 }

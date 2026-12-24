@@ -33,8 +33,8 @@ use crate::services::reviews::checks::{CheckPermits, CheckRunner, recover_check_
 use crate::services::reviews::{IntegrationLock, ReviewError, ReviewService};
 use crate::services::tasks::{TaskService, WaitsFor, follow_ready_features, follow_task_watches};
 use crate::services::workspaces::{
-    BatchMergeCache, CarryCache, WorkspaceLocks, WorkspaceService, follow_closed_workspaces,
-    follow_stall_turns,
+    BatchMergeCache, CarryCache, TreeReads, WorkspaceLocks, WorkspaceService,
+    follow_closed_workspaces, follow_stall_turns,
 };
 use crate::shared_read::SharedRead;
 use crate::shared_socket::SharedSocketSlot;
@@ -93,6 +93,8 @@ pub struct ProjectHandle {
     pub carries: Arc<CarryCache>,
     /// The batches that reads merged in memory, shared by every review read of the project.
     pub batch_merges: Arc<BatchMergeCache>,
+    /// The changed paths and checks files that reads took from stored trees, shared by every review read of the project.
+    pub tree_reads: Arc<TreeReads>,
     /// The project's throwaway copies of main below the daemon's data folder, with the lock of their makes, removals and cleanups.
     pub main_copies: Arc<crate::services::workspaces::MainCopies>,
     /// The Claude Code inbox sockets of the project's agents. They live in memory only, so a restarted daemon has none until the session-start hooks run again.
@@ -339,6 +341,7 @@ impl ProjectHandle {
             live,
             carries: Arc::new(CarryCache::default()),
             batch_merges: Arc::new(BatchMergeCache::default()),
+            tree_reads: Arc::default(),
             main_copies: Arc::default(),
             push,
             main_sessions: Arc::default(),
