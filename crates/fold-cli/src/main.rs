@@ -32,6 +32,10 @@ use std::path::Path;
 
 use clap::{Parser, Subcommand};
 
+/// The release is a static musl binary, and musl's own allocator holds one lock for every thread, so parallel requests wait on each other.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(name = "fld", version)]
 struct Cli {
