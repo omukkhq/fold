@@ -1,75 +1,249 @@
 # Use fold
 
+Start with `fld claude` in your project folder. In a second terminal, run `fld web` to follow the work. If a project is already running, **Inbox → Needs you** is the quickest way to find decisions waiting for you.
+
+- **Plan:** [Describe the work](#describe-the-work) · [Draft a goal](#draft-a-goal) · [Approve a plan](#decide-a-goal-and-its-plans)
+- **Follow progress:** [Read the board](#read-the-board) · [Check a worker](#check-a-worker) · [Answer questions](#answer-questions)
+- **Review:** [Review a proposal](#review-a-proposal) · [Inspect check runs](#inspect-check-runs) · [Request work](#request-work-on-specific-lines)
+- **Verify:** [Test a feature](#test-a-feature) · [Reopen a task](#reopen-a-task) · [Verify a goal](#verify-a-goal)
+- **Manage agents:** [Check costs](#check-costs) · [Change team settings](#change-team-settings) · [Run main without a terminal](#run-main-without-a-terminal)
+
 ## Describe the work
 
-Tell the main agent what you want to build, the constraints, and how you will check the result. For example:
+Tell the main agent what someone should be able to do, what to leave out, and how to check the result. For example:
 
-> Build a small issue tracker with a web interface and an API. Include tests, plan independent tasks in parallel, and require my review before integration.
+> Build a small issue tracker with a web interface and an API. I want to create an issue, close it, and see it stay closed after a reload. Include tests, but leave deployment out. Ask me to review each proposal before integration.
 
-The main agent presents a plan for your approval, then starts the agents that build and review it. It keeps first plans small and starts the leads only when the docs, the plan and the checks are complete. Each feature gets a parent task whose acceptance is the whole user flow, and the plan sets up a local preview early: running the app means `docker compose up` with seed data on your machine, while a server, backups, TLS and other production work wait until you ask for them. The leads and workers ask you directly about their own work.
+The main agent proposes a small first plan. Check the tasks and dependencies, then ask for changes or approve it. The agent starts leads only when the documentation, plan, and checks are ready. Leads and workers can ask you directly about their work.
 
-To review the code or audit its security, ask the main agent. It reads the code at one revision with read-only Claude Code subagents, checks each serious finding in the code itself, and gives you one summary with the decisions that are yours. After your decisions, it plans the fixes as tasks under one audit task. A task about an unfixed security weakness gets a neutral title, such as `Security fix S-3 (backend)`, because notices carry titles.
+Each feature has a parent task for the whole user flow. The plan sets up a local preview early, typically with `docker compose up` and seed data. Ask explicitly if you also need a production server, backups, or TLS.
 
-The main agent keeps a hand-off note in fold, so a new main session starts where the last one stopped. It writes the note with `write_handoff`, and fold asks for a new one when its context grows large and before `fld claude` or `fld new` takes over a running session. Every main session start shows the newest note, also after `/clear` or a compaction, and a copy in `.fold/main-handoff.md` shows when the daemon is not reachable. A new main session also gets `.fold/main-since-note.md`: what changed in fold after the note and your messages to the session before it. Reading or acknowledging messages never removes the note.
+### Ask for a code review or security audit
 
-To run a project on a server where nobody runs `fld claude`, set `supervised = true` under `[main]` in `.fold/config.toml`. fold then runs the main agent itself: it starts it with the daemon, and again for a message, a request, a ready main task, or a review that waits for it. The plan, the main agent's questions, and its changes to main come to you as messages in the web app, and fold refuses a main agent session in a terminal while the setting is on. The **Agents** screen stops it and starts it in a new session.
-
-In a supervised project, choose **Message main** in **Messages** to start a conversation without a task. Each reply stays in its thread. A saved message is not a reply, a plan decision or permission to resume work. If the project is paused or a person stopped main, use the project or agent controls to resume it.
-
-To disable advice for a supervised role, set `advisor_enabled = false` under its section, such as `[roles.reviewer]`, in `.fold/config.toml`. Omit `advisor` in that section. The setting overrides an area's advisor on the next launch or resume. It does not change the worker model or the settings of your terminal session.
-
-## Draft a goal
-
-Open **Goals** and choose **New goal** to record an outcome before you plan the work. You can save the outcome alone, then add constraints, exclusions and the reason for the change. A criterion names what must happen and how to prove it: a check, a user flow or a person's confirmation. Mark the criteria that the outcome requires.
-
-Give each milestone a key and an outcome. Use the criterion keys to show what the milestone must prove. List the keys of its prerequisite milestones separately: display order alone does not make one milestone wait for another. For example, `sync` can depend on `recovery`, which proves that edits survive a restart.
-
-You or the main agent can save a new version. The goal keeps its ID, such as `G-7`. Keep a milestone's key to keep its ID, such as `MS-2`. You can still inspect earlier versions. If another person saved a version first, compare their changes with yours before you revise the latest version.
-
-Saving a draft does not approve the outcome, create tasks, or start agents. The board remains the place to follow task execution.
-
-## Decide a goal and its plans
-
-Submit a version when it has at least one required criterion and a milestone. A signed-in person can approve it or return it with a reason. Check the version and the changes to the outcome, constraints and criteria before approving. The active version stays in effect while you discuss or return a replacement. Approving a goal does not publish a plan.
-
-In a personal session, approve each plan in the terminal. With supervised main, open **Plan reviews** from **Goals**, **Messages** or **Needs you**. Inspect the exact tasks, dependencies, holds, checklists, model choices and review requirements. **Request changes** sends your reason to main without creating tasks. **Approve and publish** creates the reviewed tasks and shows their IDs. A message is not a plan decision.
-
-For milestone work, check the active goal version and the milestone's plan revision. A new approved goal version or a competing plan publication can invalidate a pending plan. Open its receipt before trying again. Completed tasks alone do not prove a required criterion.
-
-Open the board from a goal version or a milestone to see the tasks its plans published. The board keeps that version in the link, even when a newer version is active. A dependency on another plan's task does not transfer ownership. Select **Unassigned work** to see tasks without a goal. The Done column shows the most recent completions within the selected scope.
-
-## Verify a goal
-
-Inspect **Goals** to see required criteria, optional criteria, outstanding work and the next action. When a milestone's tasks finish, main or a signed-in person can use **Link check** or **Link flow test**. Choose the exact run or recorded test and explain what it proves. The target describes where to verify the result. Matching text alone does not count. Agents other than main can recommend a result in a message, but cannot certify it.
-
-Only a signed-in person can use **Record attestation** for a human criterion. Inspect the displayed revision first. If the work or evidence changes, refresh the criterion and review it again. A verified prerequisite lets main prepare the next plan. That plan still needs separate approval.
-
-To correct an association, add the correct result with a justification or choose **Invalidate evidence** on the latest entry. To report a regression, open a corrective request and use **Report regression** with its ID. The history keeps the original evidence and the revision on which the goal was achieved, separately from current health.
+Ask the main agent to review the code at one revision. It uses read-only Claude Code subagents, checks serious findings against the code, and lists decisions for you. After you decide, it groups the fixes under one audit task. Security tasks use neutral titles such as `Security fix S-3 (backend)` because [notifications](notifications.md) include titles.
 
 ## The web interface
 
-Run `fld web` and open the link it prints in your browser to follow the project at **127.0.0.1:7420**. The link signs you in once and works for a few minutes. Every browser needs a sign-in, also on your own machine, so a program cannot act as you by only naming you in a request. This keeps out the agents that fold starts. The main agent that you run with `fld claude` or `fld new` reads the project as you, but no command in its session can make a sign-in link, make a token or decide for you: run those in your own terminal outside the session, or decide in the web app. The browser sends the sign-in cookie to every port of the same address, so a local development server that you open in the same browser can receive it.
+Open the one-time link from `fld web` within a few minutes. The default address is `127.0.0.1:7420`. If the link expires or you need another browser, run the command again.
 
-The top bar holds the project's tabs, the **Agents** control, the **Inbox**, **New task**, and your avatar menu. The **Proposals** and **Messages** tabs count in gold the proposals that wait for your review and the question sets that wait for your answer. The **Agents** control shows the agents' live state and how many of them work, and its panel lists every agent and has **Pause**. The **Inbox** has two tabs. **Needs you** brings together questions, permissions, reviews, and other items that need your decision, in the groups **Agents ask you**, **Waiting for you**, and **Project**. **Waiting for you** also lists the request draft of an agent that has stopped, which you or the main agent approve, send back, or close, and an approved proposal or review batch whose integration checks fold could not run, until it integrates or a newer version, a new run, or a move of main ends the item. **Updates** keeps the last ten card moves, one row for each task with a link to it. The avatar menu sets the light, dark, or system theme and has **Sign out**. Below a width of 1440 pixels, one menu holds the tabs, the agents' state with a link to the **Agents** screen and **Pause**, the theme, and **Sign out**.
+**Sign in from your own terminal.** Every browser needs a sign-in, even on the same machine. Your personal main agent session can read the project as you, but commands in that session cannot create sign-in links, issue tokens, or make decisions for you.
 
-The board shows tasks across **Backlog**, **To do**, **In progress**, **Review**, and **Done**. Filter the board by search, **Attention**, **Labels**, **Owner** (**Human** with the human tasks, **Main agent** with the other tasks of the area Main and the tasks in no area, or an area lead with every task of its area) and **Blocked only**; tick several labels or owners to see the cards of any of them. Each card shows one line about its work, and its details when you point at it or focus it. The details stay below the top bar and inside the window and scroll, and a long report or hold reason shows its first four lines with **Open the task to read the full report**. While a check run goes in a worker's workspace, its card says **Running checks**, for example **Running checks for v2** for the next version of its proposal. fold reads what each worker it runs does. While a worker's command runs, its card says so in a neutral chip, for example **Running a command for 8 min**. A worker is stalled when it does nothing for the stall time (**No activity from @worker for 12 min**), when a command stays open for 20 minutes, twice the limit of Claude Code's own command (**A command of @worker has run for 25 min**), or when its process fails without a report, by a crash or a failure that nobody asked for (**@worker failed**). A worker that you, an agent or fold stopped shows **@worker stopped** in the neutral tone and is not stalled. fold first tells the agent that started the worker, which can start it again with `restart_worker`; only when that does not happen within one more stall time, or when no agent can act, does the stall wait for you in **Needs you**, where **Restart worker** starts it again in a new session. A worker that waits for its checks, for your answer, or for a free worker slot, or a project that is paused, is not stalled, so a stall mark goes away as soon as you answer. A worker that its lead stopped until its turn comes says **Waits for @backend-lead's go**, and its claim stays fresh while the lead runs; the lead's message resumes it in its own session. When Claude Code cannot reach the model, the worker says **Waiting for the network**, and at a usage limit **Waits for the usage limit reset**; Needs you shows one item for the project, with **Pause** and, for a limit, **Switch account**, and fold runs each waiting turn again in its own session once the model answers. A claim whose worker went quiet goes to its lead first, and every gold mark on a card names what you can do, such as **Stale claim · restart worker**. fold keeps these times in memory, so after the daemon starts it counts from that start. Its claim does not run out while its own check run goes. While a reviewer holds a proposal, the card says **P-3 being reviewed** and its details name the reviewer. A card names at most three of the tasks it waits for and counts the rest, for example **needs T-3, T-9, T-12 +2 more**. When cards change column, a short notice counts them per column, for example "3 cards moved to Review, 1 moved to Done", and names the task of a single move. A task opens in a dialog whose main column and side panel scroll on their own. Every dialog opens above the bars that stay at the top or the bottom of a page and fits in the window: its title and its buttons stay in view, and only its content scrolls.
+Browsers send cookies to other ports on the same host. A local development server at the same address can receive your fold cookie. Use a separate browser profile for servers you do not trust.
 
-A feature parent waits for a passed flow test after its children finish. Main tests a separate copy at a fixed revision through a native subagent. For your own test, open **Flow test** and choose **Start test** or **Retest**. Verify the revision shown, describe your observations and choose **Record passed** or **Record failed**. The history shows the actor, revision and observations. Older records without a known revision cannot complete an open feature.
+### Find decisions and updates
 
-A later child fix or a newer result can invalidate a test in progress. Choose **Start new test** and repeat the flow. Your unrecorded notes remain available for reference. Unrelated integrations do not invalidate a result that still covers the work.
+| Open | What to look for |
+| --- | --- |
+| **Inbox → Needs you** | Questions, permissions, reviews, and project problems, grouped under **Agents ask you**, **Waiting for you**, and **Project**. |
+| **Inbox → Updates** | The last ten card moves, with one linked row per task. |
+| **Messages** | A chat for each agent. Gold counts show unanswered question sets, not individual questions. |
+| **Proposals** | Changes ready for review. The gold count shows how many need your review. |
+| **Agents** | Live worker status, the number working, and **Pause**. Pausing workers does not stop approved proposals from integrating. |
 
-A Done task has **Reopen**. A human task that was marked Done by mistake reopens at once. A Done code task reopens only with its **Defect**, **How it was found**, the **Evidence**, and a corrected **Description** with a new dated entry under Decisions, all written in one step; its first proposal and completion stay in its history, and the task gets a new proposal. The main agent reopens a task only on your word. A parent that its children completed, and a linked child of a Done parent, do not reopen: the main agent plans a new task for the missing work. The task's **Reopens** section lists each reopen with its reason.
+**Waiting for you** can also show a draft request from a stopped agent. You or the main agent can approve it, return it, or close it. If fold could not run integration checks for an approved proposal or batch, it appears here until integration, a new version, a new run, or a change to main.
 
-Every agent can ask you about its own work, and your reply in the web app goes back to it in the same thread; an agent that stopped meanwhile starts again for your reply. **Messages** shows one chat for each agent, which holds all of its threads with you in time order, with a search and a filter menu, whose button names its current choice, that shows **All chats**, **Waits for you**, **Questions**, or **Mine**, and narrows the list to an agent, a task, or a proposal. An agent asks you everything it needs at one time as one question set of up to four questions, each with its choices, and you can always write your own answer. Each chat in the list counts in gold the question sets that wait for you, one for each set, and the Messages tab, the **Waits for you** choice and **Needs you** count and list the same sets. A chat shows one question of its oldest set at a time above the reply box, with the agent, the task, and a step bar such as **1 of 3**: click a choice or press its number, or write your own answer and press Enter, and the next question shows. **Back** goes to an earlier question to change its answer. After the last answer, fold sends all the answers as one reply in the thread, with each question and its answer, and the next set shows. An answered set shows each question above its answer, and **Answered for you** marks the answers that the main agent gave for you. A set that was answered somewhere else meanwhile says **This set was already answered.** A line says how many more sets wait, and their questions stay hidden until then. When you tell the main agent that something is done, such as an MCP server that is connected again, it finds every set that this answers and closes it so that the waiting agent continues: it answers a worker's own question with your words, or it replies to the agent in its thread. A free reply in the thread answers no question set, and the reply box says so while its thread holds an open set; only the set's answers or **Mark answered** close it. A free reply still ends a single question with choices, a question that its agent marked as asking you, and a worker's own question of one question. The newest message sits directly above the question or the reply box. **About** sends a reply to another thread of the chat. Enter sends a reply and Shift+Enter starts a new line, and each of your messages says whom it was delivered to and who read it. **Mark answered** closes the question set on screen that you answered somewhere else, for example to the main agent, unless the agent waits for your reply.
+Use **New task** in the top bar to add work. Your avatar menu has theme settings and **Sign out**. Below 1440 pixels, one menu groups the tabs, agent status, pause control, theme, and sign-out action.
 
-A proposal's page has four tabs and one decision bar that stays at the top of each tab, with the buttons for your review, **Integrate**, and **Ask the author**; on a phone, your decisions sit in a bar at the bottom of the screen, with **Integrate** and **Ask the author** under **More**. **Overview** starts with the intent of the current version: how the change works in the code, and the parts of the diff, each with what it does and its files, so you understand the change before you read the lines. Contracts, decisions, and what the change does not change show when the author wrote them. The intent, reviews, comments, messages and reports that agents write show as formatted Markdown, with code names as code and links that open in a new tab; one-line previews show the plain words. The reviewer's verdict sits beside it. Below come where its integration stands and the history of each version with its intent, check runs, and reviews. Every file that a version changes belongs to one part of its intent, and fold refuses a version that leaves a file out. The head of the intent names who wrote it, or says **kept from v2** when a version keeps the intent of the version before it, and names the reviewer who checked the version against it. **Changes** shows the diff beside a tree of the changed files grouped by part, with the part's text above each file, and marks each file that you open as viewed. In a change since an earlier version, the files that the new version changed back to the base show under **Changed back to the base**, and a version without an intent shows its files in a folder tree. Between the changes, a row counts the unchanged lines that it hides: show 20 more lines up or down, or **Show all**. **Show whole file** at the head of a file shows every line of it, and **Show changes only** goes back. You can comment on the lines that you show. **Checks** shows every check run of the proposal with the full log of each step. **Conversation** lists the proposal's threads. **Approve** and **Integrate** wait while fold runs the checks of the version or of its next version, and the page says why. Select lines in the diff to write a review comment or to ask the author about them, and use **Ask the author** in the decision bar for a question about the whole proposal. When you edit a file into a new version, its intent starts as the edited version's, or as one part with every changed file when that version has none, and its parts must hold every file that the new version changes. A review batch has its own page: **Merged changes** shows the change of all its members merged onto main, with the same unchanged lines to show, and **Integrate the batch** integrates its approved members when they are ready.
+## Read the board
 
-To ask for work on code that you read, select lines of a file in the **Repository** tab, of a compare of two revisions, or of a proposal's **Changes** tab, and choose **Make a request**. Your comment becomes an ordinary request that keeps the lines and where they come from. A new request wakes the main agent and the area leads, also while they wait for other events, and an agent that starts later finds the requests to claim in its first context, so no request waits unseen. The request page shows them under **Made on** with a link back to them, the lines show a mark that opens the request, and the main agent reads the same lines when it plans the work. A request can carry attached files, and the agents read them with `get_request_attachment`: text in pages, an image of at most 5 MiB as an image, and of any other file only its name, size and type. A person puts a task **On hold** when its work waits for their word, and agents do the same with `set_hold` and `clear_hold`; the hold goes on the earliest task of the waiting work, and the tasks that need it wait in **Backlog** until it is Done. The **Repository** tab shows a long file 1000 lines at a time, with **Show more** for the next lines.
+Cards move automatically across **Backlog**, **To do**, **In progress**, **Review**, and **Done**. You cannot drag a card to change its status. Point to a card or focus it for details. Open the task to read a full report or hold reason beyond the four-line preview.
 
-The **Checks** tab lists every check run of the project, newest first, with **Load more** for older runs. Each row names what the run checked, such as **C-824 direct change** or **P-358 v1 · T-367**, its stage and kind, its state, the checks that failed and why it ended, its base revision, who started it, when, and how long it took. Above the runs, **Waiting for a run** lists the integrations that have no run yet, with their place in the queue, why they wait, and about when they start. Set the status, stage, and kind in **Filter**, or type an id in the search box: a task, proposal, change, or batch id shows only its runs, a revision id shows the runs on that base, and a run id such as `cr-12` opens that run. Click who started a run, or its base revision, to show only those runs. Each filter shows as a chip that removes it, and the list changes as runs start and end. A run's page names what it checked and shows its commands and the log of each. While a command runs, its log on the run's page and on a proposal's **Checks** tab shows the output so far, read again at most once every 5 seconds when the command writes more, and only while you see the log, the browser tab is in front, and **Following the end** is on. **Following the end** keeps the newest line in view; scroll up to stop it, and click it to follow again. **Refresh** reads the output at once. Agents read the same list with `list_check_runs`, for example `list_check_runs(changeset: "C-824")` for the integration run of a direct change.
+- Search by text or filter by **Attention**, **Labels**, **Owner**, or **Blocked only**. Select multiple labels or owners to match any of them.
+- **Human** shows human tasks. **Main agent** covers other Main tasks and tasks without an area. An area lead covers that area's tasks.
+- A card lists up to three prerequisites, then counts the rest. For example, **needs T-3, T-9, T-12 +2 more** means five tasks must finish first.
+- **Running checks for v2** refers to the next proposal version. **P-3 being reviewed** means a reviewer holds the proposal. Open the details to see who.
 
-**Settings → Agents** also has **Knowledge**, off by default. While it is off, the agents neither search nor record knowledge; you can still read and decide the entries. **Requests** links to **Knowledge**: the lessons agents recorded from their work with `record_observation` and the project rules they proposed with `propose_project_rule`. Each entry names its sources (a task, a proposal, a review comment or a check run), its scope (the whole project, an area, a goal or a milestone), the revision of main it applies from and who recorded it. **Waiting for a person** lists the unverified entries, the proposed rules first. Agents find entries with `search_knowledge` and follow a proposed rule only after you choose **Make it a rule**. **Verify** marks an observation as checked, **Reject** declines an entry that never held, **Retire** ends one that no longer holds, **Supersede** replaces one with the newer entry that you name, such as K-7, and **Correct** lets you write the corrected text yourself: fold keeps it as a new entry of the same kind, scope and sources, verified by you, in place of the old one. A proposed rule also shows in **Needs you** until you decide it. An agent can supersede only an unverified observation of the same scope with its newer one. Entries never change and are never deleted: an ended entry stays under **Ended** with its history, also when you turn **Knowledge** off. The buttons keep the saved state until fold answers. In a terminal, `fld knowledge` shows the setting and `fld knowledge on` or `fld knowledge off` changes it.
+When cards move, a notice counts moves by column or names the task for a single move. To pause one line of work, put its earliest task **On hold**. Dependent tasks stay in **Backlog** until that task finishes. Agents use `set_hold` and `clear_hold` for the same purpose.
 
-**Settings → Agents** has **Compact team**, off by default. With it on, the main agent can start the task worker of a small, isolated task whose area has no lead, so that task needs no area lead. A reviewer still reviews every proposal, and the main agent only comments on or asks for changes to the work of a worker that it started: it cannot claim its review, approve it or reject it. The box stays as saved until fold answers, and a line below it names who chose the mode and when. Workers that run keep running when you change it. In a terminal, `fld team-mode` shows the mode and `fld team-mode compact` or `fld team-mode standard` chooses it.
+## Check a worker
 
-The **Cost** tab of the **Agents** screen shows what the project's agents cost today, in the last 7 days, and of all time, with their tokens, by role, area, model, task, and worker. A task's dialog shows its own cost, and the **Projects** page shows the cost of each project. The main agent session that you run with `fld claude` is not counted.
+A long command does not always mean a worker has stalled. Look at the card before restarting anything.
+
+| Card or condition | What to do |
+| --- | --- |
+| **Running a command for 8 min** | Wait. The command is still running. fold treats a command open for 20 minutes as a stall. |
+| **No activity from @worker**, a stalled command, or **@worker failed** | The agent that started the worker gets the first chance to restart it. If the item reaches **Needs you**, choose **Restart worker** for a new session. |
+| **@worker stopped** | Someone deliberately stopped the worker. This is not a stall. |
+| **Waits for @backend-lead's go** | The lead will send a message when the worker can continue in its session. Its claim stays current while the lead runs. |
+| **Waiting for the network** | fold retries the waiting turn in the same session when the model responds. You can pause the project in **Needs you**. |
+| **Waits for the usage limit reset** | Wait for the reset, pause, or choose [**Switch account**](accounts.md#check-the-result-of-a-switch). **Needs you** groups affected workers by project. |
+
+A **claim** reserves an assignment for a worker. A quiet worker's claim goes to its lead first. Gold notices name the action you can take, such as **Stale claim · restart worker**.
+
+fold flags a stall after the configured inactivity period, a command timeout, or an unexpected failure without a report. It escalates to you after one more inactivity period, or immediately if no agent can help. Timers start over when the daemon restarts.
+
+Waiting for checks, an answer, or an available worker slot does not count as a stall. Neither does a project pause. A worker's claim remains valid while its own checks run.
+
+## Answer questions
+
+Open **Messages → Waits for you** or select a question in **Needs you**. Each agent has one chat containing its threads in time order. Search or filter by agent, task, or proposal. The chat filters are **All chats**, **Waits for you**, **Questions**, and **Mine**.
+
+1. Start with the oldest question set above the reply box. A set has up to four questions. A step indicator such as **1 of 3** shows your place.
+2. Click a choice, press its number, or type your own answer and press Enter. Use **Back** to change an earlier answer.
+3. The last answer sends the entire set as one reply in the original thread. If the agent stopped while waiting, fold starts it again. The next set then appears.
+
+**A chat reply does not close a question set.** Answer the set directly. If you already answered elsewhere, choose **Mark answered** when available. You cannot dismiss a set when the agent still needs your reply. A free reply can resolve a standalone question, including a single choice question or a worker's individual question.
+
+If you tell the main agent that you fixed a problem, it can relay your answer to every affected thread. **Answered for you** marks those answers. **This set was already answered** means someone answered it elsewhere.
+
+For an ordinary reply, choose **About** to switch threads. Enter sends the reply; Shift+Enter starts a new line. Each message shows delivery and read status.
+
+## Review a proposal
+
+Start with what the author intended, then compare it with the diff and the check results. The decision bar stays at the top of each tab. On a phone, look at the bottom and open **More** for **Integrate** or **Ask the author**.
+
+| Tab | What to check |
+| --- | --- |
+| **Overview** | The current version's intent, the reviewer's verdict, integration status, and earlier versions with their checks and reviews. |
+| **Changes** | Files grouped by the part of the intent they implement. Open a file to mark it viewed. |
+| **Checks** | Each run and the full log of every step. |
+| **Conversation** | Questions, replies, and discussions about the proposal. |
+
+### Read the diff
+
+The **intent** explains how the change works, what each part does, and which files belong to it. It can also describe contracts, decisions, and exclusions. The heading names the author and reviewer. **Kept from v2** means the version reuses an earlier explanation.
+
+Every changed file must belong to a part. Older versions without an intent use a folder tree. When comparing versions, **Changed back to the base** lists files the author restored to their original state.
+
+Expand 20 unchanged lines above or below a change, or choose **Show all** for the gap. **Show whole file** reveals the entire file. **Show changes only** returns to the diff. You can comment on any visible lines.
+
+### Ask, edit, or decide
+
+- Select lines to leave a review comment or ask the author about that code. Use **Ask the author** in the decision bar for a broader question.
+- When you edit a file into a new version, it inherits the source version's intent. Without one, it starts with one part containing all changed files. Update the parts to cover every changed file.
+- Check the version before approving. **Approve** and **Integrate** wait during checks for this version or the next one. The page explains the delay.
+- For a batch, open **Merged changes** to inspect the combined diff against main. **Integrate the batch** integrates the approved members when ready.
+
+## Inspect check runs
+
+Open **Checks** for the whole project, newest first. Use **Load more** for older runs. **Waiting for a run** shows queued integrations, their position, why they are waiting, and an estimated start time.
+
+A row identifies the change, stage, kind, status, failures, base revision, starter, start time, and duration. Use **Filter** for status, stage, or kind. Click the starter or base revision to filter by it. Remove a filter by selecting its chip.
+
+| Search for | Result |
+| --- | --- |
+| A task, proposal, change, or batch ID, such as `C-824` | Runs for that item |
+| A revision ID, such as `r17` | Runs that used that base |
+| A run ID, such as `cr-12` | The run itself, with commands and logs |
+
+**Following the end** keeps the latest output in view. Scroll up to stop following. Select it again to resume, or choose **Refresh** for immediate output. While the log is visible in the active tab and following is on, new output refreshes at most once every five seconds.
+
+Agents can inspect the same runs with `list_check_runs`, for example `list_check_runs(changeset: "C-824")`.
+
+## Request work on specific lines
+
+Select lines in **Repository**, a comparison of two revisions, or a proposal's **Changes** tab. Choose **Make a request** and explain what you want to change. In long files, **Show more** loads the next 1,000 lines.
+
+The request keeps the selected lines and their source under **Made on**. A mark beside the lines links back to the request. The main agent and area leads receive new requests, and agents starting later see unclaimed requests.
+
+Agents use `get_request_attachment` to read attached text in pages and view images up to 5 MiB. For other files, they see only the name, size, and type.
+
+## Test a feature
+
+A feature waits for a passing flow test after its child tasks finish. The main agent uses a subagent to test a separate copy at a fixed revision. To run your own test:
+
+1. Open **Flow test** and choose **Start test** or **Retest**.
+2. Check that you are testing the displayed revision. Perform the user flow and describe what you observed.
+3. Choose **Record passed** or **Record failed**. The history shows who tested which revision and what happened.
+
+If a child fix or newer result invalidates your test, choose **Start new test** and repeat the flow. You can still refer to your unsaved notes. Unrelated integrations do not invalidate a test that still covers the work. A historical result without a known revision cannot complete an open feature.
+
+## Reopen a task
+
+Choose **Reopen** on a **Done** task. A human task reopens immediately. For a code task, submit **Defect**, **How it was found**, **Evidence**, and a corrected **Description** together. Add a dated entry under **Decisions**.
+
+The task gets a new proposal. The first proposal and completion stay in its history. **Reopens** lists the reasons. The main agent can reopen work only at your request.
+
+If the children completed their parent, or the task is a linked child of a completed parent, ask the main agent to plan a new task instead.
+
+## Draft a goal
+
+Use **Goals → New goal** to save an outcome before planning the work. A goal says **what must be true**. A plan says **which tasks will get you there**. Saving a draft does not approve anything, create tasks, or start agents.
+
+1. Write the outcome. You can add the reason, constraints, and exclusions later.
+2. Add criteria. For each one, specify what must happen and how to prove it: a check, a flow test, or a person's confirmation. Mark required criteria.
+3. Give each milestone a key and an outcome. List the criterion keys it must prove. List prerequisite milestone keys separately. Display order does not create a dependency.
+
+For example, `recovery` might prove that offline edits survive a restart. Make `sync` depend on `recovery` if recovery must work before you start syncing.
+
+You or the main agent can save a new version. The goal keeps its ID, such as `G-7`. Reuse a milestone key to keep its ID, such as `MS-2`. You can inspect earlier versions. If someone else saved first, compare their version with yours before revising it.
+
+## Decide a goal and its plans
+
+**Goal approval does not publish tasks.** Submit a goal version with at least one required criterion and one milestone. A signed-in person can review the changes and approve it or return it with a reason. The active version stays in effect until someone approves a replacement.
+
+Review each plan separately. Check the tasks, dependencies, holds, checklists, model choices, and human review requirements.
+
+- **Personal session:** Approve each plan in your terminal.
+- **Supervised main:** Open **Plan reviews** from **Goals**, **Messages**, or **Needs you**. **Request changes** sends your reason without creating tasks. **Approve and publish** creates the reviewed tasks and shows their IDs. A chat message does not approve a plan.
+
+For milestone work, check the active goal version and the milestone's plan revision. A new goal version or another published plan can invalidate a pending plan. Read its receipt before trying again.
+
+Open the board from a goal version or milestone to see its published tasks. The link keeps that version even after a newer one becomes active. A dependency on another plan's task does not transfer ownership. **Unassigned work** shows tasks without a goal. **Done** shows the latest completions within your selection.
+
+## Verify a goal
+
+Completed tasks alone do not prove a criterion. Open **Goals** to see required and optional criteria, outstanding work, and the next action.
+
+| Proof | Who can record it | What to do |
+| --- | --- | --- |
+| Check or flow test | The main agent or a signed-in person | After the milestone's tasks finish, choose **Link check** or **Link flow test**. Select the exact result and explain how it proves the criterion at the stated target. |
+| Human confirmation | A signed-in person only | Inspect the displayed revision, then choose **Record attestation**. |
+
+Matching text is not proof. Other agents can recommend results in messages but cannot certify them. If work or evidence changes, refresh the criterion and review it again. A verified prerequisite lets the main agent prepare the next plan, which still needs approval.
+
+To correct a link, add the right result with a reason or choose **Invalidate evidence** on the latest entry. For a regression, create a corrective request and use its ID with **Report regression**. History keeps the original evidence and achievement revision separate from current health.
+
+For terminal instructions, see [Goal drafts](commands.md#goal-drafts), [Goal evidence](commands.md#goal-evidence), and [Plan decisions](commands.md#plan-decisions).
+
+## Check costs
+
+**Agents → Cost** shows costs and tokens for today, the last seven days, and all time. Group usage by role, area, model, task, or worker. Open a task for its cost or **Projects** to compare projects. Your personal `fld claude` session is not included. See [`fld cost`](commands.md#cost-and-token-usage) for terminal filters.
+
+## Change team settings
+
+### Compact team
+
+In **Settings → Agents**, turn on **Compact team** to let the main agent start workers for small, isolated tasks in areas without leads. Standard mode is the default. Changing modes does not interrupt running workers. The setting shows who changed it and when.
+
+A reviewer still reviews each proposal. The main agent can comment or request changes on work it assigned directly, but cannot claim the review, approve, or reject it.
+
+Run `fld team-mode` to see the mode. Use `fld team-mode compact` or `fld team-mode standard` to change it.
+
+### Knowledge
+
+Turn on **Settings → Agents → Knowledge** to let agents record lessons, propose rules, and search existing entries. It is off by default. You can read and decide entries even when it is off. Use `fld knowledge` to check the setting, or `fld knowledge on` and `fld knowledge off` to change it.
+
+Open **Requests → Knowledge → Waiting for a person**. Proposed rules appear first and also show in **Needs you**. Each entry names its author, sources, starting revision, and scope: project, area, goal, or milestone.
+
+| Action | Meaning |
+| --- | --- |
+| **Make it a rule** | Agents must follow the proposed rule. A proposal alone is not binding. |
+| **Verify** | You checked an observation. |
+| **Reject** | The entry was never correct. |
+| **Retire** | The entry used to apply but no longer does. |
+| **Supersede** | Replace the entry with a newer one by ID, such as `K-7`. |
+| **Correct** | Write a verified replacement with the same kind, scope, and sources. |
+
+Agents use `record_observation`, `propose_project_rule`, and `search_knowledge`. An agent can replace only an unverified observation with its own newer one of the same scope. Entries never change or disappear. **Ended** keeps their history.
+
+## Continue a main session
+
+`fld claude` continues the session where you last sent a prompt. `fld new` starts a fresh session. The main agent keeps a handoff note with `write_handoff`. fold requests an update when context grows large and before another session takes over.
+
+The latest note appears at startup, after `/clear`, and after context compaction. `.fold/main-handoff.md` holds a local copy if the daemon is unavailable. A new session also reads `.fold/main-since-note.md` for subsequent project changes and your messages to the earlier session. Acknowledging messages does not clear the note.
+
+## Run main without a terminal
+
+For a server where nobody runs `fld claude`, set this in `.fold/config.toml`:
+
+```toml
+[main]
+supervised = true
+```
+
+The daemon starts the main agent at startup and when a message, request, ready task, or review needs it. Plans, questions, and proposed changes to main come to the web app. While this setting is on, you cannot open a terminal main session. Use **Agents** to stop main or start a new session.
+
+Choose **Messages → Message main** to start a conversation without a task. Replies stay in their thread. Saving a message does not answer a pending question, approve a plan, or resume work. If someone paused the project or stopped main, use the project or agent controls to resume it.
+
+To disable advice for a supervised role, set `advisor_enabled = false` in its section, such as `[roles.reviewer]`, and omit `advisor` there. This overrides the area's advisor at the next launch or resume. It does not change the worker model or your terminal settings.

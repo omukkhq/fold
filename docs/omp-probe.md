@@ -1,50 +1,99 @@
 # Check an omp installation offline
 
-This diagnostic tests a standalone **omp 19.8.2 or later** binary, not a fold worker. It neither enables omp in fold nor changes the default runtime. From the checkout on Linux x86-64, run:
+Start with the standalone probe. It checks the installed binary without signing in, starting a fold worker, or changing the project's runtime. For project setup, see [omp reviewers](accounts.md#omp-reviewers-on-any-provider).
+
+| Check | What it tests | Provider access |
+| --- | --- | --- |
+| [Standalone probe](#run-the-standalone-probe) | RPC, sessions, cancellation, and permissions | Offline |
+| [Blind review](#run-a-blind-offline-review) | Transport and scoring with the same inputs | Offline |
+| [Assigned reviewer](#check-an-assigned-reviewer-offline) | A development daemon's assignment checks | Offline |
+| [Correction exercise](#run-an-authorized-correction-exercise) | A real author and reviewer working through a proposal | Live, potentially paid on both accounts |
+
+## Run the standalone probe
+
+Use Linux x86-64, Python 3, and a standalone **omp 19.8.2 or later** on `PATH`. You need permission to create user, mount, PID, and network namespaces. From the checkout, run:
 
 ```sh
 scripts/build-gate.sh python3 -I scripts/omp_probe.py
 ```
 
-The probe needs Python 3, `omp` on `PATH` and permission to create user, mount, PID and network namespaces. It fails rather than falling back to an ordinary session. It runs in an empty workspace with a temporary home, no network and no inherited credentials. Its trusted test extension supplies scripted replies in memory. The token figures are synthetic, not a price or a bill.
+The probe creates an empty workspace and temporary home with no network or inherited credentials. If it cannot isolate the process, it stops. A trusted extension supplies scripted replies in memory. Token counts are synthetic, not a bill.
 
 ## Run a blind offline review
 
-From the checkout on the same host, run:
+On the same host, run:
 
 ```sh
 scripts/build-gate.sh cargo build -p fold-daemon --example omp_review
 scripts/build-gate.sh python3 -I scripts/review_trial.py
 ```
 
-The trial compares a scripted Claude stream control and an isolated omp process with a scripted provider. Each receives the same frozen proposal excerpts, requirements and checks for two historical revisions. Only the scorer receives the expected findings. The omp process can ask for its packet once through `inspect_proposal`. It has no project checkout, daemon session or review authority. An unsupported tool request, wrong model, missing settlement, inconsistent usage or unclean exit prevents a successful result.
+The trial compares a scripted Claude stream with an isolated omp process using a scripted provider. Both receive the same proposal excerpts, requirements, and checks for two historical revisions. Only the scorer knows the expected findings. Both scripts use the same pagination rule.
 
-The scores check transport and scoring behavior, not model quality. Both scripts use the same pagination rule. The token counts are synthetic. This command cannot start a live comparison, change a proposal or enable omp workers.
+The omp process can call `inspect_proposal` once for its packet. It has no project checkout, daemon session, or review authority. The trial fails on unsupported tool requests, an unexpected model, missing settlement, inconsistent usage, or an unclean exit.
+
+**The scores measure transport and scoring, not model quality.** This trial uses synthetic token counts. It cannot start a live comparison, change a proposal, or enable omp workers.
 
 ## Check an assigned reviewer offline
 
-With a development build and a separate development daemon, run `fld dev seed --omp-review --dir PATH --socket SOCKET`. Use a new disposable directory. This option requires the same Linux isolation and omp version as the probe. It does not require a provider account.
+Use a development build, a separate development daemon, and a new disposable directory. The same Linux isolation and omp version requirements apply. You do not need a provider account.
 
-The seeded reviewer uses its own private `fld mcp` connection. The daemon checks the live process, session, proposal, exact version and review claim. The scripted omp child can request one bounded packet through `inspect_proposal`. It has no project files, daemon socket, login or authority to send a verdict. The worker checks its assignment again before reporting completion. A failed check fails the trial. The normal seed script supplies the demo verdict independently of the assessment.
+Run `fld dev seed --omp-review --dir PATH --socket SOCKET` with the disposable directory and the development daemon's socket.
+
+1. The seeded reviewer connects privately through `fld mcp`. The daemon checks the live process, session, proposal, exact version, and review claim.
+2. The scripted omp child can request one bounded packet with `inspect_proposal`. It has no project files, daemon socket, login, or authority to submit a verdict.
+3. The worker checks the assignment again before reporting completion. Any failed check fails the trial. The normal seed script supplies the demo verdict independently.
 
 ## Run an authorized correction exercise
 
-A live review uses the [project's selected accounts](accounts.md#omp-reviewers-on-any-provider). It can consume both subscriptions. Use a disposable host registry, a fresh project directory, an explicitly authorized usage limit and a separate watchdog. Never run this exercise in a production project.
+**This is a live review. It can consume both subscriptions.** Never run it in a production project. Get an explicit usage limit and use a separate watchdog, disposable host registry, and fresh project directory.
 
-Build `fold-cli` with the `dev-seed` feature. Run a private daemon with the same executable and an empty registry. Connect the approved accounts on that host. `python3 -I scripts/mixed_review.py --help` lists the required arguments. Name the reviewer model with `--reviewer-model` and the author's Claude Code model with `--author-model`. The harness has no default model, and fold refuses a model that the selected login cannot run. The watchdog supplies `OK` plus a newline on a pipe before launch and at intervals shorter than 25 seconds. Closing the pipe stops the exercise. The harness limits execution to 30 minutes and requests a project pause on exit.
+### Prepare the host
 
-Only the two dispatch leads use scripts to assign the work. Claude Code writes the proposal. The omp reviewer must read the proposal and each changed file before submitting its own decision. With `--legacy-port`, the author gets an initial pagination algorithm for a regression exercise. The reviewer gets the requirements and diff without a verdict. A first-pass approval is not a correction cycle. After a failure, inspect the current claim and proposal before using `--resume-interrupted-review`. Never run a second exercise to replay a committed decision.
+1. Build `fold-cli` with the `dev-seed` feature. Start a private daemon with that binary and an empty registry.
+2. Connect the [approved accounts](accounts.md#omp-reviewers-on-any-provider) on that host.
+3. Run `python3 -I scripts/mixed_review.py --help` for the required arguments. Set `--reviewer-model` and `--author-model` explicitly. There are no default models. fold refuses a model the selected login cannot run.
+4. Configure the watchdog to send `OK` followed by a newline through a pipe before launch and at intervals shorter than 25 seconds. Closing the pipe stops the exercise. The harness limits the run to 30 minutes and requests a project pause on exit.
 
-A review session has a stable private directory. omp checks the working directory when it reopens the session, even when the session ID matches. Removing the directory or changing the native login can require a new conversation. fold retains the assignment and earlier decisions.
+### Interpret the result
+
+Scripts handle only the two dispatch leads. Claude Code writes the proposal. The omp reviewer must inspect the proposal and each changed file before submitting its decision.
+
+Use `--legacy-port` to give the author an initial pagination algorithm for a regression exercise. The reviewer gets the requirements and diff without a verdict. A first-pass approval does not demonstrate a correction cycle.
+
+After a failure, inspect the current claim and proposal before using `--resume-interrupted-review`. Never start a second exercise to replay a committed decision.
+
+Keep the session's private directory intact. omp checks the working directory on resume even when the session ID matches. Removing the directory or switching native logins can require a new conversation. fold retains the assignment and previous decisions.
 
 ## Observed on 19.7.0 and 19.8.2
 
-- RPC advertised a 1 MiB JSONL frame limit and a 64 MiB reassembly limit. Negotiation from v1 to v2 and recovery after a malformed line worked. **Live history is not durable history:** a 1,120,000-character reply arrived intact in ordered chunks, but only 500,000 characters, including a truncation notice, returned after restarting.
-- `ready` preceded extension UI traffic. After `set_host_tools`, an actual host call arrived before its tool-start event. A queued `followUp` ran in transcript order, but its `prompt_result` arrived **before** the first prompt's result. Match by ID, not position. Both completed before `session_settled`; `get_state` distinguished busy from settled. `/session` completed locally in its acknowledgement. Per-message usage added up to the session totals.
-- `abort` cancelled an outstanding host call before and after a private marker write. Both host cancellation and tool termination preceded settlement. A late reply did not replace the error, and cancellation did not undo the write.
-- `open_session` resumed the requested conversation across processes. User messages and tool results, including both cancellations, survived. Two empty assistant interruption records and transient error IDs did not. An unknown ID succeeded with `resumed: false` and empty history.
-- An extension could deny an ordinary write and could not answer again. Cancelling an RPC approval denied the write. Restricted-folder requests were not answerable by the extension even with UI enabled. With `--no-ui`, the write was refused without a dialog. In every case the decision was `approved: false` and a writable control file stayed unchanged. Closing stdin still required draining stdout before clean exit.
-- On 19.8.2 an omp reviewer turns off the settings `tools.textToolCalls`, `contextPromotion` and `providers.anthropic.serverSideFallback`. 19.7.x cannot turn off its recovery of tool calls written as text, so a tool call quoted in a diff could run there; fold therefore requires 19.8.2.
-- 19.8.2 adds fields that fold ignores: `supportsBashExcludeFromContext` in `ready`, `messageUpdates` in the `set_event_filter` reply, and `reasoning` and `total` in the session token totals. An empty built-in tool selection still injects `report_issue`.
+### Frames and history
 
-A pass does **not** establish fold identity, permissions or claim renewal through host tools or private MCP. Human approval routing, background work after a prompt yields, detached job and service cleanup outside isolation, provider authentication and billing, and supervised recovery still need separate evidence. Do not use this probe to authorize production work.
+RPC advertised a 1 MiB JSONL frame limit and a 64 MiB reassembly limit. Negotiation from v1 to v2 and recovery after a malformed line both worked.
+
+**A complete live reply can become a truncated history entry.** A 1,120,000-character reply arrived intact in ordered chunks. Only 500,000 characters, including a truncation notice, returned after restart.
+
+`open_session` restored the requested conversation across processes. User messages and tool results, including both cancellations, survived. Two empty assistant interruption records and transient error IDs did not. An unknown ID returned success with `resumed: false` and empty history.
+
+### Ordering and cancellation
+
+- **Match results by ID, not position.** A queued `followUp` ran in transcript order, but its `prompt_result` arrived before the first prompt's result.
+- `ready` arrived before extension UI traffic. After `set_host_tools`, a host call arrived before its tool-start event.
+- Both prompts finished before `session_settled`. `get_state` distinguished busy from settled. `/session` completed locally in its acknowledgement. Per-message usage matched session totals.
+- `abort` cancelled an outstanding host call both before and after a private marker write. Host cancellation and tool termination preceded settlement. A late reply did not replace the error. Cancellation did not undo the write.
+
+### Permissions and shutdown
+
+An extension could deny an ordinary write but could not answer twice. Cancelling an RPC approval denied the write. The extension could not answer restricted-folder requests, even with UI enabled. With `--no-ui`, omp refused the write without a dialog.
+
+Every case returned `approved: false` and left a writable control file unchanged. After closing stdin, the caller still had to drain stdout for a clean exit.
+
+### Why fold requires 19.8.2
+
+On 19.8.2, the reviewer disables `tools.textToolCalls`, `contextPromotion`, and `providers.anthropic.serverSideFallback`. Versions 19.7.x cannot disable recovery of tool calls from text. A quoted tool call in a diff could run on those versions.
+
+fold ignores several extra fields in 19.8.2: `supportsBashExcludeFromContext` in `ready`, `messageUpdates` in the `set_event_filter` response, and `reasoning` and `total` in the session token totals. An empty built-in tool selection still injects `report_issue`.
+
+## What a pass does not prove
+
+The standalone probe does not verify fold identity, permissions, or claim renewal through host tools or private MCP. It also does not establish human approval routing, background execution after a prompt yields, cleanup of detached jobs and services outside isolation, provider authentication or billing, or supervised recovery. Do not use it to authorize production work.

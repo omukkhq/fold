@@ -15,95 +15,89 @@
   <a href="https://www.youtube.com/watch?v=EKHyqm3N7Jo"><img src="https://img.youtube.com/vi/EKHyqm3N7Jo/hqdefault.jpg" alt="fold demo video" width="640"></a>
 </p>
 
-fold is a local-first development platform for individual developers and teams working with AI coding agents. Describe what you want in Claude Code, approve a plan, and let agents build and review the work in parallel. Follow progress, review changes, and make decisions from a live web interface.
+Tell one Claude Code session what you want to build. fold gives each task its own workspace, tracks which tasks depend on others, and brings approved changes back into your project. You can follow the work in a browser without switching between terminals.
 
-We use fold to build and maintain our own projects.
+For example, one agent can build an issue list while another adds an API. If the list needs the API before it can work, the plan records that dependency. Reviewers check the changes, and you decide which proposals also need your approval.
 
-## Why fold
-
-- **Build in parallel.** Agents work in separate task workspaces. Task dependencies keep related work in order, and worker limits let you control concurrency.
-- **Review the work as it happens.** Reviewer agents inspect and test each proposal, and you review diffs with inline comments where you want a say. Each approval belongs to the version reviewed.
-- **Bring approved changes together.** fold integrates ready proposals in dependency order and runs your checks. Changes that conflict return to their author for resolution.
-- **Keep decisions with people.** Approve the plan before work starts, require human review where needed, and answer the agents' questions and permission requests in one **Inbox**.
-
-fold also tests each feature's whole user flow on a local preview before the feature counts as done, shows the live state and cost of every agent, and keeps the project history on your machine, connected to your Git repository and remotes.
-
-## fold compared with Claude Code sessions run by hand
-
-| | Several Claude Code sessions by hand | fold |
-| --- | --- | --- |
-| Plan | You split the work and track what depends on what | The main agent turns your goal into tasks with dependencies, and you approve the plan |
-| Isolation | You set up a branch or worktree for each session | Each task gets its own workspace |
-| Review | You read every diff yourself | Reviewer agents inspect and test each proposal; you review where you choose |
-| Merge | You merge and resolve conflicts | fold integrates approved work in dependency order with your checks; conflicts go back to their author |
-| Progress | You switch between terminals | One live board, inbox and cost view in the browser |
-| Questions | Each session waits in its own terminal | Every question and permission request waits in **Needs you** |
+fold keeps project history on your machine. You can use it with or without Git. We use fold to build and maintain our own projects.
 
 ## Get started
 
-fold runs on **Linux (x86_64 or ARM64)** and **macOS 13 or newer on Apple silicon**. It uses your installed [Claude Code](https://code.claude.com/docs/en/overview#get-started), version **2.1.299 or newer**, signed in. To use Git with a project, also install Git **2.36 or newer**.
+You need **Linux** (x86_64 or ARM64) or **macOS 13 or later** (Apple silicon). Install [Claude Code](https://code.claude.com/docs/en/overview#get-started) **2.1.299 or later** and sign in. Git support requires **Git 2.36 or later**.
+
+### Install fold
 
 ```bash
-curl -fsSL https://omukk.dev/fold/install.sh | sh   # installs fld into ~/.local/bin
-
-fld init my-project                                 # or `fld init --with-git` at the root of an existing repository
-cd my-project
-fld claude                                          # opens your main agent session
+curl -fsSL https://omukk.dev/fold/install.sh | sh
 ```
 
-Then tell the main agent what to build, for example:
+The installer puts `fld` in `~/.local/bin`. Make sure that directory is on your `PATH`.
 
-> Build a small issue tracker with a web interface and an API. Include tests, plan independent tasks in parallel, and require my review before integration.
+### Choose a project
 
-The main agent presents a plan for your approval, then starts the agents that build and review it. Run `fld web` and open the link it prints to follow the project in your browser at **127.0.0.1:7420**.
+**New project:** Create a folder and start the main agent.
 
-[Install and set up fold](docs/install.md) covers updates, uninstalling, existing repositories and the daemon service.
+```bash
+fld init my-project
+cd my-project
+fld claude
+```
+
+**Existing Git repository:** Commit or stash pending changes and check out a branch first. Run these commands at the repository root. Setup can add a commit to that branch.
+
+```bash
+fld init --with-git
+fld claude
+```
+
+### Give the main agent a task
+
+Try this prompt:
+
+> Build a small issue tracker with a web interface and an API. I want to create an issue, close it, and see it stay closed after a reload. Include tests and ask me to review each proposal before integration.
+
+Read the plan. Ask for changes or approve it to start work.
+
+In a **second terminal**, run this command from the project folder:
+
+```bash
+fld web
+```
+
+Open the one-time link it prints. The board shows progress. Open **Inbox → Needs you** for questions, permissions, and reviews. **Agents → Cost** shows usage for the workers that fold runs.
+
+For updates, startup at login, or help with setup, see [Install and set up fold](docs/install.md).
 
 ## How it works
 
-```mermaid
-flowchart LR
-    Plan[Plan you approve] --> A[Task workspace A]
-    Plan --> B[Task workspace B]
-    A --> Review[Review proposals]
-    B --> Review
-    Review --> Integrate[Integrate approved work]
-```
+1. **Plan.** The main agent breaks your goal into tasks. You approve the scope, dependencies, and review requirements.
+2. **Build.** Workers take independent tasks in parallel, up to your worker limit. Each worker submits a proposal: a set of changes for review.
+3. **Review.** Reviewers inspect proposals and send missing work back to the author. You can comment on specific lines and approve the versions you reviewed.
+4. **Integrate.** When prerequisites and checks pass, fold merges approved changes into **main**, the project's integrated history. Conflicts go back to the author. With Git enabled, each revision becomes a commit.
+5. **Test the feature.** After the tasks finish, the main agent tests the whole user flow on a local preview. The feature reaches **Done** only after the test passes.
 
-1. **Plan.** Your main agent turns the goal into tasks, dependencies, and review requirements. You approve the scope before execution.
-2. **Build.** Lead agents coordinate workers, each with a task and its own workspace. Workers submit their changes as proposals.
-3. **Review.** Reviewer agents inspect and test the proposals. Work that a task still misses goes back to its author, and product questions come to you. Tasks marked for human review also need your approval.
-4. **Integrate.** fold integrates approved proposals when their prerequisites are complete, with the checks in the project's `fold-checks.toml`. When Git is on, each integration also creates a Git commit.
-5. **Test.** When every task of a feature is Done, the main agent tests the whole user flow on a local preview, and the feature goes Done only after a pass.
-
-[How fold works](docs/how-it-works.md) has the details.
-
-## Documentation
-
-| Guide | What it covers |
-| --- | --- |
-| [Install and set up fold](docs/install.md) | Install, update and uninstall, open a project, the daemon service |
-| [Use fold](docs/using-fold.md) | Describe the work, the board, the inbox, messages, proposals, requests, checks and cost |
-| [How fold works](docs/how-it-works.md) | Plan, build, review, integrate and test; workspaces and worker folders |
-| [Change files yourself](docs/your-changes.md) | Record your own edits, ignored files and shared files |
-| [Work with Git](docs/git.md) | Git on a project, remotes, push and pull |
-| [Use several Claude subscriptions](docs/accounts.md) | Run projects on other Claude accounts |
-| [Get notices](docs/notifications.md) | Webhooks, Slack and Discord |
-| [Commands](docs/commands.md) | Every `fld` command |
+[How fold works](docs/how-it-works.md) explains review batches, project checks, and workspace isolation.
 
 ## Everyday commands
 
-| Command | Use it to |
+| To… | Run |
 | --- | --- |
-| `fld claude` | Continue your main agent session, or start one if needed. |
-| `fld web` | Print a one-time link that signs you in to the web interface. |
-| `fld pause` / `fld resume` | Stop project workers and keep their sessions, then resume them. |
-| `fld record` | Record your own changes in the project folder on main. |
-| `fld status` | See your project folder against main, like `git status`. |
-| `fld cost` | See what the project's agents cost and the tokens they used. |
-| `fld doctor` | Check the installation, daemon, and projects, with suggested fixes. |
+| Continue your main session | `fld claude` |
+| Get a new browser sign-in link | `fld web` |
+| Stop workers without losing their sessions | `fld pause` (approved work can still integrate) |
+| Resume paused workers | `fld resume` |
+| See how your files differ from main | `fld status` |
+| Record your own edits on main | `fld record` |
+| Check worker costs and token usage | `fld cost` |
+| Diagnose a setup or project problem | `fld doctor` |
 
-[Commands](docs/commands.md) has the full list.
+## Documentation
+
+- [Use the board, answer questions, and review proposals](docs/using-fold.md)
+- [Edit files yourself](docs/your-changes.md) or [work with Git remotes](docs/git.md)
+- [Choose agent accounts](docs/accounts.md) or [set up notifications](docs/notifications.md)
+- [Back up and restore a project](docs/backup.md)
+- [Browse all guides](docs/README.md) or [look up a command](docs/commands.md)
 
 ## Help and contributions
 

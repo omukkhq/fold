@@ -1,68 +1,159 @@
 # Commands
 
-Run these commands inside your project:
+Run project commands from the project folder. Use `fld --help` for the full list or add `--help` to a command, for example `fld record --help`. Replace names such as `NAME` and IDs such as `G-1` with your own values. Square brackets indicate optional arguments.
 
-| Command | Use it to |
+- [Start a project or session](#start-a-project-or-session) · [Daemon and sign-in](#daemon-and-sign-in)
+- [Files and history](#files-and-history) · [Stash and recovery](#stash-and-recovery) · [Git remotes](#git-remotes)
+- [Workers and settings](#workers-and-settings) · [Accounts](#accounts) · [Cost and token usage](#cost-and-token-usage)
+- [Diagnostics](#diagnostics) · [Cleanup](#cleanup) · [Preview host routes](#preview-host-routes)
+- [Goals](#goal-drafts) · [Evidence](#goal-evidence) · [Plans](#plan-decisions)
+
+## Start a project or session
+
+| Command | What it does |
 | --- | --- |
-| `fld claude` | Continue the main agent session in which you sent your last prompt, also one you opened with `/resume`, or start one if needed. |
-| `fld new` | Start a fresh main agent session. fold first asks a running main session to write its hand-off note and waits up to 60 seconds. |
-| `fld pause` | Stop project workers and keep their sessions. |
-| `fld resume` | Resume workers stopped by a project pause. |
-| `fld goal new` | Save a [goal draft](#goal-drafts) from a JSON file or standard input. It starts no work. |
-| `fld goal revise G-1` | Save a complete new draft version without changing the earlier ones. |
-| `fld goal show G-1` | Read the latest version, or an earlier one with `--version 1`, including its decision and the currently active version. |
-| `fld goal progress G-1` | Inspect milestones, current verification, evidence history and any earlier achievement. Use `--version 1` for an exact version. |
-| `fld goal evidence G-1` | [Link evidence](#goal-evidence), record a personal attestation, correct a link or report a regression on the active version. |
-| `fld goal list` | List the latest version of each goal in goal number order. `--limit` sets the page size (default 25, capped at 100); `--after G-1` continues after a goal. |
-| `fld goal submit G-1 --version 1` | Submit this version for a [goal decision](#goal-decisions). |
-| `fld goal approve G-1 --version 1` | Activate this goal version. No tasks are published. |
-| `fld goal return G-1 --version 1 --reason "Add a recovery check"` | Ask for a replacement goal version. |
-| `fld milestone show MS-1` | Read the milestone, its prerequisites and its criteria in the most recent goal version that included it. |
-| `fld plan list` | List the latest version of each [plan](#plan-decisions) by name. Add `--pending-only` to see just the plans awaiting a decision. |
-| `fld plan show offline --version 1` | Inspect the frozen tasks, scope and decision for this exact version. |
-| `fld plan approve offline --version 1` | Approve the reviewed version and publish its tasks together. |
-| `fld plan return offline --version 1 --reason "Split storage from sync"` | Ask the main agent for changes without publishing any tasks. |
-| `fld area show [NAME]` | See each area, or one: its lead, model, advisor, MCP servers and the start of its instructions. `--json` prints the daemon's answer. Agents read the same areas with `list_workers`. |
-| `fld area set NAME --model M --mcp a,b --advisor A` | Change an area's model, MCP servers or advisor; `--clear-model`, `--clear-mcp` and `--clear-advisor` let the role's setting apply again. A running worker gets the change at its next start, restart or resume. While an active goal has open tasks in the area, only a person sets an omp model of a provider the goal's delegation does not list, or gives the area a new server. Only a person runs it: a worker or a check command that runs it is refused. |
-| `fld worker restart <name>` | Start a worker again in a new Claude Code session, for example when its session is broken. It keeps its name, claims and workers. |
-| `fld worker continue <name>` | Continue a worker that stopped at a spend limit in its own session, after you raised the limit. Its first turn tells it the messages that waited while it was stopped. |
-| `fld account login NAME` | Register a [separate native Claude login](accounts.md#separate-native-logins-on-linux) from a Linux host terminal. This starts no model turn. |
-| `fld account link NAME --provider PROVIDER --profile PROFILE` | Register the login that an existing [omp profile](accounts.md#omp-reviewers-on-any-provider) holds for one provider as the omp login of `NAME`. An Anthropic account can hold a Claude Code login and an omp login. `fld account login NAME --provider PROVIDER --runtime omp` signs in to a new profile instead. |
-| `fld account add\|list\|use\|update\|remove` | Manage the Claude subscriptions that projects run on; `default` is Claude Code's own login. `remove --runtime claude\|omp` removes only that login of an account. |
-| `fld account preview` | Inspect each registered project's account choice and role models. Add `--plan routes.toml` to [preview host routes](#preview-host-routes) or `--json` for a report. |
-| `fld record` | Record your own changes in the project folder on main. It asks first when the change empties a tracked file, adds 10 or more empty files, or holds a worker's files; `--yes` skips the question. |
-| `fld untrack <path>...` | Stop tracking files that main records and keep them in the project folder. A directory stands for every tracked file in it. Older revisions keep the files. |
-| `fld share <path>...` | Share ignored files or folders with every workspace through read-only links; `--list` shows the shared paths and the ignored paths workers cannot see. |
-| `fld unshare <path>...` | Stop sharing paths; each workspace drops its link at its next sync. |
-| `fld stash` | Put your unrecorded changes aside, so the project folder follows main. `fld stash list` shows the stash. |
-| `fld stash drop [stash@{n}]` | Drop one stash entry, the newest when you name none. Its changes are gone for good, and no file in the project folder changes. fld shows the entry and asks first; `--yes` skips the question in a script. |
-| `fld stash clear` | Drop every stash entry, after the same question. |
-| `fld unstash` | Bring the newest stashed changes back into the project folder. If they conflict, fix the conflict markers, then run `fld record`. When an unstash stops part-way, the next `fld stash`, `fld unstash`, or `fld record` finishes it first. |
-| `fld reset` | Put the project folder back to main: your unrecorded changes go back to fold's files after fold stashes them as `stash@{0}`, so `fld unstash` brings them back. Your change that waits for the main agent is dropped too, with the merge workspace it made. fld shows what it discards and asks first; `--yes` skips the question. |
-| `fld restore <path>...` | Put only these files or folders back to main's files, after the same safety stash and question. When they held all your unrecorded changes, your change that waits for the main agent is withdrawn too; the main agent abandons the merge workspace it made. |
-| `fld status` | See your project folder against main, like `git status`: the files `fld record` would record, the ones main changed too, the ones a worker changed, what keeps the folder from following main with the next step for each, how many tracked files an ignore line matches (listed when one of them changed), and the stash with the entry `fld unstash` takes next. It changes nothing; `--json` prints the daemon's answer. |
-| `fld setup` | Start the daemon at login. |
-| `fld restart` | Restart the daemon after an update, so the new version takes over. Workers continue in their sessions. |
-| `fld restart --stop` | Stop the daemon and start none, such as for a backup. Workers stop and keep their sessions. A service that `fld setup` installed does not start it again; `fld restart` starts it. |
-| `fld` | Show fold's own state: the version, whether the daemon runs and where, the service, and the current project. `fld status` shows the project folder instead. |
-| `fld log` | List main's revisions, newest first: each revision's id and title, then its proposal, task and author or what kind of revision it is, and its time in your local time zone with its Git commit. `fld log -n 50` shows more, and `fld log --oneline` shows one line each. |
-| `fld conflicts` | Print the project's conflict report from stored ids and paths, whose history counts read the newest 500 proposals: how many integrations conflicted in how many proposals, each conflicted file with how often it changed without a conflict, the versions that only moved a reviewed change onto a newer main, the median time from claim to integration, and the live tasks whose expected paths, newest proposal version or workspace conflicts touch the same paths. It changes nothing and never blocks work. |
-| `fld cost` | See what the project's agents cost and the tokens they used: the total of all time, today, and the last 7 days, by role, by area, and the top tasks. `--since`, `--by`, `--task`, and `--goal` narrow it, and `--json` prints the daemon's answer. An amount that no turn reported a cost for shows as unavailable, not $0.00. `--by model` also pairs the model each launch asked for with the model its turns reported, and `--goal` shows the goal's verified criteria and the time from its first turn to its achievement or latest turn. `--advisors` is `--by advisor`. `--context` shows, by role, the context of each turn's first request and the median, 90th percentile and peak of each turn's largest request, with the cache reads and writes of its turns and the writes split by cache lifetime; a turn that reported no request or no split stays unknown. `--projects` shows the cost of each project on this host that you may read. |
-| `fld doctor` | Check the installation, daemon, and projects, with suggested fixes. It names the running daemon and its version, says why workers cannot sign in, and repeats every problem with its fix at the end. `fld doctor context` shows what each supervised role reads at the start of a session: the sizes of its prompt, its skill and the fold tools it loads at once or defers, with estimated tokens, and its model, advisor, effort and cache settings. |
-| `fld transcript` | Find an agent's Claude Code transcript: `fld transcript <agent>` prints the path of the file of its current session, and `fld transcript <agent> --tail N` prints the file's last N lines. |
-| `fld gc` | Delete objects that nothing refers to, prune old automatic checkpoints, remove the folders of closed workspaces and of finished workers that are due, and prune the checkpoints of workspaces closed for longer than `closed_workspace_days` (14 days by default, at least 1). fold removes a workspace's folder as soon as the workspace closes and its agent has no running worker and no open session, or once it has been closed longer than `closed_workspace_days`, so an agent that never stops, such as a lead, does not keep its old review checkouts; an open session that works inside the folder always keeps it. A final checkpoint of the tracked files fold had not recorded comes first; it is a record, not a restore point. A folder that is at the path of a removed workspace again is removed the same way, and fold never deletes across a mount. fold also removes `.fold/workers/<name>` of a task worker or reviewer that stopped longer than `closed_workspace_days` ago and that nothing ties to work: no claim, open session, park, waiting turn, owed resume or owed message. fold also removes the files of each session that its agent last used longer than `session_days` ago (3 days by default, at least 1), when they lie in fold's accounts folder: transcripts of a named native Claude Code login and omp session files, never your own Claude Code or omp folder. It keeps the sessions of an agent that waits, is parked or is owed a resume, a message or a queued start, and the newest main session; a later start of that agent begins a new session. `fld gc` retries a removal that failed. Before the removals it runs the `[cleanup]` of `fold-checks.toml` of each closed workspace that still waits for it, and runs each failed cleanup of Needs you again, in the folder while it is there, else in fold's check folder; a passed run ends the Needs you item. The daemon also runs it every day; `fld gc` needs a running daemon. `fld gc --dry-run` changes nothing; both forms print the counts and one line for each closed workspace not recorded as removed, each such worker folder and each agent's session files, with what the run does with it and why, then one line for each cleanup it ran, or on a dry run would run, with its folder, its result and the code and exit code of a failure. |
-| `fld web` | Print a one-time link that signs you in to the web interface. It works once, for a few minutes, and starts the daemon when needed. |
-| `fld notify` | Send the project's events to webhooks, Slack or Discord: `fld notify list`, `add`, `edit`, `remove`, `test`, `log`, `rotate`, `web-url` and `host-targets`. See [Get notices](notifications.md). |
-| `fld token` | Manage the tokens that sign a person in to the web interface from a browser that cannot open a link from `fld web`, such as one on another machine: `fld token create <username>`, `fld token list`, and `fld token revoke`. |
-| `fld --help` | See the command reference. |
+| `fld init [DIR]` | Create a project in the named folder or the current one. See [setup](install.md#open-a-project). |
+| `fld init --with-git` | Enable Git. In an existing repository this can add a commit to the current branch. |
+| `fld claude` | Continue the main session where you last sent a prompt, including one opened with `/resume`. Start a session if needed. |
+| `fld new` | Start a fresh main session. fold gives a running session up to 60 seconds to write a handoff note. |
+| `fld web` | Start the daemon if needed and print a one-time browser sign-in link. It expires in a few minutes. |
+| `fld pause` | Stop project workers and keep their sessions. **Approved changes can still integrate.** |
+| `fld resume` | Resume the workers that the project pause stopped. |
 
-A project pause stops workers; approved proposals can still integrate.
+## Daemon and sign-in
+
+| Command | What it does |
+| --- | --- |
+| `fld` | Show the version, daemon status and address, service, and current project. For file changes, use `fld status`. |
+| `fld setup` | Start the daemon at login. |
+| `fld serve` | Run the daemon in the foreground. |
+| `fld mcp` | Connect an agent session to the daemon over standard input and output. Start the daemon if needed. |
+| `fld restart` | Start or restart the daemon, for example after an update. Workers continue in their sessions. |
+| `fld restart --stop` | Stop the daemon and workers for a [backup](backup.md). Sessions remain available. The login service leaves the daemon stopped until `fld restart`. |
+| `fld token create USERNAME` | Create a web sign-in token for a browser that cannot open a local `fld web` link. Use `fld token list` and `fld token revoke` to manage tokens. |
+| `fld notify list` | List [notification targets](notifications.md). Use `add`, `edit`, `remove`, `test`, `log`, `rotate`, `web-url`, or `host-targets` to manage them. |
+| `fld subscribe` | Subscribe an email address to fold release news. |
+
+## Files and history
+
+| Command | What it does |
+| --- | --- |
+| `fld status` | Compare the folder with main without changing files. See pending edits, worker changes, conflicts, ignored tracked files, the stash, and next steps. Use `--json` for the daemon response. |
+| `fld record --dry-run` | Preview the change before recording it. |
+| `fld record` | Record your edits in one revision. Check the file list before confirming, especially new files, emptied files, or worker changes. `--yes` skips confirmation. |
+| `fld untrack PATH...` | Remove files from tracking, not from disk. A folder includes all tracked files below it. Add an ignore rule first. Earlier revisions keep the files. |
+| `fld exclude PATH...` | Add local paths or patterns to `.fold/exclude`. Use `--list` to see the rules or `--remove` to remove one. |
+| `fld share PATH...` | Give workspaces links to [ignored files](your-changes.md#share-ignored-files-with-workers). `--list` shows shared paths and ignored paths workers cannot see. |
+| `fld unshare PATH...` | Remove links at each workspace's next sync. |
+| `fld log` | List revisions newest first, with IDs, titles, origin, local time, and Git commits. Use `-n 50` for more revisions or `--oneline` for a shorter view. |
+
+## Stash and recovery
+
+`fld stash list` shows entries newest first. `stash@{0}` is the newest.
+
+| Command | What happens to your changes |
+| --- | --- |
+| `fld stash` | Save unrecorded edits so your folder can follow main. |
+| `fld unstash` | Bring back the newest entry. Resolve any conflict markers and run `fld record`. |
+| `fld restore PATH...` | Make a safety stash, then restore selected paths from main. Restoring all changed paths also withdraws a pending change and abandons its merge workspace. |
+| `fld reset` | Make a safety stash, restore the whole folder from main, and drop a pending change and its merge workspace. |
+
+If an unstash stops partway through, the next `fld stash`, `fld unstash`, or `fld record` finishes it first. After a reset or restore, use `fld unstash` to recover the edits.
+
+**Dropping a stash is permanent.** `fld stash drop [stash@{n}]` deletes one entry, the newest by default. `fld stash clear` deletes them all. Neither command edits project files. Both ask first, as do reset and restore. Use `--yes` only if you intend to skip confirmation.
+
+## Git remotes
+
+Enable [Git](git.md) first. When you have more than one remote, specify its name on push and pull.
+
+| Command | What it does |
+| --- | --- |
+| `fld remote list` | Show configured remotes. |
+| `fld remote add NAME URL [BRANCH]` | Connect a remote. The default is the remote's `HEAD` branch or `main` for an empty remote. |
+| `fld push [NAME]` | Push without force. |
+| `fld pull [NAME]` | Bring in remote commits. A conflict creates a sync task. |
+| `fld remote remove NAME` | Disconnect the remote. |
+| `fld git branch NAME` | Rename the local branch that receives fold commits. |
+
+## Workers and settings
+
+| Command | What it does |
+| --- | --- |
+| `fld worker restart NAME` | Start a fresh session for a worker. It keeps its name, claims, and workers. |
+| `fld worker continue NAME` | After raising a spend limit, resume the stopped worker in its existing session. Its first turn includes waiting messages. |
+| `fld checks cancel --help` | See how to stop one run, a task's runs with `--task`, or all project runs with `--all`. |
+| `fld team-mode` | Show who can start task workers. Choose `compact` or `standard` to [change team settings](using-fold.md#change-team-settings). |
+| `fld knowledge` | Show whether agents can search and record knowledge. Append `on` or `off` to change it. |
+| `fld area show [NAME]` | Show leads, models, advisors, MCP servers, and the start of each area's instructions. Use `--json` for the daemon response. Agents use `list_workers`. |
+| `fld experiment --help` | Inspect the options for comparing a role's launch settings and recording a decision. |
+
+To change an area, run `fld area set NAME --model M --mcp a,b --advisor A` with the options you need. Use `--clear-model`, `--clear-mcp`, or `--clear-advisor` to inherit the role setting again. Workers pick up changes on their next start, restart, or resume.
+
+Only a person can run `fld area set`, not a worker or a check. While an active goal has open tasks in an area, adding a server or choosing an omp provider outside the goal's delegation requires a person.
+
+## Accounts
+
+See [Choose accounts](accounts.md) for the difference between a project selection and a worker's current login.
+
+| Command | What it does |
+| --- | --- |
+| `fld account preview` | Inspect project selections and role models without signing in. Add `--plan routes.toml` to [preview host routes](#preview-host-routes) or `--json` for a report. |
+| `fld account login NAME` | Register a [separate Claude Code login on Linux](accounts.md#separate-native-logins-on-linux) without a model turn. |
+| `fld account login NAME --provider PROVIDER --runtime omp` | Sign in to a new [omp profile](accounts.md#omp-reviewers-on-any-provider). |
+| `fld account link NAME --provider PROVIDER --profile PROFILE` | Register an existing omp profile. An Anthropic account can have both Claude Code and omp logins. |
+| `fld account list` | List accounts and the projects that use them. |
+| `fld account use NAME` | Select an account for this project. Use `default` for the runtime's own login. Without `--provider`, this changes Anthropic. |
+| `fld account add NAME` / `fld account update NAME` | Add or replace a [setup token](accounts.md#named-setup-tokens). Validation can use paid inference. |
+| `fld account remove NAME` | Unlink an account. Add `--runtime claude` or `--runtime omp` to remove only that login. |
+
+## Cost and token usage
+
+`fld cost` shows supervised worker costs and tokens for today, the last seven days, and all time, with breakdowns by role, area, and top tasks. A missing cost is **unavailable**, not zero. `--json` prints the daemon response.
+
+| Option | What it shows |
+| --- | --- |
+| `--since` / `--task` | A time range or one task |
+| `--by model` | The model requested at launch and the model reported by each turn |
+| `--advisors` | The same breakdown as `--by advisor` |
+| `--goal` | Goal costs, verified criteria, and time from the first turn to achievement or the latest turn |
+| `--projects` | Costs for all projects you can read on this host |
+| `--context` | First-request context by role, plus the median, 90th percentile, and peak of each turn's largest request. Includes cache reads and writes, split by cache lifetime when available. |
+
+## Diagnostics
+
+- `fld doctor` checks installation, daemon, projects, and worker sign-in. It lists problems and suggested fixes at the end.
+- `fld doctor context` estimates the tokens each supervised role loads at startup. It shows the prompt, skill, immediate and deferred tools, model, advisor, effort, and cache settings.
+- `fld transcript AGENT` prints the path to the current Claude Code transcript. Add `--tail N` for the last N lines.
+- `fld conflicts` reports conflicts across the latest 500 proposals and shows active tasks that touch the same paths. It compares conflicted integrations with non-conflicting edits by file, identifies versions that only brought reviewed work onto newer main, and reports median time from claim to integration. It changes nothing and never blocks work.
+
+## Cleanup
+
+**Preview removals with `fld gc --dry-run`.** It changes nothing. `fld gc` requires a running daemon and retries failed removals. The daemon also runs cleanup daily.
+
+Both forms report counts and explain what happens to each eligible workspace, worker folder, and set of session files. The report lists cleanup commands, folders, results, and failure codes. A dry run shows what would run.
+
+### What fold removes
+
+- **Objects and checkpoints:** Unreferenced objects, old automatic checkpoints, and checkpoints for workspaces closed longer than `closed_workspace_days` (default 14, minimum 1).
+- **Closed workspace folders:** As soon as their agent has no running worker or open session, or after `closed_workspace_days`. A session working inside a folder always protects it. fold never deletes across a mount.
+- **Worker folders:** `.fold/workers/<name>` for task workers and reviewers stopped longer than `closed_workspace_days` with no claim, open session, parked work, waiting turn, pending resume, or pending message.
+- **Session files:** Named native Claude Code transcripts and omp sessions inside fold's accounts folder after `session_days` without use (default 3, minimum 1). fold does not clean your own Claude Code or omp folders.
+
+fold keeps the newest main session and sessions with waiting or parked work, a pending resume or message, or a queued start. After session cleanup, the agent starts a new conversation next time.
+
+### Before a workspace disappears
+
+fold takes a final checkpoint of tracked task files it has not recorded. **This is a record, not a restore point.** If a folder reappears at a removed workspace's path, the same removal rules apply.
+
+fold runs any pending `[cleanup]` from the workspace's `fold-checks.toml` before removal. A failed cleanup does not prevent removal. `fld gc` retries failures from **Needs you** in the workspace if it exists, otherwise in fold's check folder. A successful retry clears the item.
 
 ## Preview host routes
 
-For personal use, sign in directly with `claude auth login`. The account `default` means Claude Code's native login. `fld account preview` does not sign in, read provider credentials, start a daemon, switch accounts or run a model. A missing named account is unavailable. An unverified account is not proof of sign-in or available quota.
+`fld account preview` compares settings offline. It does not start the daemon, read credentials, sign in, switch accounts, or run a model. A missing account is unavailable. An unverified account does not prove sign-in or remaining quota.
 
-To compare a proposed team configuration, run `fld account preview` on the host. Copy the full `project_…` fingerprint of the intended registration. A project name is not a grant. Put `routes.toml` in `$XDG_CONFIG_HOME/fold` (by default `~/.config/fold`), outside projects. Own the folder and file, allow no other user to write either, and do not use links. In this example replace `PROJECT_FINGERPRINT` with the copied value.
+1. Run `fld account preview` on the host. Copy the full `project_…` fingerprint for the project. A name alone cannot grant access.
+2. Create `routes.toml` in `$XDG_CONFIG_HOME/fold` (default `~/.config/fold`), outside any project. You must own the file and folder. Do not use links or grant anyone else write access.
+3. Replace `PROJECT_FINGERPRINT` below with the copied value. Use labels for `auth_source`, never tokens or paths.
 
 ```toml
 [connections.primary]
@@ -105,7 +196,9 @@ task_worker = ["builder"]
 reviewer = ["inspector"]
 ```
 
-Run `fld account preview --plan routes.toml`. Use labels, never tokens or file paths, for `auth_source`. Each role has its own grant. A profile names one connection or a manual group whose members share an owner, provider and billing scope. A candidate is not an active route: the preview compares role defaults before task and area overrides, does not verify model access and does not enable omp workers. Removing the plan has no effect on running sessions.
+Run `fld account preview --plan routes.toml`. Each role needs its own grant. A profile names one connection or a manual group with a common owner, provider, and billing scope.
+
+The preview compares role defaults before task and area overrides. It does not activate routes, verify model access, or enable omp workers. Removing the plan does not affect running sessions.
 
 ## Goal drafts
 
@@ -134,11 +227,22 @@ Save a request like this as `goal.json` and run `fld goal new --file goal.json`,
 
 Include every field. Use `[]` for empty lists. A criterion's `proof` is `check`, `flow` or `human`. A milestone names criterion keys in `criteria` and prerequisite milestone keys in `needs`. Keep the same key for the same milestone across versions so it keeps its `MS-` ID.
 
-For a revision, read `fld goal show G-1`, set `expected_goal_version` to the version you read, choose a new `request_key` and edit the full draft. Run `fld goal revise G-1 --file goal.json`. If someone else revised the goal first, read their version and reconcile the changes before trying again. If a reply was lost, retry the same command with the same key and content to get the saved version without creating another one.
+### Find or revise a draft
+
+- `fld goal list` shows the latest version of each goal in number order. Use `--after G-1` for the next page. `--limit` defaults to 25 and accepts up to 100.
+- `fld goal show G-1` shows the latest version, its decision, and the active version. Add `--version 1` to inspect an earlier draft.
+- `fld milestone show MS-1` shows the milestone, prerequisites, and criteria from the last version that included it.
+
+To revise a draft, set `expected_goal_version` to the version you inspected. Choose a new `request_key`, edit the full draft, and run `fld goal revise G-1 --file goal.json`.
+
+If someone else revised the goal first, compare their changes with yours before trying again. If you lost the reply, retry with the same key and content to retrieve the saved version without creating a duplicate.
 
 ## Goal decisions
 
-Submit the latest draft with `fld goal submit G-1 --version 1`. It needs at least one required criterion and one milestone. Read the submitted version with `fld goal show G-1 --version 1` before you decide. Either approve it with `fld goal approve G-1 --version 1` or explain what to change with `fld goal return G-1 --version 1 --reason "Add a recovery check"`.
+1. Check that the latest draft has a required criterion and a milestone.
+2. Submit it with `fld goal submit G-1 --version 1`.
+3. Read the exact version with `fld goal show G-1 --version 1`.
+4. Approve it with `fld goal approve G-1 --version 1` or return it with a reason: `fld goal return G-1 --version 1 --reason "Add a recovery check"`.
 
 Use `--request-key KEY` on submit, approve or return to make a retry with the same key and content. To change submitted work, revise the goal and submit the new version. An approved version stays active until its replacement is approved. Approval sets the outcome; it does not approve any plan or publish any tasks.
 
@@ -162,7 +266,11 @@ Use one source per command:
 - `--revision r7 --regression RQ-2`: report a regression against a passing criterion and link the corrective request.
 - `--invalidate 2`: withdraw the latest association, numbered `#2` for this criterion in the progress report. Explain the mistake in the note.
 
-The target describes what to verify. You certify that the result applies; explain why in `--note` (1–1000 characters after trimming). Add `--expected-human ana` to refuse a changed sign-in. Retry an uncertain write with the original scope, key and arguments. If the scope, version, revision or proof is stale, inspect progress again and retest as needed. Do not substitute a newer revision for the one tested. For a correction, use the newly inspected scope and a new key. Earlier evidence and past achievement remain visible even if current health changes.
+Explain why the result proves the stated target in `--note` (1–1,000 characters after trimming). Add `--expected-human ana` to refuse a changed sign-in.
+
+- **Lost reply:** Retry with the original scope, key, and arguments.
+- **Stale scope, version, revision, or proof:** Inspect progress again and retest if necessary. Never substitute a newer revision for the one you tested.
+- **Correction:** Use the newly inspected scope and a new key. History retains earlier evidence and achievements even if current health changes.
 
 ## Plan decisions
 

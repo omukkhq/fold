@@ -1,32 +1,97 @@
 # How fold works
 
+The project folder shows **main**, the integrated version of your files. Agents work in separate copies called **workspaces**. A **proposal** is a worker's request to bring changes from a workspace into main.
+
 ```mermaid
 flowchart LR
-    Plan[Plan you approve] --> A[Task workspace A]
-    Plan --> B[Task workspace B]
+    Plan[You approve the plan] --> A[Build the API]
+    Plan --> B[Build the issue list]
     A --> Review[Review proposals]
     B --> Review
     Review --> Integrate[Integrate approved work]
+    Integrate --> Test[Test the user flow]
 ```
 
-1. **Plan.** Your main agent turns the goal into tasks, dependencies, and review requirements. You approve the scope before execution.
-2. **Build.** Lead agents coordinate workers, each with a task and its own workspace. Workers submit their changes as proposals.
-3. **Review.** The review lead gives each proposal to a reviewer agent, and can wait for related tasks so that one reviewer reviews them together as a batch. Reviewers inspect and test the proposals and fix what the task's scope settles themselves. Work that the task still misses goes back to the author, new work outside the task becomes a request, and product questions come to you. Tasks marked for human review also need your approval. To review every proposal yourself, set `human_review_all = true` under `[review]` in `.fold/config.toml`: fold then marks each new proposal task for human review, also a task of the main agent that the plan let it approve, while open tasks keep what they have. `fld doctor` names the setting while it is on.
-4. **Integrate.** By default, fold integrates approved proposals when their prerequisites are complete. The checks in the project's `fold-checks.toml` run on each proposal, at integration, or in both stages. The approved members of a review batch integrate together, with one run of the integration checks; when that run fails, fold integrates them one at a time. The project folder follows integrated main. When Git is on, each integration also creates a Git commit, whose body is the summary and the parts of the proposal's intent.
-5. **Test.** When every task of a feature is Done, the main agent tests the whole user flow on a local preview stack in a separate copy of main, and the feature goes Done only after a pass. The `[preview]` section of `fold-checks.toml` names the commands and the address; fold stores them and never runs them:
+## From a plan to a working feature
 
-   ```toml
-   [preview]
-   up = "docker compose up -d"
-   seed = "make seed"
-   down = "docker compose down"
-   url = "http://localhost:8080"
-   ```
+### 1. Agree on the plan
 
-fold keeps its project data in `.fold/`. Agents build in workspaces under `.fold/ws/`; the project folder holds the integrated result. Checkpoints and persistent messages help agents continue work across sessions.
+The main agent turns your request into tasks. You review the scope, dependencies, and review requirements before anyone starts. Independent tasks can run together. If one task needs another's result, the plan makes it wait.
 
-fold follows the changes in each workspace in two ways. The base is a timer scan: every `rescan_seconds` (60 by default) fold scans each workspace in full, so every workspace shows its true state within that time with no watch at all. On Linux, a workspace whose worker works, or waits in an open session, also gets its own inotify watch, which ignores file opens, so its changes show within a moment. The workspaces of stopped workers use the timer scan alone. When the daemon opens a project, it adds the workspaces to the watch a few at a time, so a project with many workspaces starts without a burst of load. A workspace that loses notifications 3 times within 60 seconds, or that gets no inotify instance from the system, goes to timer mode: fold scans it every 10 seconds, and after an overflow it watches the workspace again 10 minutes later. The workspace shows its watch as `degraded`, and the event stream carries `workspace.watch_degraded` with the reason (`overflow` or `instance_limit`) and, when the watch comes back, `workspace.watch_restored`. `fld doctor` advises on the kernel limits `fs.inotify.max_queued_events` and `fs.inotify.max_user_instances` and names the workspaces in timer mode. fold works without any kernel change; a higher limit only makes changes show sooner. In `.fold/config.toml`, `rescan_seconds` sets the time of the timer scan and `debounce_ms` the wait after a change before a scan; the other times of the watch are fixed.
+### 2. Build in separate workspaces
 
-Each worker that fold starts, except the main agent, starts in its own folder, `.fold/workers/<name>/start`, and its shell goes back there after each command. fold refuses a worker's shell command that starts in the project folder outside the workspaces, so a stray command of a worker does not land among your files. This is a net for common mistakes, not a boundary; Claude Code's sandbox refuses every write outside a worker's folders (see [Change files yourself](your-changes.md)). A worker gets a server of the project's `.mcp.json` only when you approved it for the project in Claude Code; the servers that you added for the project folder alone with `claude mcp add` reach it too. It gets the `permissions.allow` rules of `.claude/settings.json` only when you trusted the project folder in Claude Code.
+Area leads assign tasks to workers. Each worker edits its own workspace and submits a proposal. Checkpoints and saved messages let agents continue across sessions.
 
-A project's history starts at the genesis revision `r0`: an empty tree, or the commit at `HEAD` of an existing Git repository. The files of a new project are your first change, `r1`. In a Git repository, `r1` is fold's section in the instructions file (`AGENTS.md`, or `CLAUDE.md` when the repository has one), with its own commit on the checked-out branch.
+### 3. Review each proposal
+
+The review lead assigns a reviewer. For related changes, the lead can wait and assign several proposals to one reviewer as a **batch**.
+
+Reviewers inspect changes and run tests where their tools permit. They can fix issues when the task already specifies the correct behavior. Missing work goes back to the author, work outside the task becomes a request, and product decisions come to you.
+
+A task marked for human review also needs your approval. To require it for every new proposal task, add this to `.fold/config.toml`:
+
+```toml
+[review]
+human_review_all = true
+```
+
+This includes tasks that the plan lets the main agent approve. It does not change open tasks. `fld doctor` reports when the setting is on. See [Review a proposal](using-fold.md#review-a-proposal).
+
+### 4. Integrate approved work
+
+By default, fold integrates approved proposals when their prerequisites are complete. `fold-checks.toml` specifies which checks run on a proposal, at integration, or at both stages.
+
+For a batch, fold runs the integration checks once on the approved changes together. If those checks fail, fold tries the proposals individually. If a change conflicts with main, its author resolves the conflict.
+
+The project folder follows main. With [Git enabled](git.md), each integration also creates a commit. The commit body includes the proposal's summary and the parts of its intent.
+
+### 5. Test the whole feature
+
+Finishing the tasks does not finish the feature. The main agent tests the user flow on a local preview of a separate copy of main. For an issue tracker, that might mean creating an issue, closing it, and reloading the list. The feature reaches **Done** only after a pass.
+
+The `[preview]` section of `fold-checks.toml` tells the agent how to start, seed, and stop the preview. The daemon stores these instructions but does not execute them.
+
+```toml
+[preview]
+up = "docker compose up -d"
+seed = "make seed"
+down = "docker compose down"
+url = "http://localhost:8080"
+```
+
+You can also [record a flow test yourself](using-fold.md#test-a-feature).
+
+## Where files and history live
+
+| Location | Purpose |
+| --- | --- |
+| Project folder | Integrated files and [your own edits](your-changes.md) |
+| `.fold/` | Project database, objects, configuration, and working data |
+| `.fold/ws/` | Task workspaces and review checkouts |
+| `.fold/workers/<name>/start` | Each worker's starting folder, except for the main agent |
+
+History starts at revision `r0`. In a new project, `r0` is empty and `r1` records the initial files. In an existing Git repository, `r0` corresponds to `HEAD`. When Git tracks the instructions file (`AGENTS.md` or an existing `CLAUDE.md`), `r1` records fold's section on the checked-out branch.
+
+## What workers can access
+
+A worker's shell returns to its start folder after each command. fold refuses worker commands that start in the project folder outside a workspace. This prevents common mistakes, but it does not isolate the filesystem. See [sharing and sandboxing](your-changes.md#share-ignored-files-with-workers) for write protection.
+
+For Claude Code workers:
+
+- A server from `.mcp.json` is available only if you approved it for the project in Claude Code.
+- Workers also receive servers you added for the project folder with `claude mcp add`.
+- Workers inherit `permissions.allow` from `.claude/settings.json` only if you trust the project folder in Claude Code.
+
+## When workspace changes appear
+
+fold scans each workspace every 60 seconds by default, even without filesystem notifications. In `.fold/config.toml`, `rescan_seconds` controls the interval and `debounce_ms` controls the delay after a change.
+
+On Linux, fold also uses inotify for workers that are active or waiting in an open session. It ignores file opens and adds watches gradually at startup. Stopped workers rely on scans alone.
+
+### If a watch shows `degraded`
+
+If a workspace loses notifications three times in 60 seconds or cannot get an inotify instance, fold scans it every 10 seconds. After an overflow, fold tries the watch again 10 minutes later. These intervals are fixed.
+
+Run `fld doctor` to see affected workspaces and advice about `fs.inotify.max_queued_events` and `fs.inotify.max_user_instances`. You do not need to change kernel limits for fold to work.
+
+The event stream reports `workspace.watch_degraded` with the reason `overflow` or `instance_limit`, then `workspace.watch_restored` when the watch returns.

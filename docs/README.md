@@ -1,15 +1,33 @@
 # fold documentation
 
-Start with the [README](../README.md) for a short introduction and the quickstart.
+New to fold? [Start your first project](../README.md#get-started). If you already have a project, run `fld claude` to continue work or `fld web` to open the board.
 
-| Guide | What it covers |
+## Set up a project
+
+- [Install and set up fold](install.md) — start from an empty folder or an existing repository, run the daemon at login, update, or uninstall.
+- [How fold works](how-it-works.md) — follow a change from an approved plan to a tested feature. See where agents work and what they can access.
+- [Choose accounts for your agents](accounts.md) — use your Claude Code login, add separate accounts, or configure an omp reviewer.
+- [Get notifications](notifications.md) — send project events to Slack, Discord, or a webhook.
+
+## Work with agents
+
+| I want to… | Start here |
 | --- | --- |
-| [Install and set up fold](install.md) | Install, update and uninstall, open a project, the daemon service |
-| [Use fold](using-fold.md) | Describe the work, the board, the inbox, messages, proposals, requests, checks and cost |
-| [How fold works](how-it-works.md) | Plan, build, review, integrate and test; workspaces and worker folders |
-| [Change files yourself](your-changes.md) | Record your own edits, ignored files and shared files |
-| [Work with Git](git.md) | Git on a project, remotes, push and pull |
-| [Use several Claude subscriptions](accounts.md) | Run projects on other Claude accounts |
-| [Get notices](notifications.md) | Webhooks, Slack and Discord |
-| [Back up and restore](backup.md) | What to back up, a consistent backup with the daemon stopped or running, restore and rehearsal |
-| [Commands](commands.md) | Every `fld` command |
+| Describe a feature and agree on the result | [Describe the work](using-fold.md#describe-the-work) · [Draft a goal](using-fold.md#draft-a-goal) |
+| Find out why work stopped | [Read the board](using-fold.md#read-the-board) · [Check a worker](using-fold.md#check-a-worker) |
+| Respond to an agent | [Answer questions](using-fold.md#answer-questions) |
+| Decide whether to accept a change | [Review a proposal](using-fold.md#review-a-proposal) · [Inspect check runs](using-fold.md#inspect-check-runs) |
+| Test a feature or report a defect | [Test a feature](using-fold.md#test-a-feature) · [Reopen a task](using-fold.md#reopen-a-task) |
+| See how much the agents used | [Check costs](using-fold.md#check-costs) |
+
+## Manage files and history
+
+- [Change files yourself](your-changes.md) — record edits, recover stashed work, and share ignored files with workers.
+- [Work with Git](git.md) — connect a remote, push changes, and handle conflicts on pull.
+- [Back up and restore](backup.md) — protect project history, accounts, and settings. Rehearse a restore without touching live projects.
+
+## Reference and diagnostics
+
+[Command reference](commands.md) groups `fld` commands by task. For installation or project problems, start with `fld doctor`.
+
+For contributors: [Check Claude Code cost reporting](claude-probe.md) or [test an omp installation offline](omp-probe.md). The Claude Code probe and the live omp exercise use paid accounts.

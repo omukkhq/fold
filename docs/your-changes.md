@@ -1,17 +1,79 @@
 # Change files yourself
 
-You can edit the files in the project folder. fold does not overwrite a file you changed, and agents do not see your changes until you record them. While a file you changed is also changed on main, fold does not update the project folder until you record your changes or take them back:
+Edit files in the project folder, not in a worker's workspace. Workers see your tracked changes after you record them on main. If main changes a file you also edited, fold stops updating the folder rather than overwrite your work.
+
+## Record your edits
 
 ```bash
+fld status
 fld record
 ```
 
-`fld record` makes your changes one revision of main. If they conflict with the agents' work, they wait in **Needs you**, and the main agent helps you resolve them. When Git is on, a commit that you make yourself is recorded at once. `fld record` asks first, and names the files, when your change empties a tracked file, adds 10 or more empty files, or holds files that a worker changed; `fld record --yes` records without the question.
+`fld status` shows what fold would record and whether anything prevents your folder from following main. `fld record` puts your edits into one revision. If your changes conflict with an agent's work, open **Inbox → Needs you**. The main agent helps you resolve the conflict.
 
-When a worker that fold runs changes files in the project folder during one of its tool calls, fold does not offer them as your change. **Needs you** shows "@agent changed files in the project folder while it worked", and the main agent tells you. Open a file there to see its change against the revision that the folder holds, then choose: **Put the agent's files aside** moves them into `stash@{0}` and puts main's version back, so `fld unstash` brings them back; **Keep as mine** makes them your own unrecorded change; **Record** records the folder after the same question as `fld record`. Each choice asks first. In a terminal, `fld restore <path>...` with those files puts them aside, and `fld record --yes` keeps and records them. `fld status` marks the files with the agent that changed them. fold sees only the tool calls since the daemon started, and an edit that you make in the folder while a worker's tool call runs counts as the worker's too.
+With [Git enabled](git.md), fold records commits you make yourself immediately.
 
-The **Repository** tab lists your stash, with **Drop** for each entry and **Clear all**, like `fld stash drop` and `fld stash clear`. While your change waits for the main agent, files that main changed hold your changes, or an unstash conflict waits, it also has **Reset folder**, or **Drop my change** when your change waits, like `fld reset`, and **Restore held files** when only held files wait, like `fld restore`. Each dialog says what goes into the safety stash, what stays, and what you lose.
+**Review the file list before confirming.** `fld record` asks first if you empty a tracked file, add at least 10 empty files, or include files a worker changed. `fld record --yes` skips that question.
 
-`.gitignore` and `.foldignore` keep files out of fold, as in Git: they apply only to files that main does not track yet. A file that main records stays tracked when a new ignore line matches it. To stop tracking it, add the line and run `fld untrack <path>`, like `git rm --cached`. One revision removes the file from main, and the file stays in your folder. Older revisions keep the file, so change any secret that main held.
+## Put work aside or recover it
 
-Ignored files never reach a workspace, so workers cannot see them. To let workers read one, such as a design file or a document you keep out of Git, share it: `fld share design/` adds the path to `.fold/shared`, and every task workspace and review checkout gets a symbolic link to it in the project folder at its create and its next sync. Workers read your latest edit and no copy takes disk space. They only read it: fold refuses their edits through the link and the shell commands that name it as a write target, so you change it in the project folder, or the main agent changes a shared text file with its tool `change_shared_file`, which every workspace sees at once and which fold never reports as a worker's change. That check reads the command text only, and a worker's start folder lies inside the project folder, so a path with `..` still reaches the project folder. A check command reads the shared paths through links too, and one that writes there changes the project folder unchecked. To refuse every write outside a worker's folders, turn on Claude Code's sandbox with `"sandbox": {"enabled": true}` in `~/.claude/settings.json` (on Linux it needs `bubblewrap` and `socat`). fold never shares an ignored file unless you name it, because many are secrets such as `.env`. When a shared file changes while a worker's tool call runs, Needs you shows "@agent changed a shared file while it worked" with the files; open them to see each file's size and change time, check them, then choose **Dismiss** or run `fld share --dismiss`. `fld status` and the repository screen of the web app name the ignored paths workers cannot see; `fld unshare <path>` stops sharing one.
+| What you want | Command | Result |
+| --- | --- | --- |
+| Save unrecorded edits for later | `fld stash` | Your folder can follow main again. |
+| See saved changes | `fld stash list` | The newest entry is `stash@{0}`. |
+| Bring back the newest entry | `fld unstash` | If conflicts appear, fix the markers and run `fld record`. |
+| Restore specific paths from main | `fld restore <path>...` | fold makes a safety stash before replacing the files. |
+| Restore the whole folder from main | `fld reset` | fold stashes unrecorded edits and drops any pending change and its merge workspace. |
+
+If you restore every changed file, fold also withdraws the pending change and the main agent abandons its merge workspace.
+
+In **Repository**, look for **Reset folder**, **Drop my change**, or **Restore held files**, depending on what blocks the folder. The confirmation dialog explains what fold will save and discard.
+
+**Drop** (`fld stash drop`) permanently deletes one stash entry. **Clear all** (`fld stash clear`) deletes every entry. Neither action changes the files in your project folder.
+
+## If a worker changed the project folder
+
+When **Needs you** reports **@agent changed files in the project folder while it worked**, inspect the diff before you decide. `fld status` also names the worker. The main agent alerts you, and fold keeps these files separate from your own edits.
+
+| Choose | What happens |
+| --- | --- |
+| **Put the agent's files aside** | Save them in `stash@{0}` and restore main's files. Use `fld unstash` to recover them. In a terminal, use `fld restore <path>...` to put them aside. |
+| **Keep as mine** | Treat the files as your own unrecorded changes. |
+| **Record** | Record the folder after the same confirmation as `fld record`. `fld record --yes` accepts and records the changes without asking. |
+
+Each web action asks for confirmation. fold can only identify tool calls since the daemon started. If you edit a file during a worker's tool call, fold can attribute your edit to that worker too.
+
+## Stop tracking a file
+
+`.gitignore` and `.foldignore` apply to files that main does not yet track. For an existing file, add the ignore rule first, then run `fld untrack <path>`. Like `git rm --cached`, this removes the file from tracking but keeps your local copy.
+
+**Older revisions still contain the file.** If you recorded a secret, rotate it.
+
+## Share ignored files with workers
+
+Ignored files such as `.env` stay out of workspaces by default. Check `fld status` or **Repository** to see which paths workers cannot see. Share only files you want every worker and reviewer to read.
+
+For example, to share an ignored design folder:
+
+```bash
+fld share design/
+fld share --list
+```
+
+fold records the path in `.fold/shared`. New workspaces and review checkouts get a symbolic link to the original. Existing ones get it at their next sync. Once linked, everyone sees your latest edits immediately. `fld unshare design/` removes the links at the next sync.
+
+Edit the original in the project folder. The main agent can also update shared text with `change_shared_file`. fold does not report that as a worker edit.
+
+### Protect shared files
+
+**A shared link is not a security boundary.** fold blocks worker edits through the link and shell commands that name it as a write target. It checks command text only. A relative path with `..` can still reach the project folder, and a check command can write through a shared link unchecked.
+
+To restrict Claude Code workers to their own folders, enable the sandbox in `~/.claude/settings.json`. On Linux, install `bubblewrap` and `socat` first. Merge this setting into your existing configuration:
+
+```json
+{
+  "sandbox": {"enabled": true}
+}
+```
+
+If **Needs you** reports **@agent changed a shared file while it worked**, open the list to inspect sizes and modification times. Check the files before choosing **Dismiss** or running `fld share --dismiss`.
