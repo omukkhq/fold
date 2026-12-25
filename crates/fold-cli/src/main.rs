@@ -487,7 +487,7 @@ mod tests {
             panic!("expected a parse failure, got {result:?}");
         };
         assert_eq!(error.kind(), ErrorKind::DisplayVersion);
-        assert_eq!(error.to_string().trim(), "fld 0.14.0");
+        assert_eq!(error.to_string().trim(), "fld 0.15.0");
         assert!(out.is_empty());
     }
 
