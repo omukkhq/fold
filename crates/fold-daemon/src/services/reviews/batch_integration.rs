@@ -181,8 +181,6 @@ pub(super) struct BatchHolds {
     pub ready: Vec<ReviewBatchId>,
     /// The batch that holds each member of `held` that a batch holds.
     pub by_batch: HashMap<ProposalId, ReviewBatchId>,
-    /// The places of the lane members, which hold the members behind each front.
-    pub lanes: Vec<LanePlace>,
     /// Each submitted batch whose own newest run fold could not complete on main's head, which keeps it out of `ready`, with the member the run is stored on and the run.
     pub blocked: BTreeMap<ReviewBatchId, (ProposalId, BlockedRun)>,
 }
@@ -415,11 +413,18 @@ impl ReviewService {
 
     /// The proposals that batches and lanes hold back from integrating on their own: every member of a lane behind its front, every member of an open batch, whose review is not submitted yet, and every member of a submitted batch whose turn has not ended that waits for the others or integrates with them. A submitted batch whose members all have their final state is ready for its turn, unless a member of a lane ahead of a ready member is outside the batch, or fold failed to run its checks on the same version and main, which only a caller's integrate or a move of main tries again, or the author's update or a reviewer's fix of a member that integrates runs the checks of its next version, whose end tries again.
     pub(super) async fn batch_holds(&self) -> Result<BatchHolds, ReviewError> {
+        self.batch_holds_in(&self.lane_places().await?).await
+    }
+
+    /// [`ReviewService::batch_holds`] for a caller that has read the lanes as `places`.
+    pub(super) async fn batch_holds_in(
+        &self,
+        places: &[LanePlace],
+    ) -> Result<BatchHolds, ReviewError> {
         let head = workspaces::head(self.store.read())
             .await?
             .ok_or(StoreError::Corrupt("refs.main"))?
             .number;
-        let places = self.lane_places().await?;
         let mut holds = BatchHolds::default();
         holds.held.extend(
             places
@@ -451,7 +456,7 @@ impl ReviewService {
                 continue;
             };
             // Members of one lane integrate together in one batch; a member ahead of them outside the batch goes first.
-            if group_held(&places, ready) {
+            if group_held(places, ready) {
                 continue;
             }
             // A ready member whose update or reviewer's fix runs its checks would end that run as workspace_changed; the batch takes its turn once the run ends.
@@ -481,7 +486,6 @@ impl ReviewService {
             holds.ready.push(batch);
         }
         read.commit().await.map_err(StoreError::from)?;
-        holds.lanes = places;
         Ok(holds)
     }
 

@@ -28,7 +28,7 @@ import {
   needsYouQuery,
   sessionQuery,
   threadQuery,
-  workersQuery,
+  areasQuery,
 } from "@/api/queries";
 import { HrefLink } from "@/app/HrefLink";
 import { Count } from "@/components/badge/Chip";
@@ -105,7 +105,7 @@ export function MessagesScreen({ slug, search }: MessagesScreenProps) {
   const data = withShared(listing.items, shared.data?.items);
   const now = Math.max(dataUpdatedAt, shared.dataUpdatedAt);
   const plans = useQuery(pendingPlansQuery(slug)).data;
-  const offer = mainOffer(useQuery(workersQuery(slug)));
+  const offer = mainOffer(useQuery(areasQuery(slug)));
   const [feedback, setFeedback] = useState(false);
   const [receipt, setReceipt] = useState<{
     slug: string;

@@ -35,11 +35,20 @@ function board() {
     columns: [
       {
         status: "ready",
-        cards: [{ task: "T-1", status: "ready", blocked: false }],
+        cards: [
+          { task: "T-1", kind: "proposal", status: "ready", blocked: false },
+        ],
       },
       {
         status: "in_progress",
-        cards: [{ task: "T-2", status: "in_progress", blocked: false }],
+        cards: [
+          {
+            task: "T-2",
+            kind: "proposal",
+            status: "in_progress",
+            blocked: false,
+          },
+        ],
       },
       { status: "done", cards: [] },
     ],
@@ -402,7 +411,7 @@ describe("patch rules", () => {
       slug,
       ev("task.status_changed", {
         task: "T-1",
-        data: { from: "todo", to: "done" },
+        data: { from: "review", to: "done" },
       }),
     );
     applyEvent(
@@ -427,7 +436,7 @@ describe("patch rules", () => {
       slug,
       ev("task.status_changed", {
         task: "T-1",
-        data: { from: "todo", to: "done" },
+        data: { from: "in_progress", to: "review" },
       }),
     );
     expect(client.getQueryData(keys.task(slug, "T-1"))).toBeUndefined();
@@ -826,7 +835,19 @@ describe("patch rules", () => {
       ...holding("other"),
     ];
     const cache = new QueryClient();
-    for (const key of [...holding(slug), ...others]) {
+    for (const project of [slug, "other"]) {
+      const thread = { id: "m-208", messages: [] };
+      cache.setQueryData(keys.messages(project), {
+        items: [thread],
+        more: false,
+      });
+      cache.setQueryData(keys.messagesThread(project, "m-208"), thread);
+    }
+    cache.setQueryData(keys.messagesThread(slug, "m-9"), {
+      id: "m-9",
+      messages: [],
+    });
+    for (const key of others.slice(1, -2)) {
       cache.setQueryData(key, {});
     }
     applyEvent(
@@ -893,6 +914,7 @@ describe("patch rules", () => {
   });
 
   it("refetches the agents and the workers when a worker's turn starts or ends", () => {
+    client.setQueryData(keys.agents(slug), [{ name: "web-lead" }]);
     for (const step of ["init", "result", "result_error"]) {
       invalidated = [];
       applyEvent(
@@ -975,9 +997,12 @@ describe("patch rules", () => {
     expect(client.getQueryData(keys.workspace(slug, "ws-2"))).toEqual({
       id: "ws-2",
     });
-    // The workspace diffs, picked by a predicate, and the directory listings of the live workspaces are read again.
+    // The workspace diffs, picked by a predicate, the directory listings of the live workspaces and the areas are read again.
+    const areas = JSON.stringify(keys.areas(slug));
     expect(
-      invalidated.every((key) => key === undefined || key.includes('"tree"')),
+      invalidated.every(
+        (key) => key === undefined || key === areas || key.includes('"tree"'),
+      ),
     ).toBe(true);
   });
 });
@@ -1001,11 +1026,10 @@ describe("invalidation rules", () => {
     }
   });
 
-  it("refreshes the revisions, proposals and tasks when a Git commit is written", () => {
+  it("refreshes the revisions and tasks when a Git commit is written", () => {
     applyEvent(client, slug, ev("git.committed", { revision: "r8" }));
     expect(hit(keys.repository(slug))).toBe(true);
     expect(hit(keys.git(slug))).toBe(true);
-    expect(hit(keys.proposals(slug))).toBe(true);
     expect(hit(keys.tasks(slug))).toBe(true);
   });
 
@@ -1357,7 +1381,7 @@ describe("invalidation rules", () => {
     }
   });
 
-  it("refreshes the agents and the workers, whose workspaces name the run that goes, when a check run starts or ends", () => {
+  it("refreshes the agents, whose workspaces name the run that goes, and the board when a check run starts or ends", () => {
     for (const type of ["checks.started", "checks.finished"]) {
       invalidated = [];
       applyEvent(
@@ -1366,7 +1390,6 @@ describe("invalidation rules", () => {
         ev(type, { task: "T-2", workspace: "ws-6", data: { run: "cr-4" } }),
       );
       expect(hit(keys.agents(slug)), type).toBe(true);
-      expect(hit(keys.workers(slug)), type).toBe(true);
       expect(hit(keys.board(slug)), type).toBe(true);
     }
   });
@@ -1460,7 +1483,6 @@ describe("invalidation rules", () => {
       ev("task.updated", { task: "T-3", data: { fields: ["model"] } }),
     );
     expect(refreshes(keys.task(slug, "T-3"))).toBe(true);
-    expect(refreshes(keys.board(slug))).toBe(true);
   });
 
   it("reads the task list again when a task is created, changed, archived, held or marked", () => {
@@ -2002,6 +2024,7 @@ describe("patchBoard", () => {
     const next = patchBoard(board(), "T-1", { blocked: true });
     expect(next?.columns[0]?.cards[0]).toEqual({
       task: "T-1",
+      kind: "proposal",
       status: "ready",
       blocked: true,
     });

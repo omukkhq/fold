@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronDown, X } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 import type { BoardLabel } from "@/api/board";
-import { workersQuery } from "@/api/queries";
+import { areasQuery } from "@/api/queries";
 import { labelsQuery } from "@/api/tasks";
 import { IconButton } from "@/components/button/Button";
 import { controlClasses, SENTENCE_HINT } from "@/components/form/Field";
@@ -29,27 +29,27 @@ const FIELD_LABEL =
   "font-title text-13 leading-tight font-semibold text-text-2";
 const FIELD_HINT = SENTENCE_HINT;
 
-/** The project's areas, with the built-in area Main first, and its labels. The areas are null until the worker list is read; a refused read leaves them empty, so every label counts as one that is no area, and sets `failed`. */
+/** The project's areas, with the built-in area Main first, and its labels. The areas are null until their read ends; a refused read leaves them empty, so every label counts as one that is no area, and sets `failed`. */
 export function useAreas(slug: string): {
   areas: AreaRef[] | null;
   labels: BoardLabel[];
   failed: boolean;
   retry: () => void;
 } {
-  const workers = useQuery(workersQuery(slug));
+  const list = useQuery(areasQuery(slug));
   const labels = useQuery(labelsQuery(slug));
-  const failed = workers.data === undefined && workers.isError;
+  const failed = list.data === undefined && list.isError;
   return {
     areas:
-      workers.data === undefined
+      list.data === undefined
         ? failed
           ? []
           : null
-        : withMainArea(workers.data.areas, workers.data.main_label),
+        : withMainArea(list.data.areas, list.data.main_label),
     labels: labels.data ?? [],
     failed,
     retry: () => {
-      void workers.refetch();
+      void list.refetch();
     },
   };
 }

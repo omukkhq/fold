@@ -46,7 +46,7 @@ async function setup(
   queryClient.setQueryData(pendingPlansQuery("demo").queryKey, []);
   if (supervised !== undefined) {
     queryClient.setQueryData(
-      keys.workers("demo"),
+      keys.areas("demo"),
       workerList({ main_supervised: supervised }),
     );
   }

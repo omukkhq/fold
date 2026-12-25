@@ -9,7 +9,7 @@ import type {
   ReviewScopeRule,
   Verdict,
 } from "@/api/proposals";
-import type { WorkerList } from "@/api/workers";
+import type { AreaList } from "@/api/queries";
 import {
   laneFailure,
   laneFailureLine,
@@ -399,7 +399,7 @@ export function evidenceLines(
 
 /** The area of the worker that wrote the proposal; null for a worker fold does not run, or one outside every area. */
 export function authorArea(
-  list: Pick<WorkerList, "workers"> | undefined,
+  list: Pick<AreaList, "workers"> | undefined,
   author: string,
 ): string | null {
   return list?.workers.find((w) => w.name === author)?.area ?? null;

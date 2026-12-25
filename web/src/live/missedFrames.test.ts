@@ -79,6 +79,7 @@ describe("a snapshot after a reconnect", () => {
   });
 
   it("reads again the same message reads as a message_pushed frame, for every thread", () => {
+    // An answer without threads proves nothing, so the frame reads it again.
     const reads = [
       keys.messages(slug),
       keys.messagesThread(slug, "m-1"),
@@ -121,9 +122,12 @@ describe("a snapshot after a reconnect", () => {
     });
     invalidateMissedReads(client, slug);
     await vi.waitFor(() => {
+      expect(reads).toBe(2);
       expect(client.isFetching()).toBe(0);
     });
-    expect(reads).toBe(2);
+    expect(client.getQueryState(keys.needsYou(slug))?.isInvalidated).toBe(
+      false,
+    );
     off();
   });
 });

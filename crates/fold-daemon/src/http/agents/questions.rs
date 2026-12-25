@@ -1,7 +1,11 @@
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, State};
+use axum::http::HeaderValue;
+use axum::http::header::CONTENT_TYPE;
+use axum::response::IntoResponse;
 use fold_core::roles::PermissionBehavior;
-use fold_core::{FoldError, PermissionQuestionId};
+use fold_core::{FoldError, PermissionQuestionId, codes};
 use fold_store::agents::QuestionRow;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -658,14 +662,28 @@ pub async fn answer_worker_question(
 pub async fn list_needs_you(
     State(state): State<AppState>,
     project: Project,
-) -> Result<Json<NeedsYouList>, ApiError> {
-    let items = project.0.needs_you(state.projects.notify()).await?;
-    let people = by_person(&items, project.0.clock.now())
-        .into_iter()
-        .map(Into::into)
-        .collect();
-    Ok(Json(NeedsYouList {
-        items: items.into_iter().map(Into::into).collect(),
-        people,
-    }))
+) -> Result<impl IntoResponse, ApiError> {
+    let read = project.0.needs_you(state.projects.notify()).await?;
+    let body = read
+        .body
+        .get_or_try_init(async || needs_you_body(&read.items, project.0.clock.now()))
+        .await?;
+    Ok((
+        [(CONTENT_TYPE, HeaderValue::from_static("application/json"))],
+        body.clone(),
+    ))
+}
+
+fn needs_you_body(items: &[NeedsYouItem], now: fold_core::Timestamp) -> Result<Bytes, FoldError> {
+    serde_json::to_vec(&NeedsYouList {
+        items: items.iter().cloned().map(Into::into).collect(),
+        people: by_person(items, now).into_iter().map(Into::into).collect(),
+    })
+    .map(Bytes::from)
+    .map_err(|_| {
+        FoldError::new(
+            codes::INTERNAL_ERROR,
+            "the Needs you list did not serialise",
+        )
+    })
 }

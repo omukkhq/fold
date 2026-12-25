@@ -30,7 +30,7 @@ use fold_vcs::watch::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::mpsc::error::TrySendError;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use utoipa::ToSchema;
 
@@ -44,6 +44,11 @@ const LINE_CACHE_PAIRS: usize = 4096;
 
 /// The persisted summary columns of a workspace change at most this often.
 pub const TOUCH_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How many rescans that only the timer asks for run at once in the whole daemon. Two workspaces due within the same late tick scan at the same tick from then on, so sooner or later every workspace of a project is due at once. As many threads as there are workspaces then compete for the locks of the allocator and the kernel, which costs many times the work itself, and for the processors the requests need. Two at a time read the workspaces of a busy project in a fraction of a second, and one slow workspace does not hold up the others.
+const TIMER_SCANS: usize = 2;
+
+static TIMER_SCAN_TURNS: Semaphore = Semaphore::const_new(TIMER_SCANS);
 
 /// How many workspaces get their watch and first scan in one group when a project opens.
 pub const DEFAULT_WATCH_GROUP: usize = 4;
@@ -1802,6 +1807,19 @@ struct Round {
 }
 
 impl Round {
+    /// Whether nothing but the clock asked for this round.
+    fn only_ticks(&self) -> bool {
+        self.tick
+            && !self.full
+            && self.paths.is_empty()
+            && self.watch == WatchChanges::default()
+            && !self.missing
+            && self.rebase.is_none()
+            && self.version.is_none()
+            && self.answers.is_empty()
+            && !self.stop
+    }
+
     fn take(&mut self, command: Command) {
         match command {
             Command::Paths(paths) => self.paths.extend(paths),
@@ -1902,6 +1920,7 @@ impl Pipeline {
                 round.take(command);
             }
             overflow.take_into(&mut round);
+            let _turn = self.timer_turn(&mut round, &mut commands).await;
             if round.stop {
                 for answer in round.answers {
                     let _ = answer.send(Err(not_attached(self.workspace)));
@@ -1912,6 +1931,28 @@ impl Pipeline {
             }
             self.handle(round).await;
         }
+    }
+
+    /// Waits for one of the [`TIMER_SCANS`] turns when the round is a full rescan that only the clock asked for, and gives the turn to hold until the round is handled. A command that comes in the meantime joins the round, and any but a tick ends the wait, so a change, a read or a stop never waits for the timer scans of other workspaces.
+    async fn timer_turn(
+        &self,
+        round: &mut Round,
+        commands: &mut mpsc::Receiver<Command>,
+    ) -> Option<SemaphorePermit<'static>> {
+        while round.only_ticks() && self.rescan_due(self.clock.now()) {
+            tokio::select! {
+                biased;
+                turn = TIMER_SCAN_TURNS.acquire() => return turn.ok(),
+                command = commands.recv() => round.take(command?),
+            }
+        }
+        None
+    }
+
+    fn rescan_due(&self, now: Timestamp) -> bool {
+        self.last_full
+            .checked_add(self.config.rescan)
+            .is_some_and(|due| now >= due)
     }
 
     async fn handle(&mut self, mut round: Round) {
@@ -1937,11 +1978,7 @@ impl Pipeline {
             self.seed.version.clone_from(&trees);
             self.reversioned = Some(trees);
         }
-        let due = self
-            .last_full
-            .checked_add(self.config.rescan)
-            .is_some_and(|due| now >= due);
-        if round.tick && due {
+        if round.tick && self.rescan_due(now) {
             round.full = true;
         }
         if round.full || !round.paths.is_empty() {
@@ -2688,6 +2725,105 @@ mod tests {
     /// A rescan queues behind the watch events sent before it, so once it answers the pipeline has handled them.
     async fn settle(live: &LiveState, workspace: WorkspaceId) {
         live.rescan(workspace).await.unwrap();
+    }
+
+    /// Ticks `live` and returns once the pipeline of `workspace` took the tick. It takes a tick only between two rounds or while it waits for its turn, so the round of an earlier tick is over or waits by then.
+    async fn tick_taken(live: &LiveState, workspace: WorkspaceId) {
+        let sender = live.shared.sender(workspace).unwrap();
+        assert_eq!(live.tick(), 1);
+        eventually(WAIT, async || {
+            if sender.capacity() == sender.max_capacity() {
+                Ok(())
+            } else {
+                Err("the tick is still queued")
+            }
+        })
+        .await;
+    }
+
+    /// Moves the project's clock to the next timer rescan of a workspace scanned now.
+    fn rescan_falls_due(project: &TestProject) {
+        project
+            .clock()
+            .advance(LiveConfig::from_project(&ProjectConfig::default()).rescan)
+            .unwrap();
+    }
+
+    fn paths_of(live: &LiveState, workspace: WorkspaceId) -> Vec<String> {
+        let state = live.get(workspace).unwrap();
+        state
+            .view
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_timer_scan_waits_for_its_turn_and_nothing_else_does() {
+        let (project, live, workspace) = attached().await;
+        let root = project.paths().root().join("main-ws");
+        let turns = TIMER_SCAN_TURNS
+            .acquire_many(u32::try_from(TIMER_SCANS).unwrap())
+            .await
+            .unwrap();
+
+        std::fs::write(root.join("a"), b"a").unwrap();
+        rescan_falls_due(&project);
+        tick_taken(&live, workspace).await;
+        tick_taken(&live, workspace).await;
+        assert!(
+            paths_of(&live, workspace).is_empty(),
+            "every turn is taken, so the timer scan waits"
+        );
+
+        // The rescan is still due, so without the early end the read would wait for a turn.
+        let read = tokio::time::timeout(WAIT, live.rescan(workspace))
+            .await
+            .expect("a read never waits for a turn")
+            .unwrap();
+        assert_eq!(read.view.files.len(), 1);
+
+        std::fs::write(root.join("b"), b"b").unwrap();
+        rescan_falls_due(&project);
+        tick_taken(&live, workspace).await;
+        send(
+            &live,
+            WatchEvent::Changed {
+                workspace,
+                paths: vec![RepoPath::parse(b"b").unwrap()],
+            },
+        );
+        eventually(WAIT, async || match paths_of(&live, workspace) {
+            paths if paths == ["a", "b"] => Ok(()),
+            paths => Err(paths),
+        })
+        .await;
+
+        std::fs::write(root.join("c"), b"c").unwrap();
+        rescan_falls_due(&project);
+        tick_taken(&live, workspace).await;
+        drop(turns);
+        eventually(WAIT, async || match paths_of(&live, workspace) {
+            paths if paths == ["a", "b", "c"] => Ok(()),
+            paths => Err(paths),
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_workspace_that_waits_for_its_turn_still_detaches() {
+        let (project, live, workspace) = attached().await;
+        let _turns = TIMER_SCAN_TURNS
+            .acquire_many(u32::try_from(TIMER_SCANS).unwrap())
+            .await
+            .unwrap();
+        rescan_falls_due(&project);
+        tick_taken(&live, workspace).await;
+        tokio::time::timeout(WAIT, live.detach(workspace))
+            .await
+            .expect("a stop never waits for a turn");
+        assert!(live.get(workspace).is_none());
     }
 
     #[tokio::test]

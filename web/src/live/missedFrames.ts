@@ -11,18 +11,13 @@ import { invalidateLive } from "./readLimit";
 type LiveOnlyKind = Exclude<EventEnvelope["kind"], "event" | "snapshot">;
 
 /**
- * The reads behind the delivery lines of the Messages screen, which a `message_pushed` frame leaves stale: the chat list and `thread` read on its own, or every thread without one. The chat list can hold any thread. Its filter is exact because its key is the prefix of every other messages read.
+ * The reads behind the delivery lines of the Messages screen, which a `message_pushed` frame leaves stale when they hold its thread: the chat lists and every thread read on its own. The filter of the list is exact because its key is the prefix of every other messages read.
  */
-export function deliveryReads(slug: string, thread?: string): QueryFilters[] {
+export function deliveryReads(slug: string): QueryFilters[] {
   return [
     { queryKey: keys.messages(slug), exact: true },
     { queryKey: keys.mainThreads(slug) },
-    {
-      queryKey:
-        thread === undefined
-          ? keys.messagesThreads(slug)
-          : keys.messagesThread(slug, thread),
-    },
+    { queryKey: keys.messagesThreads(slug) },
   ];
 }
 

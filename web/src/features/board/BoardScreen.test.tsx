@@ -191,7 +191,7 @@ function setup(
   });
   if (data) {
     client.setQueryData(keys.board("demo"), data);
-    client.setQueryData(keys.workers("demo"), demoWorkers());
+    client.setQueryData(keys.areas("demo"), demoWorkers());
   }
   const router = makeRouter(path);
   render(
@@ -1137,9 +1137,9 @@ describe("BoardScreen", () => {
     });
     // A failed read after the owners arrived keeps them, so the filter still tells the lead's tasks and no banner shows.
     daemon.on("GET /api/v1/projects/:slug/workers", refuse(500, "internal"));
-    await act(() => client.refetchQueries({ queryKey: keys.workers("demo") }));
+    await act(() => client.refetchQueries({ queryKey: keys.areas("demo") }));
     await waitFor(() => {
-      expect(client.getQueryState(keys.workers("demo"))?.status).toBe("error");
+      expect(client.getQueryState(keys.areas("demo"))?.status).toBe("error");
     });
     expect(screen.queryByText("The owners could not load.")).toBeNull();
     expect(tasksIn("To do")).toEqual(["T-6"]);

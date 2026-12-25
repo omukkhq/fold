@@ -1,5 +1,5 @@
 import type { BoardCard } from "@/api/board";
-import type { WorkerList } from "@/api/workers";
+import type { AreaList } from "@/api/queries";
 
 /** The owner key of the human tasks. */
 export const HUMAN_OWNER = "human";
@@ -19,7 +19,7 @@ export interface OwnerOption {
   hint?: string;
 }
 
-/** What tells a card's owner, read from the workers answer. */
+/** What tells a card's owner, read from the areas. */
 export interface Owners {
   mainLabel: string;
   /** Each area's task label, by area name. */
@@ -31,7 +31,7 @@ export interface Owners {
  * Human, Main agent and one entry per area, in the answer's name order. There is no entry for the review lead: the Review column shows the reviews.
  * An area whose lead has not started yet is named by its area, so its tasks stay reachable.
  */
-export function ownersOf(list: WorkerList): Owners {
+export function ownersOf(list: Pick<AreaList, "areas" | "main_label">): Owners {
   const areaLabels = new Map<string, string>();
   const options: OwnerOption[] = [
     { key: HUMAN_OWNER, label: "Human" },

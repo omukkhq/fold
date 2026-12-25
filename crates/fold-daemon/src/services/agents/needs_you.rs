@@ -249,7 +249,7 @@ impl NeedsYouKind {
 }
 
 /// The main agent's list of `items`: one row for each thing a human does, open questions first, then the other items, then the holds, each group oldest first. A held human task shows only as its hold, and a stalled worker whose claim went stale only as the stale claim, because the human does one thing for both.
-pub fn for_the_main_agent(items: Vec<NeedsYouItem>) -> Vec<NeedsYouItem> {
+pub fn for_the_main_agent(items: &[NeedsYouItem]) -> Vec<NeedsYouItem> {
     let held: BTreeSet<TaskId> = items
         .iter()
         .filter(|item| item.kind == NeedsYouKind::Hold)
@@ -262,7 +262,7 @@ pub fn for_the_main_agent(items: Vec<NeedsYouItem>) -> Vec<NeedsYouItem> {
         .collect();
     let mut seen = BTreeSet::new();
     let mut kept: Vec<NeedsYouItem> = items
-        .into_iter()
+        .iter()
         .filter(|item| match item.kind {
             NeedsYouKind::HumanTask => item.task.is_none_or(|task| !held.contains(&task)),
             NeedsYouKind::WorkerStalled => item
@@ -272,6 +272,7 @@ pub fn for_the_main_agent(items: Vec<NeedsYouItem>) -> Vec<NeedsYouItem> {
             _ => true,
         })
         .filter(|item| seen.insert(row_key(item)))
+        .cloned()
         .collect();
     kept.sort_by_key(|item| (item.kind.group(), item.since));
     kept
@@ -1515,13 +1516,13 @@ mod tests {
 
     #[test]
     fn the_main_agent_sees_questions_first_then_the_rest_then_the_holds() {
-        let items = vec![
+        let items = [
             on_task(NeedsYouKind::Hold, 1, 4),
             on_task(NeedsYouKind::HumanReview, 2, 5),
             question(3, 9, 6),
             question(4, 10, 6),
         ];
-        let listed = for_the_main_agent(items);
+        let listed = for_the_main_agent(&items);
         assert_eq!(
             kinds(&listed),
             [
@@ -1545,7 +1546,7 @@ mod tests {
         stalled.agent = Some(agent.clone());
         let mut stale = on_task(NeedsYouKind::StaleClaim, 2, 3);
         stale.agent = Some(agent);
-        let items = vec![
+        let items = [
             on_task(NeedsYouKind::HumanTask, 1, 7),
             on_task(NeedsYouKind::Hold, 2, 7),
             on_task(NeedsYouKind::HumanTask, 3, 8),
@@ -1553,7 +1554,7 @@ mod tests {
             stalled,
             stale,
         ];
-        let listed = for_the_main_agent(items);
+        let listed = for_the_main_agent(&items);
         assert_eq!(
             kinds(&listed),
             [
@@ -1573,7 +1574,7 @@ mod tests {
         let mut lone = NeedsYouItem::new(NeedsYouKind::WorkerStalled, at(1));
         lone.agent = Some(AgentName::parse("web").unwrap());
         assert_eq!(
-            kinds(&for_the_main_agent(vec![lone])),
+            kinds(&for_the_main_agent(&[lone])),
             [NeedsYouKind::WorkerStalled]
         );
     }

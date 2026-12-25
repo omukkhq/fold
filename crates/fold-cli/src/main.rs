@@ -32,6 +32,10 @@ use std::path::Path;
 
 use clap::{Parser, Subcommand};
 
+/// The release is a static musl binary, and musl's own allocator holds one lock for every thread, so parallel requests wait on each other.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Parser)]
 #[command(name = "fld", version)]
 struct Cli {
@@ -422,6 +426,8 @@ fn failure_message(error: &(impl Coded + 'static)) -> anyhow::Error {
 }
 
 fn main() -> anyhow::Result<()> {
+    // By default mimalloc keeps freed memory for a time and gives it back only when a thread allocates again, so an idle daemon would hold what its last burst of requests used.
+    mimalloc::option_set(mimalloc::sys::mi_option_purge_delay, 0);
     omp_main::restore_host_dirs();
     // Not locked here: `fld mcp` writes stdout from a tokio blocking thread, which would wait forever for a lock that this thread holds.
     match run(std::env::args_os(), &mut io::stdout()) {
@@ -481,7 +487,7 @@ mod tests {
             panic!("expected a parse failure, got {result:?}");
         };
         assert_eq!(error.kind(), ErrorKind::DisplayVersion);
-        assert_eq!(error.to_string().trim(), "fld 0.14.0");
+        assert_eq!(error.to_string().trim(), "fld 0.15.0");
         assert!(out.is_empty());
     }
 

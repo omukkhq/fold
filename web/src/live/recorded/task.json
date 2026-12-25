@@ -1,0 +1,1000 @@
+[
+  [
+    0,
+    {
+      "kind": "event",
+      "type": "task.created",
+      "actor": "main",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "labels": ["frontend"]
+      }
+    }
+  ],
+  [
+    0,
+    {
+      "kind": "event",
+      "type": "task.human_review_set",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "reviewer": null,
+        "reason": "the project setting human_review_all marks every proposal task",
+        "set_by": "fold"
+      }
+    }
+  ],
+  [
+    0,
+    {
+      "kind": "event",
+      "type": "task.status_changed",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "from": "backlog",
+        "to": "todo"
+      }
+    }
+  ],
+  [
+    4000,
+    {
+      "kind": "event",
+      "type": "task.updated",
+      "actor": "frontend-lead",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "fields": ["description"],
+        "labels_added": []
+      }
+    }
+  ],
+  [
+    8000,
+    {
+      "kind": "event",
+      "type": "agent.registered",
+      "actor": "frontend-worker-1",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "frontend-worker-1"
+      }
+    }
+  ],
+  [
+    8000,
+    {
+      "kind": "event",
+      "type": "worker.registered",
+      "actor": "frontend-worker-1",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "frontend-worker-1",
+        "worker": "frontend-worker-1"
+      }
+    }
+  ],
+  [
+    8000,
+    {
+      "kind": "event",
+      "type": "worker.started",
+      "actor": "frontend-lead",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "frontend-worker-1",
+        "role": "task_worker",
+        "area": "frontend",
+        "tasks": ["T-1"],
+        "proposals": [],
+        "plan": null,
+        "model": "opus"
+      }
+    }
+  ],
+  [
+    8000,
+    {
+      "kind": "event",
+      "type": "claim.acquired",
+      "actor": "frontend-worker-1",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "kind": "implementation",
+        "worker": "frontend-worker-1"
+      }
+    }
+  ],
+  [
+    8130,
+    {
+      "kind": "event",
+      "type": "worker.route_bound",
+      "actor": "fold",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "frontend-worker-1",
+        "role": "task_worker",
+        "runtime": "claude",
+        "account": "default",
+        "fresh_session": true
+      }
+    }
+  ],
+  [
+    8400,
+    {
+      "kind": "worker_output",
+      "agent": "frontend-worker-1",
+      "step": "init",
+      "tool": null,
+      "text_length": null
+    }
+  ],
+  [
+    8560,
+    {
+      "kind": "event",
+      "type": "session.started",
+      "actor": "frontend-worker-1",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "frontend-worker-1",
+        "pid": 4100
+      }
+    }
+  ],
+  [
+    8560,
+    {
+      "kind": "agent_presence_changed",
+      "agent": "frontend-worker-1",
+      "presence": "active"
+    }
+  ],
+  [
+    10700,
+    {
+      "kind": "event",
+      "type": "workspace.created",
+      "actor": "frontend-worker-1",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": "ws-1",
+      "revision": "r1",
+      "data": {
+        "path": ".fold/ws/t-1",
+        "worker": "frontend-worker-1"
+      }
+    }
+  ],
+  [
+    10700,
+    {
+      "kind": "event",
+      "type": "task.status_changed",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "from": "todo",
+        "to": "in_progress"
+      }
+    }
+  ],
+  [
+    60000,
+    {
+      "kind": "event",
+      "type": "message.sent",
+      "actor": "frontend-worker-1",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "message": "m-1",
+        "thread": "m-1",
+        "reply_to": null,
+        "recipients": ["frontend-lead"]
+      }
+    }
+  ],
+  [
+    60300,
+    {
+      "kind": "message_pushed",
+      "message": "m-1",
+      "thread": "m-1",
+      "agent": "frontend-lead"
+    }
+  ],
+  [
+    75000,
+    {
+      "kind": "event",
+      "type": "message.sent",
+      "actor": "frontend-lead",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "message": "m-2",
+        "thread": "m-1",
+        "reply_to": "m-1",
+        "recipients": ["frontend-worker-1"]
+      }
+    }
+  ],
+  [
+    75300,
+    {
+      "kind": "message_pushed",
+      "message": "m-2",
+      "thread": "m-1",
+      "agent": "frontend-worker-1"
+    }
+  ],
+  [
+    76000,
+    {
+      "kind": "event",
+      "type": "message.acknowledged",
+      "actor": "frontend-worker-1",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "ids": ["m-2"]
+      }
+    }
+  ],
+  [
+    100000,
+    {
+      "kind": "event",
+      "type": "message.sent",
+      "actor": "frontend-worker-1",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "message": "m-3",
+        "thread": "m-3",
+        "reply_to": null,
+        "recipients": ["human:ana"]
+      }
+    }
+  ],
+  [
+    160000,
+    {
+      "kind": "event",
+      "type": "message.sent",
+      "actor": "human:ana",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "message": "m-4",
+        "thread": "m-3",
+        "reply_to": "m-3",
+        "recipients": ["frontend-worker-1"],
+        "answered": ["m-3"]
+      }
+    }
+  ],
+  [
+    239000,
+    {
+      "kind": "event",
+      "type": "checks.started",
+      "actor": "frontend-worker-1",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": "ws-1",
+      "revision": "r1",
+      "data": {
+        "run": "cr-1",
+        "stage": "proposal",
+        "purpose": "check"
+      }
+    }
+  ],
+  [
+    362000,
+    {
+      "kind": "event",
+      "type": "checkpoint.recorded",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": "ws-1",
+      "revision": "r1",
+      "data": {
+        "checkpoint": "ck-1",
+        "kind": "auto",
+        "reason": "quiet"
+      }
+    }
+  ],
+  [
+    365000,
+    {
+      "kind": "event",
+      "type": "checks.finished",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": "ws-1",
+      "revision": "r1",
+      "data": {
+        "run": "cr-1",
+        "stage": "proposal",
+        "purpose": "check",
+        "state": "passed",
+        "reason": null,
+        "version": null
+      }
+    }
+  ],
+  [
+    365000,
+    {
+      "kind": "event",
+      "type": "message.sent",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "message": "m-5",
+        "thread": "m-5",
+        "reply_to": null,
+        "recipients": ["frontend-worker-1"]
+      }
+    }
+  ],
+  [
+    377000,
+    {
+      "kind": "event",
+      "type": "changeset.recorded",
+      "actor": "frontend-worker-1",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": "ws-1",
+      "revision": "r1",
+      "data": {
+        "changeset": "C-1",
+        "files": 1
+      }
+    }
+  ],
+  [
+    377000,
+    {
+      "kind": "event",
+      "type": "proposal.opened",
+      "actor": "frontend-worker-1",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": "ws-1",
+      "revision": "r1",
+      "data": {
+        "version": 1,
+        "changeset": "C-1",
+        "author": "frontend-worker-1"
+      }
+    }
+  ],
+  [
+    377000,
+    {
+      "kind": "event",
+      "type": "task.status_changed",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "from": "in_progress",
+        "to": "review"
+      }
+    }
+  ],
+  [
+    379500,
+    {
+      "kind": "event",
+      "type": "message.sent",
+      "actor": "frontend-worker-1",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "message": "m-6",
+        "thread": "m-6",
+        "reply_to": null,
+        "recipients": ["frontend-lead"]
+      }
+    }
+  ],
+  [
+    382500,
+    {
+      "kind": "worker_output",
+      "agent": "frontend-worker-1",
+      "step": "result",
+      "tool": null,
+      "text_length": null
+    }
+  ],
+  [
+    382620,
+    {
+      "kind": "event",
+      "type": "session.ended",
+      "actor": "frontend-worker-1",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "frontend-worker-1"
+      }
+    }
+  ],
+  [
+    382920,
+    {
+      "kind": "event",
+      "type": "worker.stopped",
+      "actor": "fold",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "frontend-worker-1",
+        "role": "task_worker",
+        "area": "frontend",
+        "exit_code": 0,
+        "turns": 1
+      }
+    }
+  ],
+  [
+    391700,
+    {
+      "kind": "event",
+      "type": "agent.registered",
+      "actor": "reviewer-1",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "reviewer-1"
+      }
+    }
+  ],
+  [
+    391700,
+    {
+      "kind": "event",
+      "type": "worker.registered",
+      "actor": "reviewer-1",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "reviewer-1",
+        "worker": "reviewer-1"
+      }
+    }
+  ],
+  [
+    391700,
+    {
+      "kind": "event",
+      "type": "worker.started",
+      "actor": "review-lead",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "reviewer-1",
+        "role": "reviewer",
+        "area": null,
+        "tasks": [],
+        "proposals": ["P-1"],
+        "plan": null,
+        "model": "opus"
+      }
+    }
+  ],
+  [
+    391700,
+    {
+      "kind": "event",
+      "type": "claim.acquired",
+      "actor": "reviewer-1",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "kind": "review",
+        "proposal": "P-1",
+        "worker": "reviewer-1"
+      }
+    }
+  ],
+  [
+    391790,
+    {
+      "kind": "event",
+      "type": "worker.route_bound",
+      "actor": "fold",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "reviewer-1",
+        "role": "reviewer",
+        "runtime": "claude",
+        "account": "default",
+        "fresh_session": true
+      }
+    }
+  ],
+  [
+    391900,
+    {
+      "kind": "worker_output",
+      "agent": "reviewer-1",
+      "step": "init",
+      "tool": null,
+      "text_length": null
+    }
+  ],
+  [
+    392180,
+    {
+      "kind": "event",
+      "type": "session.started",
+      "actor": "reviewer-1",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "reviewer-1",
+        "pid": 4200
+      }
+    }
+  ],
+  [
+    392180,
+    {
+      "kind": "agent_presence_changed",
+      "agent": "reviewer-1",
+      "presence": "active"
+    }
+  ],
+  [
+    397300,
+    {
+      "kind": "event",
+      "type": "workspace.created",
+      "actor": "reviewer-1",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": "ws-2",
+      "revision": "r1",
+      "data": {
+        "kind": "review",
+        "path": ".fold/ws/review-p-1",
+        "worker": "reviewer-1",
+        "version": 1
+      }
+    }
+  ],
+  [
+    480000,
+    {
+      "kind": "event",
+      "type": "checks.started",
+      "actor": "reviewer-1",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": "ws-2",
+      "revision": "r1",
+      "data": {
+        "run": "cr-2",
+        "stage": "proposal",
+        "purpose": "review_fix"
+      }
+    }
+  ],
+  [
+    560000,
+    {
+      "kind": "event",
+      "type": "checks.finished",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": "ws-2",
+      "revision": "r1",
+      "data": {
+        "run": "cr-2",
+        "stage": "proposal",
+        "purpose": "review_fix",
+        "state": "passed",
+        "reason": null,
+        "version": null
+      }
+    }
+  ],
+  [
+    560080,
+    {
+      "kind": "event",
+      "type": "changeset.recorded",
+      "actor": "reviewer-1",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": "ws-1",
+      "revision": "r1",
+      "data": {
+        "changeset": "C-2",
+        "files": 1
+      }
+    }
+  ],
+  [
+    560080,
+    {
+      "kind": "event",
+      "type": "proposal.reviewer_fixed",
+      "actor": "reviewer-1",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": "ws-1",
+      "revision": "r1",
+      "data": {
+        "version": 2,
+        "from_version": 1,
+        "changeset": "C-2",
+        "checkpoint": "ck-1",
+        "checkout": "ws-2",
+        "files": 1
+      }
+    }
+  ],
+  [
+    694600,
+    {
+      "kind": "event",
+      "type": "review.submitted",
+      "actor": "reviewer-1",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "verdict": "approve",
+        "version": 2,
+        "comments": 0
+      }
+    }
+  ],
+  [
+    697500,
+    {
+      "kind": "worker_output",
+      "agent": "reviewer-1",
+      "step": "result",
+      "tool": null,
+      "text_length": null
+    }
+  ],
+  [
+    697700,
+    {
+      "kind": "event",
+      "type": "session.ended",
+      "actor": "reviewer-1",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "reviewer-1"
+      }
+    }
+  ],
+  [
+    698000,
+    {
+      "kind": "event",
+      "type": "worker.stopped",
+      "actor": "fold",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "agent": "reviewer-1",
+        "role": "reviewer",
+        "area": null,
+        "exit_code": 0,
+        "turns": 1
+      }
+    }
+  ],
+  [
+    1876000,
+    {
+      "kind": "event",
+      "type": "review.submitted",
+      "actor": "human:ana",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "verdict": "approve",
+        "version": 2,
+        "comments": 0
+      }
+    }
+  ],
+  [
+    1906000,
+    {
+      "kind": "event",
+      "type": "checks.started",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": null,
+      "revision": "r1",
+      "data": {
+        "run": "cr-3",
+        "stage": "integration",
+        "purpose": "integrate",
+        "version": 2
+      }
+    }
+  ],
+  [
+    2020000,
+    {
+      "kind": "event",
+      "type": "checks.finished",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": null,
+      "revision": "r1",
+      "data": {
+        "run": "cr-3",
+        "stage": "integration",
+        "purpose": "integrate",
+        "state": "passed",
+        "reason": null,
+        "version": 2
+      }
+    }
+  ],
+  [
+    2020000,
+    {
+      "kind": "event",
+      "type": "integration.succeeded",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": null,
+      "revision": "r2",
+      "data": {
+        "integration": "i-1",
+        "kind": "proposal",
+        "version": 2
+      }
+    }
+  ],
+  [
+    2020000,
+    {
+      "kind": "event",
+      "type": "main.advanced",
+      "actor": "fold",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": "r2",
+      "data": {
+        "revision": "r2",
+        "previous": "r1"
+      }
+    }
+  ],
+  [
+    2020000,
+    {
+      "kind": "event",
+      "type": "proposal.integrated",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": null,
+      "revision": "r2",
+      "data": {
+        "version": 2,
+        "integration": "i-1"
+      }
+    }
+  ],
+  [
+    2020000,
+    {
+      "kind": "event",
+      "type": "claim.released",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "kind": "review",
+        "proposal": "P-1",
+        "worker": "reviewer-1",
+        "reason": "integrated"
+      }
+    }
+  ],
+  [
+    2020000,
+    {
+      "kind": "event",
+      "type": "workspace.archived",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": "ws-2",
+      "revision": null,
+      "data": {
+        "reason": "integrated"
+      }
+    }
+  ],
+  [
+    2020000,
+    {
+      "kind": "event",
+      "type": "workspace.archived",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": "ws-1",
+      "revision": null,
+      "data": {
+        "reason": "integrated"
+      }
+    }
+  ],
+  [
+    2020000,
+    {
+      "kind": "event",
+      "type": "claim.released",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "kind": "implementation",
+        "worker": "frontend-worker-1",
+        "reason": "integrated"
+      }
+    }
+  ],
+  [
+    2020000,
+    {
+      "kind": "event",
+      "type": "task.status_changed",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": null,
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "from": "review",
+        "to": "done"
+      }
+    }
+  ],
+  [
+    2020000,
+    {
+      "kind": "event",
+      "type": "message.sent",
+      "actor": "fold",
+      "task": "T-1",
+      "proposal": "P-1",
+      "workspace": null,
+      "revision": null,
+      "data": {
+        "message": "m-7",
+        "thread": "m-7",
+        "reply_to": null,
+        "recipients": ["frontend-worker-1", "reviewer-1"]
+      }
+    }
+  ],
+  [
+    2020220,
+    {
+      "kind": "event",
+      "type": "git.committed",
+      "actor": "fold",
+      "task": null,
+      "proposal": null,
+      "workspace": null,
+      "revision": "r2",
+      "data": {
+        "commit": "9f2c4e1a7b3d5f6e8a0c2b4d6f8e0a1c3b5d7f9e"
+      }
+    }
+  ]
+]

@@ -186,6 +186,8 @@ export const keys = {
     [slug, "workspace", workspace, "tree"] as const,
   workspaceLiveAll: (slug: string) => [slug, "workspace-live"] as const,
   workers: (slug: string) => [slug, "workers"] as const,
+  /** Outside the workers prefix: the turns of the workers change no area. */
+  areas: (slug: string) => [slug, "areas"] as const,
   ompModels: (slug: string) => [slug, "omp-models"] as const,
   workerQuestions: (slug: string) => [slug, "worker-questions"] as const,
   /** Each worker's latest step, written only by the event stream. */

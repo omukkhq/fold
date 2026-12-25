@@ -3,6 +3,7 @@ pub mod agents;
 pub mod assets;
 pub mod auth;
 pub mod candidates;
+mod compress;
 pub mod diff;
 pub mod error;
 pub mod events;
@@ -18,8 +19,10 @@ pub mod shared;
 pub mod tasks;
 pub mod workspaces;
 
-use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request};
+use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request, State};
 use axum::http::request::Parts;
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::{Extension, Router, middleware};
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
@@ -29,6 +32,21 @@ use crate::daemon::AppState;
 use crate::projects::ProjectHandle;
 use error::ApiError;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// A request that takes this long or longer is logged as slow.
+const SLOW_REQUEST: Duration = Duration::from_millis(500);
+
+/// The routes whose time is that of somebody else, so it says nothing about the daemon: the event stream, the wait for a session's hand-off note, the check of a login at its provider, a test notice to its receiver and the Git commands that talk to a remote.
+const WAITING_ROUTES: [&str; 7] = [
+    "/api/v1/projects/{slug}/events",
+    "/api/v1/hooks/main-handoff-request",
+    "/api/v1/projects/{slug}/account/verify",
+    "/api/v1/projects/{slug}/notify/targets/{id}/test",
+    "/api/v1/projects/{slug}/remotes/check",
+    "/api/v1/projects/{slug}/push",
+    "/api/v1/projects/{slug}/pull",
+];
 
 /// How a request reached the daemon. The socket listener adds `Socket` to every request it serves and a shared project's socket adds `Shared`; the HTTP listener adds nothing, so a route that needs [`SocketOnly`] does not exist on the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,7 +89,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     doc
 }
 
-/// The router the TCP listener serves. The session check is a route layer of the guarded routes only, so the session routes and the web files of the fallback load without a cookie. The host check is a route layer of every `/api` route and runs first.
+/// The router the TCP listener serves. The session check is a route layer of the guarded routes only, so the session routes and the web files of the fallback load without a cookie. The host check is a route layer of every `/api` route and runs before it.
 pub fn router(state: AppState) -> Router {
     let (guarded, _) = guarded_routes().split_for_parts();
     let (session, _) = auth::routes().split_for_parts();
@@ -85,8 +103,10 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             host::require_listen_host,
         ))
+        .route_layer(middleware::from_fn(compress::json))
         .fallback(assets::serve)
         .method_not_allowed_fallback(unmatched)
+        .layer(middleware::from_fn_with_state(state.clone(), log_slow))
         .layer(
             TraceLayer::new_for_http()
                 .make_span_with(|request: &Request| {
@@ -95,7 +115,8 @@ pub fn router(state: AppState) -> Router {
                         || assets::path_class(request.uri().path()),
                         MatchedPath::as_str,
                     );
-                    tracing::info_span!(
+                    // At the level of the slow request line, so a filter that keeps the line keeps the span that names its request.
+                    tracing::warn_span!(
                         "request",
                         method = %request.method(),
                         route,
@@ -123,6 +144,29 @@ pub fn shared_router(state: AppState, slug: &str) -> Router {
         .layer(Extension(shared::SharedProject(slug.to_owned())))
         .layer(Extension(Transport::Shared))
         .with_state(state)
+}
+
+/// Logs a request that took [`SLOW_REQUEST`] or longer until its answer was ready. The request span around it adds the method, the route template and the slug.
+async fn log_slow(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let waits = request
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|route| WAITING_ROUTES.contains(&route.as_str()));
+    let started = state.clock.now();
+    let response = next.run(request).await;
+    let elapsed = state
+        .clock
+        .now()
+        .duration_since(started)
+        .unwrap_or_default();
+    if !waits && elapsed >= SLOW_REQUEST {
+        tracing::warn!(
+            status = response.status().as_u16(),
+            duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            "slow request"
+        );
+    }
+    response
 }
 
 async fn unmatched() -> ApiError {
@@ -163,5 +207,18 @@ impl FromRequestParts<AppState> for Project {
         // The request span names the project, so a slow statement or a slow pool acquire that sqlx logs inside it carries the slug. Only a slug of an open project reaches it.
         tracing::Span::current().record("slug", handle.slug.as_str());
         Ok(Self(handle))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_waiting_route_is_a_route_of_the_api() {
+        let doc = openapi();
+        for route in WAITING_ROUTES {
+            assert!(doc.paths.paths.contains_key(route), "{route}");
+        }
     }
 }

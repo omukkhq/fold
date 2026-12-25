@@ -1,11 +1,28 @@
-import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import type {
+  QueryClient,
+  QueryFilters,
+  QueryKey,
+} from "@tanstack/react-query";
 import { MAIN_CHANGE } from "../api/diff";
 import type { DurableEvent } from "../api/events";
 import { keys } from "../api/keys";
 import { refreshCheckRun } from "./checkOutput";
 import { withEvent } from "./eventList";
 import { deliveryReads, invalidateMissedReads } from "./missedFrames";
-import { invalidateLive } from "./readLimit";
+import {
+  changesMain,
+  changesOnlyTaskPage,
+  isWorkersOwnRun,
+  mayWaitForStopped,
+  needsYouHoldsBlocked,
+  needsYouNamesRequest,
+  needsYouNamesWorker,
+  pushedReads,
+  runsProcess,
+  threadReads,
+  touchesHumanAsk,
+} from "./reach";
+import { invalidateLive, isSettled, patchLive } from "./readLimit";
 import {
   isRecord,
   liveWorkspaceOf,
@@ -209,10 +226,9 @@ function patchOtherReads(
     if (query.queryKey[2] === task || query.state.data === undefined) {
       continue;
     }
-    const next = patchNamedStatus(query.state.data, task, status);
-    if (next !== query.state.data) {
-      queryClient.setQueryData(query.queryKey, next);
-    }
+    patchLive(queryClient, query.queryKey, (read) =>
+      patchNamedStatus(read, task, status),
+    );
   }
 }
 
@@ -226,12 +242,15 @@ function patchTask(
     return;
   }
   const boardKey = keys.board(slug);
-  const board = queryClient.getQueryState(boardKey);
+  const board = queryClient
+    .getQueryCache()
+    .find({ queryKey: boardKey, exact: true });
   if (board !== undefined) {
-    const next = patchBoard(board.data, event.task, patch);
+    // A status patch cannot supply work published during a gap or while the board was closed.
+    const settled = isSettled(queryClient, board);
+    const next = patchBoard(board.state.data, event.task, patch);
     if (next) queryClient.setQueryData(boardKey, next);
-    // A status patch clears the cache's stale flag but cannot supply work published during a gap or while the board was closed.
-    if (!next || board.isInvalidated || board.fetchStatus === "fetching") {
+    if (!next || !settled) {
       invalidateLive(queryClient, { queryKey: boardKey, exact: true });
     }
   }
@@ -244,11 +263,11 @@ function patchTask(
   const taskPatch: CardPatch = {};
   if (patch.status !== undefined) taskPatch.status = patch.status;
   if (patch.blocked !== undefined) taskPatch.blocked = patch.blocked;
-  queryClient.setQueryData(keys.task(slug, event.task), (old: unknown) =>
+  patchLive(queryClient, keys.task(slug, event.task), (old) =>
     patchRecord(old, taskPatch),
   );
   const { task } = event;
-  queryClient.setQueryData(keys.taskList(slug), (old: unknown) =>
+  patchLive(queryClient, keys.taskList(slug), (old) =>
     Array.isArray(old)
       ? old.map((row: unknown) =>
           isRecord(row) && row.task === task
@@ -340,6 +359,8 @@ function applySnapshot(
     exact: true,
   });
   invalidateMissedReads(queryClient, slug);
+  // A restarted daemon has read again whether it supervises main.
+  invalidateLive(queryClient, { queryKey: keys.areas(slug) });
   const present = new Set(workspaces.map((w) => w.workspace));
   for (const query of queryClient
     .getQueryCache()
@@ -413,7 +434,7 @@ function queueKeys(slug: string): QueryKey[] {
   ];
 }
 
-/** The domains whose events can change the read of a task they do not name: what it waits for, since when and its place in a queue, and `held_by` of every task that waits on a held one. Every task read is refreshed for them. */
+/** The domains whose events can change the read of a task they do not name: what it waits for, since when and its place in a queue, and `held_by` of every task that waits on a held one. Every task read is refreshed for them. A message and a worker event do so only for some of their types, which their own rules decide. */
 const WAIT_DOMAINS: ReadonlySet<string> = new Set([
   "task",
   "dependency",
@@ -421,20 +442,46 @@ const WAIT_DOMAINS: ReadonlySet<string> = new Set([
   "proposal",
   "review",
   "integration",
-  "message",
-  "worker",
   "workers",
 ]);
 
-/** The events that end an agent requester's worker or session. Once it has ended, the main agent and any human decide its request, so `can_decide` of each request and the `request_draft` items of Needs you change without an event that names the request. */
+/** The events that end an agent requester's worker; the end of a session that no running worker follows does it too. Once it has ended, the main agent and any human decide its request, so `can_decide` of each request and the `request_draft` items of Needs you change without an event that names the request. */
 const REQUESTER_ENDS: ReadonlySet<string> = new Set([
   "worker.stopped",
   "worker.failed",
-  "session.ended",
 ]);
 
 function requesterEndKeys(slug: string): QueryKey[] {
   return [keys.requestAll(slug), keys.requests(slug), keys.needsYou(slug)];
+}
+
+/** The worker events that change no worker process: a registration adds the worker's name, a route is recorded for a launch, and a start waits in the queue. */
+const PROCESS_KEEPERS: ReadonlySet<string> = new Set([
+  "worker.registered",
+  "worker.route_bound",
+  "worker.start_queued",
+  "worker.queued_start_dropped",
+]);
+
+/** The reads of a worker event that changes no process. The agents name every registered worker, the workers carry the routes and the queue, and a queued start is a wait of its task. */
+function keptProcessKeys(slug: string, type: string): QueryKey[] {
+  switch (type) {
+    case "worker.registered":
+      return [keys.agents(slug)];
+    case "worker.route_bound":
+      return [keys.workers(slug)];
+    default:
+      return [keys.workers(slug), keys.tasks(slug)];
+  }
+}
+
+/** The lists of agents, without the readers of a task: those are the holder of its claim, its lead and the main agent, whatever their sessions and turns do. */
+function agentLists(slug: string): QueryFilters {
+  const readers = keys.taskReaders(slug, "")[2];
+  return {
+    queryKey: keys.agents(slug),
+    predicate: ({ queryKey }) => queryKey[2] !== readers,
+  };
 }
 
 /** Drafts move the latest goal and milestone links. Approval changes active_version on every version, including earlier decisions. */
@@ -505,23 +552,30 @@ function invalidationKeys(
           : []),
       ];
     case "agent":
-    case "session":
       return [
-        keys.mainStatus(slug),
+        // A tag decides which agent is main; `applyByCache` decides on a registration.
+        ...(type === "agent.registered" ? [] : [keys.mainStatus(slug)]),
         keys.agents(slug),
-        ...(REQUESTER_ENDS.has(type) ? requesterEndKeys(slug) : []),
       ];
+    case "session":
+      // `applyByCache` decides what a session changes.
+      return [];
     case "worker":
+      if (PROCESS_KEEPERS.has(type)) {
+        return keptProcessKeys(slug, type);
+      }
       return [
-        keys.mainStatus(slug),
         keys.agents(slug),
         keys.workers(slug),
         keys.workerQuestions(slug),
         keys.needsYou(slug),
+        keys.tasks(slug),
+        // The start of a lead gives its area a lead.
+        ...(type === "worker.started" ? [keys.areas(slug)] : []),
         ...(REQUESTER_ENDS.has(type) ? requesterEndKeys(slug) : []),
       ];
     case "area":
-      return [keys.workers(slug)];
+      return [keys.workers(slug), keys.areas(slug)];
     case "experiment":
       return [keys.experiments(slug)];
     case "team_mode":
@@ -537,6 +591,16 @@ function invalidationKeys(
     case "label":
       return [board, keys.labels(slug), ...taskKey];
     case "task": {
+      if (changesOnlyTaskPage(event)) {
+        return [
+          ...taskKey,
+          // The conflict report compares the expected paths of the tasks with a claim.
+          ...(Array.isArray(event.data.fields) &&
+          event.data.fields.includes("expected_paths")
+            ? [keys.conflicts(slug)]
+            : []),
+        ];
+      }
       // Needs you lists human tasks in To do and tasks on hold, which any task event can add or remove; the human review mark also decides which proposals wait for the human. A change of the labels can move the task to another area, whose lead reads its feedback.
       const readers = task === null ? [] : [keys.taskReaders(slug, task)];
       const lists = [
@@ -639,6 +703,8 @@ function invalidationKeys(
         ? [
             keys.reviewBatches(slug),
             keys.workers(slug),
+            // A batch whose own integration run fold could not complete is an item until the batch ends.
+            keys.needsYou(slug),
             ...proposalKey,
             ...queueKeys(slug),
           ]
@@ -662,16 +728,12 @@ function invalidationKeys(
       const nextVersion =
         event.data.purpose === "update_proposal" ||
         event.data.purpose === "review_fix";
-      // The agents and the workers name the run that goes in each worker's workspace.
       return [
-        keys.proposals(slug),
         ...pages,
         ...taskKey,
         board,
-        keys.agents(slug),
-        keys.workers(slug),
-        // A blocked integration run opens an `integration_blocked` item, and a clean of the check folder or a new run ends it.
-        keys.needsYou(slug),
+        // A run for a next version takes its proposal out of the integration queue.
+        ...(isWorkersOwnRun(event) ? [] : [keys.proposals(slug)]),
         ...(run === null ? [] : [keys.checkRun(slug, run)]),
         // A run that starts takes the place of its queued row in the run list.
         keys.checkRunLists(slug),
@@ -696,8 +758,11 @@ function invalidationKeys(
         ...(typeof event.data.batch === "string"
           ? [keys.reviewBatches(slug)]
           : []),
-        // Needs you lists main's invalid checks file from the first integration it holds.
-        ...(event.type === "integration.held" ? [keys.needsYou(slug)] : []),
+        // Needs you lists main's invalid checks file from the first integration it holds, and a proposal that conflicts with main waits for its fix and not for a person's review.
+        ...(event.type === "integration.held" ||
+        event.type === "integration.conflicted"
+          ? [keys.needsYou(slug)]
+          : []),
         // The run list's queued rows include main's direct change, whose integration names no proposal and no batch.
         keys.checkRunLists(slug),
         keys.conflicts(slug),
@@ -726,9 +791,9 @@ function invalidationKeys(
         keys.needsYou(slug),
       ];
     case "git":
-      // `git.committed` names the revision whose commit the revision, proposal and task reads show; Needs you lists a Git branch that fold did not move and a project folder that waits on the human's changes.
+      // `git.committed` names the revision whose commit the revision and task reads show; Needs you lists a Git branch that fold did not move and a project folder that waits on the human's changes.
       return type === "git.committed"
-        ? [repository, keys.git(slug), keys.proposals(slug), keys.tasks(slug)]
+        ? [repository, keys.git(slug), keys.tasks(slug)]
         : type === "git.head_moved" ||
             type === "git.uncommitted_changes" ||
             type === "git.attention_cleared"
@@ -758,6 +823,7 @@ function invalidationKeys(
       return [
         keys.project(slug),
         keys.workers(slug),
+        keys.areas(slug),
         keys.agents(slug),
         keys.mainStatus(slug),
       ];
@@ -776,15 +842,22 @@ function invalidationKeys(
             ...createdTasks(event).map((t) => keys.task(slug, t)),
             keys.needsYou(slug),
           ]
-        : [keys.requests(slug), ...requestKey, keys.needsYou(slug)];
+        : [
+            keys.requests(slug),
+            ...requestKey,
+            // Needs you lists only a request with a draft, which a new request and a claim do not make; `applyByCache` decides on a claim, which can name the request anew.
+            ...(type === "request.created" || type === "request.claimed"
+              ? []
+              : [keys.needsYou(slug)]),
+          ];
     default:
-      // A message to a human can open an ask, and a reply or a closure ends one, so the linked task's question attention changes with it.
+      // A message to a human can open an ask, and a reply or a closure ends one, so the linked task's question attention and what a task waits for change with it.
       return [
-        keys.messages(slug),
-        board,
         ...taskKey,
         ...requestKey,
-        keys.needsYou(slug),
+        ...(touchesHumanAsk(event)
+          ? [board, keys.needsYou(slug), keys.tasks(slug)]
+          : []),
       ];
   }
 }
@@ -820,13 +893,70 @@ function applyPresence(
     }
     const next = patchPresence(data, frame);
     if (next) {
-      queryClient.setQueryData(query.queryKey, next);
+      patchLive(queryClient, query.queryKey, () => next);
     } else {
       invalidateLive(queryClient, {
         queryKey: query.queryKey,
         exact: true,
       });
     }
+  }
+}
+
+/** The process states between which the turns of a worker move it; the start and the stop of a process have stored events. */
+const TURN_STATES: ReadonlySet<unknown> = new Set([
+  "starting",
+  "working",
+  "idle",
+]);
+
+/** Returns the agent list with the process of the frame's agent as its turn's start or good end leaves it, or null when the list or the step does not tell that state. */
+export function patchTurn(
+  agents: unknown,
+  frame: Pick<WorkerOutput, "agent" | "step">,
+): unknown[] | null {
+  if (
+    !Array.isArray(agents) ||
+    !agents.every(isRecord) ||
+    (frame.step !== "init" && frame.step !== "result")
+  ) {
+    return null;
+  }
+  const process = agents.find((agent) => agent.name === frame.agent)?.process;
+  if (!isRecord(process) || !TURN_STATES.has(process.state)) {
+    return null;
+  }
+  const next =
+    frame.step === "init"
+      ? { ...process, state: "working" }
+      : {
+          ...process,
+          state: "idle",
+          last_error: null,
+          model_unreachable: false,
+          waits_for: null,
+        };
+  return agents.map((agent) =>
+    agent.name === frame.agent ? { ...agent, process: next } : agent,
+  );
+}
+
+/** The agent lists show the turn at once. The read that follows confirms it, because the frame of a process that fold replaced says nothing of the new one. */
+function applyTurn(
+  queryClient: QueryClient,
+  slug: string,
+  frame: WorkerOutput,
+): void {
+  for (const query of queryClient.getQueryCache().findAll(agentLists(slug))) {
+    const next = patchTurn(query.state.data, frame);
+    if (next) {
+      patchLive(queryClient, query.queryKey, () => next);
+    }
+    invalidateLive(
+      queryClient,
+      { queryKey: query.queryKey, exact: true },
+      { confirm: next !== null },
+    );
   }
 }
 
@@ -865,13 +995,20 @@ function applyWorkerOutput(
   }));
   // A turn's start and end move the worker between working and idle without a stored event, so the agents and the workers are read again then.
   if (TURN_STEPS.has(frame.step)) {
-    invalidateLive(queryClient, { queryKey: keys.mainStatus(slug) });
-    invalidateLive(queryClient, { queryKey: keys.agents(slug) });
+    if (changesMain(queryClient, slug, frame.agent)) {
+      invalidateLive(queryClient, { queryKey: keys.mainStatus(slug) });
+    }
+    applyTurn(queryClient, slug, frame);
     invalidateLive(queryClient, { queryKey: keys.workers(slug) });
   }
-  // A turn's end changes the item of a worker that could not reach the model without a stored event: a turn that reaches the model ends it, and a failed one changes its error. The daemon stores the turn's cost before it sends the frame, so the costs are read again too.
+  // A turn's end changes the item of a worker that could not reach the model without a stored event: a turn that ends well ends it, and a failed one can start it or change its error. The daemon stores the turn's cost before it sends the frame, so the costs are read again too.
   if (frame.step === "result" || frame.step === "result_error") {
-    invalidateLive(queryClient, { queryKey: keys.needsYou(slug) });
+    if (
+      frame.step === "result_error" ||
+      needsYouNamesWorker(queryClient, slug, frame.agent)
+    ) {
+      invalidateLive(queryClient, { queryKey: keys.needsYou(slug) });
+    }
     invalidateLive(queryClient, { queryKey: keys.cost(slug) });
     invalidateLive(queryClient, { queryKey: keys.projects() });
   }
@@ -884,6 +1021,179 @@ const TURN_STEPS: ReadonlySet<string> = new Set([
   "result_error",
 ]);
 
+/** Returns the board with one more message on the card, or the board itself when it does not hold the card. */
+export function patchMessageCount(board: unknown, task: string): unknown {
+  if (!isBoard(board)) {
+    return board;
+  }
+  const holds = (card: Record<string, unknown>) =>
+    card.task === task && typeof card.messages === "number";
+  return board.columns.some((column) => column.cards.some(holds))
+    ? {
+        ...board,
+        columns: board.columns.map((column) => ({
+          ...column,
+          cards: column.cards.map((card) =>
+            holds(card)
+              ? { ...card, messages: Number(card.messages) + 1 }
+              : card,
+          ),
+        })),
+      }
+    : board;
+}
+
+/** A message reaches the reads of its threads, and Needs you when it can wait for a worker that ended. On the board, a message between agents changes only the count on the card of its task. */
+function applyMessage(
+  queryClient: QueryClient,
+  slug: string,
+  event: StoredEvent,
+): void {
+  invalidateLive(queryClient, threadReads(queryClient, slug, event));
+  if (
+    event.type !== "message.acknowledged" &&
+    (event.data.main_conversation === true ||
+      changesMain(
+        queryClient,
+        slug,
+        event.type === "message.sent" ? event.actor : undefined,
+      ))
+  ) {
+    invalidateLive(queryClient, { queryKey: keys.mainStatus(slug) });
+  }
+  if (event.type !== "message.sent" || touchesHumanAsk(event)) {
+    return;
+  }
+  if (mayWaitForStopped(queryClient, slug, event)) {
+    invalidateLive(queryClient, { queryKey: keys.needsYou(slug) });
+  }
+  if (event.task !== null) {
+    const { task } = event;
+    const boards = { queryKey: keys.board(slug) };
+    for (const { queryKey } of queryClient.getQueryCache().findAll(boards)) {
+      patchLive(queryClient, queryKey, (board) =>
+        patchMessageCount(board, task),
+      );
+    }
+    // A board that was read between the commit and the frame counts the message already, so a read confirms the count.
+    invalidateLive(queryClient, boards, { confirm: true });
+  }
+}
+
+/** The kind of a task in the cached boards; it never changes. */
+function cachedKind(
+  queryClient: QueryClient,
+  slug: string,
+  task: string | null,
+): unknown {
+  for (const query of queryClient
+    .getQueryCache()
+    .findAll({ queryKey: keys.board(slug) })) {
+    const board = query.state.data;
+    const card = isBoard(board)
+      ? board.columns.flatMap((c) => c.cards).find((c) => c.task === task)
+      : undefined;
+    if (card !== undefined) {
+      return card.kind;
+    }
+  }
+  return undefined;
+}
+
+/** The reads that an event changes only for some states of the cache. */
+function applyByCache(
+  queryClient: QueryClient,
+  slug: string,
+  domain: string,
+  event: StoredEvent,
+): void {
+  const { type, data } = event;
+  if (
+    (domain === "session" ||
+      domain === "worker" ||
+      type === "agent.registered") &&
+    !PROCESS_KEEPERS.has(type) &&
+    (data.role === "main" || changesMain(queryClient, slug, data.agent))
+  ) {
+    invalidateLive(queryClient, { queryKey: keys.mainStatus(slug) });
+  }
+  if (domain === "session") {
+    const runs = runsProcess(queryClient, slug, data.agent);
+    invalidateLive(queryClient, {
+      queryKey: keys.agents(slug),
+      exact: true,
+    });
+    // The top bar shows a running process by its state and not by its sessions, so its list only has to follow.
+    invalidateLive(
+      queryClient,
+      { queryKey: keys.agentBar(slug) },
+      { confirm: runs },
+    );
+    if (type !== "session.started" && !runs) {
+      for (const queryKey of requesterEndKeys(slug)) {
+        invalidateLive(queryClient, { queryKey });
+      }
+    }
+  }
+  // The run of a workspace shows on its agent; an integration runs in fold's own folder.
+  if (domain === "checks" && event.workspace !== null) {
+    invalidateLive(queryClient, agentLists(slug));
+  }
+  // A blocked integration run opens an `integration_blocked` item, and a clean of the check folder or a new run ends it. While the run of a member's next version goes, the block of its batch does not show.
+  const blocks =
+    domain === "checks" &&
+    !isWorkersOwnRun(event) &&
+    (type !== "checks.started" || needsYouHoldsBlocked(queryClient, slug));
+  const needsYou =
+    blocks ||
+    // A session takes the messages that waited for its worker and brings a requester back. A launch names another account.
+    ((type === "session.started" || type === "worker.route_bound") &&
+      needsYouNamesWorker(queryClient, slug, data.agent)) ||
+    (type === "request.claimed" &&
+      needsYouNamesRequest(queryClient, slug, requestOf(event)));
+  if (needsYou) {
+    invalidateLive(queryClient, { queryKey: keys.needsYou(slug) });
+  }
+}
+
+/** A person does a human task while it is in To do, so Needs you gains and loses it with that status. */
+function applyHumanTask(
+  queryClient: QueryClient,
+  slug: string,
+  event: StoredEvent,
+): void {
+  if (event.data.from !== "todo" && event.data.to !== "todo") {
+    return;
+  }
+  const kind = cachedKind(queryClient, slug, event.task);
+  if (kind === undefined || kind === "human") {
+    invalidateLive(queryClient, { queryKey: keys.needsYou(slug) });
+  }
+}
+
+/** The frames that change which cards the list of moves can name, so a hidden page reads the board for them too. */
+function namesCards(event: StoredEvent): boolean {
+  return (
+    event.type === "task.created" ||
+    (event.type === "task.updated" && !changesOnlyTaskPage(event))
+  );
+}
+
+/** The queries under a key that an event of `type` names. An event that refreshes every proposal page moves the integration queue or the gates of the proposals, which their comments do not show; only the review of a batch writes comments on several proposals. */
+function readsUnder(
+  slug: string,
+  type: string,
+  queryKey: QueryKey,
+): QueryFilters {
+  const pages = keys.proposalPages(slug);
+  const comments = keys.proposalComments(slug, "")[3];
+  return !type.startsWith("review.batch_") &&
+    queryKey.length === pages.length &&
+    queryKey[1] === pages[1]
+    ? { queryKey, predicate: (query) => query.queryKey[3] !== comments }
+    : { queryKey };
+}
+
 /** A malformed patch falls through to the invalidation of its domain. */
 function applyStored(
   queryClient: QueryClient,
@@ -895,6 +1205,7 @@ function applyStored(
     const status = event.data.to;
     if (typeof status === "string") {
       patchTask(queryClient, slug, event, { status });
+      applyHumanTask(queryClient, slug, event);
       return;
     }
   }
@@ -923,12 +1234,21 @@ function applyStored(
   if (event.type === "changeset.recorded" && event.task === null) {
     invalidateDiffsOf(queryClient, slug, MAIN_CHANGE);
   }
+  applyByCache(queryClient, slug, domain, event);
+  if (domain === "message") {
+    applyMessage(queryClient, slug, event);
+  }
+  const board = keys.board(slug)[1];
   for (const queryKey of [
     ...invalidationKeys(slug, event.type, domain, event),
     ...versionKeys(slug, event),
-    ...(WAIT_DOMAINS.has(domain) ? [keys.tasks(slug)] : []),
+    ...(WAIT_DOMAINS.has(domain) && !changesOnlyTaskPage(event)
+      ? [keys.tasks(slug)]
+      : []),
   ]) {
-    invalidateLive(queryClient, { queryKey });
+    invalidateLive(queryClient, readsUnder(slug, event.type, queryKey), {
+      whileHidden: queryKey[1] === board && namesCards(event),
+    });
   }
 }
 
@@ -967,9 +1287,10 @@ export function applyEvent(
   }
   // Delivery lines read `pushed_at`, which the daemon committed before it sent the frame.
   if (event.kind === "message_pushed") {
-    for (const filters of deliveryReads(slug, event.thread)) {
-      invalidateLive(queryClient, filters);
-    }
+    invalidateLive(
+      queryClient,
+      pushedReads(queryClient, deliveryReads(slug), event.thread),
+    );
     return;
   }
   if (event.kind === "checks_output") {

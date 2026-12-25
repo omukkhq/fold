@@ -145,8 +145,10 @@ async fn blocked_items(fx: &Fixture) -> Vec<NeedsYouItem> {
         .needs_you(None)
         .await
         .unwrap()
-        .into_iter()
+        .items
+        .iter()
         .filter(|item| item.kind == NeedsYouKind::IntegrationBlocked)
+        .cloned()
         .collect()
 }
 
