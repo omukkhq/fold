@@ -43,7 +43,7 @@ fold also tests each feature's whole user flow on a local preview before the fea
 
 ## Get started
 
-fold runs on **Linux (x86_64 or ARM64)** and **macOS 13 or newer on Apple silicon**. It uses your installed [Claude Code](https://code.claude.com/docs/en/overview#get-started), version **2.1.299 or newer**, signed in. To use Git with a project, also install Git **2.36 or newer**.
+fold runs on **Linux (x86_64 or ARM64)** and **macOS 13 or newer on Apple silicon**. It uses your installed [Claude Code](https://code.claude.com/docs/en/overview#get-started), version **2.1.299 or newer**, signed in. To use Git with a project, also install Git **2.36 or newer**. The daemon takes about 90 MiB of memory with one large project open, and some hundreds of MiB when several busy projects run; the agents and your checks need far more. [What fold uses](docs/install.md#what-fold-uses) has the numbers.
 
 ```bash
 curl -fsSL https://omukk.dev/fold/install.sh | sh   # installs fld into ~/.local/bin
