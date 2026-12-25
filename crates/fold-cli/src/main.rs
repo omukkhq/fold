@@ -426,6 +426,8 @@ fn failure_message(error: &(impl Coded + 'static)) -> anyhow::Error {
 }
 
 fn main() -> anyhow::Result<()> {
+    // By default mimalloc keeps freed memory for a time and gives it back only when a thread allocates again, so an idle daemon would hold what its last burst of requests used.
+    mimalloc::option_set(mimalloc::sys::mi_option_purge_delay, 0);
     omp_main::restore_host_dirs();
     // Not locked here: `fld mcp` writes stdout from a tokio blocking thread, which would wait forever for a lock that this thread holds.
     match run(std::env::args_os(), &mut io::stdout()) {
