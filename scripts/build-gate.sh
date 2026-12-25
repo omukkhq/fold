@@ -5,9 +5,10 @@
 # - Build output goes to this tree's own target/, which overrides a shared target-dir in ~/.cargo/config.toml. Cargo gives a workspace crate the same build hash in every copy of the tree, so a shared folder would let one workspace link the fold crates another workspace built, and parallel builds would wait on its one lock.
 # - Where unshare works, the command runs in a private mount namespace that bind-mounts the tree at /tmp/fold-build-<uid>/tree, the same path for every tree, under the real user id. sccache's key holds absolute paths, so only then does it hit across workspaces. FOLD_GATE_FIXED_PATH=0, a missing flock or unshare, or a failing unshare builds at the tree's own path.
 # - Builds are incremental by default, so a test run after a small change recompiles only what the change touched; `make check`, `make check-rust`, `make coverage` and `make release` turn it off themselves, and FOLD_GATE_INCREMENTAL=0 turns it off for any command. sccache caches no incremental compilation, so it serves only the dependencies, which cargo never builds incrementally.
-# - sccache, when installed, caches compilations. On the fixed path each run starts its own server inside its namespace, where the mount is visible, on a socket in a private tmpfs, and the server uses the slot's own cache folder: two sccache servers never share one folder, since each deletes the other's temporary files at start and keeps its own size count. Each cache, the fallback's shared one and each slot's, holds up to SCCACHE_CACHE_SIZE, 8G by default: the cache serves only the dependencies, since fold's own crates change with each edit and build incrementally, and one build of every dependency takes about 4G.
+# - sccache, when installed, caches compilations. On the fixed path each run starts its own server inside its namespace, where the mount is visible, on a socket in a private tmpfs, and the server uses the slot's own cache folder: two sccache servers never share one folder, since each deletes the other's temporary files at start and keeps its own size count. The slots' caches share FOLD_GATE_SCCACHE_TOTAL_GB, 40 by default, in equal parts, and the fallback's shared cache gets one part; SCCACHE_CACHE_SIZE sets the size of each cache instead. The cache serves only the dependencies, since fold's own crates change with each edit and build incrementally, and one build of every dependency takes about 4G. A slot's folder above the current number of slots is removed once no command holds that slot.
+# - A tree's target/ above FOLD_GATE_TARGET_MAX_GB, 20 by default, is removed before a command while no build uses it, so the next build fills it again from sccache.
 # - A debug binary built through the gate has the fixed path compiled in, such as rust-embed's folder and env!("CARGO_MANIFEST_DIR") fixtures, so run it through the gate as well.
-# - FOLD_GATE_SLOTS, FOLD_GATE_JOBS, FOLD_GATE_TEST_THREADS and FOLD_GATE_MIN_FREE_GB override the defaults, which come from the processors and the memory of the machine and, for the test threads, from the slots in use when the command starts.
+# - FOLD_GATE_SLOTS, FOLD_GATE_JOBS, FOLD_GATE_TEST_THREADS, FOLD_GATE_MIN_FREE_GB, FOLD_GATE_SCCACHE_TOTAL_GB and FOLD_GATE_TARGET_MAX_GB override the defaults, which come from the processors and the memory of the machine and, for the test threads, from the slots in use when the command starts.
 set -u
 
 tree=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -105,6 +106,8 @@ jobs_default=$(( cpus * 3 / 2 / slots ))
 [ "$jobs_default" -ge 2 ] || jobs_default=2
 jobs=${FOLD_GATE_JOBS:-$jobs_default}
 min_free_gb=${FOLD_GATE_MIN_FREE_GB:-20}
+sccache_total_gb=${FOLD_GATE_SCCACHE_TOTAL_GB:-40}
+target_max_gb=${FOLD_GATE_TARGET_MAX_GB:-20}
 
 export CARGO_TARGET_DIR="$tree/target"
 # sccache refuses to run when CARGO_INCREMENTAL=1 is set, so incremental builds come from the profiles instead: cargo then passes -C incremental to fold's own crates, which sccache compiles without caching, and the dependencies stay cached. CARGO_INCREMENTAL=0, which the full checks and the release build set, wins over the profiles.
@@ -134,7 +137,7 @@ else
 fi
 [ -n "$fixed" ] || echo "build-gate: fixed path unavailable (${why}); building at ${tree}" >&2
 
-sccache_size=${SCCACHE_CACHE_SIZE:-}
+sccache_size=${SCCACHE_CACHE_SIZE:-$(( sccache_total_gb * 1024 / slots ))M}
 use_sccache=0
 set_wrapper=0
 if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
@@ -145,7 +148,7 @@ case "${RUSTC_WRAPPER:-}" in
   sccache | */sccache) use_sccache=1 ;;
 esac
 if [ "$set_wrapper" = 1 ] && [ -z "$fixed" ]; then
-  export SCCACHE_CACHE_SIZE="${sccache_size:-8G}"
+  export SCCACHE_CACHE_SIZE="$sccache_size"
   # Started before a slot is taken, so the server that outlives the command never holds the slot's lock.
   sccache --start-server >/dev/null 2>&1 || true
 fi
@@ -167,6 +170,46 @@ trim_cache() {
     [ "$total" -gt "$keep" ] || break
     rm -f -- "$path"
     total=$(( total - kb ))
+  done
+}
+
+# Cargo keeps every old build of a crate, such as one example binary for each build hash, so a tree's target/ only grows. Over the cap it goes whole, but only while this command holds every build lock that cargo keeps in it: a build of the same tree in another slot keeps it. It runs while a slot is held, so the next build fills it again from sccache without competing with every free slot. The size is read at most once an hour for each tree.
+trim_target() {
+  [ -d "$tree/target" ] || return 0
+  stamp="$tree/target/.fold-gate-checked"
+  [ -n "$(find "$stamp" -mmin -60 2>/dev/null)" ] && return 0
+  touch "$stamp"
+  size_kb=$(du -sk "$tree/target" 2>/dev/null | cut -f1)
+  [ "${size_kb:-0}" -gt $(( target_max_gb * 1048576 )) ] || return 0
+  held=()
+  while IFS= read -r lock; do
+    exec {lockfd}>>"$lock"
+    held+=("$lockfd")
+    if ! flock -n "$lockfd"; then
+      for lockfd in "${held[@]}"; do exec {lockfd}>&-; done
+      echo "build-gate: ${tree}/target holds $(( size_kb / 1048576 )) GB, over ${target_max_gb} GB, but a build uses it; it stays until a later command" >&2
+      rm -f -- "$stamp"
+      return 0
+    fi
+  done < <(find "$tree/target" -maxdepth 3 -name '.cargo*lock' -type f 2>/dev/null)
+  doomed="$tree/target.removing-$$"
+  mv -- "$tree/target" "$doomed" 2>/dev/null || doomed=""
+  for lockfd in "${held[@]}"; do exec {lockfd}>&-; done
+  [ -n "$doomed" ] || return 0
+  rm -rf -- "$doomed"
+  echo "build-gate: removed ${tree}/target, which held $(( size_kb / 1048576 )) GB, over ${target_max_gb} GB" >&2
+}
+
+# A folder of a slot above the current number belongs to an earlier, larger FOLD_GATE_SLOTS; it goes only while nobody holds that slot's lock.
+remove_extra_slot_caches() {
+  for dir in "$HOME"/.cache/sccache-slots/slot-*; do
+    [ -d "$dir" ] || continue
+    n=${dir##*/slot-}
+    case "$n" in '' | *[!0-9]*) continue ;; esac
+    [ "$n" -gt "$slots" ] || continue
+    exec {extra}>"$locks/slot-$n.lock"
+    flock -n "$extra" && rm -rf -- "$dir"
+    exec {extra}>&-
   done
 }
 
@@ -208,6 +251,8 @@ while :; do
       test_threads=${FOLD_GATE_TEST_THREADS:-$test_threads}
       export NEXTEST_TEST_THREADS="$test_threads"
       export VITEST_MAX_WORKERS="$test_threads"
+      trim_target
+      [ "$use_sccache" = 1 ] && remove_extra_slot_caches
       # The command inherits the locked descriptor, so the slot stays held until the command and everything it started have ended.
       if [ -z "$fixed" ]; then
         echo "build-gate: slot taken, ${busy} of ${slots} in use, ${test_threads} test threads, building at ${tree}" >&2
@@ -222,7 +267,7 @@ while :; do
       if [ "$use_sccache" = 1 ]; then
         # Outside ~/.cache/sccache, the folder of the fallback's shared server, which would count and evict these files as its own.
         export SCCACHE_DIR="$HOME/.cache/sccache-slots/slot-$i"
-        export SCCACHE_CACHE_SIZE="${sccache_size:-8G}"
+        export SCCACHE_CACHE_SIZE="$sccache_size"
         trim_cache "$SCCACHE_DIR" "$SCCACHE_CACHE_SIZE"
         export SCCACHE_SERVER_UDS="$fixed_root/run/sccache.sock"
         # The run stops its server itself. The idle timer restarts only when a compile starts, so a shorter timeout could stop the server during one long compile, and the next compile would start a daemonized server outside the run's process group.

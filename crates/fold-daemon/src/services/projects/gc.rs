@@ -260,6 +260,8 @@ async fn prune(
     }
     let cleanups = run_cleanups(project).await;
     let service = WorkspaceService::for_project(project);
+    project.cancel_reviews().stop_expired_previews().await;
+    service.sweep_main_copies().await;
     let returned = service.reopen_returned_directories().await?;
     let window = service.removal_window().await?;
     let closed = closed_directories(project.store.read(), None, window.cutoff).await?;

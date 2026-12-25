@@ -328,6 +328,19 @@ impl WorkspaceService {
             .cloned())
     }
 
+    /// The `[preview]` `down` command of the checks file of `tree`; `None` without one, and for a checks file that is not valid, which runs no command.
+    pub(crate) async fn preview_down_of(
+        &self,
+        tree: ObjectHash,
+    ) -> Result<Option<String>, WorkspaceError> {
+        let checks = self.stored_checks(tree).await?;
+        Ok(checks
+            .file
+            .as_ref()
+            .and_then(|file| file.preview.as_ref())
+            .and_then(|preview| preview.down.clone()))
+    }
+
     /// The directory of a workspace's files.
     pub(crate) fn workspace_dir(&self, row: &WorkspaceRow) -> PathBuf {
         self.paths.root().join(&row.path)

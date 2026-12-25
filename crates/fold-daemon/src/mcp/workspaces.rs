@@ -873,11 +873,11 @@ pub async fn call(
         CREATE_MAIN_COPY => {
             let _: CreateMainCopyInput = parse(arguments)?;
             let actor = server.actor().await?;
-            let made = server
-                .workspaces
-                .create_main_copy(&actor)
-                .await
-                .map_err(from_workspace)?;
+            let made = match &server.reviews {
+                Some(reviews) => reviews.create_main_copy(&actor).await,
+                None => server.workspaces.create_main_copy(&actor).await,
+            }
+            .map_err(from_workspace)?;
             json!({
                 "copy": made.copy.to_string(),
                 "origin": made.origin,

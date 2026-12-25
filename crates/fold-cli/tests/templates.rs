@@ -3515,7 +3515,10 @@ fn the_reference_describes_the_feature_mark_the_flow_test_and_the_reopen_of_a_co
         .expect("the example has a preview");
     assert_eq!(preview.up, "docker compose up -d");
     assert_eq!(preview.seed.as_deref(), Some("make seed"));
-    assert_eq!(preview.down.as_deref(), Some("docker compose down"));
+    assert_eq!(
+        preview.down.as_deref(),
+        Some("docker compose down -v --remove-orphans")
+    );
     assert_eq!(preview.url, "http://localhost:8080");
     assert_eq!(REFERENCE.matches("    - `flow_test`: ").count(), 1);
     for text in [
@@ -3652,7 +3655,10 @@ fn the_reference_and_the_errors_describe_the_copy_of_main() {
         "Even after cleanup or restart the origin remains and the name is never reused.",
         "fold's hook does not confine the main agent's shell, so fold refuses no command in the copy; Claude Code can ask for permission for a command outside the session's folder, depending on its permission mode.",
         "  - `remove_main_copy(copy)` (the main agent only) removes the copy that `copy` names, a name and never a path, and answers `copy` and `removed` true. Run the `[preview]` `down` command in the copy first, so that no container holds its files.",
-        "at each `create_main_copy` and when the daemon opens the project, it removes the copies older than 24 hours, the copies whose time file is missing or cannot be read, and what a stopped create left, and a failed cleanup never fails the create.",
+        "at each `create_main_copy`, when the daemon opens the project and in its daily collection, it removes the copies older than 24 hours, the copies whose time file is missing or cannot be read, and what a stopped create left, and a failed cleanup never fails the create.",
+        "Before it removes such a copy, fold runs the `[preview]` `down` command in it once, as no agent, with the copy's name as `FOLD_WORKSPACE`: the command comes from the `fold-checks.toml` of the copy's revision as main recorded it, never from the copy's files",
+        "fold stores the commands and runs only `down`, in a copy of main before it removes the copy by itself",
+        "A stack that publishes a port publishes it on the loopback address only, such as `127.0.0.1:5432:5432`",
         "  - Refusals of both: `orchestrator_required` (a session without a role: ask the main agent), `main_agent_required` (a human, a lead, the review lead or fold itself: ask the main agent; a task worker or a reviewer calls `send_message` to ask its area lead, or the review lead, to pass the request to the main agent)",
         "`workspace_io`: with `details.path`, a relative shared path that fold could not read, and no copy is left; without it, another file error, and the result gives no copy.",
         "`workspace_io`: with `details.path`, the absolute path that fold could not remove, in the copy or beside it, so run the `down` command in the copy, then call `remove_main_copy` again; without it, fold removed the copy but could not flush its folder.",

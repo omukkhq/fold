@@ -20,7 +20,15 @@ const MS: Duration = Duration::from_millis(1);
 
 /// `frontend` is the main agent, `backend` an area lead, `review` a reviewer, `builder` a task worker, `triage` the review lead and `loner` a session without a role.
 async fn project() -> Harness {
-    let mut h = Harness::start_without_leads().await;
+    with_roles(Harness::start_without_leads().await).await
+}
+
+/// [`project`] with `files` on main's first revision.
+async fn project_with(files: &[(&str, &str)]) -> Harness {
+    with_roles(Harness::start_with_files(Default::default(), files).await).await
+}
+
+async fn with_roles(mut h: Harness) -> Harness {
     h.make_main(MAIN).await;
     h.lead_area("backend").await;
     give_role(&h.handle.store, "builder", Role::TaskWorker, None).await;
@@ -457,4 +465,95 @@ async fn a_project_whose_fold_was_deleted_takes_its_copies_with_it() {
     };
     assert!(h.state.projects.remove_if_deleted(&row).await);
     assert!(!copies(&h).exists());
+}
+
+/// A file outside every copy that a `[preview]` `down` appends to, so its runs show after the copy is gone.
+fn down_log() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("down.log");
+    (dir, log)
+}
+
+fn preview_down(run: &str) -> String {
+    format!(
+        "[preview]\nup = \"true\"\ndown = {}\nurl = \"http://localhost:8080\"\n",
+        toml_literal(run)
+    )
+}
+
+fn toml_literal(text: &str) -> String {
+    format!("'{text}'")
+}
+
+fn runs(log: &Path) -> String {
+    std::fs::read_to_string(log).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_create_runs_the_recorded_preview_down_in_an_expired_copy_before_it_goes() {
+    let (_dir, log) = down_log();
+    let checks = preview_down(&format!(
+        "echo \"main $FOLD_WORKSPACE $(pwd -P)\" >> {}",
+        log.display()
+    ));
+    let h = project_with(&[("fold-checks.toml", &checks)]).await;
+    let (old, path) = make(&h).await;
+    // The copy's own file never chooses the command.
+    std::fs::write(
+        path.join("fold-checks.toml"),
+        preview_down(&format!("echo tampered >> {}", log.display())),
+    )
+    .unwrap();
+    advance(&h, DAY + MS);
+    let (newest, _) = make(&h).await;
+    let real = std::fs::canonicalize(copies(&h)).unwrap().join(&old);
+    assert_eq!(runs(&log), format!("main {old} {}\n", real.display()));
+    assert!(!path.exists(), "the stopped copy goes");
+    assert_eq!(listed(&h), [newest.clone(), format!("{newest}.created")]);
+}
+
+#[tokio::test]
+async fn a_failed_preview_down_still_lets_the_expired_copy_go() {
+    let (_dir, log) = down_log();
+    let checks = preview_down(&format!("echo ran >> {}; exit 3", log.display()));
+    let h = project_with(&[("fold-checks.toml", &checks)]).await;
+    let (_, path) = make(&h).await;
+    advance(&h, DAY + MS);
+    make(&h).await;
+    assert_eq!(runs(&log), "ran\n");
+    assert!(!path.exists());
+}
+
+#[tokio::test]
+async fn a_young_copy_keeps_its_preview_and_a_copy_is_stopped_once() {
+    let (_dir, log) = down_log();
+    let checks = preview_down(&format!("echo ran >> {}", log.display()));
+    let h = project_with(&[("fold-checks.toml", &checks)]).await;
+    let (_, old) = make(&h).await;
+    advance(&h, DAY);
+    make(&h).await;
+    assert_eq!(runs(&log), "", "a copy of exactly one day is not stopped");
+    assert!(old.exists());
+    advance(&h, MS);
+    make(&h).await;
+    make(&h).await;
+    assert_eq!(runs(&log), "ran\n");
+}
+
+#[tokio::test]
+async fn the_project_open_stops_an_expired_copy_before_it_removes_it() {
+    let (_dir, log) = down_log();
+    let checks = preview_down(&format!("echo \"$FOLD_WORKSPACE\" >> {}", log.display()));
+    let mut h = project_with(&[("fold-checks.toml", &checks)]).await;
+    let (copy, path) = make(&h).await;
+    advance(&h, DAY + MS);
+    h.start_again().await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while path.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the open removes the expired copy");
+    assert_eq!(runs(&log), format!("{copy}\n"));
 }

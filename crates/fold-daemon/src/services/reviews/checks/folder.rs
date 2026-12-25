@@ -16,7 +16,9 @@ use super::super::{ReviewError, ReviewService};
 use super::runner::{CommandResult, CommandSpec, FOLDER_ENV, run_commands_for};
 use super::{TAIL_CHARS, TAIL_LINES, log_tail};
 use crate::services::events::BusMessage;
-use crate::services::workspaces::{Restored, Synced, WorkspaceError, folder_kind};
+use crate::services::workspaces::{
+    MainCopy, MainCopyName, Restored, Synced, WorkspaceError, folder_kind,
+};
 
 /// `FOLD_WORKSPACE` in fold's check folder `.fold/checks/main`, and the `folder` of its due and failed records; a workspace's records name it by its id.
 pub const CHECKS_FOLDER: &str = "checks";
@@ -570,6 +572,61 @@ impl ReviewService {
             .check_dir_to(tree, self.checks.dir_work().await)
             .await?;
         Ok(Some(self.run_cleanup_in(&dir, spec).await))
+    }
+
+    /// [`crate::services::workspaces::WorkspaceService::create_main_copy`] after the stop of the expired copies (see [`ReviewService::stop_expired_previews`]), so the sweep that the create runs removes them.
+    pub async fn create_main_copy(&self, actor: &Actor) -> Result<MainCopy, WorkspaceError> {
+        self.stop_expired_previews().await;
+        self.workspaces.create_main_copy(actor).await
+    }
+
+    /// Runs the `[preview]` `down` in each expired copy of main whose stop was not tried yet, as no agent, with the copy's name as `FOLD_WORKSPACE`, then records the try whatever its outcome, so the copy can go. The command comes from the checks file of the copy's revision as main recorded it, never from the copy's files, which the main agent's shell can change. One stop runs at a time for the project; a failure is logged by copy name and never stops the next copy.
+    pub(crate) async fn stop_expired_previews(&self) {
+        let _one = self.workspaces.main_copy_stops().lock().await;
+        let copies = match self.workspaces.copies_awaiting_stop().await {
+            Ok(copies) => copies,
+            Err(error) => {
+                tracing::warn!(
+                    code = error.log_code(),
+                    "the expired copies of main were not read"
+                );
+                return;
+            }
+        };
+        for (copy, dir) in copies {
+            match self.preview_down_of(copy).await {
+                Ok(Some(down)) => {
+                    let env = FolderEnv {
+                        folder: copy.to_string(),
+                        task: None,
+                        purpose: FolderKind::Check,
+                    };
+                    let result = self
+                        .run_cleanup_in(&dir, folder_spec(down, None, &env))
+                        .await;
+                    if result.outcome.is_failure() {
+                        tracing::warn!(copy = %copy, outcome = ?result.outcome, exit = ?result.exit_code, "the [preview] down of an expired copy of main failed");
+                    } else {
+                        tracing::info!(copy = %copy, "the [preview] down of an expired copy of main ran");
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(copy = %copy, code = error.log_code(), "the [preview] down of an expired copy of main was not read");
+                }
+            }
+            if let Err(error) = self.workspaces.mark_copy_stopped(copy).await {
+                tracing::warn!(copy = %copy, code = error.log_code(), "the stop of an expired copy of main was not recorded; the next sweep tries again");
+            }
+        }
+    }
+
+    /// The `[preview]` `down` of the checks file of the revision that `copy` holds.
+    async fn preview_down_of(&self, copy: MainCopyName) -> Result<Option<String>, ReviewError> {
+        let tree = workspaces::get_by_number(self.store.read(), copy.revision)
+            .await?
+            .tree_hash;
+        Ok(self.workspaces.preview_down_of(tree).await?)
     }
 
     /// Runs one cleanup command in `dir` under a machine-wide permit, as no agent.
