@@ -21,7 +21,7 @@ use super::WorkerStreams;
 use crate::push::{PushTargets, Receipt, StdinSink};
 use crate::services::agents::accounts;
 use crate::services::agents::claude::{
-    ADVISOR_OFF_ENV, ClaudeVersion, LOCATION_ENV, PermissionDecision, env_value, transcript_path,
+    ClaudeVersion, LOCATION_ENV, PermissionDecision, env_value, transcript_path,
 };
 use crate::services::events::EventBus;
 use crate::services::projects::ToolWindows;
@@ -46,6 +46,7 @@ mod logins;
 pub use logins::LoginsApplied;
 mod main;
 mod message;
+mod moves;
 mod omp;
 mod own_work;
 mod permission_waits;
@@ -94,7 +95,7 @@ pub struct Launcher {
     pub accounts: Option<PathBuf>,
     /// The `nice` increment over the daemon's priority that every worker process starts with; the daemon's start sets it from the host's [`crate::services::reviews::checks::CheckSettings::nice`].
     pub nice: u8,
-    /// The version of `claude`, read once by [`Launcher::with_claude_version`]; `None` when nobody read it or it could not be read, so the workers run without an advisor (see [`crate::services::agents::claude::advisor_supported`]).
+    /// The version of `claude`, read once by [`Launcher::with_claude_version`]; `None` when nobody read it or it could not be read, so the workers run without an effort (see [`crate::services::agents::claude::effort_supported`]).
     pub claude_version: Option<ClaudeVersion>,
 }
 
@@ -114,15 +115,28 @@ impl Default for Launcher {
 }
 
 impl Launcher {
-    /// The launcher with the version of its `claude`, read once at the daemon's start, so no worker start runs `claude --version`. A `claude` that is missing, does not start or prints no version fold can read leaves no version and logs a warning; the daemon starts all the same and its workers run without an advisor.
+    /// The launcher with the version of its `claude`, read once at the daemon's start, so no worker start runs `claude --version`. A `claude` that is missing, does not start or prints no version fold can read leaves no version and logs a warning; the daemon starts all the same and its workers run at Claude Code's own effort.
     #[must_use]
     pub async fn with_claude_version(mut self) -> Self {
         self.claude_version = crate::services::agents::claude::installed_version(&self).await;
         if self.claude_version.is_none() {
             tracing::warn!(
-                "could not read the version of claude, so workers run without an advisor"
+                "could not read the version of claude, so workers run at its own effort"
             );
         }
+        self
+    }
+
+    /// The launcher whose workers reach the daemon at `socket`, the one it serves: it replaces any [`fold_core::layout::SOCKET_ENV`] of the environment, which `fld mcp`, `fld hook` and an omp worker's adapter take before `daemon.toml` and the runtime folder. A relative path is made absolute, since a worker starts in another folder.
+    #[must_use]
+    pub fn with_socket(mut self, socket: &Path) -> Self {
+        let socket = std::path::absolute(socket).unwrap_or_else(|_| socket.to_owned());
+        self.env
+            .retain(|(key, _)| key != fold_core::layout::SOCKET_ENV);
+        self.env.push((
+            fold_core::layout::SOCKET_ENV.to_owned(),
+            socket.to_string_lossy().into_owned(),
+        ));
         self
     }
 
@@ -153,12 +167,6 @@ impl Launcher {
     #[must_use]
     pub fn with_claude_location(self, var: impl Fn(&str) -> Option<OsString>) -> Self {
         self.inherit(&LOCATION_ENV, var)
-    }
-
-    /// The launcher with [`ADVISOR_OFF_ENV`] when `var` sets it and its own environment leaves it out, so that a launch knows that the daemon's own environment turns its workers' advisor off and records no advisor for them. A value that is not UTF-8 is left out.
-    #[must_use]
-    pub fn with_advisor_switch(self, var: impl Fn(&str) -> Option<OsString>) -> Self {
-        self.inherit(&[ADVISOR_OFF_ENV], var)
     }
 
     fn inherit(mut self, names: &[&str], var: impl Fn(&str) -> Option<OsString>) -> Self {
@@ -293,6 +301,8 @@ struct Inner {
     timeouts: Mutex<StopTimeouts>,
     running: Mutex<HashMap<AgentName, Running>>,
     generation: AtomicU64,
+    /// The part of an omp worker's run tag that sets this supervisor's tags apart (see [`omp::run_space`]).
+    run_space: String,
     requests: AtomicU64,
     watch: Mutex<Option<JoinHandle<()>>>,
     /// The workers whose new session is under way, from a lead's hand-off refresh or a restart that a human or the main agent asked for, so two requests start one session.
@@ -413,6 +423,7 @@ impl Supervisor {
                 timeouts: Mutex::new(StopTimeouts::default()),
                 running: Mutex::new(HashMap::new()),
                 generation: AtomicU64::new(0),
+                run_space: omp::run_space(),
                 requests: AtomicU64::new(0),
                 watch: Mutex::new(None),
                 refreshing: Mutex::new(HashSet::new()),
@@ -679,6 +690,18 @@ impl Supervisor {
             .map(|run| run.generation)
     }
 
+    /// Whether the live process `pid` of `agent` is an omp adapter, of a reviewer or of a task worker.
+    pub(crate) fn omp_live(&self, agent: &AgentName, pid: u32) -> bool {
+        let running = lock(&self.inner.running);
+        running.get(agent).is_some_and(|run| {
+            run.runtime == Runtime::Omp
+                && run.pid == Some(pid)
+                && !run.detached.load(Ordering::SeqCst)
+                && !run.reaped.load(Ordering::SeqCst)
+                && !*run.exited.borrow()
+        })
+    }
+
     pub(crate) fn omp_review(&self, agent: &AgentName, pid: u32) -> Option<(ProposalId, u32, i64)> {
         let running = lock(&self.inner.running);
         let run = running.get(agent)?;
@@ -882,30 +905,6 @@ mod tests {
                 ("CLAUDE_CONFIG_DIR".to_owned(), "/etc/cc".to_owned()),
                 ("HOME".to_owned(), "/home/ana".to_owned()),
             ]
-        );
-    }
-
-    #[test]
-    fn a_launcher_takes_the_daemons_advisor_switch_only_when_it_sets_none() {
-        let daemon = |name: &str| (name == ADVISOR_OFF_ENV).then(|| OsString::from("1"));
-        let inherited = Launcher::default().with_advisor_switch(daemon);
-        assert_eq!(
-            inherited.env,
-            [(ADVISOR_OFF_ENV.to_owned(), "1".to_owned())]
-        );
-        let shell = Launcher {
-            env: vec![(ADVISOR_OFF_ENV.to_owned(), "0".to_owned())],
-            ..Launcher::default()
-        };
-        assert_eq!(
-            shell.with_advisor_switch(daemon).env,
-            [(ADVISOR_OFF_ENV.to_owned(), "0".to_owned())]
-        );
-        assert!(
-            Launcher::default()
-                .with_advisor_switch(|_| None)
-                .env
-                .is_empty()
         );
     }
 }

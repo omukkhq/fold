@@ -281,10 +281,10 @@ async fn queue_needs_you(
     seq: u64,
     pass: &mut NotifyPass,
 ) -> Result<(), FoldError> {
-    let items = handle.needs_you(Some(settings)).await?;
+    let read = handle.needs_you(Some(settings)).await?;
     let mut open = BTreeMap::new();
-    for item in items {
-        open.entry(item_key(&item)).or_insert(item);
+    for item in &read.items {
+        open.entry(item_key(item)).or_insert(item);
     }
     let mut unsure: Vec<&str> = Vec::new();
     if !handle.git_attention.observed() {

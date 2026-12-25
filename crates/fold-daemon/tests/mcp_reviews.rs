@@ -603,6 +603,66 @@ async fn replacing_a_claim_after_validation_refuses_the_pending_write() {
     fx.handle.workers.shutdown().await;
 }
 
+/// A fix checks the omp reviewer's guard in its own write, as a verdict does: a claim that was replaced after the call's checks refuses the fix, though its holder is the same reviewer.
+#[cfg(feature = "failpoints")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replacing_a_claim_after_validation_refuses_the_pending_fix() {
+    use crate::workers_failpoints::{arrival, hold};
+    use fold_store::reviews;
+
+    let scenario = fail::FailScenario::setup();
+    let fx = Fixture::new().await;
+    let frontend = connect(&fx, "frontend").await;
+    open_p1(&fx, &frontend).await;
+    let (_fake, review, session, _) = start_reviewer(&fx, &["P-1"]).await;
+    let checkout = ok(
+        &review,
+        "create_review_checkout",
+        json!({"id": "P-1", "version": 1, "reviewer_session": session}),
+    )
+    .await;
+    assert_eq!(checkout["reviewer_bound"], true);
+    let dir = fx
+        .project
+        .paths()
+        .root()
+        .join(checkout["path"].as_str().unwrap());
+    std::fs::write(dir.join("src/lib.rs"), "pub fn z() {}\n").unwrap();
+    let (arrived, release) = hold("review_fix_before_write");
+    let replace = async {
+        arrival(arrived).await;
+        let proposal = "P-1".parse().unwrap();
+        fx.handle
+            .store
+            .write(async |tx| {
+                let claim = reviews::unreleased_review_claim(tx.conn(), proposal)
+                    .await?
+                    .unwrap();
+                reviews::release_review_claim(tx, proposal, "released", claim.acquired_at).await?;
+                reviews::insert_review_claim(tx, proposal, claim.worker_id, claim.acquired_at).await
+            })
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+    };
+    let fix = err(
+        &review,
+        "submit_review_fix",
+        json!({
+            "id": "P-1", "version": 1, "reviewer_session": session,
+            "intent": "Make the change the task asks for.",
+            "fixes": [{"path": "src/lib.rs", "reason": "The task names z."}],
+            "checks": "No command run.",
+        }),
+    );
+    let (refused, ()) = tokio::join!(fix, replace);
+    scenario.teardown();
+    assert_eq!(refused["code"], "review_claim_required");
+    let view = ok(&frontend, "get_proposal", json!({"id": "P-1"})).await;
+    assert_eq!(view["versions"].as_array().unwrap().len(), 1, "{view}");
+    fx.handle.workers.shutdown().await;
+}
+
 #[tokio::test]
 async fn private_messages_require_the_same_live_review_as_decisions() {
     let fx = Fixture::new().await;
@@ -819,11 +879,13 @@ async fn an_existing_unbound_adapter_cannot_inherit_an_omp_assignment() {
         names,
         [
             "acknowledge_message",
+            "create_review_checkout",
             "get_inbox",
             "get_proposal",
             "get_proposal_diff",
             "send_message",
             "submit_review",
+            "submit_review_fix",
         ]
     );
     for (tool, args) in [
@@ -831,6 +893,10 @@ async fn an_existing_unbound_adapter_cannot_inherit_an_omp_assignment() {
         ("get_inbox", json!({})),
         ("release_review", json!({"id": "P-1"})),
         ("create_review_checkout", json!({"id": "P-1"})),
+        (
+            "submit_review_fix",
+            json!({"id": "P-1", "version": 1, "fixes": [], "checks": "none", "intent": whole_change_json(&["a.txt"])}),
+        ),
         (
             "submit_review",
             json!({"id": "P-1", "version": 1, "verdict": "approve", "body": "ok"}),

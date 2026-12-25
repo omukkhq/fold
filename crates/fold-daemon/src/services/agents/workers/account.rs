@@ -186,7 +186,7 @@ pub(crate) struct RoleChange {
     pub expected_account: Option<String>,
 }
 
-/// A role's new effort and the effort the human saw, which the file must still hold. `None` is the runtime's own default.
+/// A role's new effort and the effort the human saw, which the file must still hold. `None` is fold's default effort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EffortChange {
     pub effort: Option<Effort>,
@@ -366,7 +366,7 @@ fn edit_roles(
                     Effort::choices(row.runtime)
                 ),
             )
-            .with_hint("choose an effort of the role's runtime, or the runtime default"));
+            .with_hint("choose an effort of the role's runtime, or the default"));
         }
         row.runtime
             .check_models(row.role, row.model.as_deref(), [])?;
@@ -1317,6 +1317,7 @@ mod tests {
             park: None,
             tasks: Vec::new(),
             proposals: Vec::new(),
+            work_moved_on: false,
         }
     }
 
@@ -1333,7 +1334,6 @@ mod tests {
             native: false,
             native_key: None,
             model: model.map(str::to_owned),
-            advisor: None,
             advisor_disabled: false,
             effort: None,
             experiment_arm: None,
@@ -1375,6 +1375,7 @@ mod tests {
             generations: HashMap::new(),
             routes,
             previous: HashMap::new(),
+            moves: HashMap::new(),
         };
         let switches = account_switches(
             &config,
@@ -1691,6 +1692,7 @@ mod tests {
             name: id.to_owned(),
             pricing: None,
             thinking: Vec::new(),
+            context_window: None,
         }
     }
 

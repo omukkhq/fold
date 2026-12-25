@@ -102,6 +102,7 @@ const supervised = (
     failed_reason: failedReason,
     waits_for: null,
     parked_by: null,
+    work_moved_on: false,
     ...error,
   },
 });
@@ -189,6 +190,7 @@ describe("agentStateText of a supervised agent", () => {
         model_unreachable: false,
         parked_by: null,
         waits_for: waits,
+        work_moved_on: false,
       },
     });
     expect(agentStateText(waiting("network"))).toBe(
@@ -215,6 +217,15 @@ describe("agentStateText of a supervised agent", () => {
     expect(agentStateText(supervised("failed", {}, "account_not_found"))).toBe(
       "failed: account not found",
     );
+    expect(agentStateText(supervised("failed", {}, "disk_full"))).toBe(
+      "failed: disk full",
+    );
+    const full = supervised("failed", {}, "disk_full");
+    const movedOn: ProjectAgent = {
+      ...full,
+      process: full.process && { ...full.process, work_moved_on: true },
+    };
+    expect(agentStateText(movedOn)).toBe("ended");
     expect(
       agentStateText(supervised("failed", {}, "account_runtime_mismatch")),
     ).toBe("failed: no login of its harness");
@@ -222,6 +233,12 @@ describe("agentStateText of a supervised agent", () => {
     expect(failedText(null)).toBe("failed");
     expect(failedText("omp_effort_not_listed")).toBe(
       "failed: effort not listed for the model",
+    );
+    expect(failedText("omp_protocol")).toBe(
+      "failed: omp sent what fold refuses",
+    );
+    expect(failedText("claude_permission_mode")).toBe(
+      "failed: not in auto mode",
     );
   });
 

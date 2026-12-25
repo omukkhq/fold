@@ -37,7 +37,7 @@ pub struct AgentOverview {
     pub presence: Presence,
     /// The newest call of any of the agent's sessions.
     pub last_call_at: Option<Timestamp>,
-    /// How many of the agent's sessions are connected.
+    /// How many of the agent's sessions are connected, with each omp main window that holds the main role before its first fold tool call connects it.
     pub open_session_count: u64,
     /// The connected sessions, oldest first.
     pub open_sessions: Vec<SessionSummary>,
@@ -65,6 +65,8 @@ pub struct ProcessSummary {
     pub waits_for: Option<fold_core::turn_waits::WaitReason>,
     /// The agent that parked the stopped process to wait for its go.
     pub parked_by: Option<AgentName>,
+    /// See [`fold_store::agents::WorkerProcessRow::work_moved_on`].
+    pub work_moved_on: bool,
 }
 
 /// A connected session of the agent. `cwd` is `None` for a session opened without a working directory.
@@ -139,7 +141,7 @@ impl AgentService {
         let mut rows = agents::list_agents(&mut *tx).await?;
         let current: Option<HashSet<i64>> = if filter.current_only && filter.agent.is_none() {
             Some(
-                agents::list_current_agents(&mut *tx)
+                agents::list_current_agents(&mut tx)
                     .await?
                     .into_iter()
                     .map(|row| row.id)
@@ -214,6 +216,7 @@ impl AgentService {
                         ),
                         waits_for,
                         parked_by: row.park.map(|park| park.by),
+                        work_moved_on: row.work_moved_on,
                     },
                 )
             })
@@ -227,6 +230,15 @@ impl AgentService {
             }
         }
         tx.commit().await.map_err(StoreError::from)?;
+        let mut windows_of: HashMap<i64, u64> = HashMap::new();
+        for row in &rows {
+            self.load_lost(&row.name).await;
+            if self.main_sessions.window_count(&row.name) > 0 {
+                self.prune_main_windows(&row.name).await;
+                let waiting = self.main_sessions.unconnected_windows(&row.name);
+                windows_of.insert(row.id, u64::try_from(waiting).unwrap_or(u64::MAX));
+            }
+        }
         let stalled = stalled_tasks(self.live.as_ref());
         let mut tags_of: HashMap<i64, Vec<Tag>> = HashMap::new();
         for (agent_id, tag) in tags {
@@ -305,7 +317,9 @@ impl AgentService {
                     presence: presence_of(now, &facts),
                     tags,
                     last_call_at: sessions.newest_call,
-                    open_session_count: u64::try_from(facts.len()).unwrap_or(u64::MAX),
+                    open_session_count: u64::try_from(facts.len())
+                        .unwrap_or(u64::MAX)
+                        .saturating_add(windows_of.remove(&row.id).unwrap_or_default()),
                     open_sessions: open_rows
                         .remove(&row.id)
                         .unwrap_or_default()

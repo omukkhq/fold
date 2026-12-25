@@ -567,9 +567,15 @@ async fn an_older_delegation_keeps_its_encoding_digest_and_grant() {
     );
     let after: Vec<(String, String, String, Option<String>)> =
         sqlx::query_as(naming).fetch_all(&mut *conn).await.unwrap();
+    // A later migration rewrites the delegated publication rule for adoptions, so it is left out of what this rebuild keeps.
+    let rewritten = |name: &str| name == "plan_decisions_delegated";
     let kept: Vec<_> = after
         .into_iter()
-        .filter(|(_, name, ..)| before.iter().any(|(_, old, ..)| old == name))
+        .filter(|(_, name, ..)| !rewritten(name) && before.iter().any(|(_, old, ..)| old == name))
+        .collect();
+    let before: Vec<_> = before
+        .into_iter()
+        .filter(|(_, name, ..)| !rewritten(name))
         .collect();
     assert_eq!(kept, before);
     let violations: Vec<(String,)> =

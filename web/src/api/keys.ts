@@ -42,6 +42,8 @@ export const keys = {
     tasks: string,
   ) => [slug, "adoption-preview", goal, milestone, tasks] as const,
   task: (slug: string, task: string) => [slug, "task", task] as const,
+  taskOwnership: (slug: string, task: string) =>
+    [slug, "task", task, "ownership"] as const,
   activity: (slug: string) => [slug, "activity"] as const,
   /** A comparison without `from` is a state against its base. `from` sits at index 2 and `to` at index 3 of both diff keys, where the event stream finds the diffs a change makes stale. */
   comparison: (slug: string, from: string | undefined, to: string) =>
@@ -184,6 +186,8 @@ export const keys = {
     [slug, "workspace", workspace, "tree"] as const,
   workspaceLiveAll: (slug: string) => [slug, "workspace-live"] as const,
   workers: (slug: string) => [slug, "workers"] as const,
+  /** Outside the workers prefix: the turns of the workers change no area. */
+  areas: (slug: string) => [slug, "areas"] as const,
   ompModels: (slug: string) => [slug, "omp-models"] as const,
   workerQuestions: (slug: string) => [slug, "worker-questions"] as const,
   /** Each worker's latest step, written only by the event stream. */

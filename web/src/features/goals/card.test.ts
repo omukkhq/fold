@@ -65,12 +65,12 @@ describe("goalCardLinks", () => {
     expect(goalCardLinks("demo", summary(null))).toEqual([]);
   });
 
-  it("filters the board to the active version, which a newer draft does not move", () => {
+  it("filters the board to the goal once it has an active version", () => {
     expect(goalCardLinks("demo", summary(1), progress(null))).toEqual([
       {
         label: "View board",
-        name: "View board for G-7 v1",
-        href: "/p/demo/board?goal=G-7&goalVersion=1",
+        name: "View board for G-7",
+        href: "/p/demo/board?goal=G-7",
       },
       {
         label: "Cost",

@@ -247,16 +247,6 @@ pub fn helper_cost(
     })
 }
 
-/// The advisor's own dollars in one turn: `None` is "not separable", never zero.
-pub fn advisor_cost(
-    models: &[TurnModel],
-    executor: Option<&str>,
-    advisor: &[HelperModel],
-    subagent: &HelperRecord,
-) -> Option<u64> {
-    helper_cost(models, executor, advisor, subagent)
-}
-
 fn merge_models(sum: &mut Vec<HelperModel>, rows: &[HelperModel]) {
     for row in rows.iter().filter(|row| row.calls > 0) {
         match sum.iter_mut().find(|seen| seen.model == row.model) {
@@ -366,6 +356,9 @@ pub struct TurnCoverage {
     pub interrupted: u64,
     pub cost_reports: u64,
     pub token_reports: u64,
+    /// The turns that reported how many requests the worker's own model made; `model_calls` adds up those requests.
+    pub call_reports: u64,
+    pub model_calls: u64,
     pub advisor: HelperStatus,
     pub subagent: HelperStatus,
 }
@@ -1712,55 +1705,55 @@ mod tests {
         let opus = [calls(Some("claude-opus-5-5"), 1)];
         let none = HelperRecord::ByModel(Vec::new());
         let haiku = Some("claude-haiku-5-5");
-        assert_eq!(advisor_cost(&models, haiku, &opus, &none), Some(129_536));
+        assert_eq!(helper_cost(&models, haiku, &opus, &none), Some(129_536));
         assert_eq!(
-            advisor_cost(&models, haiku, &[], &HelperRecord::Unknown),
+            helper_cost(&models, haiku, &[], &HelperRecord::Unknown),
             Some(0)
         );
         assert_eq!(
-            advisor_cost(&models, haiku, &[calls(Some("claude-opus-5-5"), 0)], &none),
+            helper_cost(&models, haiku, &[calls(Some("claude-opus-5-5"), 0)], &none),
             Some(0),
             "a turn without a call owes nothing"
         );
         assert_eq!(
-            advisor_cost(&models, Some("claude-opus-5-5"), &opus, &none),
+            helper_cost(&models, Some("claude-opus-5-5"), &opus, &none),
             None,
             "the caller's own model merges the advisor's dollars"
         );
-        assert_eq!(advisor_cost(&models, None, &opus, &none), None);
-        assert_eq!(advisor_cost(&[], haiku, &opus, &none), None, "no split");
+        assert_eq!(helper_cost(&models, None, &opus, &none), None);
+        assert_eq!(helper_cost(&[], haiku, &opus, &none), None, "no split");
         assert_eq!(
-            advisor_cost(&models, haiku, &[calls(None, 1)], &none),
+            helper_cost(&models, haiku, &[calls(None, 1)], &none),
             None,
             "an unnamed advisor"
         );
         assert_eq!(
-            advisor_cost(&models, haiku, &opus, &HelperRecord::Unknown),
+            helper_cost(&models, haiku, &opus, &HelperRecord::Unknown),
             None,
             "an unknown subagent may share the advisor's model"
         );
         assert_eq!(
-            advisor_cost(&models, haiku, &opus, &HelperRecord::Counted),
+            helper_cost(&models, haiku, &opus, &HelperRecord::Counted),
             None
         );
         let subagent = |model| HelperRecord::ByModel(vec![calls(model, 2)]);
         assert_eq!(
-            advisor_cost(&models, haiku, &opus, &subagent(Some("claude-opus-5-5"))),
+            helper_cost(&models, haiku, &opus, &subagent(Some("claude-opus-5-5"))),
             None
         );
-        assert_eq!(advisor_cost(&models, haiku, &opus, &subagent(None)), None);
+        assert_eq!(helper_cost(&models, haiku, &opus, &subagent(None)), None);
         assert_eq!(
-            advisor_cost(&models, haiku, &opus, &subagent(Some("claude-sonnet-5-5"))),
+            helper_cost(&models, haiku, &opus, &subagent(Some("claude-sonnet-5-5"))),
             Some(129_536)
         );
         assert_eq!(
-            advisor_cost(&[priced("claude-haiku-5-5", 1)], haiku, &opus, &none),
+            helper_cost(&[priced("claude-haiku-5-5", 1)], haiku, &opus, &none),
             None,
             "the advisor's model has no row of its own"
         );
         // A caller named apart from its row: the opus row may hold the caller's dollars too.
         assert_eq!(
-            advisor_cost(
+            helper_cost(
                 &[priced("claude-opus-5-5", 133_376)],
                 Some("claude-opus-5-5[1m]"),
                 &opus,
@@ -2236,7 +2229,7 @@ mod tests {
             tokens: Some(Tokens::default()),
         }];
         assert_eq!(
-            advisor_cost(
+            helper_cost(
                 &models,
                 Some("claude-sonnet-5-5"),
                 &advisor,
@@ -2245,7 +2238,7 @@ mod tests {
             Some(100_000)
         );
         assert_eq!(
-            advisor_cost(
+            helper_cost(
                 &[priced("claude-sonnet-5-5", 400_000)],
                 Some("claude-sonnet-5-5"),
                 &advisor,

@@ -56,7 +56,8 @@ pub use changes::{ChangesView, CheckoutChanges, WorkspaceChanges, WorkspaceEntry
 pub(crate) use changesets::ProposalSnapshot;
 pub use changesets::RecordedChanges;
 pub use checkpoints::{CheckpointView, Restored};
-pub use checks::{ChecksInput, UnreadablePath};
+pub(crate) use checks::StoredChecks;
+pub use checks::{ChecksInput, TreeReads, UnreadablePath};
 pub use cleanup::{ClosedDirectory, DirectoryRemoval, follow_closed_workspaces};
 pub(crate) use compare::CARRY_CACHE_ENTRIES;
 pub use compare::{
@@ -148,6 +149,8 @@ pub struct WorkspaceService {
     carries: Arc<CarryCache>,
     /// The project's merged batches (`ProjectHandle::batch_merges`), so a batch's file list and each of its file reads share one merge.
     batch_merges: Arc<BatchMergeCache>,
+    /// What the project's reads keep of its stored trees (`ProjectHandle::tree_reads`), so every request's read of the lanes shares it.
+    tree_reads: Arc<TreeReads>,
     /// The project's tool windows (`ProjectHandle::tool_windows`), whose list of written files [`WorkspaceService::change_shared_file`] keeps out of the detection of a worker's changes.
     tool_windows: Arc<ToolWindows>,
     /// The project's copies of main (`ProjectHandle::main_copies`) with the lock that every make, removal and cleanup of them takes.
@@ -183,6 +186,7 @@ impl WorkspaceService {
             live: None,
             carries: Arc::new(CarryCache::default()),
             batch_merges: Arc::new(BatchMergeCache::default()),
+            tree_reads: Arc::default(),
             tool_windows: Arc::default(),
             main_copies: Arc::default(),
         }
@@ -203,6 +207,7 @@ impl WorkspaceService {
         .with_live(handle.live.clone())
         .with_carries(handle.carries.clone())
         .with_batch_merges(handle.batch_merges.clone())
+        .with_tree_reads(handle.tree_reads.clone())
         .with_tool_windows(handle.tool_windows.clone())
         .with_main_copies(handle.main_copies.clone())
     }
@@ -242,6 +247,13 @@ impl WorkspaceService {
     #[must_use]
     pub fn with_batch_merges(mut self, batch_merges: Arc<BatchMergeCache>) -> Self {
         self.batch_merges = batch_merges;
+        self
+    }
+
+    /// Shares what the reads of the project keep of its stored trees with every other service of the project.
+    #[must_use]
+    pub fn with_tree_reads(mut self, tree_reads: Arc<TreeReads>) -> Self {
+        self.tree_reads = tree_reads;
         self
     }
 

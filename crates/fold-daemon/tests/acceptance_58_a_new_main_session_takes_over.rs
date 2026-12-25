@@ -50,7 +50,7 @@ async fn acceptance_58_a_new_main_session_takes_over_the_old_one_by_default() {
 
     let farewell = next_notice(&mut old_inbox).await;
     assert!(
-        farewell.contains("a new `fld claude` took over this main session"),
+        farewell.contains("a newer main session took over this main session"),
         "{farewell}"
     );
     tokio::time::timeout(WAIT, old.waiting())

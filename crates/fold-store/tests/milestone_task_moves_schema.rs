@@ -196,7 +196,7 @@ async fn a_transfer_moves_only_the_current_owner_into_an_active_version() {
     refused(
         &store,
         &transfer(2, 21, 31, "person").replace("'human:ana'", "'main'"),
-        "milestone_task_moves_human",
+        "milestone_task_moves_grounds",
     )
     .await;
     refused(
@@ -269,6 +269,127 @@ async fn a_transfer_moves_only_the_current_owner_into_an_active_version() {
 }
 
 /// A pause holds the tasks its goal owns now: a moved task follows its new goal's pause and leaves its old goal's.
+/// A move by `actor` with the user's words or the digest of a delegation, as `grounds` names the columns.
+fn grounded(actor: &str, grounds: &str, values: &str, at: i64) -> String {
+    format!(
+        "INSERT INTO milestone_task_moves (task_number, kind, milestone_number, goal_version, from_milestone_number,
+             plan_revision, actor, reason, request_key, created_at{grounds})
+         VALUES (2, 'transfer', 31, 1, 21, 0, '{actor}', 'belongs there', 'move-{at}', {at}{values});"
+    )
+}
+
+/// Runs `sql` in a write that never commits, so each case starts from the same rows.
+async fn accepted(store: &Store, sql: &str) {
+    let error = store
+        .write(async |tx| {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(tx.conn())
+                .await?;
+            Err::<(), _>(StoreError::Invalid("rolled back"))
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("rolled back"), "{error}");
+}
+
+#[tokio::test]
+async fn an_agents_move_carries_the_users_words_or_a_standing_delegation_of_its_target() {
+    let (_dir, _paths, store) = open().await;
+    // G-12 version 1 carries terms until time 1000, and a person grants them.
+    let goals = GOALS.replace(
+        "    INSERT INTO goal_versions",
+        &format!(
+            "    INSERT INTO goal_delegations VALUES (2, 1, '{HEX}', 1, 1, 1, 0, 1, 1, 0, 2, 3, 1, 1000, NULL);\n    INSERT INTO goal_versions"
+        ),
+    );
+    execute(&store, &goals).await;
+    let words = (", approval", ", 'Move T-2 to the web work'");
+    let digest = (", delegation_digest", format!(", '{HEX}'"));
+    accepted(&store, &grounded("main", words.0, words.1, 8)).await;
+    let both = (
+        ", approval, delegation_digest",
+        format!("{}{}", words.1, digest.1),
+    );
+    let ungrounded = [
+        ("main", "", String::new()),
+        ("human:ana", words.0, words.1.to_owned()),
+        ("human:ana", digest.0, digest.1.clone()),
+        ("main", both.0, both.1.clone()),
+    ];
+    for (actor, columns, values) in &ungrounded[..2] {
+        refused(
+            &store,
+            &grounded(actor, columns, values, 8),
+            "milestone_task_moves_grounds",
+        )
+        .await;
+    }
+    refused(
+        &store,
+        &grounded("main", digest.0, &digest.1, 8),
+        "milestone_task_moves_delegated",
+    )
+    .await;
+    execute(
+        &store,
+        &format!(
+            "INSERT INTO goal_delegation_grants (goal_id, version, digest, granted_by, created_at)
+             VALUES (2, 1, '{HEX}', 'human:ana', 3);"
+        ),
+    )
+    .await;
+    accepted(&store, &grounded("main", digest.0, &digest.1, 8)).await;
+    // The digest is checked before the row's shape, so these refuse only once it names a standing grant.
+    for (actor, columns, values) in &ungrounded[2..] {
+        refused(
+            &store,
+            &grounded(actor, columns, values, 8),
+            "milestone_task_moves_grounds",
+        )
+        .await;
+    }
+    refused(
+        &store,
+        &grounded("main", digest.0, &digest.1.replace('a', "b"), 8),
+        "milestone_task_moves_delegated",
+    )
+    .await;
+    refused(
+        &store,
+        &grounded("main", digest.0, &digest.1, 2000),
+        "milestone_task_moves_delegated",
+    )
+    .await;
+    execute(
+        &store,
+        "INSERT INTO goal_delegation_revocations (goal_id, version, revoked_by, reason, created_at)
+         VALUES (2, 1, 'human:ana', 'stop', 5);",
+    )
+    .await;
+    refused(
+        &store,
+        &grounded("main", digest.0, &digest.1, 8),
+        "milestone_task_moves_delegated",
+    )
+    .await;
+    accepted(&store, &grounded("main", words.0, words.1, 8)).await;
+    let read = store
+        .write(async |tx| {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(grounded("main", words.0, words.1, 9)))
+                .execute(tx.conn())
+                .await?;
+            moves::transfer_receipt(tx.conn(), "main", "move-9").await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        read.grounds,
+        moves::Grounds::UserWords("Move T-2 to the web work".to_owned())
+    );
+}
+
 #[tokio::test]
 async fn a_pause_holds_a_moved_task_only_in_its_new_goal() {
     let pause = |goal: i64, key: &str| {
@@ -318,6 +439,49 @@ async fn an_upgraded_project_keeps_its_owners() {
     let adopted = moves::ownership(&mut conn, t(3)).await.unwrap();
     assert_eq!(adopted.records.len(), 1);
     assert_eq!(adopted.records[0].kind, RecordKind::Adoption);
+    let violations: Vec<(String,)> =
+        sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert!(violations.is_empty(), "{violations:?}");
+}
+
+/// A project from before main could move a task keeps its moves, their owners and the turns charged to them once the table of moves is made again.
+#[tokio::test]
+async fn an_upgraded_project_keeps_its_moves_and_the_turns_they_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = fold_core::ProjectPaths::new(dir.path().join("project"));
+    let mut conn = before_migration(&paths, "main adoptions and transfers").await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "BEGIN; {GOALS} {}
+         INSERT INTO agents (id, name, created_at) VALUES (1, 'builder', 0);
+         INSERT INTO workers (id, agent_id, name, created_at) VALUES (1, 1, 'builder', 0);
+         INSERT INTO worker_processes (id, agent_id, role, session_id, state, started_by, started_at)
+             VALUES (1, 1, 'review_lead', 's-1', 'starting', 'main', 0);
+         INSERT INTO worker_turns (worker_process_id, role, task_id, phase, owner_move_id, cost_micro_usd, input_tokens,
+                                   output_tokens, cache_read_tokens, cache_write_tokens, failed, interrupted, created_at)
+             VALUES (1, 'review_lead', 2, 'build', 1, 10, 0, 0, 0, 0, 0, 0, 9);
+         COMMIT;",
+        transfer(2, 21, 31, "keep")
+    )))
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    drop(conn);
+    let store = Store::open_project(&paths).await.unwrap();
+    assert_eq!(owners(&store).await, [(t(1), ms(21)), (t(2), ms(31))]);
+    let mut conn = store.read().acquire().await.unwrap();
+    let kept = moves::transfer_receipt(&mut conn, "human:ana", "keep")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.grounds, moves::Grounds::Person);
+    let charged: Vec<(Option<i64>,)> = sqlx::query_as("SELECT owner_move_id FROM worker_turns")
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(charged, [(Some(1),)]);
     let violations: Vec<(String,)> =
         sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
             .fetch_all(&mut *conn)

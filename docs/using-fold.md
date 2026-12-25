@@ -1,6 +1,6 @@
 # Use fold
 
-Start with `fld claude` in your project folder. In a second terminal, run `fld web` to follow the work. If a project is already running, **Inbox → Needs you** is the quickest way to find decisions waiting for you.
+Start with `fld claude` in your project folder, or `fld omp` if you [use omp for the main role](accounts.md#omp-roles-on-any-provider). In a second terminal, run `fld web` to follow the work. If a project is already running, **Inbox → Needs you** is the quickest way to find decisions waiting for you.
 
 - **Plan:** [Describe the work](#describe-the-work) · [Draft a goal](#draft-a-goal) · [Approve a plan](#decide-a-goal-and-its-plans)
 - **Follow progress:** [Read the board](#read-the-board) · [Check a worker](#check-a-worker) · [Answer questions](#answer-questions)
@@ -20,11 +20,13 @@ Each feature has a parent task for the whole user flow. The plan sets up a local
 
 ### Ask for a code review or security audit
 
-Ask the main agent to review the code at one revision. It uses read-only Claude Code subagents, checks serious findings against the code, and lists decisions for you. After you decide, it groups the fixes under one audit task. Security tasks use neutral titles such as `Security fix S-3 (backend)` because [notifications](notifications.md) include titles.
+Ask the main agent to review the code at one revision. It uses read-only Claude Code subagents or runs the review passes itself if its runtime lacks subagents. It checks serious findings against the code and lists decisions for you. After you decide, it groups the fixes under one audit task. Security tasks use neutral titles such as `Security fix S-3 (backend)` because [notifications](notifications.md) include titles.
 
 ## The web interface
 
 Open the one-time link from `fld web` within a few minutes. The default address is `127.0.0.1:7420`. If the link expires or you need another browser, run the command again.
+
+Projects with an approved goal open on **Goals**. The web app shows live changes. Background tabs load very little data and catch up when you return.
 
 **Sign in from your own terminal.** Every browser needs a sign-in, even on the same machine. Your personal main agent session can read the project as you, but commands in that session cannot create sign-in links, issue tokens, or make decisions for you.
 
@@ -67,6 +69,10 @@ A long command does not always mean a worker has stalled. Look at the card befor
 | **Waits for @backend-lead's go** | The lead will send a message when the worker can continue in its session. Its claim stays current while the lead runs. |
 | **Waiting for the network** | fold retries the waiting turn in the same session when the model responds. You can pause the project in **Needs you**. |
 | **Waits for the usage limit reset** | Wait for the reset, pause, or choose [**Switch account**](accounts.md#check-the-result-of-a-switch). **Needs you** groups affected workers by project. |
+
+**Disk full:** If **Agents** shows **failed: disk full**, free disk space or increase the quota. fold retries queued starts when it can write files again. After repeated failures, start or queue a worker yourself. Restart a worker that failed outside the queue. If its tasks finished or another worker took them over, fold marks it ended instead.
+
+**Spend and context limits:** These require action from a person. After raising a spend limit, run `fld worker continue NAME` to keep the session. Use `fld worker restart NAME` for a fresh session.
 
 A **claim** reserves an assignment for a worker. A quiet worker's claim goes to its lead first. Gold notices name the action you can take, such as **Stale claim · restart worker**.
 
@@ -140,7 +146,11 @@ Agents use `get_request_attachment` to read attached text in pages and view imag
 
 ## Test a feature
 
-A feature waits for a passing flow test after its child tasks finish. The main agent uses a subagent to test a separate copy at a fixed revision. To run your own test:
+A feature waits for a passing flow test after its child tasks finish. The main agent tests a separate copy at a fixed revision, using a subagent when available. A headless Playwright script runs the whole flow in Chromium and captures each step in a screenshot.
+
+If the copy lacks Playwright, the agent installs it in a scratch folder there. If Playwright or Chromium cannot install or start, the agent reports what you need to install and records no result.
+
+To run your own test:
 
 1. Open **Flow test** and choose **Start test** or **Retest**.
 2. Check that you are testing the displayed revision. Perform the user flow and describe what you observed.
@@ -172,14 +182,26 @@ You or the main agent can save a new version. The goal keeps its ID, such as `G-
 
 **Goal approval does not publish tasks.** Submit a goal version with at least one required criterion and one milestone. A signed-in person can review the changes and approve it or return it with a reason. The active version stays in effect until someone approves a replacement.
 
-Review each plan separately. Check the tasks, dependencies, holds, checklists, model choices, and human review requirements.
+Unless you [delegate milestone plans](#delegate-milestone-plans), review each plan separately. Check the tasks, dependencies, holds, checklists, model choices, and human review requirements.
 
 - **Personal session:** Approve each plan in your terminal.
 - **Supervised main:** Open **Plan reviews** from **Goals**, **Messages**, or **Needs you**. **Request changes** sends your reason without creating tasks. **Approve and publish** creates the reviewed tasks and shows their IDs. A chat message does not approve a plan.
 
 For milestone work, check the active goal version and the milestone's plan revision. A new goal version or another published plan can invalidate a pending plan. Read its receipt before trying again.
 
-Open the board from a goal version or milestone to see its published tasks. The link keeps that version even after a newer one becomes active. A dependency on another plan's task does not transfer ownership. **Unassigned work** shows tasks without a goal. **Done** shows the latest completions within your selection.
+Open the board from a goal or milestone to see its tasks across all goal versions. Each card shows its goal and milestone IDs, such as **G-1 · MS-2**. A dependency on another plan's task does not transfer ownership. **Unassigned work** shows tasks without a goal. **Done** shows the latest completions within your selection.
+
+### Delegate milestone plans
+
+Delegation lets the main agent publish a milestone plan without asking you to approve each one. Review the permitted operations, areas, models, providers, payers, spending ceiling, and external resources. Grant those terms when you approve the goal version or later. You can withdraw them at any time.
+
+fold checks the exact plan against the grant. A plan outside the terms or for a paused goal waits for a person. Delegating a plan does not waive the human review requirements on its proposals.
+
+### Change the work in a goal
+
+You can pause, resume, or cancel a goal. You can also adopt existing tasks into a milestone or move an open task to another milestone. A move changes who owns future costs, not who paid for earlier turns.
+
+The main agent can adopt or move tasks on your instructions in a personal session. It can also act under active delegation when the affected goals are not paused. A move between goals requires delegation from both. Otherwise an adoption can wait for your approval, but a move requires you to act directly. See [Manage an active goal](commands.md#manage-an-active-goal).
 
 ## Verify a goal
 
@@ -190,7 +212,7 @@ Completed tasks alone do not prove a criterion. Open **Goals** to see required a
 | Check or flow test | The main agent or a signed-in person | After the milestone's tasks finish, choose **Link check** or **Link flow test**. Select the exact result and explain how it proves the criterion at the stated target. |
 | Human confirmation | A signed-in person only | Inspect the displayed revision, then choose **Record attestation**. |
 
-Matching text is not proof. Other agents can recommend results in messages but cannot certify them. If work or evidence changes, refresh the criterion and review it again. A verified prerequisite lets the main agent prepare the next plan, which still needs approval.
+Matching text is not proof. Other agents can recommend results in messages but cannot certify them. If work or evidence changes, refresh the criterion and review it again. A verified prerequisite lets the main agent prepare the next plan. Its publication depends on your approval or the active delegation.
 
 To correct a link, add the right result with a reason or choose **Invalidate evidence** on the latest entry. For a regression, create a corrective request and use its ID with **Report regression**. History keeps the original evidence and achievement revision separate from current health.
 
@@ -198,7 +220,7 @@ For terminal instructions, see [Goal drafts](commands.md#goal-drafts), [Goal evi
 
 ## Check costs
 
-**Agents → Cost** shows costs and tokens for today, the last seven days, and all time. Group usage by role, area, model, task, or worker. Open a task for its cost or **Projects** to compare projects. Your personal `fld claude` session is not included. See [`fld cost`](commands.md#cost-and-token-usage) for terminal filters.
+**Agents → Cost** shows costs and tokens for today, the last seven days, and all time. Group usage by role, area, model, task, or worker. Open a task for its cost or **Projects** to compare projects. fold records only supervised turns, not your own `fld claude` or `fld omp` window. See [`fld cost`](commands.md#cost-and-token-usage) for goal totals and terminal filters.
 
 ## Change team settings
 
@@ -229,7 +251,7 @@ Agents use `record_observation`, `propose_project_rule`, and `search_knowledge`.
 
 ## Continue a main session
 
-`fld claude` continues the session where you last sent a prompt. `fld new` starts a fresh session. The main agent keeps a handoff note with `write_handoff`. fold requests an update when context grows large and before another session takes over.
+`fld claude` continues the session where you last sent a prompt. `fld new` starts a fresh session. For an omp main, use `fld omp` and `fld new omp` respectively. The main agent keeps a handoff note with `write_handoff`. fold requests an update when context grows large and before another session takes over.
 
 The latest note appears at startup, after `/clear`, and after context compaction. `.fold/main-handoff.md` holds a local copy if the daemon is unavailable. A new session also reads `.fold/main-since-note.md` for subsequent project changes and your messages to the earlier session. Acknowledging messages does not clear the note.
 
@@ -246,4 +268,4 @@ The daemon starts the main agent at startup and when a message, request, ready t
 
 Choose **Messages → Message main** to start a conversation without a task. Replies stay in their thread. Saving a message does not answer a pending question, approve a plan, or resume work. If someone paused the project or stopped main, use the project or agent controls to resume it.
 
-To disable advice for a supervised role, set `advisor_enabled = false` in its section, such as `[roles.reviewer]`, and omit `advisor` there. This overrides the area's advisor at the next launch or resume. It does not change the worker model or your terminal settings.
+fold does not assign advisors to workers. If a role in `.fold/config.toml` contains `advisor` or `advisor_enabled`, fold ignores those settings. `fld doctor` identifies them so you can remove them.

@@ -6,9 +6,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fold_core::tree::EntryKind;
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -137,13 +138,97 @@ pub fn clear_read_only(path: &Path) -> io::Result<()> {
     fs::set_permissions(path, permissions)
 }
 
+/// What the file system says of one entry, a symlink itself and never its target. std's `Metadata` comes only from a path, which can be swapped, or from an open descriptor, and a scan that opens one for each entry makes three calls instead of one and takes the lock of the descriptor table, which every thread of the daemon shares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryMeta {
+    file_type: FileType,
+    /// `st_mode` whole, the file type included.
+    mode: u32,
+    len: u64,
+    dev: u64,
+    ino: u64,
+    /// Seconds and nanoseconds since the epoch.
+    modified: (i64, u32),
+    changed: (i64, u32),
+}
+
+impl EntryMeta {
+    pub fn is_dir(&self) -> bool {
+        self.file_type.is_dir()
+    }
+
+    pub fn is_file(&self) -> bool {
+        self.file_type.is_file()
+    }
+
+    pub fn is_symlink(&self) -> bool {
+        self.file_type.is_symlink()
+    }
+
+    pub(crate) fn mode(&self) -> u32 {
+        self.mode
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub(crate) fn dev(&self) -> u64 {
+        self.dev
+    }
+
+    pub(crate) fn ino(&self) -> u64 {
+        self.ino
+    }
+
+    /// Seconds and nanoseconds of the last content change.
+    pub(crate) fn mtime(&self) -> (i64, u32) {
+        self.modified
+    }
+
+    /// Seconds and nanoseconds of the last change of the content or the inode.
+    pub(crate) fn ctime(&self) -> (i64, u32) {
+        self.changed
+    }
+
+    /// The time std's `Metadata::modified` gives.
+    pub(crate) fn modified(&self) -> Option<SystemTime> {
+        let (seconds, nanos) = self.modified;
+        let whole = Duration::from_secs(seconds.unsigned_abs());
+        let at = if seconds < 0 {
+            UNIX_EPOCH.checked_sub(whole)
+        } else {
+            UNIX_EPOCH.checked_add(whole)
+        };
+        at?.checked_add(Duration::from_nanos(u64::from(nanos)))
+    }
+}
+
+impl From<&Metadata> for EntryMeta {
+    fn from(meta: &Metadata) -> Self {
+        // The kernel keeps the nanoseconds below one second.
+        let nanos = |value: i64| u32::try_from(value).unwrap_or(0);
+        Self {
+            // `RawMode` is narrower than 32 bits on macOS, where the mode still fits.
+            file_type: rustix::fs::RawMode::try_from(meta.mode())
+                .map_or(FileType::Unknown, FileType::from_raw_mode),
+            mode: meta.mode(),
+            len: meta.len(),
+            dev: meta.dev(),
+            ino: meta.ino(),
+            modified: (meta.mtime(), nanos(meta.mtime_nsec())),
+            changed: (meta.ctime(), nanos(meta.ctime_nsec())),
+        }
+    }
+}
+
 /// The permission bits the stat index compares.
-pub fn file_mode(meta: &Metadata) -> u32 {
-    meta.permissions().mode() & 0o7777
+pub fn file_mode(meta: impl Into<EntryMeta>) -> u32 {
+    meta.into().mode & 0o7777
 }
 
 /// Without an executable bit the recorded entry decides.
-pub fn is_executable(meta: &Metadata, recorded: EntryKind, caps: &Capabilities) -> bool {
+pub fn is_executable(meta: impl Into<EntryMeta>, recorded: EntryKind, caps: &Capabilities) -> bool {
     if caps.exec_bit {
         file_mode(meta) & 0o111 != 0
     } else {
@@ -152,8 +237,8 @@ pub fn is_executable(meta: &Metadata, recorded: EntryKind, caps: &Capabilities) 
 }
 
 /// `0` when the capabilities give no inode.
-pub fn file_identity(meta: &Metadata, caps: &Capabilities) -> u64 {
-    if caps.inodes { meta.ino() } else { 0 }
+pub fn file_identity(meta: impl Into<EntryMeta>, caps: &Capabilities) -> u64 {
+    if caps.inodes { meta.into().ino } else { 0 }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,29 +310,24 @@ impl DirHandle {
         Ok(self.child(name)?.map(|dir| (dir, created)))
     }
 
-    /// What `name` itself is, a symlink included. The metadata comes from an `O_PATH` descriptor, which opens neither a link's target nor a FIFO, so it describes exactly what `symlink_metadata` would.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn metadata(&self, name: &[u8]) -> io::Result<Metadata> {
-        let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        File::from(rustix::fs::openat(&self.0, name, flags, Mode::empty())?).metadata()
-    }
-
-    /// What `name` itself is, a symlink included. macOS has no `O_PATH`, and opening the entry would need read access and fail on a socket, so the metadata comes from `symlink_metadata` on the path the kernel reports for this directory. It counts only when it names the inode that `fstatat` finds in this directory, so a directory moved or swapped between the two calls is an error, never another entry's metadata.
-    #[cfg(not(target_os = "linux"))]
-    pub(crate) fn metadata(&self, name: &[u8]) -> io::Result<Metadata> {
-        let here = rustix::fs::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
-        let dir = rustix::fs::getpath(&self.0)?;
-        let path = Path::new(OsStr::from_bytes(dir.as_bytes())).join(OsStr::from_bytes(name));
-        let meta = fs::symlink_metadata(path)?;
-        // std widens `st_dev` with the same cast.
-        if meta.dev() == here.st_dev as u64 && meta.ino() == here.st_ino {
-            Ok(meta)
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "the directory moved while its entry was read",
-            ))
+    /// What `name` itself is, a symlink included, in one call that opens nothing: it needs no read access to the entry and does not block on a FIFO.
+    pub(crate) fn metadata(&self, name: &[u8]) -> io::Result<EntryMeta> {
+        // The widths of the fields differ between the platforms, and each value fits 128 bits.
+        fn wide(value: impl Into<i128>) -> i128 {
+            value.into()
         }
+        let stat = rustix::fs::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let nanos = |value: i128| u32::try_from(value).unwrap_or(0);
+        Ok(EntryMeta {
+            file_type: FileType::from_raw_mode(stat.st_mode),
+            mode: u32::try_from(wide(stat.st_mode)).unwrap_or(0),
+            len: u64::try_from(wide(stat.st_size)).unwrap_or(0),
+            // std widens a signed `st_dev` with the same cast.
+            dev: wide(stat.st_dev) as u64,
+            ino: stat.st_ino,
+            modified: (stat.st_mtime, nanos(wide(stat.st_mtime_nsec))),
+            changed: (stat.st_ctime, nanos(wide(stat.st_ctime_nsec))),
+        })
     }
 
     /// Opens `name` for reading only when it is a regular file: a symlink is not followed and a FIFO does not block the open. `None` when something other than a regular file is there.
@@ -590,7 +670,7 @@ mod tests {
         assert!(handle.child(b"file").unwrap().is_none());
         assert!(handle.child_or_create(b"link").unwrap().is_none());
         assert!(handle.open_regular(b"link").unwrap().is_none());
-        assert!(handle.metadata(b"link").unwrap().file_type().is_symlink());
+        assert!(handle.metadata(b"link").unwrap().is_symlink());
         assert_eq!(handle.read_link(b"file").unwrap(), None);
         assert_eq!(
             handle.read_link(b"link").unwrap().unwrap(),
@@ -627,6 +707,48 @@ mod tests {
         assert_eq!(left, [b"file".to_vec()]);
         assert_eq!(fs::read(outside.join("f")).unwrap(), b"outside");
         handle.sync().unwrap();
+    }
+
+    /// The stat index compares what a walk reads by name with what std reads from the open file, so the two must agree on every field.
+    #[test]
+    fn an_entry_read_by_name_equals_the_metadata_std_gives() {
+        let dir = tempfile::tempdir().unwrap();
+        let handle = DirHandle::open(dir.path()).unwrap();
+        fs::write(dir.path().join("file"), b"content").unwrap();
+        fs::set_permissions(dir.path().join("file"), fs::Permissions::from_mode(0o4751)).unwrap();
+        fs::create_dir(dir.path().join("dir")).unwrap();
+        std::os::unix::fs::symlink("nowhere", dir.path().join("link")).unwrap();
+        fs::write(dir.path().join("old"), b"").unwrap();
+        let before_epoch = UNIX_EPOCH - Duration::new(5, 300_000_000);
+        File::options()
+            .write(true)
+            .open(dir.path().join("old"))
+            .unwrap()
+            .set_modified(before_epoch)
+            .unwrap();
+        for (name, file, folder, link) in [
+            ("file", true, false, false),
+            ("dir", false, true, false),
+            ("link", false, false, true),
+            ("old", true, false, false),
+        ] {
+            let std = fs::symlink_metadata(dir.path().join(name)).unwrap();
+            let meta = handle.metadata(name.as_bytes()).unwrap();
+            assert_eq!(meta, EntryMeta::from(&std), "{name}");
+            assert_eq!(meta.modified(), std.modified().ok(), "{name}");
+            assert_eq!(
+                (meta.is_file(), meta.is_dir(), meta.is_symlink()),
+                (file, folder, link),
+                "{name}"
+            );
+            assert_eq!(meta.len(), std.len(), "{name}");
+            assert_eq!(meta.ino(), std.ino(), "{name}");
+        }
+        assert_eq!(file_mode(handle.metadata(b"file").unwrap()), 0o4751);
+        assert_eq!(
+            handle.metadata(b"none").unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]

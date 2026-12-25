@@ -628,7 +628,7 @@ async fn compact_main_starts_a_goal_task_with_an_unlisted_provider_only_with_the
     );
 
     to_interactive_main(&mut h).await;
-    // The goal's terms no longer stop it; only a reviewer runs with omp, so the task worker's runtime refuses the model next.
+    // The goal's terms no longer stop it; the task worker's role runs on Claude Code, whose runtime refuses the model next.
     let runtime = h.refused(MAIN, "start_worker", start).await;
     assert_eq!(runtime["code"], "invalid_request", "{runtime}");
     assert!(

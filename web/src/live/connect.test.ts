@@ -1,8 +1,9 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/errors";
 import { keys } from "../api/keys";
 import { connectProject } from "./connect";
+import { setReadClock } from "./readLimit";
 import { createLiveStatusStore } from "./status";
 import type { Transport } from "./stream";
 
@@ -342,6 +343,99 @@ describe("connectProject", () => {
     );
     await vi.advanceTimersByTimeAsync(60_000);
     expect(onProjectGone).toHaveBeenCalledOnce();
+    handle.stop();
+  });
+
+  it("keeps the reads of a reconnect while the page is hidden and starts each once when it shows", async () => {
+    const client = new QueryClient();
+    let shown = true;
+    let changed: () => void = () => undefined;
+    setReadClock(
+      client,
+      {
+        now: () => Date.now(),
+        after: (ms, run) => {
+          setTimeout(run, ms);
+        },
+      },
+      {
+        visible: () => shown,
+        onChange: (listener) => {
+          changed = listener;
+        },
+      },
+    );
+    const show = (visible: boolean) => {
+      shown = visible;
+      changed();
+    };
+    // The proposals change with a replayed event, Needs you with a live frame that no event replays, and the pages of a requested gap with neither.
+    const watched = {
+      needsYou: keys.needsYou("demo"),
+      proposals: keys.proposalList("demo"),
+      labels: keys.labels("demo"),
+    };
+    const reads: string[] = [];
+    const stops = Object.entries(watched).map(([name, queryKey]) =>
+      new QueryObserver(client, {
+        queryKey,
+        staleTime: Infinity,
+        queryFn: () => {
+          reads.push(name);
+          return Promise.resolve(reads.length);
+        },
+      }).subscribe(() => undefined),
+    );
+    let drop: () => void = () => undefined;
+    let connection = 0;
+    const snapshot = (seq: number) =>
+      `data: ${JSON.stringify({ kind: "snapshot", seq, workspaces: [] })}\n\n`;
+    const transport: Transport = () => {
+      connection += 1;
+      // The second connection replays event 2. The third one skips event 3, so events are lost.
+      const frames = [
+        [snapshot(1)],
+        [stored(2, "proposal.opened"), snapshot(2)],
+        [stored(4, "agent.registered"), snapshot(4)],
+      ][connection - 1];
+      return Promise.resolve(
+        (async function* () {
+          await Promise.resolve();
+          yield* frames ?? [];
+          await new Promise<void>((resolve) => {
+            drop = resolve;
+          });
+        })(),
+      );
+    };
+    const handle = connectProject(
+      client,
+      "demo",
+      transport,
+      createLiveStatusStore(),
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    show(false);
+    reads.length = 0;
+    drop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(connection).toBe(2);
+    expect(reads).toEqual([]);
+    show(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(reads.toSorted()).toEqual(["needsYou", "proposals"]);
+
+    show(false);
+    reads.length = 0;
+    drop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(connection).toBe(3);
+    expect(reads).toEqual([]);
+    show(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(reads.toSorted()).toEqual(["labels", "needsYou", "proposals"]);
+    for (const stop of stops) stop();
     handle.stop();
   });
 

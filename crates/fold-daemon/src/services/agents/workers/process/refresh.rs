@@ -1,18 +1,21 @@
 use std::sync::atomic::Ordering;
 
+use fold_core::config::Runtime;
 use fold_core::events::types;
+use fold_core::recovery::TurnStop;
 use fold_core::roles::{
-    HANDOFF_REQUEST, RefreshFacts, SUMMARY_ITEMS, SummaryProposal, SummaryTask,
-    UPGRADE_HANDOFF_REQUEST, handoff_due, handoff_overdue, handoff_reask_due, needs_update_note,
-    refresh_turn,
+    HANDOFF_REQUEST, HandoffAt, RUNTIME_HANDOFF_REQUEST, RefreshFacts, SUMMARY_ITEMS,
+    SummaryProposal, SummaryTask, UPGRADE_HANDOFF_REQUEST, handoff_due, handoff_overdue,
+    handoff_reask_due, needs_update_note, refresh_turn,
 };
 use fold_core::{AgentName, AreaName, EventActor, NewEvent, Role, WorkerState};
-use fold_store::agents::{self, ProcessEnd, SessionEnd, WorkerProcessRow};
+use fold_store::agents::{self, ProcessEnd, SessionEnd, WorkerProcessRow, moves};
 use fold_store::{StoreError, messages};
 use serde_json::json;
 
 use super::dormant::IDLE_LEAD_HANDOFF_TOKENS;
 use super::launch::hands_off_on_update;
+use super::moves::waits_for_note;
 use super::stop::stopped_event;
 use super::{HeldTurn, Input, Supervisor, lock};
 use crate::push::Receipt;
@@ -21,6 +24,17 @@ use crate::services::agents::{AgentError, TURN_SUMMARY_CHARS, Told, assignment_t
 use crate::services::events::EventBuffer;
 use crate::services::projects::load_config;
 use crate::services::tasks::notify_ended_requester_in_tx;
+
+/// The last error of an omp worker that fold stops by [`Supervisor::stop_opened_full`].
+const OPENED_FULL: &str = "The new session that fold started for this worker's full context began past its hand-off point, so another new session would too. Raise the role's handoff_at or choose a model with a larger context window, then restart the worker in a new session.";
+
+/// Whether an omp task worker's session ends for a new one: its newest turn stopped because its context no longer fits the model, or its context reached the hand-off point `at` in the model's `window`, the window default for a task worker. omp compacts nothing, so a session past that point only fills. A session whose context fold never measured, such as a new one whose first request was already too long, keeps its stop for a person, since a new session would stop the same way.
+fn context_full(row: &WorkerProcessRow, window: u64, at: HandoffAt) -> bool {
+    if row.stop == Some(TurnStop::ContextExhausted) {
+        return row.context_tokens > 0;
+    }
+    handoff_due(row.context_tokens, window, at)
+}
 
 /// The context window of the worker's model among the windows a result reported: the entry of `model`, else the smallest one reported, else 0 for unknown.
 fn context_window(windows: &[(String, u64)], model: Option<&str>) -> u64 {
@@ -39,15 +53,30 @@ fn context_window(windows: &[(String, u64)], model: Option<&str>) -> u64 {
 
 impl Supervisor {
     /// After each turn of a long-lived worker: a note of its session starts it fresh; otherwise a context past its role's `handoff_at`, or a lead's session that started under another fold, asks once for a note, and a lead that let [`fold_core::roles::HANDOFF_TURNS`] turns pass since the ask without one starts fresh with the fold summary alone. A worker that fold started to answer a message stops once it has answered, a task worker that fold kept for a wait of its own stops once its work is still done (see [`Supervisor::stop_if_done`]), a reviewer that waits only for a person's answer is parked (see [`Supervisor::park_if_asking`]), and a worker whose process started with another account than the project's continues with the project's.
-    pub(super) async fn after_turn(&self, agent: &AgentName, windows: &[(String, u64)]) {
+    ///
+    /// `opening` is the context that the first request of the turn read, when the turn is the first of its session that measured one.
+    pub(super) async fn after_turn(
+        &self,
+        agent: &AgentName,
+        windows: &[(String, u64)],
+        opening: Option<u64>,
+    ) {
         lock(&self.inner.windows).extend(
             windows
                 .iter()
                 .filter(|(_, window)| *window > 0)
                 .map(|(model, window)| (model.clone(), *window)),
         );
-        if let Err(error) = self.check_handoff(agent, windows).await {
-            tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not check a worker's context size");
+        if let Err(error) = self.settle_move(agent).await {
+            tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not settle a worker's move to another runtime");
+        }
+        match self.check_handoff(agent, windows, opening).await {
+            // The worker goes on in its new session, whose start decides the rest.
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%agent, code = crate::services::agents::code_of(&error), "could not check a worker's context size");
+            }
         }
         self.stop_if_answered(agent).await;
         self.stop_if_done(agent).await;
@@ -55,11 +84,13 @@ impl Supervisor {
         self.switch_soon(agent);
     }
 
+    /// Returns whether the worker starts in a new session.
     async fn check_handoff(
         &self,
         agent: &AgentName,
         windows: &[(String, u64)],
-    ) -> Result<(), AgentError> {
+        opening: Option<u64>,
+    ) -> Result<bool, AgentError> {
         let mut conn = self
             .inner
             .store
@@ -68,11 +99,60 @@ impl Supervisor {
             .await
             .map_err(StoreError::from)?;
         let Some(row) = agents::find_worker_process(&mut conn, agent).await? else {
-            return Ok(());
+            return Ok(false);
         };
-        if !row.role.is_long_lived() || row.state == WorkerState::Stopping {
-            return Ok(());
+        drop(conn);
+        // A person's move of a lead or the supervised main goes before every other hand-off: its new session starts on the new runtime.
+        if row.role.is_long_lived()
+            && row.state.is_running()
+            && row.state != WorkerState::Stopping
+            && let Some(pending) = self.pending_move(&row).await?
+            && waits_for_note(&row, pending.runtime)
+        {
+            self.advance_move(&row, &pending).await?;
+            return Ok(false);
         }
+        if row.role == Role::TaskWorker && row.planned_runtime == Runtime::Omp {
+            if !row.state.is_running() || row.state == WorkerState::Stopping {
+                return Ok(false);
+            }
+            let (window, at) = self.handoff_point(&row, windows).await?;
+            if !context_full(&row, window, at) {
+                return Ok(false);
+            }
+            if opening.is_some_and(|opening| handoff_due(opening, window, at))
+                && self.started_by_handoff(row.id).await?
+            {
+                self.stop_opened_full(&row).await?;
+                return Ok(false);
+            }
+            self.fresh_for_context_soon(agent);
+            return Ok(true);
+        }
+        if !row.role.is_long_lived() || row.state == WorkerState::Stopping {
+            return Ok(false);
+        }
+        // omp compacts nothing, so an omp lead's session past its hand-off point only fills. A turn that no longer fits the model leaves no room for a note, so the lead goes on in a fresh session with the fold summary alone; a fresh session that began past the point stops for a person, since every next one would begin the same way.
+        if row.planned_runtime == Runtime::Omp && row.state.is_running() {
+            let (window, at) = self.handoff_point(&row, windows).await?;
+            if opening.is_some_and(|opening| handoff_due(opening, window, at))
+                && self.started_by_handoff(row.id).await?
+            {
+                self.stop_opened_full(&row).await?;
+                return Ok(false);
+            }
+            if row.stop == Some(TurnStop::ContextExhausted) && row.context_tokens > 0 {
+                self.refresh_soon(agent);
+                return Ok(false);
+            }
+        }
+        let mut conn = self
+            .inner
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
         if row.role == Role::Main && row.state == WorkerState::Idle {
             let due = lock(&self.inner.cleanup_due).clone();
             if let Some(due) = due {
@@ -84,7 +164,7 @@ impl Supervisor {
             .is_some()
         {
             self.refresh_soon(agent);
-            return Ok(());
+            return Ok(false);
         }
         if let Some(asked) = agents::handoff_asked(&mut *conn, row.id).await? {
             if row.role == Role::Main {
@@ -94,15 +174,79 @@ impl Supervisor {
             } else if handoff_overdue(asked, row.turns) {
                 self.refresh_soon(agent);
             }
-            return Ok(());
+            return Ok(false);
         }
         drop(conn);
         let Some(request) = self.handoff_request(&row, windows).await? else {
-            return Ok(());
+            return Ok(false);
         };
         if self.mark_handoff_asked(&row).await? {
             self.send_turn(agent, request);
         }
+        Ok(false)
+    }
+
+    /// The model's window and the role's `handoff_at` that set an omp worker's hand-off point: the window of the turn's model, else the one fold last saw for the row's model.
+    async fn handoff_point(
+        &self,
+        row: &WorkerProcessRow,
+        windows: &[(String, u64)],
+    ) -> Result<(u64, HandoffAt), AgentError> {
+        let config = load_config(&self.inner.paths).await?;
+        let at = config
+            .role(row.role)
+            .handoff_at
+            .unwrap_or(HandoffAt::Default);
+        let mut window = context_window(windows, row.model.as_deref());
+        if window == 0 {
+            window = row
+                .model
+                .as_ref()
+                .and_then(|model| lock(&self.inner.windows).get(model).copied())
+                .unwrap_or(0);
+        }
+        Ok((window, at))
+    }
+
+    /// Whether the row's current session is one that fold started because the context of the one before it filled.
+    async fn started_by_handoff(&self, id: i64) -> Result<bool, AgentError> {
+        let mut conn = self
+            .inner
+            .store
+            .read()
+            .acquire()
+            .await
+            .map_err(StoreError::from)?;
+        let sessions = agents::previous_sessions_of(&mut *conn, &[id]).await?;
+        Ok(sessions
+            .values()
+            .flatten()
+            .last()
+            .is_some_and(|session| session.reason == SessionEnd::Handoff))
+    }
+
+    /// Stops the omp worker of `row` for a person, as a turn whose context no longer fits the model stops, when the session that fold started for a full context was past its hand-off point already as its first turn began: every new session would begin the same way. A stop the turn made itself stays as it is.
+    async fn stop_opened_full(&self, row: &WorkerProcessRow) -> Result<(), AgentError> {
+        if row.stop == Some(TurnStop::ContextExhausted) {
+            return Ok(());
+        }
+        let now = self.inner.clock.now();
+        self.inner
+            .store
+            .write(async |tx| {
+                agents::record_turn_error(
+                    tx,
+                    row.id,
+                    OPENED_FULL,
+                    true,
+                    Some(TurnStop::ContextExhausted),
+                    now,
+                )
+                .await?;
+                Ok::<_, AgentError>(())
+            })
+            .await?;
+        tracing::warn!(agent = %row.agent, "an omp worker's new session began past its hand-off point");
         Ok(())
     }
 
@@ -150,7 +294,7 @@ impl Supervisor {
             .await?)
     }
 
-    /// The hand-off request for a `wait_for_events` of a lead that returns, by the rule of the check after each turn: a lead or the review lead whose session wrote no note yet and whose context has reached its role's `handoff_at`, in the window that the last result of its model reported, or whose session started under another fold. A lead can wait inside one turn for hours, so the check at the turn's end alone never asks it. The ask is recorded as that check records it, so the turns it then has to write the note count from it.
+    /// The hand-off request for a `wait_for_events` of a lead that returns, by the rule of the check after each turn: a lead or the review lead whose session wrote no note yet and whose context has reached its role's `handoff_at`, in the window that the last result of its model reported, or whose session started under another fold. A lead can wait inside one turn for hours, so the check at the turn's end alone never asks it. The ask is recorded as that check records it, so the turns it then has to write the note count from it. A lead or the supervised main that a person moved to another runtime gets [`RUNTIME_HANDOFF_REQUEST`] once instead, and its move starts when that turn ends.
     pub(in crate::services::agents) async fn wait_handoff(
         &self,
         agent: &AgentName,
@@ -165,16 +309,27 @@ impl Supervisor {
         let Some(row) = agents::find_worker_process(&mut conn, agent).await? else {
             return Ok(None);
         };
-        if !matches!(row.role, Role::AreaLead | Role::ReviewLead) || !row.state.is_running() {
-            return Ok(None);
-        }
-        if agents::session_handoff(&mut *conn, &row.session_id)
+        let noted = agents::session_handoff(&mut *conn, &row.session_id)
             .await?
-            .is_some()
-        {
+            .is_some();
+        drop(conn);
+        if !row.state.is_running() || noted {
             return Ok(None);
         }
-        drop(conn);
+        // A lead or the supervised main that a person moved to another runtime is asked once for the note its new session starts with.
+        if self
+            .pending_move(&row)
+            .await?
+            .is_some_and(|pending| waits_for_note(&row, pending.runtime))
+        {
+            return Ok(self
+                .ask_for_move_note(&row)
+                .await?
+                .then_some(RUNTIME_HANDOFF_REQUEST));
+        }
+        if !matches!(row.role, Role::AreaLead | Role::ReviewLead) {
+            return Ok(None);
+        }
         let windows: Vec<(String, u64)> = lock(&self.inner.windows)
             .iter()
             .map(|(model, window)| (model.clone(), *window))
@@ -243,7 +398,7 @@ impl Supervisor {
         });
     }
 
-    /// Ends the lead's process without changing its row, then, in one transaction with `worker.refreshed`, gives the row a new session, and runs Claude Code in that session with a first turn that holds the old session's note, if any, and the fold summary. A lead that was stopped meanwhile ends `stopped` instead.
+    /// Ends the lead's process without changing its row, then, in one transaction with `worker.refreshed`, gives the row a new session, and runs Claude Code in that session with a first turn that holds the old session's note, if any, and the fold summary. A person's pending move of the old session (see [`Supervisor::request_move`]) gives the new session its runtime and model in the same transaction, ends the old one as `runtime_changed`, and adds the work that waits for the lead to the first turn. A lead that was stopped meanwhile ends `stopped` instead.
     async fn refresh(&self, agent: &AgentName) -> Result<(), AgentError> {
         let mut conn = self
             .inner
@@ -295,30 +450,58 @@ impl Supervisor {
                 let note = agents::session_handoff(tx.conn(), &current.session_id)
                     .await?
                     .map(|note| note.body);
-                agents::record_previous_session(tx, current.id, SessionEnd::Handoff, now).await?;
+                // A person's pending move of this session starts the new session on the new runtime.
+                let moving = moves::find(tx.conn(), current.id)
+                    .await?
+                    .filter(|found| found.is_pending() && found.session_id == current.session_id);
+                if let Some(found) = &moving {
+                    moves::apply(tx, current.id, found.runtime, found.model.as_deref(), now)
+                        .await?;
+                }
+                let (end, reason) = if moving
+                    .as_ref()
+                    .is_some_and(|found| found.runtime != current.planned_runtime)
+                {
+                    (SessionEnd::RuntimeChanged, Some("runtime_changed"))
+                } else {
+                    (SessionEnd::Handoff, None::<&str>)
+                };
+                agents::record_previous_session(tx, current.id, end, now).await?;
                 agents::refresh_session(tx, current.id, &session, now).await?;
+                let mut data = json!({
+                    "agent": agent.as_str(),
+                    "role": current.role.as_str(),
+                    "area": current.area.as_ref().map(AreaName::as_str),
+                    "old_session": current.session_id,
+                    "new_session": session,
+                    "context_tokens": current.context_tokens,
+                    "handoff": note.is_some(),
+                });
+                if let Some(reason) = reason {
+                    data["reason"] = json!(reason);
+                }
                 let event =
-                    NewEvent::new(types::WORKER_REFRESHED, EventActor::fold())?.data(json!({
-                        "agent": agent.as_str(),
-                        "role": current.role.as_str(),
-                        "area": current.area.as_ref().map(AreaName::as_str),
-                        "old_session": current.session_id,
-                        "new_session": session,
-                        "context_tokens": current.context_tokens,
-                        "handoff": note.is_some(),
-                    }))?;
+                    NewEvent::new(types::WORKER_REFRESHED, EventActor::fold())?.data(data)?;
                 buffer.append(tx, &event, now).await?;
                 let fresh = agents::find_worker_process(tx.conn(), agent)
                     .await?
                     .ok_or(StoreError::Corrupt("worker_processes"))?;
-                Ok(Some((fresh, note)))
+                Ok(Some((fresh, note, moving.is_some())))
             })
             .await?;
         self.inner.bus.publish(buffer);
-        let Some((fresh, note)) = refreshed else {
+        let Some((fresh, note, moved)) = refreshed else {
             return Ok(());
         };
-        let turn = self.refresh_turn(&fresh, note.as_deref()).await?;
+        let mut turn = self.refresh_turn(&fresh, note.as_deref()).await?;
+        // The new runtime's session starts with the work that waits for the lead, as a daemon start's resume tells it.
+        if moved {
+            let kept = std::collections::BTreeSet::from([agent.clone()]);
+            turn = self
+                .with_catch_up(&fresh, Some(turn.clone()), &kept)
+                .await
+                .unwrap_or(turn);
+        }
         self.launch(&fresh, false, Some(turn)).await?;
         Ok(())
     }

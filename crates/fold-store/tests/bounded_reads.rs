@@ -70,7 +70,7 @@ async fn the_current_read_gives_the_unstopped_and_the_five_newest_stopped_in_sta
     assert_eq!(current, expected);
 
     // The agents are those of the rows, and the agent without a process.
-    let agents_now = agents::list_current_agents(&mut *conn).await.unwrap();
+    let agents_now = agents::list_current_agents(&mut conn).await.unwrap();
     let names: Vec<&str> = agents_now.iter().map(|row| row.name.as_str()).collect();
     assert_eq!(
         names,
@@ -98,6 +98,76 @@ async fn the_current_read_gives_the_unstopped_and_the_five_newest_stopped_in_sta
         agents_now.iter().map(|row| row.id).collect::<Vec<_>>(),
         expected
     );
+}
+
+/// Agents 13 to 16 failed with bound tasks. 13 (stopped at 450) has a Done task and 14 (at 10) a task another agent's worker claims: their work moved on. 15 has a task nobody claims and 16 one its own worker still claims: they stay failed.
+const FAILED_WITH_WORK: &str = "
+INSERT INTO labels (id, name, color, created_at) VALUES (61, 'moved-ui', 'sage', 0);
+INSERT INTO areas (id, name, label_id, created_by, created_at) VALUES (61, 'moved-web', 61, 'main', 0);
+INSERT INTO agents (id, name, created_at) VALUES (13, 'w-13', 0), (14, 'w-14', 0), (15, 'w-15', 0), (16, 'w-16', 0), (17, 'w-other', 0);
+INSERT INTO workers (id, agent_id, name, created_at) VALUES (16, 16, 'w-16', 0), (17, 17, 'w-other', 0);
+INSERT INTO worker_processes (id, agent_id, role, area_id, session_id, state, started_by, started_at, stopped_at, idle_since) VALUES
+ (13, 13, 'task_worker', 61, 's13', 'failed', 'main', 13, 450, NULL),
+ (14, 14, 'task_worker', 61, 's14', 'failed', 'main', 14, 10, NULL),
+ (15, 15, 'task_worker', 61, 's15', 'failed', 'main', 15, 500, NULL),
+ (16, 16, 'task_worker', 61, 's16', 'failed', 'main', 16, 500, NULL);
+INSERT INTO tasks (id, number, title, created_by, created_at, updated_at) VALUES
+ (1, 1, 'one', 'main', 0, 0), (2, 2, 'two', 'main', 0, 0), (3, 3, 'three', 'main', 0, 0), (4, 4, 'four', 'main', 0, 0);
+UPDATE tasks SET status = 'done' WHERE id = 1;
+INSERT INTO worker_tasks (worker_process_id, task_id) VALUES (13, 1), (14, 2), (15, 3), (16, 4);
+INSERT INTO claims (kind, task_id, worker_id, acquired_at, renewed_at) VALUES
+ ('implementation', 2, 17, 0, 0), ('implementation', 4, 16, 0, 0);
+";
+
+#[tokio::test]
+async fn a_failed_worker_whose_work_moved_on_counts_as_ended() {
+    let (_dir, _paths, store) = open().await;
+    exec(&store, WORKERS).await.unwrap();
+    exec(&store, FAILED_WITH_WORK).await.unwrap();
+    let mut conn = store.read().acquire().await.unwrap();
+
+    let current = agents::list_current_worker_processes(&mut conn)
+        .await
+        .unwrap();
+    let shown: Vec<(i64, bool)> = current
+        .iter()
+        .map(|row| (row.id, row.work_moved_on))
+        .collect();
+    // Failed and kept: 4 (no bound work), 15 and 16. Ended, newest first: 13 (450), 12, 10, 9, 8; 14 stopped too long ago.
+    assert_eq!(
+        shown,
+        vec![
+            (2, false),
+            (3, false),
+            (4, false),
+            (8, false),
+            (9, false),
+            (10, false),
+            (12, false),
+            (13, true),
+            (15, false),
+            (16, false)
+        ]
+    );
+    let all = agents::list_worker_processes(&mut conn).await.unwrap();
+    let moved: Vec<i64> = all
+        .iter()
+        .filter(|row| row.work_moved_on)
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(moved, vec![13, 14]);
+
+    let names: Vec<String> = agents::list_current_agents(&mut conn)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.name.to_string())
+        .collect();
+    assert!(names.contains(&"w-13".to_owned()), "{names:?}");
+    assert!(!names.contains(&"w-14".to_owned()), "{names:?}");
+    assert!(names.contains(&"w-15".to_owned()), "{names:?}");
+    // The agent without a process stays.
+    assert!(names.contains(&"w-other".to_owned()), "{names:?}");
 }
 
 #[tokio::test]
@@ -133,7 +203,7 @@ async fn an_empty_project_and_one_with_few_stopped_workers_read_whole() {
             .is_empty()
     );
     assert!(
-        agents::list_current_agents(&mut *conn)
+        agents::list_current_agents(&mut conn)
             .await
             .unwrap()
             .is_empty()
@@ -156,7 +226,7 @@ async fn an_empty_project_and_one_with_few_stopped_workers_read_whole() {
         1
     );
     assert_eq!(
-        agents::list_current_agents(&mut *conn).await.unwrap().len(),
+        agents::list_current_agents(&mut conn).await.unwrap().len(),
         2
     );
 }

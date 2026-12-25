@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use fold_core::tasks::{PlanRef, PlannedChecklistItem, PlannedReview, PlannedTask};
 use fold_core::{
@@ -197,11 +197,12 @@ async fn require_drafting(tx: &mut WriteTx, plan: i64) -> Result<(), StoreError>
     }
 }
 
-/// Appends a part to a draft: its tasks follow the draft's tasks in order, with their needs, labels and checklist items. Only a draft takes tasks; a key the draft already has fails on `task_plan_draft_tasks.plan_id, task_plan_draft_tasks.key`.
+/// Appends a part to a draft: its tasks follow the draft's tasks in order, with their needs, labels, checklist items and the model `models` gives by key. Only a draft takes tasks; a key the draft already has fails on `task_plan_draft_tasks.plan_id, task_plan_draft_tasks.key`.
 pub async fn add_draft_tasks(
     tx: &mut WriteTx,
     plan: i64,
     tasks: &[PlannedTask],
+    models: &BTreeMap<String, String>,
     now: Timestamp,
 ) -> Result<(), StoreError> {
     require_drafting(tx, plan).await?;
@@ -228,11 +229,12 @@ pub async fn add_draft_tasks(
             .as_ref()
             .map(|review| review.reason.as_str());
         let hold = task.hold.as_deref();
+        let model = models.get(&task.key).map(String::as_str);
         let id = sqlx::query_scalar!(
             "INSERT INTO task_plan_draft_tasks
                  (plan_id, key, position, title, description, kind, parent_key, parent_task_number,
-                  human_review, human_reviewer, human_review_reason, hold_reason, main_approves, feature, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                  human_review, human_reviewer, human_review_reason, hold_reason, main_approves, feature, model, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
              RETURNING id",
             plan,
             task.key,
@@ -248,6 +250,7 @@ pub async fn add_draft_tasks(
             hold,
             task.main_approves,
             task.feature,
+            model,
             now_millis
         )
         .fetch_one(tx.conn())
@@ -434,6 +437,22 @@ pub async fn draft_tasks(
             })
         })
         .collect()
+}
+
+/// The model of each task of a draft that names one, by its key.
+pub async fn draft_models(
+    conn: &mut SqliteConnection,
+    plan: i64,
+) -> Result<BTreeMap<String, String>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT key, model AS "model!: String"
+           FROM task_plan_draft_tasks
+           WHERE plan_id = ? AND model IS NOT NULL"#,
+        plan
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows.into_iter().map(|row| (row.key, row.model)).collect())
 }
 
 async fn delete_draft_tasks(tx: &mut WriteTx, plan: i64) -> Result<(), StoreError> {

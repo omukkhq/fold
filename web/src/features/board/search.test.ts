@@ -28,15 +28,30 @@ describe("boardSearchSchema", () => {
 
   it("preserves a pinned goal and milestone through board and task searches", () => {
     for (const search of [
-      { goal: "G-12", goalVersion: 3, milestone: "MS-2", blocked: true },
+      { goal: "G-12", milestone: "MS-2", blocked: true },
       { goal: "unassigned", q: "login" },
       { milestone: "MS-10" },
-      { goalVersion: 1 },
     ]) {
       const parsed = boardSearchSchema.parse(search);
       expect(cleanSearch(parsed)).toEqual(search);
       expect(isFiltered(parsed)).toBe(true);
     }
+  });
+
+  it("reads an older link's goal version and drops it, so it filters nothing", () => {
+    const old = boardSearchSchema.parse({
+      goal: "G-12",
+      goalVersion: 3,
+      milestone: "MS-2",
+    });
+    expect(cleanSearch(old)).toEqual({ goal: "G-12", milestone: "MS-2" });
+    expect(splitBoardSearch(old).scope).toEqual({
+      goal: "G-12",
+      milestone: "MS-2",
+    });
+    const only = boardSearchSchema.parse({ goalVersion: 1 });
+    expect(isFiltered(only)).toBe(false);
+    expect(splitBoardSearch(only).scope).toBeUndefined();
   });
 
   it("rejects malformed or wrong-kind ownership filters independently", () => {
@@ -122,14 +137,11 @@ describe("splitBoardSearch", () => {
         milestone: "MS-2",
       }),
     ).toEqual({
-      scope: { goal: "G-3", goal_version: 1, milestone: "MS-2" },
+      scope: { goal: "G-3", milestone: "MS-2" },
       filters,
     });
     expect(splitBoardSearch({ goal: "unassigned" }).scope).toEqual({
       goal: "unassigned",
-    });
-    expect(splitBoardSearch({ goalVersion: 2 }).scope).toEqual({
-      goal_version: 2,
     });
     expect(splitBoardSearch({ milestone: "MS-1" }).scope).toEqual({
       milestone: "MS-1",

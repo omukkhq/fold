@@ -1,12 +1,12 @@
 # fold documentation
 
-New to fold? [Start your first project](../README.md#get-started). If you already have a project, run `fld claude` to continue work or `fld web` to open the board.
+New to fold? [Start your first project](../README.md#get-started). To return to a project, run `fld claude` or `fld omp` for your configured main agent. Run `fld web` to open the project in your browser.
 
 ## Set up a project
 
 - [Install and set up fold](install.md) — start from an empty folder or an existing repository, run the daemon at login, update, or uninstall.
 - [How fold works](how-it-works.md) — follow a change from an approved plan to a tested feature. See where agents work and what they can access.
-- [Choose accounts for your agents](accounts.md) — use your Claude Code login, add separate accounts, or configure an omp reviewer.
+- [Choose accounts for your agents](accounts.md) — add separate logins, [run any role on omp](accounts.md#omp-roles-on-any-provider), or switch runtimes.
 - [Get notifications](notifications.md) — send project events to Slack, Discord, or a webhook.
 
 ## Work with agents
@@ -14,6 +14,7 @@ New to fold? [Start your first project](../README.md#get-started). If you alread
 | I want to… | Start here |
 | --- | --- |
 | Describe a feature and agree on the result | [Describe the work](using-fold.md#describe-the-work) · [Draft a goal](using-fold.md#draft-a-goal) |
+| Set limits for longer work | [Delegate milestone plans](using-fold.md#delegate-milestone-plans) · [Manage a goal from the terminal](commands.md#manage-an-active-goal) |
 | Find out why work stopped | [Read the board](using-fold.md#read-the-board) · [Check a worker](using-fold.md#check-a-worker) |
 | Respond to an agent | [Answer questions](using-fold.md#answer-questions) |
 | Decide whether to accept a change | [Review a proposal](using-fold.md#review-a-proposal) · [Inspect check runs](using-fold.md#inspect-check-runs) |

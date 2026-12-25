@@ -15,10 +15,10 @@ use fold_core::{
 };
 use fold_daemon::services::reviews::{
     BatchIntegration, BatchIntegrationView, BatchVerdict, IntegrationOutcome, MemberIntegration,
-    ReviewError,
+    ProposalFilter, ReviewError,
 };
 use fold_daemon::services::tasks::{CreateTask, TaskError};
-use fold_daemon::services::workspaces::WorkspaceRef;
+use fold_daemon::services::workspaces::{StateRef, WorkspaceRef};
 use fold_store::reviews::ProposalState;
 use fold_store::testing::eventually;
 use serde_json::Value;
@@ -75,8 +75,14 @@ impl Scene {
         extra: impl Fn(u32, &std::path::Path),
     ) -> Self {
         let scene = Self::with(extra).await;
-        let fx = &scene.fx;
-        give_role(&fx.handle.store, "ops", Role::AreaLead, Some("ops")).await;
+        give_role(&scene.fx.handle.store, "ops", Role::AreaLead, Some("ops")).await;
+        scene.change_main(6, checks, files).await;
+        scene
+    }
+
+    /// `ops` brings `checks` as the `fold-checks.toml` of main, and each of `files`, in as the proposal of the next task, whose number `task` both have.
+    async fn change_main(&self, task: u32, checks: &str, files: &[(&str, &str)]) {
+        let fx = &self.fx;
         fx.handle
             .tasks
             .create_task(
@@ -90,8 +96,11 @@ impl Scene {
             .await
             .unwrap();
         let ops = fx.agent("ops").await;
-        fx.workspaces().create_workspace(&ops, t(6)).await.unwrap();
-        let dir = fx.project.paths().root().join(".fold/ws/t-6");
+        fx.workspaces()
+            .create_workspace(&ops, t(task))
+            .await
+            .unwrap();
+        let dir = fx.project.paths().root().join(format!(".fold/ws/t-{task}"));
         std::fs::write(dir.join("fold-checks.toml"), checks).unwrap();
         for (path, text) in files {
             let path = dir.join(path);
@@ -99,25 +108,51 @@ impl Scene {
             std::fs::write(path, text).unwrap();
         }
         fx.reviews()
-            .create_proposal_covering(&ops, t(6), "Checks", Some("tests pass"))
+            .create_proposal_covering(&ops, t(task), "Checks", Some("tests pass"))
             .await
             .unwrap()
             .detail()
             .unwrap();
+        self.approve(task).await;
         fx.reviews()
-            .submit_review(&scene.review, p(6), 1, Verdict::Approve, "ok", Vec::new())
+            .integrate_proposal(&human("tanim"), p(task), Some(1))
             .await
             .unwrap();
-        fx.reviews()
-            .integrate_proposal(&human("tanim"), p(6), Some(1))
-            .await
-            .unwrap();
-        eventually(WAIT, async || match scene.state(6).await {
+        eventually(WAIT, async || match self.state(task).await {
             ProposalState::Integrated => Ok(()),
             other => Err(other),
         })
         .await;
-        scene
+    }
+
+    /// The main agent approves the first version of `proposal` on its own.
+    async fn approve(&self, proposal: u32) {
+        self.fx
+            .reviews()
+            .submit_review(
+                &self.review,
+                p(proposal),
+                1,
+                Verdict::Approve,
+                "ok",
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// The lane, the position and the members ahead of each open lane member, by a listing as the daemon reads it.
+    async fn lanes(&self) -> Vec<(ProposalId, String, Option<u32>, u32)> {
+        let (_, places, _) = self
+            .fx
+            .reviews()
+            .list_proposals_in_lanes(ProposalFilter::default())
+            .await
+            .unwrap();
+        places
+            .into_iter()
+            .map(|place| (place.proposal, place.lane, place.position, place.ahead))
+            .collect()
     }
 
     /// [`Scene::new`] where `extra(task, dir)` may write more files into the workspace of each task before its proposal opens.
@@ -2047,6 +2082,79 @@ async fn a_batch_member_after_an_earlier_member_of_its_lane_goes_back_for_its_re
     assert_eq!(members.len(), 3, "{members:?}");
     assert_sent_back_for_refresh(&scene, 3).await;
     assert_consistent(&scene.fx.project).await;
+}
+
+#[tokio::test]
+async fn a_second_read_of_the_same_open_proposals_loads_no_tree() {
+    let scene = Scene::with_main_checks(&schema_lane(false), &[], schema_change(&[2, 3])).await;
+    for proposal in [2, 3] {
+        scene.approve(proposal).await;
+    }
+    let reviewer = human("tanim");
+    // Each read takes a service of its own from the project, as each request does.
+    let read = async || {
+        let reviews = scene.fx.reviews();
+        (
+            reviews
+                .list_proposals_in_lanes(ProposalFilter::default())
+                .await
+                .unwrap(),
+            reviews.blocked_integrations().await.unwrap(),
+            reviews.view_proposal(&reviewer, p(3), None).await.unwrap(),
+        )
+    };
+    let first = read().await;
+    let lane = first.2.lane.as_ref().unwrap();
+    assert_eq!((lane.lane.as_str(), lane.ahead), ("schema", 1));
+    assert_eq!(first.2.files.len(), 2);
+
+    let objects = scene.fx.project.paths().fold_dir().join("objects");
+    std::fs::rename(&objects, objects.with_extension("away")).unwrap();
+    assert_eq!(read().await, first);
+    assert!(
+        scene
+            .fx
+            .workspaces()
+            .compare_states(StateRef::Revision(r(2)), StateRef::Revision(r(1)))
+            .await
+            .is_err(),
+        "a comparison nobody read before still loads its trees"
+    );
+}
+
+#[tokio::test]
+async fn a_new_version_and_a_moved_main_change_the_lanes_of_the_next_read() {
+    let scene = Scene::with_main_checks(&schema_lane(false), &[], schema_change(&[2])).await;
+    scene.approve(2).await;
+    let member =
+        |number, lane: &str, position, ahead| (p(number), lane.to_owned(), position, ahead);
+    assert_eq!(scene.lanes().await, [member(2, "schema", Some(1), 0)]);
+
+    scene.fx.write(3, "schema/m3.txt", "table\n");
+    scene
+        .fx
+        .reviews()
+        .update_proposal_covering(&scene.authors[2], p(3), None)
+        .await
+        .unwrap()
+        .detail()
+        .unwrap();
+    assert_eq!(
+        scene.lanes().await,
+        [
+            member(2, "schema", Some(1), 0),
+            member(3, "schema", None, 1)
+        ],
+        "the new version of P-3 changes a path of the lane"
+    );
+
+    let tables = "[[serial]]\nname = \"tables\"\npaths = [\"schema/m3*\"]\n";
+    scene.change_main(7, tables, &[]).await;
+    assert_eq!(
+        scene.lanes().await,
+        [member(3, "tables", None, 0)],
+        "main's new checks file names another lane"
+    );
 }
 
 #[tokio::test]

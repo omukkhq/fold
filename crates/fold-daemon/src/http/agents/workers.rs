@@ -69,7 +69,7 @@ pub struct WorkerList {
     pub pause: PauseEntry,
     pub team: TeamModeEntry,
     pub knowledge: crate::http::tasks::knowledge::KnowledgeSwitchEntry,
-    /// Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on.
+    /// Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session or `fld omp` window, and a row of role `main` is left from a time it was on.
     pub main_supervised: bool,
     pub account: ProjectAccountEntry,
     /// The selection of each provider the project or the host names, Anthropic first, with the logins a person can choose.
@@ -628,7 +628,9 @@ pub struct SetWorkerLimitsBody {
 pub struct RoleEntry {
     pub role: WorkerRole,
     pub runtime: WorkerRuntime,
-    /// A conflicting reviewer setting that must be resolved before enabling omp.
+    /// The runtimes a person can choose for the role, from fold's support of each runtime for it; a saved runtime outside them is still `runtime`.
+    pub runtime_choices: Vec<WorkerRuntime>,
+    /// A conflicting setting of the role that must be resolved before enabling omp.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omp_blocked: Option<&'static str>,
     /// An unsupported legacy model is not disclosed or editable here.
@@ -641,7 +643,7 @@ pub struct RoleEntry {
     /// The model of the role's workers from `[roles.<role>] model`; null when the role sets none, so fold's default for the role applies, and for the main agent Claude Code's own choice.
     #[schema(required = true, example = "sonnet")]
     pub model: Option<String>,
-    /// The effort fold passes at each launch of the role's workers, from `[roles.<role>] effort`; null when the role sets none, so the runtime's own default applies.
+    /// The effort fold passes at each launch of the role's workers, from `[roles.<role>] effort`; null when the role sets none, so its workers run at fold's default, medium, and an omp model that lists no medium at omp's own default.
     #[schema(required = true)]
     pub effort: Option<WorkerEffort>,
 }
@@ -662,11 +664,16 @@ fn role_entries(config: &ProjectConfig) -> Vec<RoleEntry> {
             RoleEntry {
                 role: role.into(),
                 runtime: runtime.into(),
+                runtime_choices: Runtime::ALL
+                    .into_iter()
+                    .filter(|choice| choice.supports(role))
+                    .map(Into::into)
+                    .collect(),
                 cache_ttl: cache_ttl.as_str().to_owned(),
                 model: model.filter(|_| !model_unavailable).map(str::to_owned),
                 model_unavailable,
                 effort: section.and_then(|section| section.effort).map(Into::into),
-                omp_blocked: if role == Role::Reviewer {
+                omp_blocked: if Runtime::Omp.supports(role) {
                     section.and_then(RoleConfig::omp_blocked)
                 } else {
                     None
@@ -694,7 +701,7 @@ pub struct RoleSettingsChange {
     #[serde(deserialize_with = "Option::deserialize")]
     #[schema(required = true)]
     pub model: Option<String>,
-    /// Null passes no effort, so the runtime's own default applies. Left out together with `expected_effort`, the role keeps the effort the file has.
+    /// Null sets no effort for the role, so its workers run at fold's default, medium, and an omp model that lists no medium at omp's own default. Left out together with `expected_effort`, the role keeps the effort the file has.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<WorkerEffort>, required = false)]
     pub effort: Option<Option<WorkerEffort>>,
@@ -750,10 +757,6 @@ pub struct AreaEntry {
     /// The model of the area's lead and task workers; null when the role's model applies.
     #[schema(required = true, example = "opus")]
     pub model: Option<String>,
-    /// The advisor model of the area's lead and task workers; left out when the role's advisor applies.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(required = false, example = "fable")]
-    pub advisor: Option<String>,
     /// The MCP servers the area's lead and task workers load; null when the role's servers apply.
     #[schema(required = true, example = json!(["fold", "pencil"]))]
     pub mcp: Option<Vec<String>>,
@@ -916,9 +919,7 @@ pub struct WorkerRouteEntry {
     pub native: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub advisor: Option<String>,
-    /// The effort fold passed at this launch; absent when it passed none, so the runtime's own default applied, which no runtime reports.
+    /// The effort fold passed at this launch, its default medium included; absent when it passed none, so the runtime's own default applied, which no runtime reports: an omp model that lists no medium, or a Claude Code too old for `--effort`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<WorkerEffort>,
     /// True only while the supervisor still has this process attached. False describes a past launch, not a pending selection.
@@ -947,6 +948,9 @@ pub struct WorkerEntry {
     /// Role model pinned to this assignment, absent for the role default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_model: Option<String>,
+    /// The role settings a person moved this running assignment to, which fold applies at its next safe boundary: once its turn ends and nothing waits in it, and for a lead or the supervised main that changes runtime once the turn after fold asked for its hand-off note ends. Absent when no move waits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_move: Option<PendingMoveEntry>,
     /// Where omp sends this assignment's model requests, as omp reported it at the assignment's first launch; a later launch that reports another one fails with `omp_route_changed`. Absent before that launch and for Claude Code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned_destination: Option<WorkerDestinationEntry>,
@@ -993,6 +997,8 @@ pub struct WorkerEntry {
     pub failed_turns: u64,
     /// The worker's turns repeatedly failed before reaching the model and require human attention.
     pub model_unreachable: bool,
+    /// The worker failed, and its work went on without it: each bound task is Done, archived or claimed by another agent, and each bound proposal is no longer open or under another agent's review. The screens show it as ended, not failed, and offer no restart.
+    pub work_moved_on: bool,
     /// What the idle worker's last turn waits for: `network`, `usage_limit` or `login`; null when it waits for nothing.
     #[schema(required = true)]
     pub waits_for: Option<TurnWaitReason>,
@@ -1052,7 +1058,16 @@ pub struct WorkerParkEntry {
     pub since: fold_core::Timestamp,
 }
 
-/// Why a worker left a session: a hand-off, lost session, explicit restart or change of login.
+/// The runtime and model a running assignment moves to at its next safe boundary.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PendingMoveEntry {
+    pub runtime: WorkerRuntime,
+    /// The model of the move, absent for the role default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Why a worker left a session: a hand-off, lost session, explicit restart, change of login or a person's move to another runtime.
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionEndReason {
@@ -1060,6 +1075,7 @@ pub enum SessionEndReason {
     Lost,
     Requested,
     AccountChanged,
+    RuntimeChanged,
 }
 
 impl From<fold_store::agents::SessionEnd> for SessionEndReason {
@@ -1070,6 +1086,7 @@ impl From<fold_store::agents::SessionEnd> for SessionEndReason {
             E::Lost => Self::Lost,
             E::Requested => Self::Requested,
             E::AccountChanged => Self::AccountChanged,
+            E::RuntimeChanged => Self::RuntimeChanged,
         }
     }
 }
@@ -1136,11 +1153,14 @@ impl WorkerEntry {
                 account: account_label(&route.account),
                 native: route.native,
                 model: route.model,
-                advisor: route.advisor,
                 effort: route.effort.map(Into::into),
                 running,
             });
         let previous_sessions = facts.take_previous(&row).map(Into::into).collect();
+        let pending_move = facts.pending_move(&row).map(|found| PendingMoveEntry {
+            runtime: found.runtime.into(),
+            model: found.model.clone(),
+        });
         Self {
             name: row.agent.to_string(),
             role: row.role.into(),
@@ -1151,6 +1171,7 @@ impl WorkerEntry {
             planned_model: row
                 .planned_model
                 .filter(|name| row.planned_runtime.admits_model(name)),
+            pending_move,
             planned_destination: row
                 .planned_destination
                 .filter(|_| omp)
@@ -1173,6 +1194,7 @@ impl WorkerEntry {
             last_error_at: row.last_error_at,
             failed_turns: row.failed_turns,
             model_unreachable,
+            work_moved_on: row.work_moved_on,
             waits_for,
             wait_reset,
             wait_resets_at,
@@ -1205,7 +1227,6 @@ impl From<AreaRow> for AreaEntry {
             lead: area.lead.map(|lead| lead.to_string()),
             instructions: area.profile.instructions,
             model: area.profile.model,
-            advisor: area.profile.advisor,
             mcp: area.profile.mcp,
             deny_commands: area.profile.deny_commands,
         }
@@ -1243,9 +1264,6 @@ pub struct DefineAreaBody {
     /// The model of the area's lead and task workers; leave it out for the role's model.
     #[serde(default)]
     pub model: Option<String>,
-    /// The advisor model of the area's lead and task workers, a name without spaces; leave it out for the role's advisor.
-    #[serde(default)]
-    pub advisor: Option<String>,
     /// The MCP servers of the area's lead and task workers, by name; leave it out for the role's servers.
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
@@ -1261,9 +1279,6 @@ pub struct UpdateAreaBody {
     pub instructions: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    /// The new advisor model, a name without spaces.
-    #[serde(default)]
-    pub advisor: Option<String>,
     #[serde(default)]
     pub mcp: Option<Vec<String>>,
     /// The new denied commands; they replace the old list.
@@ -1275,9 +1290,6 @@ pub struct UpdateAreaBody {
     /// True gives the area's workers the role's model again.
     #[serde(default)]
     pub clear_model: bool,
-    /// True gives the area's workers the role's advisor again.
-    #[serde(default)]
-    pub clear_advisor: bool,
     /// True gives the area's workers the role's MCP servers again.
     #[serde(default)]
     pub clear_mcp: bool,
@@ -1556,10 +1568,9 @@ pub async fn define_area(
 ) -> Result<(StatusCode, Json<AreaEntry>), ApiError> {
     let name = fold(AreaName::parse(&body.name))?;
     let label = fold(LabelName::parse(&body.label))?;
-    let profile = fold(AreaProfile::from_request_with_advisor(
+    let profile = fold(AreaProfile::from_request(
         body.instructions,
         body.model,
-        body.advisor,
         body.mcp,
         body.deny_commands,
     ))?;
@@ -1598,20 +1609,16 @@ pub async fn update_area(
     ApiJson(body): ApiJson<UpdateAreaBody>,
 ) -> Result<Json<AreaEntry>, ApiError> {
     let name = fold(AreaName::parse(&name))?;
-    let change = fold(AreaProfileChange::from_request_with_advisor(
-        AreaProfileRequest {
-            instructions: body.instructions,
-            model: body.model,
-            mcp: body.mcp,
-            deny_commands: body.deny_commands,
-            clear_instructions: body.clear_instructions,
-            clear_model: body.clear_model,
-            clear_mcp: body.clear_mcp,
-            clear_deny_commands: body.clear_deny_commands,
-        },
-        body.advisor,
-        body.clear_advisor,
-    ))?;
+    let change = fold(AreaProfileChange::from_request(AreaProfileRequest {
+        instructions: body.instructions,
+        model: body.model,
+        mcp: body.mcp,
+        deny_commands: body.deny_commands,
+        clear_instructions: body.clear_instructions,
+        clear_model: body.clear_model,
+        clear_mcp: body.clear_mcp,
+        clear_deny_commands: body.clear_deny_commands,
+    }))?;
     let area = project
         .0
         .agents()
@@ -1921,7 +1928,7 @@ pub async fn set_agent_settings(
     Ok(Json(role_entries(&config)))
 }
 
-/// Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A stopped or failed one keeps no process: the settings apply when a person resumes it.
+/// Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A working one moves once its turn ends and nothing waits in it, and a lead or the supervised main that changes runtime once the turn after fold asked it for its hand-off note ends, so its new session starts with that note; until then `pending_move` shows the move. A stopped or failed one, or an idle one without a process, keeps no process: the settings apply at its next start.
 #[utoipa::path(
     post,
     path = "/api/v1/projects/{slug}/workers/{name}/apply-settings",
@@ -1936,7 +1943,7 @@ pub async fn set_agent_settings(
         (status = 400, description = "`invalid_request` or `invalid_name`", body = ErrorEnvelope),
         (status = 401, description = "`human_name_required`", body = ErrorEnvelope),
         (status = 404, description = "`project_not_found`, `worker_process_not_found` or `account_not_found`", body = ErrorEnvelope),
-        (status = 409, description = "`worker_busy` when the assignment, selection or pause changed or the worker is neither idle, stopped nor failed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config`", body = ErrorEnvelope),
+        (status = 409, description = "`worker_busy` when the assignment, selection or pause changed or the worker is starting or stopping, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config`", body = ErrorEnvelope),
         (status = 503, description = "`project_unavailable`", body = ErrorEnvelope),
         (status = 500, description = "`accounts_io` or internal error", body = ErrorEnvelope),
     )

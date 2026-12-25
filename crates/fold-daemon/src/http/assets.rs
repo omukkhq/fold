@@ -1,15 +1,19 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use flate2::Compression;
 use fold_core::{FoldError, codes};
 use percent_encoding::percent_decode_str;
 use rust_embed::RustEmbed;
 
+use super::compress;
 use super::error::ApiError;
 use crate::daemon::AppState;
 
@@ -31,9 +35,28 @@ pub enum AssetSource {
 }
 
 /// An embedded file's bytes are borrowed from the binary, so serving one copies nothing.
+#[derive(Clone)]
 struct Asset {
-    bytes: Cow<'static, [u8]>,
+    bytes: Bytes,
     etag: String,
+}
+
+/// The gzip bytes of each embedded file by its entity tag, which is the hash of its content; `None` for a file that gzip does not make smaller.
+static EMBEDDED_GZIP: Mutex<BTreeMap<String, Arc<OnceLock<Option<Bytes>>>>> =
+    Mutex::new(BTreeMap::new());
+
+/// Compresses an embedded file at its first request only: requests that come meanwhile wait for the same bytes.
+fn gzip_embedded(asset: &Asset) -> Option<Bytes> {
+    let packed = Arc::clone(
+        EMBEDDED_GZIP
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(asset.etag.clone())
+            .or_default(),
+    );
+    packed
+        .get_or_init(|| compress::gzip(&asset.bytes, Compression::best()))
+        .clone()
 }
 
 enum Lookup {
@@ -53,7 +76,10 @@ impl AssetSource {
                 let file = tokio::task::spawn_blocking(move || {
                     WebBuild::get(&path).map(|file| Asset {
                         etag: format!("\"{}\"", hex(&file.metadata.sha256_hash())),
-                        bytes: file.data,
+                        bytes: match file.data {
+                            Cow::Borrowed(bytes) => Bytes::from_static(bytes),
+                            Cow::Owned(bytes) => bytes.into(),
+                        },
                     })
                 })
                 .await
@@ -63,6 +89,25 @@ impl AssetSource {
             }
             Self::Dir(root) => read_dir_file(root, path, if_none_match).await,
         }
+    }
+
+    /// The gzip bytes of `asset`, or `None` when it is better sent as it is.
+    async fn gzip(&self, asset: &Asset) -> Option<Bytes> {
+        if asset.bytes.len() < compress::MIN_BYTES {
+            return None;
+        }
+        let embedded = matches!(self, Self::Embedded);
+        let asset = asset.clone();
+        tokio::task::spawn_blocking(move || {
+            if embedded {
+                gzip_embedded(&asset)
+            } else {
+                compress::gzip(&asset.bytes, Compression::fast())
+            }
+        })
+        .await
+        .ok()
+        .flatten()
     }
 }
 
@@ -91,14 +136,14 @@ async fn read_dir_file(root: &Path, path: &str, if_none_match: Option<&str>) -> 
     let etag = format!("\"{:x}-{modified:x}\"", meta.len());
     if if_none_match.is_some_and(|header| etag_matches(header, &etag)) {
         return Lookup::Found(Asset {
-            bytes: Cow::Borrowed(&[]),
+            bytes: Bytes::new(),
             etag,
         });
     }
     match tokio::fs::read(&file).await {
         Ok(bytes) => Lookup::Found(Asset {
             etag,
-            bytes: Cow::Owned(bytes),
+            bytes: bytes.into(),
         }),
         Err(_) => Lookup::Absent,
     }
@@ -153,6 +198,7 @@ pub async fn serve(State(state): State<AppState>, request: Request) -> Response 
     let Some(relative) = normalise(path) else {
         return ApiError::not_found().into_response();
     };
+    let accepts_gzip = compress::accepts_gzip(&request);
     let if_none_match = request
         .headers()
         .get(header::IF_NONE_MATCH)
@@ -178,37 +224,59 @@ pub async fn serve(State(state): State<AppState>, request: Request) -> Response 
     } else {
         REVALIDATE
     };
-    respond(asset, &name, cache, request.headers())
-}
-
-fn respond(asset: Asset, name: &str, cache: &'static str, request: &HeaderMap) -> Response {
-    let matched = request
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| etag_matches(value, &asset.etag));
-    let mime = mime_guess::from_path(name).first_or_octet_stream();
+    let matched = if_none_match.is_some_and(|value| etag_matches(value, &asset.etag));
+    let mime = mime_guess::from_path(&name).first_or_octet_stream();
+    let varies = is_compressible(&mime);
+    let packed = if varies && accepts_gzip && !matched {
+        state.assets.gzip(&asset).await
+    } else {
+        None
+    };
+    let mut response = Response::new(Body::empty());
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
+    if varies {
+        headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    // One tag names the file in both forms. Only a weak tag may do that, and `If-None-Match` compares weakly, so either form's tag gets the 304.
+    let etag = if varies && accepts_gzip {
+        format!("W/{}", asset.etag)
+    } else {
+        asset.etag
+    };
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        headers.insert(header::ETAG, value);
+    }
+    if matched {
+        *response.status_mut() = StatusCode::NOT_MODIFIED;
+        return response;
+    }
     let content_type = if mime.type_() == mime_guess::mime::TEXT {
         format!("{mime}; charset=utf-8")
     } else {
         mime.to_string()
     };
-    let mut response = Response::new(if matched {
-        Body::empty()
-    } else {
-        Body::from(asset.bytes)
-    });
-    if matched {
-        *response.status_mut() = StatusCode::NOT_MODIFIED;
-    }
-    let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    if let Ok(value) = HeaderValue::from_str(&asset.etag) {
-        headers.insert(header::ETAG, value);
-    }
-    if !matched && let Ok(value) = HeaderValue::from_str(&content_type) {
+    if let Ok(value) = HeaderValue::from_str(&content_type) {
         headers.insert(header::CONTENT_TYPE, value);
     }
+    if packed.is_some() {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    }
+    *response.body_mut() = Body::from(packed.unwrap_or(asset.bytes));
     response
+}
+
+/// Fonts and pictures are compressed already.
+fn is_compressible(mime: &mime_guess::Mime) -> bool {
+    mime.type_() == mime_guess::mime::TEXT
+        || matches!(
+            mime.essence_str(),
+            "application/javascript"
+                | "application/json"
+                | "application/manifest+json"
+                | "application/wasm"
+                | "image/svg+xml"
+        )
 }
 
 /// Weak comparison of an `If-None-Match` list against one entity tag.
@@ -232,6 +300,18 @@ mod tests {
         for bad in ["/..", "/a/../b", "/%2e%2e/x", "/a/./b", "/a%00b", "/%ff"] {
             assert_eq!(normalise(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn an_embedded_file_is_compressed_once() {
+        let asset = Asset {
+            bytes: Bytes::from("fold ".repeat(1000)),
+            etag: "\"compressed-once\"".to_owned(),
+        };
+        let first = gzip_embedded(&asset).unwrap();
+        let second = gzip_embedded(&asset).unwrap();
+        assert!(first.len() < asset.bytes.len());
+        assert_eq!(first.as_ptr(), second.as_ptr());
     }
 
     #[test]

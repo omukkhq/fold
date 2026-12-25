@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM worker_runtime_moves WHERE worker_process_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "b9edcafd5993b811a6ea1021f874f5793f6e0145c4bd83ea6425af8260dc048d"
+}

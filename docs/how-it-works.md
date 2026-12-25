@@ -16,7 +16,7 @@ flowchart LR
 
 ### 1. Agree on the plan
 
-The main agent turns your request into tasks. You review the scope, dependencies, and review requirements before anyone starts. Independent tasks can run together. If one task needs another's result, the plan makes it wait.
+The main agent turns your request into tasks. Review the scope, dependencies, and review requirements before work starts. For a longer goal, you can [delegate milestone plans](using-fold.md#delegate-milestone-plans) within limits you approve. Independent tasks can run together. If one task needs another's result, the plan makes it wait.
 
 ### 2. Build in separate workspaces
 
@@ -47,7 +47,7 @@ The project folder follows main. With [Git enabled](git.md), each integration al
 
 ### 5. Test the whole feature
 
-Finishing the tasks does not finish the feature. The main agent tests the user flow on a local preview of a separate copy of main. For an issue tracker, that might mean creating an issue, closing it, and reloading the list. The feature reaches **Done** only after a pass.
+Finishing the tasks does not finish the feature. The main agent runs a headless Playwright script against a local preview in a separate copy of main. For an issue tracker, that might mean creating an issue, closing it, and reloading the list. The feature reaches **Done** only after a pass.
 
 The `[preview]` section of `fold-checks.toml` tells the agent how to start, seed, and stop the preview. The daemon stores these instructions but does not execute them.
 
@@ -74,7 +74,7 @@ History starts at revision `r0`. In a new project, `r0` is empty and `r1` record
 
 ## What workers can access
 
-A worker's shell returns to its start folder after each command. fold refuses worker commands that start in the project folder outside a workspace. This prevents common mistakes, but it does not isolate the filesystem. See [sharing and sandboxing](your-changes.md#share-ignored-files-with-workers) for write protection.
+Task workers and reviewers start shell commands in their own workspaces or start folders, not in the project root. Each command returns to the start folder. These checks prevent common mistakes but do not isolate the filesystem. Claude Code offers an optional [sandbox](your-changes.md#protect-shared-files). [omp roles](accounts.md#omp-roles-on-any-provider) run shell commands with fold's checks only.
 
 For Claude Code workers:
 
@@ -85,6 +85,8 @@ For Claude Code workers:
 ## When workspace changes appear
 
 fold scans each workspace every 60 seconds by default, even without filesystem notifications. In `.fold/config.toml`, `rescan_seconds` controls the interval and `debounce_ms` controls the delay after a change.
+
+The daemon runs at most two scheduled scans at once across all projects. A change, read, sync, or stop triggers an immediate scan of that workspace without waiting for other scheduled scans.
 
 On Linux, fold also uses inotify for workers that are active or waiting in an open session. It ignores file opens and adds watches gradually at startup. Stopped workers rely on scans alone.
 

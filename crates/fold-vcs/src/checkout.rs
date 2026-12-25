@@ -1,5 +1,4 @@
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use fold_core::object::{ObjectKind, hash_object};
@@ -8,7 +7,7 @@ use fold_core::tree::{EntryKind, FlatEntry, FlatTree};
 use crate::materialise::{Batch, MaterialiseOptions};
 use crate::objects::ObjectStore;
 use crate::paths::{RepoPath, WorkspaceError};
-use crate::platform::{Capabilities, DirHandle, is_executable};
+use crate::platform::{Capabilities, DirHandle, EntryMeta, is_executable};
 use crate::scan::{StableRead, read_stable};
 
 /// What the project folder holds at one path of a tree, read without following a symlink.
@@ -62,7 +61,7 @@ pub fn read_folder_entry(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(FolderEntry::Missing),
         Err(error) => return Err(error.into()),
     };
-    if meta.file_type().is_symlink() {
+    if meta.is_symlink() {
         return Ok(match dir.read_link(name)? {
             Some(target) => FolderEntry::Entry(FlatEntry {
                 kind: EntryKind::Symlink,
@@ -77,7 +76,7 @@ pub fn read_folder_entry(
     let StableRead::Read(_, hash) = read_stable(&dir, name, max_bytes)? else {
         return Ok(FolderEntry::Other);
     };
-    let kind = if is_executable(&meta, recorded.unwrap_or(EntryKind::File), caps) {
+    let kind = if is_executable(meta, recorded.unwrap_or(EntryKind::File), caps) {
         EntryKind::Executable
     } else {
         EntryKind::File
@@ -94,14 +93,16 @@ pub fn folder_stamp(root: &Path, paths: &[RepoPath]) -> Vec<u8> {
         stamp.push(0);
         match root.as_ref().map(|root| entry_metadata(root, path)) {
             Some(Ok(Some(meta))) => {
+                let (mtime, mtime_nanos) = meta.mtime();
+                let (ctime, ctime_nanos) = meta.ctime();
                 for value in [
                     u64::from(meta.mode()),
                     meta.len(),
                     meta.ino(),
-                    meta.mtime().cast_unsigned(),
-                    meta.mtime_nsec().cast_unsigned(),
-                    meta.ctime().cast_unsigned(),
-                    meta.ctime_nsec().cast_unsigned(),
+                    mtime.cast_unsigned(),
+                    u64::from(mtime_nanos),
+                    ctime.cast_unsigned(),
+                    u64::from(ctime_nanos),
                 ] {
                     stamp.extend_from_slice(&value.to_le_bytes());
                 }
@@ -115,7 +116,7 @@ pub fn folder_stamp(root: &Path, paths: &[RepoPath]) -> Vec<u8> {
 }
 
 /// The metadata of `path` itself below `root`; `None` when a parent is not a directory.
-fn entry_metadata(root: &DirHandle, path: &RepoPath) -> io::Result<Option<std::fs::Metadata>> {
+fn entry_metadata(root: &DirHandle, path: &RepoPath) -> io::Result<Option<EntryMeta>> {
     let (parents, name) = path.parents_and_name();
     let mut dir = root.try_clone()?;
     for parent in parents {

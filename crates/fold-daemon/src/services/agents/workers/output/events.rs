@@ -57,6 +57,8 @@ pub enum ToolEvent {
 pub enum RowChange {
     None,
     RegistrationFailed,
+    /// Claude Code reported another permission mode than the one fold starts it with, so its edits would wait for a person instead of running.
+    PermissionMode,
     /// The omp on the host is older than the oldest supported release.
     Unsupported,
     /// omp lists no such model for the bound login.
@@ -65,6 +67,8 @@ pub enum RowChange {
     EffortNotListed,
     /// An omp process found its model's destination changed since the assignment's first launch.
     RouteChanged,
+    /// The adapter of an omp process refused what omp sent, with the row's text that names the last frame and its tool.
+    ProtocolFailed(String),
     /// An omp process registered and reported where its model's requests go.
     Destination {
         api: String,
@@ -84,6 +88,10 @@ pub enum RowChange {
         /// The context window of each model the process used, by model name.
         windows: Vec<(String, u64)>,
         error: Option<Box<TurnError>>,
+        /// The context of the turn's latest request, for a runtime that reports it only at the turn's end.
+        context: Option<u64>,
+        /// The context of the turn's first request, which such a runtime reports with it: what the session held as the turn began.
+        opening: Option<u64>,
     },
 }
 

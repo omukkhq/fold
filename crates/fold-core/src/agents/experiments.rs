@@ -8,7 +8,7 @@ use crate::tasks::define_names;
 use crate::time::Timestamp;
 
 define_names!(
-    /// The launch setting an experiment varies. fold applies `advisor`, `effort` and `cache_ttl` to a single launch; `assignment_summary` and `prompt` are named so their results can be stored once a launch can carry them.
+    /// The launch setting an experiment varies. fold applies `effort` and `cache_ttl` to a single launch; `assignment_summary` and `prompt` are named so their results can be stored once a launch can carry them, and `advisor` so that a stored experiment on the advisor reads and reports, though none can start, since fold gives no worker an advisor.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Variable {
         Advisor = "advisor",
@@ -49,26 +49,24 @@ pub const DEFAULT_MIN_TASKS: u32 = 5;
 /// A reopen this soon after the completion shows the work was not done, so the outcome is not verified. A later reopen is new work.
 pub const REOPEN_WINDOW_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 
-/// The value of `effort` that passes no effort, so the runtime's own default applies.
-pub const RUNTIME_DEFAULT: &str = "default";
+/// The value of `effort` that names no effort of its own, so the arm runs at fold's default, [`Effort::DEFAULT`], as a role without an effort does.
+pub const FOLD_DEFAULT: &str = "default";
 
 /// What one arm's value does to a launch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {
-    /// `None` passes no effort.
+    /// `None` runs at fold's default effort, as a role without one does.
     Effort(Option<Effort>),
     CacheTtl(CacheTtl),
-    /// False turns the advisor off; true keeps the role's own advisor choice.
-    Advisor(bool),
 }
 
 impl Variable {
-    /// Whether fold can apply the variable to one launch on `runtime`. omp has no advisor and no Claude Code prompt cache setting.
+    /// Whether fold can apply the variable to one launch on `runtime`. omp has no Claude Code prompt cache setting.
     pub fn applies(self, runtime: Runtime) -> bool {
         match self {
             Self::Effort => true,
-            Self::Advisor | Self::CacheTtl => runtime == Runtime::Claude,
-            Self::AssignmentSummary | Self::Prompt => false,
+            Self::CacheTtl => runtime == Runtime::Claude,
+            Self::Advisor | Self::AssignmentSummary | Self::Prompt => false,
         }
     }
 
@@ -78,26 +76,20 @@ impl Variable {
             return None;
         }
         match self {
-            Self::Effort if value == RUNTIME_DEFAULT => Some(Setting::Effort(None)),
+            Self::Effort if value == FOLD_DEFAULT => Some(Setting::Effort(None)),
             Self::Effort => Effort::parse(value)
                 .filter(|effort| effort.accepted(runtime))
                 .map(|effort| Setting::Effort(Some(effort))),
             Self::CacheTtl => CacheTtl::parse(value).map(Setting::CacheTtl),
-            Self::Advisor => match value {
-                "on" => Some(Setting::Advisor(true)),
-                "off" => Some(Setting::Advisor(false)),
-                _ => None,
-            },
-            Self::AssignmentSummary | Self::Prompt => None,
+            Self::Advisor | Self::AssignmentSummary | Self::Prompt => None,
         }
     }
 
     fn values(self, runtime: Runtime) -> String {
         match self {
-            Self::Effort => format!("{RUNTIME_DEFAULT}, {}", Effort::choices(runtime)),
+            Self::Effort => format!("{FOLD_DEFAULT}, {}", Effort::choices(runtime)),
             Self::CacheTtl => "1h, 5m".to_owned(),
-            Self::Advisor => "on, off".to_owned(),
-            Self::AssignmentSummary | Self::Prompt => String::new(),
+            Self::Advisor | Self::AssignmentSummary | Self::Prompt => String::new(),
         }
     }
 }
@@ -121,10 +113,16 @@ pub fn check_start(
             "run the experiment on task_worker or reviewer",
         ));
     }
+    if variable == Variable::Advisor {
+        return Err(refused(
+            "fold gives no worker an advisor".to_owned(),
+            "vary effort or cache_ttl",
+        ));
+    }
     if matches!(variable, Variable::AssignmentSummary | Variable::Prompt) {
         return Err(refused(
             format!("fold cannot apply {variable} to a single launch yet"),
-            "vary advisor, effort or cache_ttl",
+            "vary effort or cache_ttl",
         ));
     }
     if !variable.applies(runtime) {
@@ -136,7 +134,7 @@ pub fn check_start(
             "vary effort, or run the experiment on a Claude Code role",
         ));
     }
-    if control == treatment {
+    if control == treatment || same_effort(variable, runtime, [control, treatment]) {
         return Err(refused(
             "the control and the treatment are the same value".to_owned(),
             "give the treatment the value to test and the control the value to compare it with",
@@ -159,7 +157,18 @@ pub fn check_start(
     Ok(())
 }
 
-/// The efforts among an experiment's two values that the launch's omp model must list: omp lowers a level its model does not list without an error, so that arm would run like the other. Empty off omp, for another variable and for `default`.
+/// Whether the two values of an effort experiment run at the same effort on `runtime`: `default` is fold's default, so `default` against `medium` changes nothing between the arms.
+pub fn same_effort(variable: Variable, runtime: Runtime, values: [&str; 2]) -> bool {
+    let effort = |value| match variable.setting(value, runtime) {
+        Some(Setting::Effort(effort)) => Some(effort.unwrap_or(Effort::DEFAULT)),
+        _ => None,
+    };
+    variable == Variable::Effort
+        && effort(values[0]).is_some()
+        && effort(values[0]) == effort(values[1])
+}
+
+/// The efforts among an experiment's two values that the launch's omp model must list: omp lowers a level its model does not list without an error, so that arm would run like the other. `default` is fold's default, which an omp model must list too, as a model without it runs at omp's own default. Empty off omp and for another variable.
 pub fn listed_efforts(variable: Variable, runtime: Runtime, values: [&str; 2]) -> Vec<Effort> {
     if variable != Variable::Effort || runtime != Runtime::Omp {
         return Vec::new();
@@ -167,7 +176,7 @@ pub fn listed_efforts(variable: Variable, runtime: Runtime, values: [&str; 2]) -
     values
         .into_iter()
         .filter_map(|value| match variable.setting(value, runtime) {
-            Some(Setting::Effort(Some(effort))) => Some(effort),
+            Some(Setting::Effort(effort)) => Some(effort.unwrap_or(Effort::DEFAULT)),
             _ => None,
         })
         .collect()
@@ -227,6 +236,11 @@ pub fn adoption_diff(
     let current = section.cloned().unwrap_or_default();
     let runtime = current.runtime.unwrap_or_default();
     let header = format!("[roles.{role}]");
+    if variable == Variable::Advisor {
+        return format!(
+            "{header} takes no advisor setting, because fold gives no worker an advisor; nothing to change\n"
+        );
+    }
     let Some(setting) = variable.setting(treatment, runtime) else {
         return format!(
             "{header} runs on {} now, which takes no {variable} {treatment}; nothing to change until the role's runtime takes it\n",
@@ -252,21 +266,6 @@ pub fn adoption_diff(
                 added.push(format!("cache_ttl = \"{}\"", ttl.as_str()));
             }
         }
-        Setting::Advisor(false) => {
-            if let Some(advisor) = &current.advisor {
-                removed.push(format!("advisor = \"{advisor}\""));
-            }
-            if current.advisor_enabled != Some(false) {
-                if let Some(old) = current.advisor_enabled {
-                    removed.push(format!("advisor_enabled = {old}"));
-                }
-                added.push("advisor_enabled = false".to_owned());
-            }
-        }
-        Setting::Advisor(true) if current.advisor_enabled == Some(false) => {
-            removed.push("advisor_enabled = false".to_owned());
-        }
-        Setting::Advisor(true) => {}
     }
     if removed.is_empty() && added.is_empty() {
         return format!(
@@ -631,16 +630,30 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(
-            start(
-                Role::TaskWorker,
-                Runtime::Claude,
-                Variable::Advisor,
-                "on",
-                "off"
-            )
-            .is_ok()
-        );
+        for runtime in [Runtime::Claude, Runtime::Omp] {
+            for values in [["default", "medium"], ["medium", "default"]] {
+                let same = start(
+                    Role::TaskWorker,
+                    runtime,
+                    Variable::Effort,
+                    values[0],
+                    values[1],
+                )
+                .unwrap_err();
+                assert!(same.message().contains("the same value"), "{values:?}");
+                assert!(same_effort(Variable::Effort, runtime, values));
+            }
+        }
+        assert!(!same_effort(
+            Variable::Effort,
+            Runtime::Claude,
+            ["default", "high"]
+        ));
+        assert!(!same_effort(
+            Variable::CacheTtl,
+            Runtime::Claude,
+            ["1h", "5m"]
+        ));
         for (role, runtime, variable, control, treatment, words) in [
             (
                 Role::AreaLead,
@@ -686,9 +699,9 @@ mod tests {
                 Role::TaskWorker,
                 Runtime::Claude,
                 Variable::Advisor,
-                "yes",
+                "on",
                 "off",
-                "control is not",
+                "gives no worker an advisor",
             ),
         ] {
             let error = start(role, runtime, variable, control, treatment).unwrap_err();
@@ -712,7 +725,6 @@ mod tests {
     fn adoption_prints_the_exact_role_section_change() {
         let section = RoleConfig {
             effort: Some(Effort::High),
-            advisor: Some("opus".to_owned()),
             ..RoleConfig::default()
         };
         assert_eq!(
@@ -730,16 +742,12 @@ mod tests {
         );
         assert_eq!(
             adoption_diff(Role::TaskWorker, Variable::Advisor, "off", Some(&section)),
-            " [roles.task_worker]\n-advisor = \"opus\"\n+advisor_enabled = false\n"
+            "[roles.task_worker] takes no advisor setting, because fold gives no worker an advisor; nothing to change\n"
         );
         // A file without the role's section gets the header too.
         assert_eq!(
             adoption_diff(Role::Reviewer, Variable::CacheTtl, "1h", None),
             "+[roles.reviewer]\n+cache_ttl = \"1h\"\n"
-        );
-        assert_eq!(
-            adoption_diff(Role::Reviewer, Variable::Advisor, "on", None),
-            "[roles.reviewer] already launches with advisor on; nothing to change\n"
         );
     }
 
@@ -770,7 +778,7 @@ mod tests {
         let levels = ["low".to_owned(), "medium".to_owned(), "high".to_owned()];
         assert_eq!(
             listed_efforts(Variable::Effort, Runtime::Omp, ["default", "max"]),
-            [Effort::Max]
+            [Effort::DEFAULT, Effort::Max]
         );
         assert!(listed_efforts(Variable::Effort, Runtime::Claude, ["high", "max"]).is_empty());
         assert!(listed_efforts(Variable::CacheTtl, Runtime::Omp, ["1h", "5m"]).is_empty());
@@ -778,7 +786,12 @@ mod tests {
         let check =
             |values, levels| check_listed(Variable::Effort, Runtime::Omp, values, model, levels);
         assert!(check(["low", "high"], Some(&levels[..])).is_ok());
-        assert!(check(["default", "medium"], Some(&levels[..])).is_ok());
+        assert!(check(["default", "high"], Some(&levels[..])).is_ok());
+        let no_medium = ["low".to_owned(), "high".to_owned()];
+        assert!(
+            check(["default", "high"], Some(&no_medium[..])).is_err(),
+            "a model without fold's default runs the default arm at omp's own"
+        );
         let over = check(["default", "max"], Some(&levels[..])).unwrap_err();
         assert_eq!(over.code(), codes::OMP_EFFORT_NOT_LISTED);
         assert!(

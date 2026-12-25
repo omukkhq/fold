@@ -1,4 +1,3 @@
-use std::fs::Metadata;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -9,7 +8,7 @@ use fold_core::{FoldError, codes};
 use crate::ignore::{Cover, IgnoreRules, tracked_names};
 use crate::objects::{ObjectError, ObjectStore};
 use crate::paths::{RepoPath, is_reserved_name};
-use crate::platform::{Capabilities, DirHandle, is_executable};
+use crate::platform::{Capabilities, DirHandle, EntryMeta, is_executable};
 use crate::revision_store::write_initial_tree;
 use crate::scan::{Entered, SkipReason, Skipped, enter_dir};
 use crate::snapshot::keep_base;
@@ -97,7 +96,7 @@ impl Walk<'_> {
                 Err(error) => return Err(source_error(&error)),
             }
         };
-        let rules = (!covered).then(|| self.rules.dir_rules(prefix));
+        let rules = (!covered).then(|| self.rules.listed_rules(prefix, dir, &names));
         for name in names {
             if is_reserved_name(&name) {
                 continue;
@@ -159,9 +158,9 @@ impl Walk<'_> {
         parent: &DirHandle,
         name: &[u8],
         path: &RepoPath,
-        meta: &Metadata,
+        meta: &EntryMeta,
     ) -> Result<(), FoldError> {
-        if meta.file_type().is_symlink() {
+        if meta.is_symlink() {
             return match parent.read_link(name) {
                 Ok(Some(target)) => self.store(path, EntryKind::Symlink, &mut target.as_slice()),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),

@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use clap::{Args, Subcommand};
@@ -8,10 +8,8 @@ use fold_cli::claude_files;
 use fold_cli::daemon_client::{self, ClientConfig, ClientError, DaemonClient};
 use fold_cli::main_reload::{self, Current, Loaded, Turn, prompt_turn};
 use fold_core::layout::{SHELL_TOOLS, START_DIR_ENV};
-use fold_core::policy::{self, Starter};
 use fold_core::roles::{HandoffAt, MAIN_HANDOFF_NOTE, Role, handoff_due};
 use fold_core::{AgentName, ProjectConfig, ProjectPaths, Timestamp, codes};
-use fold_vcs::paths::RepoPath;
 use hyper::Method;
 use serde_json::{Value, json};
 
@@ -20,11 +18,14 @@ use fold_daemon::services::agents::accounts::NATIVE_ACCOUNT_ENV;
 use fold_daemon::services::agents::claude::transcript_path;
 
 use crate::context_window::{WindowSources, session_window};
+use crate::guard::{self, Operation, Request, checkout_answer, other_owner, owner_line};
 use crate::init::project_root_at_or_above;
 use crate::mcp::{MESSAGING_SOCKET_ENV, MESSAGING_TOKEN_ENV};
 use crate::serve::{self, Dirs};
-use crate::shared_project::{self, SharedError, SharedProject};
+use crate::shared_project;
 use crate::{claude, output, since_note};
+
+mod omp;
 
 /// How long `fld hook session-start` waits for a daemon it starts.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,11 +44,11 @@ pub struct HookArgs {
 
 #[derive(Subcommand, Debug)]
 enum HookCommand {
-    /// Claude Code SessionStart hook: give the session its fold context, starting the daemon when needed; the main agent's session that fld claude starts gets the stored hand-off note from .fold/main-handoff.md when the daemon is not reachable
+    /// Claude Code SessionStart hook: give the session its fold context, starting the daemon when needed; the main agent's session that fld claude starts gets the stored hand-off note from .fold/main-handoff.md when the daemon is not reachable. With --runtime omp, the session start of the omp main window that fld omp starts, which also takes the main role over from the agent's other windows
     SessionStart(HookOptions),
-    /// Claude Code Stop hook: keep the turn going once while the agent has unread fold messages from others, where a message it sent to itself does not count
+    /// Claude Code Stop hook: keep the turn going once for unread fold messages from others that no earlier stop named, where a message it sent to itself does not count; a main window that lost the main role is never kept going. With --runtime omp, the stop of the omp main window that fld omp starts
     Stop(HookOptions),
-    /// Claude Code PreToolUse hook for the file tools: refuse an edit of the project folder outside the workspaces in .fold/ws/, and an edit of a review checkout other than the session's own; for a worker in its start folder, also a shell command that would run in the project folder outside the workspaces
+    /// Claude Code PreToolUse hook for the file tools: refuse an edit of the project folder outside the workspaces in .fold/ws/, and an edit of a review checkout other than the session's own; for a worker in its start folder, also a shell command that would run in the project folder outside the workspaces. With --runtime omp, every tool call of the omp main window, which a window that lost the main role may not make
     PreToolUse(HookOptions),
     /// Claude Code UserPromptSubmit hook of the main agent's session that fld claude starts: refuse a prompt in a window that lost the main role to a newer main session, move the session record that fld claude continues to the session of the prompt, and repeat the reload note at each turn until the session loads its skill after an update
     UserPromptSubmit(HookOptions),
@@ -62,6 +63,15 @@ struct HookOptions {
     /// Unix socket of the daemon; overrides daemon.toml (default $XDG_RUNTIME_DIR/fold/fold.sock)
     #[arg(long, env = serve::SOCKET_ENV)]
     socket: Option<PathBuf>,
+    /// The program whose hook this is: `claude`, a Claude Code hook, or `omp`, fold's extension in the omp main window that `fld omp` starts, which sends and reads JSON of its own shape
+    #[arg(long, value_enum, default_value_t = Runtime::Claude)]
+    runtime: Runtime,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum Runtime {
+    Claude,
+    Omp,
 }
 
 /// A hook never fails the session: every failure writes one line naming its code to stderr, and the exit code stays 0. A failed hook writes nothing to stdout, except that the session-start and prompt hooks still give their answer when only the question about the main role failed, and the session-start and pre-compact hooks of the main agent give the stored hand-off note when the daemon is not reachable.
@@ -76,14 +86,28 @@ pub fn run(args: &HookArgs, out: &mut impl Write) {
     let json = |answer: Result<Option<Value>, String>| {
         answer.map(|value| value.map(|value| value.to_string()))
     };
+    let omp = |options: &HookOptions| options.runtime == Runtime::Omp;
     let (name, outcome) = match &args.command {
+        HookCommand::SessionStart(options) if omp(options) => (
+            SESSION_START_HOOK,
+            json(omp::session_start(options, &agent)),
+        ),
         HookCommand::SessionStart(options) => {
             (SESSION_START_HOOK, json(session_start(options, &agent)))
         }
         HookCommand::Stop(options) => (STOP_HOOK, json(stop(options, &agent, &mut carried))),
+        HookCommand::PreToolUse(options) if omp(options) => {
+            ("pre-tool-use", json(omp::pre_tool_use(options, &agent)))
+        }
         HookCommand::PreToolUse(options) => ("pre-tool-use", json(pre_tool_use(options, &agent))),
+        HookCommand::UserPromptSubmit(options) if omp(options) => {
+            (PROMPT_HOOK, json(omp::user_prompt_submit(options, &agent)))
+        }
         HookCommand::UserPromptSubmit(options) => {
             (PROMPT_HOOK, json(user_prompt_submit(options, &agent)))
+        }
+        HookCommand::PreCompact(options) if omp(options) => {
+            (PRE_COMPACT_HOOK, json(omp::pre_compact(options, &agent)))
         }
         HookCommand::PreCompact(options) => (PRE_COMPACT_HOOK, pre_compact(options, &agent)),
         HookCommand::PostToolUse => ("post-tool-use", json(post_tool_use(&agent))),
@@ -120,7 +144,7 @@ impl Carried {
         exchange(
             self.config,
             ANSWER_TIMEOUT,
-            "/api/v1/hooks/stop/delivered",
+            STOP_DELIVERED_ROUTE,
             &self.body,
         )
         .map(|_| ())
@@ -166,7 +190,7 @@ fn session_start(options: &HookOptions, agent: &str) -> Result<Option<Value>, St
             let starting = ClientConfig {
                 socket: socket(options, &dirs)?,
                 runtime_dir: serve::runtime_dir(&dirs).ok(),
-                fold_exe: std::env::current_exe().ok(),
+                fold_exe: daemon_client::daemon_exe().ok().flatten(),
             };
             exchange(starting, START_TIMEOUT, "/api/v1/hooks/session-start", body)
         },
@@ -298,20 +322,6 @@ fn session_context(context: &str) -> Value {
     })
 }
 
-/// The owner's account name when another user owns the project of a hook, as [`shared_project::locate_as`] found it, whether the owner shares the project or fld refuses its socket. A hook there reaches no daemon, since the caller's own daemon refuses the project and the owner's runs no agent session for the caller.
-fn other_owner(located: Result<Option<SharedProject>, SharedError>) -> Option<String> {
-    match located {
-        Ok(None) => None,
-        Ok(Some(shared)) => Some(shared.owner),
-        Err(error) => Some(error.owner().to_owned()),
-    }
-}
-
-/// What a hook tells a session in a project that another user owns.
-fn owner_line(owner: &str) -> String {
-    format!("Only {owner}, who owns this fold project, runs agent sessions in it.")
-}
-
 /// The session record of the hook's session: the project's paths, the agent and the session id from the hook input, for an agent that has a record. Only `fld claude` and `fld new` make one, so a worker's hook finds none. In a project whose config runs the main agent as a supervised worker, `fld claude` starts no session, so a record there is left from an earlier interactive main and counts as none: the supervised main's own hooks never act for the interactive one.
 fn main_record(input: &Value, agent: &str) -> Option<(ProjectPaths, AgentName, String)> {
     let id = input["session_id"].as_str()?;
@@ -379,21 +389,65 @@ fn stop(
     carried: &mut Option<Carried>,
 ) -> Result<Option<Value>, String> {
     let mut config = None;
-    let (decision, delivered) =
-        stop_answer(&input()?, agent, shared_project::caller_uid(), |body| {
-            let running = ClientConfig::running(socket(options, &Dirs::from_env())?);
-            let answer = exchange(running.clone(), ANSWER_TIMEOUT, "/api/v1/hooks/stop", body);
-            config = Some(running);
-            answer
-        })?;
+    let input = input()?;
+    let uid = shared_project::caller_uid();
+    let send = |body: &Value| {
+        let running = ClientConfig::running(socket(options, &Dirs::from_env())?);
+        let answer = exchange(running.clone(), ANSWER_TIMEOUT, STOP_ROUTE, body);
+        config = Some(running);
+        answer
+    };
+    // Only a person's own main window can lose the main role; a worker's stop asks nothing more.
+    let inbox = (std::env::var_os(claude::INTERACTIVE_ROOT_ENV).is_some()
+        || main_record(&input, agent).is_some())
+    .then(|| {
+        messaging(if options.runtime == Runtime::Omp {
+            crate::mcp::OMP_INBOX_ENV
+        } else {
+            MESSAGING_SOCKET_ENV
+        })
+    })
+    .flatten();
+    let (decision, delivered) = window_stop_answer(
+        &input,
+        agent,
+        uid,
+        inbox.as_deref(),
+        |body| ask_main_role(options, body),
+        send,
+    )?;
     if let (Some(body), Some(config)) = (delivered, config) {
         *carried = Some(Carried { config, body });
     }
     Ok(decision)
 }
 
+/// The daemon route that answers a stop with the agent's unread messages.
+pub(crate) const STOP_ROUTE: &str = "/api/v1/hooks/stop";
+/// The daemon route that marks the messages a stop's reason carried delivered.
+pub(crate) const STOP_DELIVERED_ROUTE: &str = "/api/v1/hooks/stop/delivered";
+
 /// The command name of the Stop hook in the lines it writes to stderr.
 const STOP_HOOK: &str = "stop";
+
+/// The stop of a main window for the user `caller_uid`, of Claude Code or omp: nothing for a window that lost the main role, whose fold tools refuse every call, so the agent's unread messages neither keep the lost window going nor count as delivered or named for it, and stay with the new main session. `role` asks whether the window with the inbox `inbox` lost the role; a question that gets no answer, and a session without an inbox, let the stop go on. Every other stop is [`stop_answer`] with `send`.
+fn window_stop_answer(
+    input: &Value,
+    agent: &str,
+    caller_uid: u32,
+    inbox: Option<&str>,
+    role: impl FnOnce(&Value) -> Result<Value, String>,
+    send: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<(Option<Value>, Option<Value>), String> {
+    match main_role_lost_at(input, agent, caller_uid, inbox, role) {
+        Ok(Some(_)) => return Ok((None, None)),
+        Ok(None) => {}
+        Err(code) => {
+            let _ = report_failure(STOP_HOOK, &code);
+        }
+    }
+    stop_answer(input, agent, caller_uid, send)
+}
 
 /// The Stop hook's decision for the user `caller_uid`, with the body that marks the messages of its reason delivered once the decision is written. `send` asks the caller's own daemon for unread messages. In a project that another user owns it is not called and the turn ends.
 fn stop_answer(
@@ -422,8 +476,8 @@ fn stop_answer(
     ))
 }
 
-/// The reason of the daemon's unread `answer` with the body that marks its messages delivered; `None` without unread messages.
-fn unread_reason(
+/// The reason of the daemon's unread `answer` with the body that, once the reason reached the session, marks the messages it carries delivered and those the answer named as named by a stop, so no later stop keeps a turn going for them again; `None` without unread messages.
+pub(crate) fn unread_reason(
     answer: &Value,
     cwd: &str,
     agent: &str,
@@ -432,14 +486,17 @@ fn unread_reason(
     if unread == 0 {
         return Ok(None);
     }
+    let named = answer.get("named").cloned().unwrap_or_else(|| json!([]));
     Ok(Some(match answer["reason"].as_str() {
         Some(reason) => (
             reason.to_owned(),
-            Some(json!({"cwd": cwd, "agent": agent, "messages": answer["messages"]})),
+            Some(
+                json!({"cwd": cwd, "agent": agent, "messages": answer["messages"], "named": named}),
+            ),
         ),
         None => (
             format!("{unread} unread fold messages. Call get_inbox."),
-            None,
+            Some(json!({"cwd": cwd, "agent": agent, "messages": [], "named": named})),
         ),
     }))
 }
@@ -472,6 +529,17 @@ fn compact_text(
     let Some((paths, ..)) = main_record(input, agent) else {
         return Ok(None);
     };
+    compaction_note(input, &paths, agent, caller_uid, send)
+}
+
+/// [`compact_text`] for the main session of the project at `paths`.
+fn compaction_note(
+    input: &Value,
+    paths: &ProjectPaths,
+    agent: &str,
+    caller_uid: u32,
+    send: impl FnOnce(&Value) -> Result<Value, String>,
+) -> Result<Option<String>, String> {
     let cwd = cwd(input)?;
     if other_owner(shared_project::locate_as(Path::new(&cwd), caller_uid)).is_some() {
         return Ok(None);
@@ -480,7 +548,7 @@ fn compact_text(
         Ok(answer) => answer["text"].as_str().map(str::to_owned),
         Err(code) if code == codes::DAEMON_UNREACHABLE || code == codes::RUNTIME_DIR_MISSING => {
             let _ = report_failure(PRE_COMPACT_HOOK, &code);
-            stored_note(&paths)
+            stored_note(paths)
         }
         Err(code) => return Err(code),
     };
@@ -781,7 +849,7 @@ fn pre_tool_use(options: &HookOptions, agent: &str) -> Result<Option<Value>, Str
             shared_project::caller_uid(),
             |body| {
                 let config = ClientConfig::running(socket(options, &Dirs::from_env())?);
-                exchange(config, ANSWER_TIMEOUT, "/api/v1/hooks/edit", body)
+                exchange(config, ANSWER_TIMEOUT, guard::EDIT_ROUTE, body)
             },
         )
     };
@@ -789,34 +857,6 @@ fn pre_tool_use(options: &HookOptions, agent: &str) -> Result<Option<Value>, Str
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from);
     edit_decision(io::stdin().lock(), MAX_EDIT_INPUT, start.as_deref(), ask)
-}
-
-/// Whether `agent` may edit the review checkout `workspace` of the project folder `root`, for the user `caller_uid`: `None` when it may, else the reason. `send` asks the caller's own daemon; in a project that another user owns it is never called and the reason is the line of [`owner_line`].
-fn checkout_answer(
-    root: &Path,
-    workspace: &str,
-    agent: &str,
-    caller_uid: u32,
-    send: impl FnOnce(&Value) -> Result<Value, String>,
-) -> Result<Option<String>, String> {
-    if let Some(owner) = other_owner(shared_project::locate_as(root, caller_uid)) {
-        return Ok(Some(owner_line(&owner)));
-    }
-    let answer = send(&json!({
-        "cwd": root.to_str().ok_or(codes::INVALID_REQUEST)?,
-        "agent": agent,
-        "workspace": workspace,
-    }))?;
-    match answer["allowed"].as_bool() {
-        Some(true) => Ok(None),
-        Some(false) => Ok(Some(
-            answer["reason"]
-                .as_str()
-                .unwrap_or("fold refused the edit")
-                .to_owned(),
-        )),
-        None => Err(codes::INTERNAL_ERROR.to_owned()),
-    }
 }
 
 /// What the edit guard needs from the tool input. The content of a large `Write` is skipped while reading, so the input's size never hides the path from the guard.
@@ -904,7 +944,7 @@ impl<'de> serde::Deserialize<'de> for ToolInput {
     }
 }
 
-/// The guard's answer for one tool input. Input past `limit` bytes cannot be read to its end, so it is denied rather than left without a decision. `ask` gives the daemon's answer for a review checkout: `None` when the session may edit there, else the reason it may not. A daemon that cannot answer denies the edit too, since an error here would leave the decision to Claude Code's own rules. A shell tool's command is judged only for a worker with a start folder `start`.
+/// The guard's answer for one tool input. Input past `limit` bytes cannot be read to its end, so it is denied rather than left without a decision. `ask` gives the daemon's answer for a review checkout: `None` when the session may edit there, else the reason it may not. A daemon that cannot answer denies the edit too, since an error here would leave the decision to Claude Code's own rules. A shell tool's command is judged only for a worker with a start folder `start`, and every other tool by its file; the reason is the one [`guard::decide`] gives every runtime.
 fn edit_decision(
     input: impl Read,
     limit: u64,
@@ -922,31 +962,19 @@ fn edit_decision(
         Err(_) => return Err(codes::INVALID_REQUEST.to_owned()),
     };
     let cwd = target.cwd.ok_or(codes::INVALID_REQUEST)?;
-    if let (Some(start), Some(tool)) = (start, target.tool.as_deref())
-        && SHELL_TOOLS.split('|').any(|shell| shell == tool)
-    {
-        let command = target.command.unwrap_or_default();
-        return Ok(shell_guard(Path::new(&cwd), &command, start).map(|reason| deny(&reason)));
-    }
-    let Some(file) = target.file else {
-        return Ok(None);
+    let operation = match (start, target.tool.as_deref(), target.file.as_deref()) {
+        (Some(_), Some(tool), _) if SHELL_TOOLS.split('|').any(|shell| shell == tool) => {
+            Operation::Shell(target.command.as_deref().unwrap_or_default())
+        }
+        (_, _, Some(file)) => Operation::Write(Path::new(file)),
+        (_, _, None) => return Ok(None),
     };
-    let reason = match edit_guard(Path::new(&cwd), Path::new(&file)) {
-        EditGuard::Allow => return Ok(None),
-        EditGuard::Deny(reason) => reason,
-        EditGuard::Shared(path) => format!(
-            "{path} is a shared file of the project folder, and no edit tool changes it: {}.",
-            shared_step(&starter_of(start))
-        ),
-        EditGuard::AskDaemon { root, workspace } => match ask(&root, &workspace) {
-            Ok(None) => return Ok(None),
-            Ok(Some(reason)) => reason,
-            Err(code) => format!(
-                "fold could not check that this review checkout is yours ({code}); try the edit again once the fold daemon runs"
-            ),
-        },
+    let request = Request {
+        cwd: Path::new(&cwd),
+        start,
+        operation,
     };
-    Ok(Some(deny(&reason)))
+    Ok(guard::decide(&request, ask).map(|reason| deny(&reason)))
 }
 
 fn deny(reason: &str) -> Value {
@@ -957,206 +985,6 @@ fn deny(reason: &str) -> Value {
             "permissionDecisionReason": reason,
         }
     })
-}
-
-/// What the edit guard decides for one file before it asks the daemon anything.
-#[derive(Debug, PartialEq, Eq)]
-enum EditGuard {
-    Allow,
-    Deny(String),
-    /// The file is the shared path `Shared.0` of the project or lies inside it, in the project folder or through a workspace's link.
-    Shared(String),
-    /// The file is in the review checkout `workspace`, a path relative to the project folder `root`; only the daemon knows whose it is.
-    AskDaemon {
-        root: PathBuf,
-        workspace: String,
-    },
-}
-
-/// The batch checkouts' directories start with this below `.fold/ws/`; every other `review-` directory is the checkout of one proposal.
-const BATCH_CHECKOUT_PREFIX: &str = "review-rb-";
-
-/// The standing of the session a guard judges. A hook judges only a session whose agent fold named (`FOLD_AGENT`), and fold gives every worker it supervises a start folder except the main agent, so a session without one is the main agent that `fld claude` starts or the supervised main. The shared-file policy refuses every worker with a start folder alike, so each counts as a short-lived worker.
-fn starter_of(start: Option<&Path>) -> Starter {
-    if start.is_some() {
-        Starter::ShortLived
-    } else {
-        Starter::MainAgent
-    }
-}
-
-/// The step that a refusal of a change to a shared path names for `starter`, chosen by the shared-file policy: the main agent, which it admits, calls `change_shared_file`; every other actor gets the policy's hint.
-fn shared_step(starter: &Starter) -> String {
-    match policy::can_change_shared_file(starter) {
-        Ok(()) => "call change_shared_file to change it".to_owned(),
-        Err(denied) => format!("{}, and name the path and the change", denied.hint()),
-    }
-}
-
-/// What the guard decides for `file`. Inside the fold project that holds `cwd`, an agent changes files only inside one workspace below `.fold/ws/`: the project folder is main, which changes only through integration, and the rest of `.fold/` is fold's data. A shared path of the project, or a path inside a shared folder, is refused with its own step (see [`shared_step`]). A review checkout of one proposal is edited only by the reviewer it belongs to, which the daemon decides, and a batch checkout never, because its files mix every member's work and never become a version. A path outside the project is left to Claude Code's own rules. `..` and the symlinks of the folders that exist are resolved first, so neither leads into or out of a workspace unseen.
-fn edit_guard(cwd: &Path, file: &Path) -> EditGuard {
-    let Some((root, inside)) = std::fs::canonicalize(cwd).ok().and_then(|cwd| {
-        let root = project_root_at_or_above(&cwd)?;
-        let target = resolve(&cwd.join(file));
-        let inside = target.strip_prefix(&root).ok()?.to_path_buf();
-        Some((root, inside))
-    }) else {
-        return EditGuard::Allow;
-    };
-    let below = inside
-        .strip_prefix(fold_core::layout::WS_DIR)
-        .ok()
-        .filter(|below| below.components().count() >= 2);
-    let Some(dir) = below
-        .and_then(|below| below.components().next())
-        .and_then(|first| first.as_os_str().to_str())
-    else {
-        if let Some(path) = shared_path_of(&root, &root.join(&inside)) {
-            return EditGuard::Shared(path);
-        }
-        return EditGuard::Deny(
-            "the project folder is fold main and changes only through integration; edit the file in your own workspace under .fold/ws/".to_owned(),
-        );
-    };
-    if dir.starts_with(BATCH_CHECKOUT_PREFIX) {
-        return EditGuard::Deny(
-            "a batch checkout mixes every member and never becomes a version; call create_review_checkout for the member you fix and edit there".to_owned(),
-        );
-    }
-    if dir.starts_with("review-") {
-        return EditGuard::AskDaemon {
-            root,
-            workspace: format!("{}/{dir}", fold_core::layout::WS_DIR),
-        };
-    }
-    EditGuard::Allow
-}
-
-/// The reason to refuse a shell command that would run in `cwd`, for a worker whose start folder is `start`; `None` lets it run. In its own project a worker's shell runs only in its start folder or in a directory below `.fold/ws/<workspace>/`, so a relative path of the command without `..` never lands in the project folder or in fold's data; the start folder lies inside the project folder, so a path with `..`, or a command that changes into the project folder from the start folder, still reaches it. A command that starts with `cd` into such a directory followed by `&&` runs there, which lets a shell that ended up elsewhere move back. Both paths are followed to their real paths first, so a symbolic link into the project folder counts as the project folder. A `cwd` outside the project is left to Claude Code's own rules. Where a command may run, it is refused still when it names a shared path as a write target in a common form (see [`shared_write`]); every other path it names is left to the worker, so only Claude Code's sandbox can refuse every write.
-fn shell_guard(cwd: &Path, command: &str, start: &Path) -> Option<String> {
-    let start = std::fs::canonicalize(start).ok()?;
-    let root = project_root_at_or_above(&start)?;
-    let cwd = std::fs::canonicalize(cwd).ok()?;
-    let allowed = |dir: &Path| {
-        !dir.starts_with(&root)
-            || dir.starts_with(&start)
-            || dir
-                .strip_prefix(&root)
-                .ok()
-                .and_then(|inside| inside.strip_prefix(fold_core::layout::WS_DIR).ok())
-                .is_some_and(|below| below.components().next().is_some())
-    };
-    let moves_back = || {
-        leading_cd(command)
-            .and_then(|target| std::fs::canonicalize(cwd.join(target)).ok())
-            .is_some_and(|target| target.starts_with(&root) && allowed(&target))
-    };
-    if allowed(&cwd) || moves_back() {
-        return shared_write(&root, &cwd, command).map(|path| {
-            format!(
-                "this command writes to {path}, a shared file of the project folder that your workspace links to; workers only read shared files, and a change there cannot be undone: {}.",
-                shared_step(&Starter::ShortLived)
-            )
-        });
-    }
-    Some(format!(
-        "fold runs your shell commands only in your workspace under .fold/ws/ or in your start folder {}: the project folder is fold main and changes only through integration. Run the command again as cd '<absolute path of your workspace>' && <command>.",
-        start.display()
-    ))
-}
-
-/// The shared path of the project at `root` that `command`, run in `cwd`, names as a write target in one of the forms [`crate::shell_targets::write_targets`] reads, through a workspace's link or by its path in the project folder. A net for the common mistakes, not a boundary.
-fn shared_write(root: &Path, cwd: &Path, command: &str) -> Option<String> {
-    let shared = shared_paths(root);
-    if shared.is_empty() {
-        return None;
-    }
-    crate::shell_targets::write_targets(command)
-        .into_iter()
-        .find_map(|(dir, target)| {
-            let base = dir.map_or_else(|| cwd.to_path_buf(), |dir| cwd.join(dir));
-            shared_path_in(root, &shared, &resolve(&base.join(target)))
-        })
-}
-
-/// The shared paths of the project at `root`; none when the list cannot be read.
-fn shared_paths(root: &Path) -> Vec<RepoPath> {
-    fold_vcs::shared::read_shared(&ProjectPaths::new(root).fold_dir()).unwrap_or_default()
-}
-
-/// The shared path of `shared` that the resolved path `real` is or lies inside.
-fn shared_path_in(root: &Path, shared: &[RepoPath], real: &Path) -> Option<String> {
-    shared
-        .iter()
-        .find(|path| real.starts_with(root.join(path.to_string())))
-        .map(ToString::to_string)
-}
-
-/// The shared path of the project at `root` that the resolved path `real` is or lies inside.
-fn shared_path_of(root: &Path, real: &Path) -> Option<String> {
-    shared_path_in(root, &shared_paths(root), real)
-}
-
-/// The folder of a command that starts with `cd <folder>`, alone or followed by `&&`: one word, bare or in quotes, that holds no expansion, so the folder is the one the shell goes to. `None` for every other command.
-fn leading_cd(command: &str) -> Option<&str> {
-    let rest = command.trim_start().strip_prefix("cd")?;
-    let rest = rest.strip_prefix([' ', '\t'])?.trim_start();
-    let (folder, after) = match rest.chars().next()? {
-        quote @ ('\'' | '"') => {
-            let end = rest[1..].find(quote)? + 1;
-            let folder = &rest[1..end];
-            if quote == '"' && folder.contains(['$', '`', '\\']) {
-                return None;
-            }
-            (folder, &rest[end + 1..])
-        }
-        _ => {
-            let end = rest
-                .find(|c: char| c.is_whitespace() || "&;|<>()".contains(c))
-                .unwrap_or(rest.len());
-            let folder = &rest[..end];
-            if folder.contains(['$', '`', '\\', '\'', '"', '*', '?', '[', '{', '~']) {
-                return None;
-            }
-            (folder, &rest[end..])
-        }
-    };
-    let after = after.trim_start();
-    (!folder.is_empty() && (after.is_empty() || after.starts_with("&&"))).then_some(folder)
-}
-
-/// `path` with `.` and `..` removed and its longest existing ancestor replaced by its canonical form. A `..` follows the symlinks before it, as the operating system does, so `link/..` is the parent of the link's target.
-fn resolve(path: &Path) -> PathBuf {
-    let mut lexical = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                if let Ok(canonical) = std::fs::canonicalize(&lexical) {
-                    lexical = canonical;
-                }
-                lexical.pop();
-            }
-            Component::CurDir => {}
-            other => lexical.push(other),
-        }
-    }
-    let mut rest = Vec::new();
-    let mut existing = lexical.as_path();
-    loop {
-        if let Ok(canonical) = std::fs::canonicalize(existing) {
-            return rest
-                .iter()
-                .rev()
-                .fold(canonical, |path, name| path.join(name));
-        }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_owned());
-                existing = parent;
-            }
-            _ => return lexical,
-        }
-    }
 }
 
 fn socket(options: &HookOptions, dirs: &Dirs) -> Result<PathBuf, String> {
@@ -1232,90 +1060,8 @@ mod tests {
 
     use super::*;
 
-    /// The local refusal alone, a shared path by its name: a review checkout that the daemon would decide counts as not refused here.
-    fn edit_refusal(cwd: &Path, file: &Path) -> Option<String> {
-        match edit_guard(cwd, file) {
-            EditGuard::Deny(reason) | EditGuard::Shared(reason) => Some(reason),
-            EditGuard::Allow | EditGuard::AskDaemon { .. } => None,
-        }
-    }
-
     fn no_daemon(_: &Path, _: &str) -> Result<Option<String>, String> {
         Err(codes::DAEMON_UNREACHABLE.to_owned())
-    }
-
-    #[test]
-    fn an_agent_edits_only_inside_a_workspace_of_the_project() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("app");
-        std::fs::create_dir_all(root.join(".fold/ws/t-1/src")).unwrap();
-        std::fs::write(root.join(".fold/fold.db"), "").unwrap();
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        symlink(root.join("src"), root.join(".fold/ws/t-1/escape")).unwrap();
-        let refused = |cwd: &Path, file: &str| edit_refusal(cwd, Path::new(file)).is_some();
-
-        for allowed in [
-            ".fold/ws/t-1/src/lib.rs",
-            ".fold/ws/t-1/new/deep/file.rs",
-            "./.fold/ws/t-1/x",
-        ] {
-            assert!(!refused(&root, allowed), "{allowed}");
-        }
-        for denied in [
-            "src/lib.rs",
-            "README.md",
-            ".gitignore",
-            ".git/config",
-            ".claude/settings.json",
-            ".fold/config.toml",
-            ".fold/ws/loose.txt",
-            ".fold/ws/t-1/../../config.toml",
-            ".fold/ws/t-1/escape/lib.rs",
-        ] {
-            assert!(refused(&root, denied), "{denied}");
-        }
-        let absolute = root.join("src/lib.rs");
-        assert!(refused(&root, absolute.to_str().unwrap()));
-        // From inside a workspace the project is the same, and a path outside it is Claude Code's to decide.
-        let workspace = root.join(".fold/ws/t-1");
-        assert!(!refused(&workspace, "src/lib.rs"));
-        assert!(refused(&workspace, "../../../src/lib.rs"));
-        assert!(!refused(
-            &root,
-            dir.path().join("elsewhere.txt").to_str().unwrap()
-        ));
-        assert!(!refused(dir.path(), "app/src/lib.rs"));
-        assert!(!refused(&dir.path().join("missing"), "x"));
-    }
-
-    #[test]
-    fn dot_dot_follows_the_symlink_before_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("app");
-        std::fs::create_dir_all(root.join(".fold/ws/t-1")).unwrap();
-        std::fs::write(root.join(".fold/fold.db"), "").unwrap();
-        std::fs::write(root.join("README.md"), "").unwrap();
-        // `link` leads to a folder below the project folder, so `link/..` is the project folder.
-        let below = root.join("sub/deeper");
-        std::fs::create_dir_all(&below).unwrap();
-        symlink(&below, root.join(".fold/ws/t-1/link")).unwrap();
-        let outside = dir.path().join("outside/deep");
-        std::fs::create_dir_all(&outside).unwrap();
-        symlink(&outside, root.join(".fold/ws/t-1/away")).unwrap();
-        let workspace = root.join(".fold/ws/t-1");
-
-        // Lexically `link/../README.md` is inside the workspace; the operating system writes to `sub/README.md` of main.
-        assert!(edit_refusal(&workspace, Path::new("link/../README.md")).is_some());
-        assert!(edit_refusal(&workspace, Path::new("link/../../README.md")).is_some());
-        // Lexically `inner/../../x` leaves the workspace; really `inner` is two levels down and the file stays in it.
-        std::fs::create_dir_all(workspace.join("a/b")).unwrap();
-        symlink(workspace.join("a/b"), workspace.join("inner")).unwrap();
-        assert!(edit_refusal(&workspace, Path::new("inner/../../x")).is_none());
-        assert!(edit_refusal(&root, Path::new(".fold/ws/t-1/link/../../README.md")).is_some());
-        // `away/..` leaves the project; Claude Code's own rules decide there.
-        assert!(edit_refusal(&workspace, Path::new("away/../x")).is_none());
-        // `sub/..` is a plain folder inside main.
-        assert!(edit_refusal(&root, Path::new("sub/../README.md")).is_some());
     }
 
     fn project_with_input(content_len: usize, file: &str) -> (tempfile::TempDir, String) {
@@ -1524,7 +1270,7 @@ mod tests {
 
         let (decision, delivered) = stop_answer(&input, "main", me(), |body| {
             sent.push(body.clone());
-            Ok(json!({"unread": 2, "reason": "2 unread", "messages": ["m-1", "m-2"]}))
+            Ok(json!({"unread": 2, "reason": "2 unread", "messages": ["m-1", "m-2"], "named": ["m-1", "m-2"]}))
         })
         .unwrap();
         assert_eq!(
@@ -1533,7 +1279,9 @@ mod tests {
         );
         assert_eq!(
             delivered,
-            Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1", "m-2"]}))
+            Some(
+                json!({"cwd": cwd, "agent": "main", "messages": ["m-1", "m-2"], "named": ["m-1", "m-2"]})
+            )
         );
 
         let allowed = checkout_answer(&root, ".fold/ws/review-p-1", "main", me(), |body| {
@@ -1773,50 +1521,12 @@ mod tests {
     }
 
     #[test]
-    fn a_review_checkout_is_the_daemons_to_decide_and_a_batch_checkout_is_never_edited() {
+    fn the_hook_asks_the_daemon_about_a_review_checkout_and_denies_when_it_cannot_answer() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("app");
-        for ws in ["review-p-1", "review-p-1-2", "review-rb-2", "t-1"] {
-            std::fs::create_dir_all(root.join(".fold/ws").join(ws)).unwrap();
-        }
+        std::fs::create_dir_all(root.join(".fold/ws/review-p-1")).unwrap();
         std::fs::write(root.join(".fold/fold.db"), "").unwrap();
         let root = std::fs::canonicalize(&root).unwrap();
-        let checkout = root.join(".fold/ws/review-p-1");
-
-        for (cwd, file, workspace) in [
-            (
-                &root,
-                ".fold/ws/review-p-1/src/lib.rs",
-                ".fold/ws/review-p-1",
-            ),
-            (
-                &root,
-                ".fold/ws/review-p-1-2/new/file.rs",
-                ".fold/ws/review-p-1-2",
-            ),
-            (&checkout, "src/lib.rs", ".fold/ws/review-p-1"),
-        ] {
-            assert_eq!(
-                edit_guard(cwd, Path::new(file)),
-                EditGuard::AskDaemon {
-                    root: root.clone(),
-                    workspace: workspace.to_owned()
-                },
-                "{file}"
-            );
-        }
-        assert!(matches!(
-            edit_guard(&root, Path::new(".fold/ws/review-rb-2/src/lib.rs")),
-            EditGuard::Deny(reason) if reason.contains("create_review_checkout")
-        ));
-        assert_eq!(
-            edit_guard(&root, Path::new(".fold/ws/t-1/src/lib.rs")),
-            EditGuard::Allow
-        );
-        assert!(matches!(
-            edit_guard(&checkout, Path::new("../../../src/lib.rs")),
-            EditGuard::Deny(_)
-        ));
 
         let input = json!({
             "tool_input": {"file_path": ".fold/ws/review-p-1/src/lib.rs"},
@@ -1867,62 +1577,6 @@ mod tests {
             "cwd": cwd.to_str().unwrap(),
         })
         .to_string()
-    }
-
-    #[test]
-    fn a_confined_worker_runs_shell_commands_only_in_a_workspace_or_its_start_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("app");
-        let start = root.join(".fold/workers/web-worker/start");
-        for folder in [".fold/ws/t-1/src", ".fold/ws/review-rb-2", "src", "design"] {
-            std::fs::create_dir_all(root.join(folder)).unwrap();
-        }
-        std::fs::create_dir_all(&start).unwrap();
-        std::fs::write(root.join(".fold/fold.db"), "").unwrap();
-        // A link in a workspace that leads into the project folder, as a shared reference folder is.
-        symlink(root.join("design"), root.join(".fold/ws/t-1/design")).unwrap();
-        let workspace = root.join(".fold/ws/t-1");
-        let refused = |cwd: &Path, command: &str| shell_guard(cwd, command, &start).is_some();
-
-        for cwd in [
-            start.clone(),
-            workspace.clone(),
-            workspace.join("src"),
-            root.join(".fold/ws/review-rb-2"),
-            dir.path().to_path_buf(),
-        ] {
-            assert!(!refused(&cwd, "touch x"), "{}", cwd.display());
-        }
-        for cwd in [
-            root.clone(),
-            root.join("src"),
-            root.join(".fold"),
-            root.join(".fold/ws"),
-            root.join(".fold/workers/web-worker"),
-            workspace.join("design"),
-        ] {
-            assert!(refused(&cwd, "touch x"), "{}", cwd.display());
-        }
-        let back = format!("cd '{}' && touch x", workspace.display());
-        assert!(!refused(&root, &back));
-        assert!(!refused(&root, &format!("cd {}", workspace.display())));
-        assert!(!refused(&root, "cd .fold/ws/t-1 && cargo test"));
-        assert!(!refused(&root, "cd \".fold/ws/t-1/src\" && ls"));
-        for command in [
-            format!("cd '{}'; touch x", workspace.display()),
-            format!("cd '{}' || touch x", workspace.display()),
-            "cd src && touch x".to_owned(),
-            "cd $HOME && touch x".to_owned(),
-            "cd \"$WS\" && touch x".to_owned(),
-            "cd .fold/ws/t-1/design && touch x".to_owned(),
-            "cdx .fold/ws/t-1".to_owned(),
-            "cd".to_owned(),
-            "touch x".to_owned(),
-        ] {
-            assert!(refused(&root, &command), "{command}");
-        }
-        let reason = shell_guard(&root, "touch x", &start).unwrap();
-        assert!(reason.contains(".fold/workers/web-worker/start"));
     }
 
     #[test]
@@ -1977,30 +1631,6 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_through_a_shared_link_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("app");
-        std::fs::create_dir_all(root.join(".fold/ws/t-1")).unwrap();
-        std::fs::create_dir_all(root.join("design")).unwrap();
-        std::fs::write(root.join("design/home.pen"), "pen").unwrap();
-        std::fs::write(root.join(".fold/fold.db"), "").unwrap();
-        // The link fold makes for a shared folder: its absolute target in the project folder.
-        symlink(root.join("design"), root.join(".fold/ws/t-1/design")).unwrap();
-        let workspace = root.join(".fold/ws/t-1");
-        for file in ["design/home.pen", "design/new.pen"] {
-            assert!(
-                edit_refusal(&workspace, Path::new(file)).is_some(),
-                "{file}"
-            );
-        }
-        // A shell command started inside the linked folder runs in the project folder.
-        let start = root.join(".fold/workers/web-worker/start");
-        std::fs::create_dir_all(&start).unwrap();
-        assert!(shell_guard(&workspace.join("design"), "touch x", &start).is_some());
-        assert!(shell_guard(&workspace, "cat design/home.pen", &start).is_none());
-    }
-
-    #[test]
     fn an_edit_of_a_shared_file_names_the_step_of_the_actor() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("app");
@@ -2051,8 +1681,16 @@ mod tests {
             }
         }
         // The shell guard gives a worker the same step.
-        let shell = shell_guard(&workspace, "echo x > design/a.md", &start).unwrap();
-        assert!(shell.contains(&shared_step(&starter_of(Some(&start)))));
+        let worker = reason("Edit", &workspace, "design/home.pen", Some(&start));
+        let (_, step) = worker.split_once("no edit tool changes it: ").unwrap();
+        let shell = shell_input(&workspace, "Bash", "echo x > design/a.md");
+        let shell = edit_decision(shell.as_bytes(), MAX_EDIT_INPUT, Some(&start), no_daemon)
+            .unwrap()
+            .unwrap();
+        let shell = shell["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(shell.ends_with(step), "{shell}");
         // Every other refusal keeps its text.
         for start in [Some(start.as_path()), None] {
             let other = reason("Edit", &root, "src/lib.rs", start);
@@ -2063,96 +1701,106 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_shared_step_follows_the_shared_file_policy_for_each_actor() {
-        let refused = shared_step(&Starter::ShortLived);
-        assert!(refused.contains("send_message"), "{refused}");
-        // Every actor that the policy refuses gets the same step; the hook can tell only a start folder from none.
-        for starter in [
-            Starter::AreaLead(fold_core::AreaName::parse("web").unwrap()),
-            Starter::ReviewLead,
-            Starter::Unsupervised,
-        ] {
-            assert_eq!(shared_step(&starter), refused);
-        }
-        assert_eq!(starter_of(Some(Path::new("/start"))), Starter::ShortLived);
-        assert_eq!(starter_of(None), Starter::MainAgent);
-        assert_eq!(
-            shared_step(&Starter::MainAgent),
-            "call change_shared_file to change it"
-        );
-        assert_eq!(
-            shared_step(&Starter::Human),
-            shared_step(&Starter::MainAgent)
-        );
-    }
-
-    #[test]
-    fn only_a_shared_path_or_a_path_inside_it_gets_the_shared_refusal() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap().join("app");
-        let workspace = root.join(".fold/ws/t-1");
-        for folder in [&workspace, &root.join("data"), &root.join("database")] {
-            std::fs::create_dir_all(folder).unwrap();
-        }
-        std::fs::write(root.join(".fold/fold.db"), "").unwrap();
-        std::fs::write(root.join(".fold/shared"), "data\n").unwrap();
-        symlink(root.join("data"), workspace.join("data")).unwrap();
-        // A link of the workspace's own into a folder of main that is not shared.
-        symlink(root.join("database"), workspace.join("escape")).unwrap();
-        assert_eq!(
-            edit_guard(&workspace, Path::new("data/rows.csv")),
-            EditGuard::Shared("data".to_owned())
-        );
-        // Whole segments: `database` is not inside `data`.
-        for (cwd, file) in [(&root, "database/x"), (&workspace, "escape/x")] {
-            assert!(
-                matches!(edit_guard(cwd, Path::new(file)), EditGuard::Deny(_)),
-                "{file}"
-            );
+    /// The daemon's answer for the review checkouts of the parity test: `review-p-1` is the session's own, `review-p-2` another reviewer's, and the daemon does not answer for any other.
+    fn checkouts(_: &Path, workspace: &str) -> Result<Option<String>, String> {
+        match workspace {
+            ".fold/ws/review-p-1" => Ok(None),
+            ".fold/ws/review-p-2" => Ok(Some(
+                "this review checkout belongs to another reviewer".to_owned(),
+            )),
+            _ => Err(codes::DAEMON_UNREACHABLE.to_owned()),
         }
     }
 
     #[test]
-    fn a_shell_command_that_writes_to_a_shared_path_is_refused() {
+    fn the_hook_and_a_direct_guard_call_give_the_same_decision_and_reason() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("app");
         let workspace = root.join(".fold/ws/t-1");
         let start = root.join(".fold/workers/web-worker/start");
-        for folder in [&workspace, &start, &root.join("design")] {
-            std::fs::create_dir_all(folder).unwrap();
+        for folder in [
+            ".fold/ws/t-1/src",
+            ".fold/ws/t-2/src",
+            ".fold/ws/review-p-1",
+            ".fold/ws/review-p-2",
+            ".fold/ws/review-p-3",
+            ".fold/ws/review-rb-4",
+            ".fold/workers/web-worker/start",
+            "design",
+            "src",
+        ] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
         }
         std::fs::write(root.join(".fold/fold.db"), "").unwrap();
         std::fs::write(root.join(".fold/shared"), "design\n").unwrap();
+        std::fs::write(root.join("README.md"), "r").unwrap();
+        std::fs::write(root.join("design/home.pen"), "pen").unwrap();
         symlink(root.join("design"), workspace.join("design")).unwrap();
-        let ws = workspace.display().to_string();
-        for command in [
-            "echo x > design/home.pen".to_owned(),
-            "rm -rf design".to_owned(),
-            "sed -i s/a/b/ design/notes.md".to_owned(),
-            "mv design/home.pen src/home.pen".to_owned(),
-            format!("echo x >> {}/design/a.md", root.display()),
-            format!("cd '{ws}' && touch design/new.pen"),
-        ] {
-            let cwd = if command.starts_with("cd") {
-                &start
-            } else {
-                &workspace
-            };
-            let reason = shell_guard(cwd, &command, &start);
-            assert!(
-                reason
-                    .as_deref()
-                    .is_some_and(|text| text.contains("design")),
-                "{command}"
-            );
-        }
-        for command in [
-            "cat design/home.pen",
-            "cp design/home.pen src/home.pen",
-            "echo x > src/a.md",
-        ] {
-            assert_eq!(shell_guard(&workspace, command, &start), None, "{command}");
+        symlink(root.join("src"), workspace.join("escape")).unwrap();
+        let readme = root.join("README.md").display().to_string();
+        let back = format!("cd '{}' && echo x > notes.md", workspace.display());
+        let into_main = format!("echo x > {readme}");
+
+        // (folder, shell command or not, file or command, refused for a worker, refused for the main agent)
+        let cases: [(&Path, bool, &str, bool, bool); 21] = [
+            (&workspace, false, "src/lib.rs", false, false),
+            (&root, false, ".fold/ws/t-1/new/file.rs", false, false),
+            (&workspace, false, &readme, true, true),
+            (&root, false, "src/lib.rs", true, true),
+            (&root, false, ".fold/config.toml", true, true),
+            // The guard does not know which workspace a session owns, so another task's workspace is left open.
+            (&workspace, false, "../t-2/src/lib.rs", false, false),
+            (&root, false, ".fold/ws/review-p-1/src/lib.rs", false, false),
+            (&root, false, ".fold/ws/review-p-2/src/lib.rs", true, true),
+            (&root, false, ".fold/ws/review-p-3/src/lib.rs", true, true),
+            (&root, false, ".fold/ws/review-rb-4/src/lib.rs", true, true),
+            (&workspace, false, "design/home.pen", true, true),
+            (&root, false, "design/new.pen", true, true),
+            (&workspace, false, "escape/lib.rs", true, true),
+            (&workspace, false, "escape/../README.md", true, true),
+            (&root, true, "echo x > README.md", true, false),
+            (&root.join("src"), true, "touch x", true, false),
+            (&workspace, true, "echo x > design/a.md", true, false),
+            (&workspace, true, "echo x > notes.md", false, false),
+            (&root, true, &back, false, false),
+            (&start, true, "cargo test", false, false),
+            // A shell command is judged by its folder and its shared-path targets only.
+            (&workspace, true, &into_main, false, false),
+        ];
+        for (cwd, shell, text, worker, main) in cases {
+            for (start, refused) in [(Some(start.as_path()), worker), (None, main)] {
+                let (tool, input) = if shell {
+                    ("Bash", json!({"command": text, "description": "x"}))
+                } else {
+                    ("Write", json!({"file_path": text, "content": ""}))
+                };
+                let input =
+                    json!({"tool_name": tool, "tool_input": input, "cwd": cwd.to_str().unwrap()})
+                        .to_string();
+                let hook = edit_decision(input.as_bytes(), MAX_EDIT_INPUT, start, checkouts)
+                    .unwrap()
+                    .map(|answer| {
+                        assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
+                        answer["hookSpecificOutput"]["permissionDecisionReason"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned()
+                    });
+                let operation = if shell {
+                    Operation::Shell(text)
+                } else {
+                    Operation::Write(Path::new(text))
+                };
+                let request = Request {
+                    cwd,
+                    start,
+                    operation,
+                };
+                let direct = guard::decide(&request, checkouts);
+                let case = format!("{} {text} start={start:?}", cwd.display());
+                assert_eq!(hook, direct, "{case}");
+                assert_eq!(direct.is_some(), refused, "{case}: {direct:?}");
+            }
         }
     }
 
@@ -2439,7 +2087,9 @@ mod tests {
     }
 
     fn unread(count: u64) -> Result<Value, String> {
-        Ok(json!({"unread": count, "reason": format!("{count} unread"), "messages": ["m-1"]}))
+        Ok(
+            json!({"unread": count, "reason": format!("{count} unread"), "messages": ["m-1"], "named": ["m-1"]}),
+        )
     }
 
     #[test]
@@ -2458,8 +2108,20 @@ mod tests {
             blocked,
             (
                 Some(json!({"decision": "block", "reason": "1 unread"})),
-                Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1"]}))
+                Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1"], "named": ["m-1"]}))
             )
+        );
+        assert_eq!(
+            stop_answer(&input, "main", me(), |_| Ok(
+                json!({"unread": 2, "reason": null, "messages": [], "named": ["m-1", "m-2"]})
+            )),
+            Ok((
+                Some(
+                    json!({"decision": "block", "reason": "2 unread fold messages. Call get_inbox."})
+                ),
+                Some(json!({"cwd": cwd, "agent": "main", "messages": [], "named": ["m-1", "m-2"]}))
+            )),
+            "a reason that carries no message still names the messages, so no later stop names them again"
         );
         assert_eq!(
             asked,
@@ -2481,6 +2143,42 @@ mod tests {
         assert_eq!(
             stop_answer(&again, "main", me(), never_sent),
             Ok((None, None))
+        );
+    }
+
+    #[test]
+    fn a_main_window_that_lost_the_role_takes_no_unread_message_at_its_stop() {
+        let (_dir, root) = owned_project(0o755);
+        let cwd = root.to_str().unwrap();
+        let input = json!({"cwd": cwd, "session_id": OLD_SESSION, "stop_hook_active": false});
+        let lost = |body: &Value| {
+            assert_eq!(body["socket"], INBOX);
+            Ok(json!({"lost": true, "lost_at": 1_790_000_000_000_i64}))
+        };
+        assert_eq!(
+            window_stop_answer(&input, "main", me(), Some(INBOX), lost, never_sent),
+            Ok((None, None)),
+            "a lost window never asks for the unread messages"
+        );
+        let blocked = (
+            Some(json!({"decision": "block", "reason": "1 unread"})),
+            Some(json!({"cwd": cwd, "agent": "main", "messages": ["m-1"], "named": ["m-1"]})),
+        );
+        let kept = |_: &Value| Ok(json!({"lost": false, "lost_at": null}));
+        assert_eq!(
+            window_stop_answer(&input, "main", me(), Some(INBOX), kept, |_| unread(1)),
+            Ok(blocked.clone())
+        );
+        let down = |_: &Value| Err(codes::DAEMON_UNREACHABLE.to_owned());
+        assert_eq!(
+            window_stop_answer(&input, "main", me(), Some(INBOX), down, |_| unread(1)),
+            Ok(blocked.clone()),
+            "an unanswered question lets the stop go on"
+        );
+        assert_eq!(
+            window_stop_answer(&input, "main", me(), None, never_sent, |_| unread(1)),
+            Ok(blocked),
+            "a session without an inbox asks nothing about the role"
         );
     }
 

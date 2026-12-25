@@ -298,22 +298,92 @@ fn flatten_into(
 ) -> Result<(), FoldError> {
     let tree = load(hash)?;
     for entry in tree.entries {
-        let mut path = prefix.to_vec();
-        if !path.is_empty() {
-            path.push(b'/');
+        flatten_entry(&entry, joined(prefix, &entry.name), load, flat)?;
+    }
+    Ok(())
+}
+
+/// Adds `entry`, which lies at `path`: itself, or every file below it when it is a directory.
+fn flatten_entry(
+    entry: &TreeEntry,
+    path: Vec<u8>,
+    load: TreeLoader<'_>,
+    flat: &mut FlatTree,
+) -> Result<(), FoldError> {
+    if entry.kind == EntryKind::Directory {
+        return flatten_into(&entry.hash, &path, load, flat);
+    }
+    flat.insert(
+        path,
+        FlatEntry {
+            kind: entry.kind,
+            hash: entry.hash,
+        },
+    );
+    Ok(())
+}
+
+fn joined(prefix: &[u8], name: &[u8]) -> Vec<u8> {
+    let mut path = Vec::with_capacity(prefix.len() + 1 + name.len());
+    path.extend_from_slice(prefix);
+    if !path.is_empty() {
+        path.push(b'/');
+    }
+    path.extend_from_slice(name);
+    path
+}
+
+/// The files and symlinks in which two trees differ, as each tree holds them. A path only one tree holds is on that side alone; a path whose content or kind differs is on both.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TreeDifference {
+    pub old: FlatTree,
+    pub new: FlatTree,
+}
+
+/// What [`flatten`] of `old` and of `new` give without the entries they share. A directory with the same hash on both sides is never loaded, so the cost follows the size of the change and not of the trees.
+pub fn flatten_differing(
+    old: &ObjectHash,
+    new: &ObjectHash,
+    load: TreeLoader<'_>,
+) -> Result<TreeDifference, FoldError> {
+    let mut difference = TreeDifference::default();
+    differing_into(old, new, &[], load, &mut difference)?;
+    Ok(difference)
+}
+
+fn differing_into(
+    old: &ObjectHash,
+    new: &ObjectHash,
+    prefix: &[u8],
+    load: TreeLoader<'_>,
+    difference: &mut TreeDifference,
+) -> Result<(), FoldError> {
+    if old == new {
+        return Ok(());
+    }
+    let mut news: BTreeMap<Vec<u8>, TreeEntry> = load(new)?
+        .entries
+        .into_iter()
+        .map(|entry| (entry.name.clone(), entry))
+        .collect();
+    for before in load(old)?.entries {
+        let after = news.remove(&before.name);
+        if after.as_ref() == Some(&before) {
+            continue;
         }
-        path.extend_from_slice(&entry.name);
-        if entry.kind == EntryKind::Directory {
-            flatten_into(&entry.hash, &path, load, flat)?;
-        } else {
-            flat.insert(
-                path,
-                FlatEntry {
-                    kind: entry.kind,
-                    hash: entry.hash,
-                },
-            );
+        let path = joined(prefix, &before.name);
+        if let Some(after) = &after {
+            if before.kind == EntryKind::Directory && after.kind == EntryKind::Directory {
+                differing_into(&before.hash, &after.hash, &path, load, difference)?;
+                continue;
+            }
+            flatten_entry(after, path.clone(), load, &mut difference.new)?;
         }
+        flatten_entry(&before, path, load, &mut difference.old)?;
+    }
+    for after in news.into_values() {
+        let path = joined(prefix, &after.name);
+        flatten_entry(&after, path, load, &mut difference.new)?;
     }
     Ok(())
 }
@@ -823,6 +893,26 @@ mod tests {
     }
 
     #[test]
+    fn a_difference_never_loads_a_directory_both_trees_share() {
+        let mut store = Store::default();
+        let base = sample(&mut store);
+        let next = store.build(Some(base.root), &[("README.md", Some(file("readme 2")))]);
+        let loaded = std::cell::Cell::new(0);
+        let difference = flatten_differing(&base.root, &next.root, &|hash| {
+            loaded.set(loaded.get() + 1);
+            store.load(hash)
+        })
+        .unwrap();
+        assert_eq!(loaded.get(), 2, "only the two roots differ");
+        assert_eq!(
+            difference.new,
+            FlatTree::from([(b"README.md".to_vec(), file("readme 2"))])
+        );
+        assert!(difference.old.contains_key(&b"README.md"[..]));
+        assert_eq!(difference.old.len(), 1);
+    }
+
+    #[test]
     fn changing_a_deep_file_rebuilds_only_its_ancestors() {
         let mut store = Store::default();
         let base = sample(&mut store);
@@ -1047,6 +1137,25 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn a_difference_is_both_trees_without_their_shared_entries(
+            old in arb_flat(),
+            new in arb_flat(),
+        ) {
+            let mut store = Store::default();
+            let (old_root, new_root) = (build_flat(&mut store, &old).root, build_flat(&mut store, &new).root);
+            let without = |flat: &FlatTree, other: &FlatTree| -> FlatTree {
+                flat.iter()
+                    .filter(|(path, entry)| other.get(*path) != Some(*entry))
+                    .map(|(path, entry)| (path.clone(), *entry))
+                    .collect()
+            };
+            let difference =
+                flatten_differing(&old_root, &new_root, &|hash| store.load(hash)).unwrap();
+            prop_assert_eq!(&difference.old, &without(&old, &new));
+            prop_assert_eq!(&difference.new, &without(&new, &old));
+        }
+
         #[test]
         fn changes_are_refused_only_when_the_result_is_invalid(
             base in arb_flat(),

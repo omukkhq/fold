@@ -19,7 +19,7 @@ pub enum HistoryKind {
     PlanReturned,
     Achieved,
     Regression,
-    /// A person moved a task into or out of one of the goal's milestones.
+    /// A person or the main agent moved a task into or out of one of the goal's milestones.
     TaskTransferred,
 }
 
@@ -71,7 +71,7 @@ pub struct HistoryPlan {
     pub action: String,
 }
 
-/// A person's move of a task between milestones, which the history of the goal of each side shows.
+/// A move of a task between milestones, by a person or the main agent, which the history of the goal of each side shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryTransfer {
     pub task: TaskId,

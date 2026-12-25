@@ -91,6 +91,40 @@ fn change(role: &str, model: &str) -> Value {
 }
 
 #[tokio::test]
+async fn each_role_offers_the_runtimes_that_fold_supports_for_it() {
+    let (_accounts, dir) = accounts_with_two(&ManualClock::new());
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = Harness::start_with_launcher(fake.launcher.clone()).await;
+    let want = |rows: &Value| {
+        for role_of in Role::ALL {
+            let choices: Vec<Value> = Runtime::ALL
+                .into_iter()
+                .filter(|runtime| runtime.supports(role_of))
+                .map(|runtime| json!(runtime.as_str()))
+                .collect();
+            assert_eq!(
+                role(rows, role_of.as_str())["runtime_choices"],
+                Value::Array(choices),
+                "{role_of}"
+            );
+        }
+    };
+    let view = listed(&harness).await;
+    want(&view["roles"]);
+    let (status, saved) = harness
+        .http(
+            Method::PUT,
+            SETTINGS,
+            Some(&json!({"roles": [change("task_worker", "sonnet")], "confirm_provider_change": false})),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    want(&saved);
+}
+
+#[tokio::test]
 async fn competing_account_choices_save_once_and_never_switch_the_other_provider() {
     let clock = ManualClock::new();
     let (_accounts, dir) = accounts_with_two(&clock);
@@ -330,6 +364,52 @@ async fn a_stopped_assignment_takes_the_role_settings_for_its_next_start_and_sta
 }
 
 #[tokio::test]
+async fn an_idle_assignment_in_a_paused_project_refuses_the_role_settings_and_keeps_its_route() {
+    let (_accounts, dir) = accounts_with_two(&ManualClock::new());
+    let mut fake = FakeClaude::new("result");
+    host_accounts(&mut fake, &dir, true);
+    let harness = lead_running(&fake, WorkerState::Idle).await;
+    let (status, body) = harness
+        .http(Method::POST, "/api/v1/projects/demo/pause", None, HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    crate::project_pause::until_not_running(&harness, LEAD).await;
+    let paused = worker(&harness, LEAD).await;
+    assert_eq!(paused.state, WorkerState::Idle, "a pause keeps the row");
+    let request = json!({"roles":[change("area_lead", "haiku")], "confirm_provider_change":false});
+    let (status, body) = harness
+        .http(Method::PUT, SETTINGS, Some(&request), HUMAN)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The resume would start it without a hand-off note, so no move is pinned to it.
+    let confirmed = json!({
+        "expected_session": paused.session_id, "expected_runtime":"claude",
+        "expected_model":"haiku", "expected_account":"default",
+    });
+    let (status, body) = harness
+        .http(
+            Method::POST,
+            &format!("{WORKERS}/{LEAD}/apply-settings"),
+            Some(&confirmed),
+            HUMAN,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], codes::WORKER_BUSY);
+    let row = worker(&harness, LEAD).await;
+    assert_eq!(row.planned_model, None);
+    assert_eq!(row.session_id, paused.session_id);
+    assert!(
+        harness
+            .events()
+            .await
+            .iter()
+            .all(|e| e.kind != "worker.route_planned")
+    );
+}
+
+#[tokio::test]
 async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_login() {
     let (_accounts, dir) = accounts_with_two(&ManualClock::new());
     let mut fake = FakeClaude::new("result");
@@ -369,8 +449,9 @@ async fn a_provider_change_requires_consent_a_supported_role_and_the_selected_lo
     .await;
     request["confirm_provider_change"] = json!(true);
     refused(&request, codes::INVALID_CONFIG).await;
-    request["roles"][0]["role"] = json!("task_worker");
-    refused(&request, codes::INVALID_CONFIG).await;
+    // The person's own main session takes no role settings at all; only the supervised main runs on omp.
+    request["roles"][0]["role"] = json!("main");
+    refused(&request, codes::MAIN_NOT_SUPERVISED).await;
     request["roles"][0]["role"] = json!("reviewer");
     request["roles"][0]["expected_account"] = json!("elsewhere");
     refused(&request, codes::STALE_VERSION).await;

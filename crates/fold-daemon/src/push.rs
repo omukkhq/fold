@@ -93,7 +93,7 @@ pub fn check_socket(socket: &Path) -> Result<(), FoldError> {
 
 fn invalid_target(message: impl Into<String>) -> FoldError {
     FoldError::new(codes::INVALID_PUSH_TARGET, message).with_hint(
-        "send the session's CLAUDE_CODE_MESSAGING_SOCKET and CLAUDE_CODE_MESSAGING_TOKEN",
+        "send the session's inbox socket and token: CLAUDE_CODE_MESSAGING_SOCKET and CLAUDE_CODE_MESSAGING_TOKEN in Claude Code, FOLD_OMP_INBOX and FOLD_OMP_INBOX_KEY in an omp main window",
     )
 }
 
@@ -914,11 +914,12 @@ async fn prepare(
     supervised: bool,
 ) -> Option<Prepared> {
     // A private review has no Claude socket. Never forward a body, a digest
-    // or an event excerpt to the other runtime. Only a guarded inbox read
+    // or an event excerpt to an omp reviewer. Only a guarded inbox read
     // may deliver its messages, so a failed wake leaves them owed on restart.
+    // An omp task worker takes its notices as a Claude Code worker does.
     let inner = targets.upgrade()?;
     if let Some(recorder) = inner.recorder.get()
-        && agents::routes::is_omp(recorder.store.read(), agent)
+        && agents::routes::is_omp_reviewer(&mut *recorder.store.read().acquire().await.ok()?, agent)
             .await
             .ok()?
     {

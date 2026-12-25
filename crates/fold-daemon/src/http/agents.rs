@@ -58,7 +58,7 @@ pub struct AgentEntry {
     /// UTC milliseconds of the newest call of any of the agent's sessions; null before the first.
     #[schema(value_type = Option<i64>, required = true)]
     pub last_call_at: Option<fold_core::Timestamp>,
-    /// How many of the agent's sessions are connected.
+    /// How many of the agent's sessions are connected, with each omp main window that holds the main role before its first fold tool call connects it.
     pub sessions: u64,
     /// The connected sessions, oldest first.
     pub open_sessions: Vec<AgentSession>,
@@ -114,6 +114,8 @@ pub struct AgentProcess {
     /// The agent that stopped the process with `stop_worker`'s `wait_for` and whose go it waits for; null for a process nobody parked. Every start ends the park.
     #[schema(required = true, example = "web-lead")]
     pub parked_by: Option<String>,
+    /// The process failed, and its work went on without it: each bound task is Done, archived or claimed by another agent, and each bound proposal is no longer open or under another agent's review. The screens show it as ended, not failed, and offer no restart.
+    pub work_moved_on: bool,
 }
 
 /// A connected session. A session has no public id; one adapter process is one session, so its pid names it.
@@ -340,6 +342,7 @@ impl From<AgentOverview> for AgentEntry {
                 model_unreachable: process.model_unreachable,
                 waits_for: process.waits_for.map(Into::into),
                 parked_by: process.parked_by.map(|agent| agent.to_string()),
+                work_moved_on: process.work_moved_on,
             }),
             notices: agent.push.into(),
         }

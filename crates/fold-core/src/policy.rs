@@ -26,9 +26,10 @@ mod workers;
 
 pub use batches::{can_change_batch, can_change_plan, can_plan_reviews, can_review_batch};
 pub use delegation::{
-    AreaReach, MainMode, PlanRoute, RouteInput, amendment_hint, can_change_goal_work,
-    can_decide_adoption, can_grant_delegation, can_revoke_delegation, can_set_goal_model,
-    can_transfer_task, can_widen_goal_area, escalation_hint, plan_route, with_actor_hint,
+    AreaReach, MainMode, PlanRoute, RouteInput, TransferInput, TransferRoute, amendment_hint,
+    can_change_goal_work, can_decide_adoption, can_grant_delegation, can_revoke_delegation,
+    can_set_goal_model, can_transfer_task, can_widen_goal_area, escalation_hint, plan_route,
+    transfer_route, transfer_step, with_actor_hint,
 };
 pub use experiments::can_run_experiments;
 pub use goal_control::{can_control_goal, goal_hold_step};

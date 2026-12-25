@@ -115,6 +115,7 @@ async fn with_plans(host: &Host) -> RunningDaemon {
                     criteria: Vec::new(),
                     operations: Vec::new(),
                     exposure: Default::default(),
+                    preview_digest: None,
                 },
                 Some(&daemon.state().registry),
             )
@@ -282,6 +283,7 @@ fn milestone_options(name: &str, revision: u32) -> PlanOptions {
         exposure: Default::default(),
         criteria: Vec::new(),
         operations: Vec::new(),
+        preview_digest: None,
     }
 }
 
@@ -376,6 +378,7 @@ async fn showing_a_delegated_split_names_its_route_and_operations() {
                 thread: None,
                 dry_run: false,
                 approval: None,
+                preview_digest: None,
             },
             registry,
         )

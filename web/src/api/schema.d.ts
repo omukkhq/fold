@@ -157,6 +157,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/hooks/main-window": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The session-start hook of an omp main window that `fld omp` starts. omp starts the window's `fld mcp` only at its first fold tool call, so the window takes the main role here, as a handshake of `fld claude`'s session does: unless `keep_others`, it takes over the agent's live main sessions of other windows, which get the takeover notice and whose reconnects and prompts fold refuses from then on. A window that a newer session already took over takes nothing back. Socket only. A process under a worker names only that worker's own agent, and an agent that fold runs as a worker is refused. */
+        post: operations["hook_main_window"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hooks/session-start": {
         parameters: {
             query?: never;
@@ -200,7 +217,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** The Claude Code stop hook of an agent after it gave its reason to the session: the messages the reason carried count as delivered, as an inbox read marks them. Socket only. A process under a worker names only that worker's own agent. */
+        /** The Claude Code stop hook of an agent after it gave its reason to the session: the messages the reason carried count as delivered, as an inbox read marks them, and the messages the answer named are not named by a later stop again. Socket only. A process under a worker names only that worker's own agent. */
         post: operations["hook_stop_delivered"];
         delete?: never;
         options?: never;
@@ -3086,7 +3103,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A stopped or failed one keeps no process: the settings apply when a person resumes it. */
+        /** Explicitly continue one assignment with the role settings a human confirmed. An idle worker moves at once, in a new session when its runtime or login changes. A working one moves once its turn ends and nothing waits in it, and a lead or the supervised main that changes runtime once the turn after fold asked it for its hand-off note ends, so its new session starts with that note; until then `pending_move` shows the move. A stopped or failed one, or an idle one without a process, keeps no process: the settings apply at its next start. */
         post: operations["apply_role_settings"];
         delete?: never;
         options?: never;
@@ -3471,7 +3488,7 @@ export interface components {
             process: components["schemas"]["AgentProcess"] | null;
             /**
              * Format: int64
-             * @description How many of the agent's sessions are connected.
+             * @description How many of the agent's sessions are connected, with each omp main window that holds the main role before its first fold tool call connects it.
              */
             sessions: number;
             /** @description Sorted. */
@@ -3504,6 +3521,8 @@ export interface components {
             parked_by: string | null;
             state: components["schemas"]["WorkerProcessState"];
             waits_for: components["schemas"]["TurnWaitReason"] | null;
+            /** @description The process failed, and its work went on without it: each bound task is Done, archived or claimed by another agent, and each bound proposal is no longer open or under another agent's review. The screens show it as ended, not failed, and offer no restart. */
+            work_moved_on: boolean;
         };
         /** @description A connected session. A session has no public id; one adapter process is one session, so its pid names it. */
         AgentSession: {
@@ -3571,11 +3590,6 @@ export interface components {
         };
         /** @description A part of the project that one area lead owns through one task label. */
         AreaEntry: {
-            /**
-             * @description The advisor model of the area's lead and task workers; left out when the role's advisor applies.
-             * @example fable
-             */
-            advisor?: string | null;
             /**
              * @description The Claude Code Bash rules the area's workers and the reviewers of its proposals get as `permissions.deny`, after the project's; null for none.
              * @example [
@@ -4740,8 +4754,6 @@ export interface components {
             decisions: components["schemas"]["DecisionItem"][];
         };
         DefineAreaBody: {
-            /** @description The advisor model of the area's lead and task workers, a name without spaces; leave it out for the role's advisor. */
-            advisor?: string | null;
             /** @description Claude Code Bash rules, such as `Bash(psql:*)`, that the area's workers may never run; leave it out for none. */
             deny_commands?: string[] | null;
             /** @description What every worker of the area must know about its kind of work, at most 8000 characters. */
@@ -5289,7 +5301,7 @@ export interface components {
         /** @enum {string} */
         ExperimentStatus: "running" | "decided";
         /**
-         * @description The launch setting an experiment varies. Only `advisor`, `effort` and `cache_ttl` can start.
+         * @description The launch setting an experiment varies. Only `effort` and `cache_ttl` can start; `advisor` names a stored experiment on the advisor, which reads and reports but cannot start, since fold gives no worker an advisor.
          * @enum {string}
          */
         ExperimentVariable: "advisor" | "effort" | "cache_ttl" | "assignment_summary" | "prompt";
@@ -5938,7 +5950,7 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
-        /** @description A person's move of a task between milestones, as a goal's history names it. */
+        /** @description A move of a task between milestones, by a person or the main agent, as a goal's history names it. */
         GoalHistoryTransfer: {
             /**
              * @description The milestone the task left.
@@ -6899,7 +6911,7 @@ export interface components {
             cwd: string;
             /** @description The Claude Code session id of the hook. fold does not use it to decide: after a resume the old and the new window share it. */
             session_id?: string | null;
-            /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the window's inbox socket. Claude Code names it after its process, so it tells two windows of one resumed session apart. */
+            /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, or `FOLD_OMP_INBOX` in an omp main window, the absolute path of the window's inbox socket. Each window's process has its own, so it tells two windows of one resumed session apart. */
             socket: string;
         };
         MainSessionRecorded: {
@@ -6921,6 +6933,30 @@ export interface components {
             pending: number;
             reason: string | null;
             state: components["schemas"]["MainState"];
+        };
+        MainWindow: {
+            /** @description A newer main session took the main role over from this window before, so it took nothing over now. */
+            lost: boolean;
+            /**
+             * Format: int64
+             * @description UTC milliseconds of that takeover; `null` when `lost` is `false`.
+             */
+            lost_at: number | null;
+            /**
+             * Format: int64
+             * @description How many live main sessions of other windows this window took over.
+             */
+            taken_over: number;
+        };
+        MainWindowHook: {
+            /** @description `FOLD_AGENT` of the window. */
+            agent: string;
+            /** @description The window's canonical working directory. */
+            cwd: string;
+            /** @description `true` when `fld omp --keep-others` started the window: it takes nothing over and connects next to the agent's other live main sessions. */
+            keep_others?: boolean;
+            /** @description `FOLD_OMP_INBOX`, the absolute path of the inbox socket that fold's omp extension binds for the whole omp process. It tells the window apart from every other window of the agent. */
+            socket: string;
         };
         /** @description The asks a human marks answered: those of one thread, or every ask linked to one task. */
         MarkAnsweredRequest: {
@@ -7128,7 +7164,7 @@ export interface components {
          * @description What a human can do from an item.
          * @enum {string}
          */
-        NeedsYouActionKind: "pause" | "switch_account" | "run_setup_again" | "let_starts_continue";
+        NeedsYouActionKind: "pause" | "switch_account" | "run_setup_again" | "let_starts_continue" | "switch_back";
         /** @description A notice that a Needs you item appeared only because time passed, such as the item of a proposal of Main once its grace ended, with no stored event at that moment. Read Needs you again for the items. It is the `data` of the live `needs_you.changed` event. */
         NeedsYouChanged: {
             /**
@@ -7184,6 +7220,12 @@ export interface components {
              * @example ws-12
              */
             folder?: string | null;
+            /**
+             * @description The model a `runtime_move_failed` worker ran before the move, absent for its role default and for every other kind.
+             * @example sonnet
+             */
+            from_model?: string | null;
+            from_runtime?: components["schemas"]["WorkerRuntime"] | null;
             /**
              * @description The goal of a `goal_approval`, a `goal_paused` or a `goal_cancelled`; absent for every other kind.
              * @example G-2
@@ -7315,7 +7357,7 @@ export interface components {
          * @description Why an item waits for a human.
          * @enum {string}
          */
-        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "cost_cap" | "context_exhausted" | "integration_blocked" | "knowledge_rule" | "goal_approval" | "goal_paused" | "goal_cancelled";
+        NeedsYouItemKind: "question" | "permission" | "human_review" | "request_draft" | "human_task" | "blocker" | "human_change" | "head_moved" | "folder_held" | "unstash_conflicted" | "checks_file_invalid_on_main" | "setup_preflight_failed" | "cleanup_failed" | "worker_unreachable" | "runtime_move_failed" | "worker_model_unreachable" | "claude_not_found" | "notify_target_off" | "agent_change" | "shared_changed" | "worker_stalled" | "usage_limit" | "stale_claim" | "login_refused" | "cost_cap" | "context_exhausted" | "integration_blocked" | "knowledge_rule" | "goal_approval" | "goal_paused" | "goal_cancelled";
         /** @description Every item that waits for a human, oldest first. */
         NeedsYouList: {
             items: components["schemas"]["NeedsYouEntry"][];
@@ -7585,7 +7627,7 @@ export interface components {
              * @description UTC milliseconds of a transfer.
              */
             at: number | null;
-            /** @description The person who moved the task, for a transfer. */
+            /** @description Who moved the task, for a transfer: a person or the main agent. */
             by: string | null;
             /** @description The milestone a transfer moved the task from. */
             from: string | null;
@@ -7638,6 +7680,12 @@ export interface components {
              * @description UTC milliseconds of the pause; null while the agents are not paused.
              */
             paused_since: number | null;
+        };
+        /** @description The runtime and model a running assignment moves to at its next safe boundary. */
+        PendingMoveEntry: {
+            /** @description The model of the move, absent for the role default. */
+            model?: string | null;
+            runtime: components["schemas"]["WorkerRuntime"];
         };
         /**
          * @description What a person does about a stalled worker or a stale claim: `restart_worker` starts the worker again in a new session, because fold runs it and its process runs or stalled; `message_worker` messages it, because its process ended, so the message resumes it in its own session, or because fold does not run its session.
@@ -7888,7 +7936,7 @@ export interface components {
             /** Format: int64 */
             workers: number;
         };
-        /** @description What the project's supervised workers cost, in millionths of a US dollar, from the values Claude Code reported. The main agent is the user's own Claude Code session, which fold does not supervise, so its cost is in none of them. */
+        /** @description What the project's supervised workers cost, in millionths of a US dollar, from the values their runtimes reported. The main agent is the user's own `fld claude` session or `fld omp` window, which fold does not supervise, so its cost is in none of them. */
         ProjectCostTotals: {
             /** Format: int64 */
             all_time_micro_usd: number;
@@ -9412,10 +9460,12 @@ export interface components {
             model: string | null;
             /** @description An unsupported legacy model is not disclosed or editable here. */
             model_unavailable?: boolean;
-            /** @description A conflicting reviewer setting that must be resolved before enabling omp. */
+            /** @description A conflicting setting of the role that must be resolved before enabling omp. */
             omp_blocked?: string | null;
             role: components["schemas"]["WorkerRole"];
             runtime: components["schemas"]["WorkerRuntime"];
+            /** @description The runtimes a person can choose for the role, from fold's support of each runtime for it; a saved runtime outside them is still `runtime`. */
+            runtime_choices: components["schemas"]["WorkerRuntime"][];
         };
         RoleSettingsChange: {
             effort?: components["schemas"]["WorkerEffort"] | null;
@@ -9469,10 +9519,10 @@ export interface components {
             note: string;
         };
         /**
-         * @description Why a worker left a session: a hand-off, lost session, explicit restart or change of login.
+         * @description Why a worker left a session: a hand-off, lost session, explicit restart, change of login or a person's move to another runtime.
          * @enum {string}
          */
-        SessionEndReason: "handoff" | "lost" | "requested" | "account_changed";
+        SessionEndReason: "handoff" | "lost" | "requested" | "account_changed" | "runtime_changed";
         /** @description A token, or the secret of a sign-in link. */
         SessionRequest: components["schemas"]["TokenSignIn"] | components["schemas"]["LinkSignIn"];
         SessionStartContext: {
@@ -9486,9 +9536,9 @@ export interface components {
             agent: string;
             /** @description The session's canonical working directory; the project is the registered one whose root holds it. */
             cwd: string;
-            /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, the absolute path of the session's inbox socket. Used only together with `token`. */
+            /** @description `CLAUDE_CODE_MESSAGING_SOCKET`, or `FOLD_OMP_INBOX` in an omp main window, the absolute path of the session's inbox socket. Used only together with `token`. */
             socket?: string | null;
-            /** @description `CLAUDE_CODE_MESSAGING_TOKEN`. Used only together with `socket`. */
+            /** @description `CLAUDE_CODE_MESSAGING_TOKEN`, or `FOLD_OMP_INBOX_KEY` in an omp main window. Used only together with `socket`. */
             token?: string | null;
         };
         /** @description What the sign-in screen needs to know. */
@@ -9711,7 +9761,7 @@ export interface components {
         };
         StartExperimentBody: {
             /**
-             * @description The value to compare with: for `effort` a level or `default`, for `advisor` `on` or `off`, for `cache_ttl` `1h` or `5m`.
+             * @description The value to compare with: for `effort` a level or `default`, fold's default effort medium, which is no other value than `medium`; for `cache_ttl` `1h` or `5m`.
              * @example high
              */
             control: string;
@@ -9814,6 +9864,8 @@ export interface components {
             cwd: string;
             /** @description The messages of the reason the hook gave to its session. */
             messages: string[];
+            /** @description The messages the stop's answer named, which no later stop names again; none when left out. */
+            named?: string[];
         };
         StopHook: {
             /** @description `FOLD_AGENT` of the session. */
@@ -9831,11 +9883,13 @@ export interface components {
         StopUnread: {
             /** @description The messages `reason` carries, such as `m-4`. They count as delivered once the hook reports them to `/api/v1/hooks/stop/delivered`. */
             messages: string[];
+            /** @description Every message of `unread`, such as `m-4`. Once the hook reports them to `/api/v1/hooks/stop/delivered`, no later stop keeps a turn going for them again while they stay unacknowledged and shown; empty when `unread` is 0. */
+            named: string[];
             /** @description The hook's reason to keep the turn going: the messages that no inbox, notice or wait has shown the agent yet, oldest first, up to 16 KB of text, then how many more there are. `null` when there is none. */
             reason: string | null;
             /**
              * Format: int64
-             * @description The unacknowledged messages of the agent's worker, without those it sent itself.
+             * @description The unacknowledged messages of the agent's worker, without those it sent itself; 0 when the agent has seen each of them and an earlier stop already named it, so a stop keeps a turn going at most once for a message it named.
              */
             unread: number;
         };
@@ -10171,7 +10225,7 @@ export interface components {
              * @description UTC milliseconds of the move.
              */
             at: number;
-            /** @description The person who moved the task. */
+            /** @description Who moved the task: a person, or the main agent with the user's words or under the goal's delegation. */
             by: string;
             /** @description The milestone that owned the task before the move. */
             from: string;
@@ -10511,9 +10565,15 @@ export interface components {
              * @description UTC milliseconds when the host added `account`, which tells a removed account from a later one of the same name; null for `default` and without a recorded binding.
              */
             account_added_at: number | null;
+            /** @description The advisor's calls that stored turns recorded. fold gives no worker an advisor, so a new turn records none and a turn of a launch that turned the advisor tool off reads as `not_applicable`. */
             advisor: components["schemas"]["HelperReport"];
             /** @description The area the cost view counts the turns for: null for the review lead, the reviewers and the main agent, which serve every area. */
             area: string | null;
+            /**
+             * Format: int64
+             * @description Turns out of `turns` that reported their model calls: an interrupted, failed or synthetic Claude Code turn and a turn recorded before fold counted them report none. An omp turn reports the responses of the model that it saw, a failed one too.
+             */
+            call_reports: number;
             /**
              * Format: int64
              * @description Reported API-price equivalent subtotal; null without a report. Not billed spend.
@@ -10539,6 +10599,11 @@ export interface components {
             milestone: string | null;
             /** @description The worker's model at the end of the turn, as the runtime reported it. */
             model: string | null;
+            /**
+             * Format: int64
+             * @description The requests the worker's own model made in the turns of `call_reports`; null when no turn reported them. Advisor and subagent requests are counted in `advisor` and `subagent`.
+             */
+            model_calls: number | null;
             /** @description The part of the task's cost, the same split as the task's build and review amounts. A shared turn is `build`. */
             part: components["schemas"]["CostPartKind"];
             phase: components["schemas"]["CostPhase"];
@@ -10653,10 +10718,6 @@ export interface components {
         };
         /** @description A change of an area's profile; a field left out and not cleared stays as it is. */
         UpdateAreaBody: {
-            /** @description The new advisor model, a name without spaces. */
-            advisor?: string | null;
-            /** @description True gives the area's workers the role's advisor again. */
-            clear_advisor?: boolean;
             /** @description True removes the area's denied commands. */
             clear_deny_commands?: boolean;
             /** @description True removes the instructions. */
@@ -10815,7 +10876,7 @@ export interface components {
             claude?: string | null;
             /** @description The absolute path of the `git` on that `PATH`; null when it holds none. */
             git?: string | null;
-            /** @description The version of the `claude` that the daemon read when it started, in the form of `version`; workers start with the advisor only when it is new enough. Null when the daemon read none. It differs from `version` after `claude` was updated and the daemon was not restarted. */
+            /** @description The version of the `claude` that the daemon read when it started, in the form of `version`; fold passes a role's effort only when it is new enough. Null when the daemon read none. It differs from `version` after `claude` was updated and the daemon was not restarted. */
             launch_version?: string | null;
             shell_problem?: components["schemas"]["ShellProblemKind"] | null;
             /** @description The sorted names of the variables of the workers' environment that decide how Claude Code signs in, such as `HOME`, `CLAUDE_CONFIG_DIR` and `ANTHROPIC_API_KEY`. */
@@ -10838,7 +10899,7 @@ export interface components {
              * @example main
              */
             main_label: string;
-            /** @description Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session, and a row of role `main` is left from a time it was on. */
+            /** @description Whether `supervised = true` under `[main]` has fold run the main agent as the worker of role `main`; false when fold cannot read `.fold/config.toml`. With it off, the main agent is the user's own `fld claude` session or `fld omp` window, and a row of role `main` is left from a time it was on. */
             main_supervised: boolean;
             pause: components["schemas"]["PauseEntry"];
             /** @description The selection of each provider the project or the host names, Anthropic first, with the logins a person can choose. */
@@ -10966,6 +11027,7 @@ export interface components {
             /** @description The worker is idle or working in a session that last read other skill text than the fld that runs the daemon writes for its role. Its next turn starts with a note to load its role skill again, and once fold writes that turn this is false; false for a worker that is starting or stopping or does not run. */
             older_fold: boolean;
             parked: components["schemas"]["WorkerParkEntry"] | null;
+            pending_move?: components["schemas"]["PendingMoveEntry"] | null;
             planned_destination?: components["schemas"]["WorkerDestinationEntry"] | null;
             /** @description Role model pinned to this assignment, absent for the role default. */
             planned_model?: string | null;
@@ -11020,6 +11082,8 @@ export interface components {
              */
             wait_resets_at: number | null;
             waits_for: components["schemas"]["TurnWaitReason"] | null;
+            /** @description The worker failed, and its work went on without it: each bound task is Done, archived or claimed by another agent, and each bound proposal is no longer open or under another agent's review. The screens show it as ended, not failed, and offer no restart. */
+            work_moved_on: boolean;
         };
         /**
          * @description `starting` until the runtime reports its session, `working` during a turn, `idle` between turns, `stopping` while fold ends the process, then `stopped` or `failed`.
@@ -11067,7 +11131,6 @@ export interface components {
         WorkerRouteEntry: {
             /** @description The account name at launch. A worker can finish a turn on a different account from the project's selection. */
             account: string;
-            advisor?: string | null;
             effort?: components["schemas"]["WorkerEffort"] | null;
             model?: string | null;
             /** @description Whether this launch used a named native login binding. */
@@ -11810,6 +11873,93 @@ export interface operations {
             };
             /** @description Internal error, or the daemon could not read the process that sent the request */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    hook_main_window: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MainWindowHook"];
+            };
+        };
+        responses: {
+            /** @description Whether the window holds the main role and what it took over */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MainWindow"];
+                };
+            };
+            /** @description The body, the agent name or the socket path is not valid, or nothing holds the socket (`invalid_push_target`) */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `auth_required`: over TCP, the request has no `fold_session` cookie, or its session is unknown, ended, expired or revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `worker_peer_refused`: a process under a worker, or under a check that fold runs, names an agent it may not act as; `client_header_required`: a write over TCP lacks the `x-fold-client` header; `host_not_allowed`: the `Host`, or the `Origin` of a write, names a host this daemon does not listen on */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not on the socket, or no registered project holds `cwd` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description `main_supervised`: fold runs the agent as a worker */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The project failed to open */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -28007,7 +28157,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            /** @description `worker_busy` when the assignment, selection or pause changed or the worker is neither idle, stopped nor failed, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config` */
+            /** @description `worker_busy` when the assignment, selection or pause changed or the worker is starting or stopping, `review_claim_required` when an omp reviewer holds no single pending review, `account_runtime_mismatch` when the selected account has no login of the new settings' harness, or `invalid_config` */
             409: {
                 headers: {
                     [name: string]: unknown;

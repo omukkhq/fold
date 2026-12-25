@@ -40,6 +40,20 @@ export function modelEntry(
   return { required: entry?.requires_model ?? false };
 }
 
+/** The runtimes a role's select offers: those the daemon lists for the role, with a saved runtime outside them kept so the select never hides the saved choice. */
+export function runtimeOptions(
+  entry: Pick<RoleEntry, "runtime" | "runtime_choices">,
+): WorkerRuntime[] {
+  return entry.runtime_choices.includes(entry.runtime)
+    ? entry.runtime_choices
+    : [...entry.runtime_choices, entry.runtime];
+}
+
+/** Whether any role can choose omp, so the models omp lists are worth loading. */
+export function offersOmp(roles: readonly RoleEntry[]): boolean {
+  return roles.some((entry) => entry.runtime_choices.includes("omp"));
+}
+
 export interface ModelOption {
   value: string;
   label: string;
@@ -78,7 +92,7 @@ export function effortOptions(
     ? runtimeEfforts.filter((effort) => listed.includes(effort))
     : runtimeEfforts;
   const options = [
-    { value: "", label: "Runtime default" },
+    { value: "", label: "Default" },
     ...efforts.map((effort) => ({ value: effort, label: effort })),
   ];
   if (current && !efforts.includes(current)) {
@@ -90,7 +104,7 @@ export function effortOptions(
   return options;
 }
 
-/** The effort a role keeps when its runtime changes: its effort while the new runtime takes it, else the runtime default, so no effort is chosen for the person. */
+/** The effort a role keeps when its runtime changes: its effort while the new runtime takes it, else fold's default, so no effort is chosen for the person. */
 export function effortOnRuntime(
   list: Pick<WorkerList, "runtimes">,
   effort: WorkerEffort | null,
@@ -109,7 +123,7 @@ export function shownEffort(
   return draft?.effort === undefined ? entry.effort : draft.effort;
 }
 
-/** The text an effort select value stands for: an empty value is the runtime default. */
+/** The text an effort select value stands for: an empty value is fold's default. */
 export function parseEffort(
   list: Pick<WorkerList, "runtimes">,
   value: string,
@@ -123,7 +137,7 @@ export function parseEffort(
 
 /** How a role's effort reads next to its destination. */
 export function effortText(effort: WorkerEffort | null): string {
-  return effort ? `Effort ${effort}` : "Runtime default effort";
+  return effort ? `Effort ${effort}` : "Default effort";
 }
 
 /** Whether a draft changes anything the person saw: the runtime, the model or the effort. */
@@ -190,7 +204,8 @@ export function blockedRole(
   if (entry.role === "main" && !list.main_supervised)
     return "Main uses your personal session.";
   if (runtime === "omp") {
-    if (entry.role !== "reviewer") return "Only reviewers support omp.";
+    if (!entry.runtime_choices.includes("omp"))
+      return "This role does not support omp.";
     if (entry.omp_blocked) return entry.omp_blocked;
   }
   return loginBlock(list, runtime, model);
@@ -247,6 +262,8 @@ export function roleRepairs(list: WorkerList, entry: RoleEntry): RoleRepair[] {
       worker.planned_model ??
       (worker.planned_runtime === entry.runtime ? entry.model : null);
     const login = loginBlock(list, worker.planned_runtime, model);
+    // Its work went on without it, so a retry would start work another worker did or does.
+    if (worker.state === "failed" && worker.work_moved_on) return [];
     if (worker.state === "failed") {
       const code = worker.failed_reason;
       const blocked =
@@ -351,7 +368,7 @@ export function settingsFailure(error: unknown): Failure {
     case "omp_effort_not_listed":
       return {
         code,
-        text: "omp does not run this model at the chosen effort. Choose an effort the model lists, or the runtime default.",
+        text: "omp does not run this model at the chosen effort. Choose an effort the model lists, or the default.",
       };
     case "worker_busy":
       return {

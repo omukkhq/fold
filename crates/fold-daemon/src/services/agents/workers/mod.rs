@@ -117,6 +117,7 @@ pub(crate) struct WorkerFacts<'a> {
     generations: HashMap<i64, u64>,
     routes: HashMap<String, Route>,
     previous: HashMap<AgentName, Vec<PreviousSessionRow>>,
+    moves: HashMap<i64, fold_store::agents::moves::RuntimeMove>,
 }
 
 fn live_generation(supervisor: &Supervisor, row: &WorkerProcessRow) -> Option<u64> {
@@ -138,6 +139,16 @@ impl WorkerFacts<'_> {
         let running = self.route_of(row)?.1;
         let route = self.routes.remove(&row.session_id)?;
         Some((route, running))
+    }
+
+    /// The move a person confirmed for the row's current session that waits for its next safe boundary.
+    pub fn pending_move(
+        &self,
+        row: &WorkerProcessRow,
+    ) -> Option<&fold_store::agents::moves::RuntimeMove> {
+        self.moves
+            .get(&row.id)
+            .filter(|found| found.is_pending() && found.session_id == row.session_id)
     }
 
     /// [`WorkerFacts::take_route`] that leaves the route for a later take.
@@ -545,6 +556,10 @@ impl AgentService {
             generations,
             previous: self.previous_sessions_of(rows).await?,
             routes: routes::for_workers(self.store.read(), rows).await?,
+            moves: fold_store::agents::moves::all(self.store.read())
+                .await?
+                .into_iter()
+                .collect(),
         })
     }
 
@@ -683,7 +698,8 @@ impl AgentService {
         };
         let config = load_config(supervisor.paths()).await?;
         let role_config = config.role(role);
-        if role_config.runtime == fold_core::config::Runtime::Omp
+        if role == Role::Reviewer
+            && role_config.runtime == fold_core::config::Runtime::Omp
             && (request.plan.is_some() || request.proposals.len() != 1)
         {
             return Err(FoldError::new(

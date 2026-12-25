@@ -5,11 +5,13 @@ mod context_window;
 mod doctor;
 mod fold_name;
 mod git_identity;
+mod guard;
 mod hook;
 mod init;
 mod mcp;
 mod news;
-mod omp_reviewer;
+mod omp_agent;
+mod omp_main;
 mod output;
 mod platform;
 mod restart;
@@ -29,6 +31,10 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use clap::{Parser, Subcommand};
+
+/// The release is a static musl binary, and musl's own allocator holds one lock for every thread, so parallel requests wait on each other.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[derive(Parser)]
 #[command(name = "fld", version)]
@@ -55,7 +61,9 @@ enum Command {
     Gc(commands::gc::GcArgs),
     /// Start the daemon when needed, then continue the project's main agent: the Claude Code session that fld started last, or a new one
     Claude(claude::ClaudeArgs),
-    /// Start the daemon when needed, then a new Claude Code session as the project's main agent; fld new claude is the same
+    /// Start the daemon when needed, then continue the project's main agent in your own omp window, for a project whose main role runs on omp: the omp session that fld omp started last, or a new one
+    Omp(omp_main::OmpArgs),
+    /// Start the daemon when needed, then a new Claude Code session as the project's main agent; fld new claude is the same, and fld new omp starts a new omp window as fld omp does
     New(claude::NewArgs),
     /// Subscribe an email address to fold release news; the address goes once to Omukk and fld does not keep it
     Subscribe(news::SubscribeArgs),
@@ -121,7 +129,7 @@ enum Command {
     Cost(commands::cost::CostArgs),
     /// Run an experiment on one launch setting of a role, show each arm's numbers, and record the decision; adopting prints the config change for you to apply
     Experiment(commands::experiments::ExperimentArgs),
-    /// Show the project's areas, or change an area's model, MCP servers or advisor: fld area show [NAME], fld area set NAME --model M --mcp a,b --advisor A
+    /// Show the project's areas, or change an area's model or MCP servers: fld area show [NAME], fld area set NAME --model M --mcp a,b
     Area(commands::area::AreaArgs),
     /// Show or choose who starts the project's task workers: standard (the area leads) or compact (also the main agent, for a task whose area has no lead)
     TeamMode(commands::team::TeamModeArgs),
@@ -134,7 +142,7 @@ enum Command {
     #[command(hide = true)]
     Dev(seed::DevArgs),
     #[command(hide = true)]
-    OmpReviewer(omp_reviewer::Args),
+    OmpAgent(omp_agent::Args),
     /// Manage native provider logins on the host or select an account for a project
     Account(commands::account::AccountArgs),
 }
@@ -167,11 +175,12 @@ fn host_command(command: &Command) -> Option<(&'static str, Option<&Path>)> {
         Command::Init(args) => ("init", args.dir.as_deref()),
         Command::Serve(_) => ("serve", None),
         Command::Mcp(_) => ("mcp", None),
-        Command::OmpReviewer(_) => ("omp-reviewer", None),
+        Command::OmpAgent(_) => ("omp-agent", None),
         Command::Restart(_) => ("restart", None),
         Command::Setup(_) => ("setup", None),
         Command::Gc(_) => ("gc", None),
         Command::Claude(_) => ("claude", None),
+        Command::Omp(_) => ("omp", None),
         Command::New(_) => ("new", None),
         Command::Token(_) => ("token", None),
         Command::Account(args) => ("account", args.project()),
@@ -221,11 +230,11 @@ fn run_as(
         Some(Command::Setup(args)) => service::run(&args, out).map_err(Failure::Service),
         Some(Command::Restart(args)) => restart::run(&args, out).map_err(Failure::Restart),
         Some(Command::Mcp(args)) => mcp::run(&args).map_err(Failure::Mcp),
-        Some(Command::OmpReviewer(args)) => tokio::runtime::Builder::new_current_thread()
+        Some(Command::OmpAgent(args)) => tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(Failure::Write)?
-            .block_on(omp_reviewer::run(args))
+            .block_on(omp_agent::run(args))
             .map_err(Failure::Write),
         Some(Command::Gc(args)) => commands::gc::run(
             &args,
@@ -237,6 +246,10 @@ fn run_as(
         .map_err(Failure::Gc),
         Some(Command::Claude(args)) => {
             claude::run(&args, claude::Session::Continue, &serve::Dirs::from_env())
+                .map_err(Failure::Claude)
+        }
+        Some(Command::Omp(args)) => {
+            omp_main::run(&args, claude::Session::Continue, &serve::Dirs::from_env())
                 .map_err(Failure::Claude)
         }
         Some(Command::New(args)) => {
@@ -413,6 +426,9 @@ fn failure_message(error: &(impl Coded + 'static)) -> anyhow::Error {
 }
 
 fn main() -> anyhow::Result<()> {
+    // By default mimalloc keeps freed memory for a time and gives it back only when a thread allocates again, so an idle daemon would hold what its last burst of requests used.
+    mimalloc::option_set(mimalloc::sys::mi_option_purge_delay, 0);
+    omp_main::restore_host_dirs();
     // Not locked here: `fld mcp` writes stdout from a tokio blocking thread, which would wait forever for a lock that this thread holds.
     match run(std::env::args_os(), &mut io::stdout()) {
         Ok(()) => Ok(()),
@@ -471,7 +487,7 @@ mod tests {
             panic!("expected a parse failure, got {result:?}");
         };
         assert_eq!(error.kind(), ErrorKind::DisplayVersion);
-        assert_eq!(error.to_string().trim(), "fld 0.13.0");
+        assert_eq!(error.to_string().trim(), "fld 0.15.0");
         assert!(out.is_empty());
     }
 
@@ -636,6 +652,7 @@ mod tests {
             "setup",
             "gc",
             "claude",
+            "omp",
             "new",
             "pause",
             "resume",

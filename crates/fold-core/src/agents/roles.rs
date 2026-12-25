@@ -6,6 +6,7 @@ use crate::ids::{ProposalId, RequestId, ReviewBatchId, ReviewPlanId, TaskId};
 use crate::tasks::{LabelName, define_names};
 
 mod answers;
+mod deny;
 mod handoff;
 mod message_start;
 mod model;
@@ -18,18 +19,18 @@ pub use answers::{
     PermissionAnswer, PermissionBehavior, ask_answer_turn, permission_answer_turn,
     permission_wait_over,
 };
+pub use deny::denied_command;
 pub use handoff::{
     DEFAULT_HANDOFF_LARGE_PERCENT, DEFAULT_HANDOFF_LARGE_WINDOW, DEFAULT_HANDOFF_SMALL_PERCENT,
     HANDOFF_REQUEST, HANDOFF_TURNS, HandoffAt, HandoffChange, MAIN_HANDOFF_NOTE, MAX_HANDOFF_CHARS,
-    RefreshFacts, SUMMARY_ITEMS, SummaryProposal, SummaryTask, UPGRADE_HANDOFF_REQUEST,
-    check_handoff, default_handoff_percent, handoff_due, handoff_overdue, handoff_reask_due,
-    refresh_turn,
+    RUNTIME_HANDOFF_REQUEST, RefreshFacts, SUMMARY_ITEMS, SummaryProposal, SummaryTask,
+    UPGRADE_HANDOFF_REQUEST, check_handoff, default_handoff_percent, handoff_due, handoff_overdue,
+    handoff_reask_due, refresh_turn,
 };
 pub use message_start::{BoundTask, MessageStart, MessageStartFacts, message_start};
 pub use model::{
-    DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL, LaunchAdvisor, default_advisor,
-    default_model, launch_advisor, model_of_tasks, resolve_advisor, resolve_model, same_model,
-    task_models_differ,
+    DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL, default_model, model_of_tasks, resolve_model,
+    same_model, task_models_differ,
 };
 pub use owed::{
     OWED_RESUME_AREA, OWED_RESUME_WAITS, OwedResume, check_owed_first, owed_ahead,
@@ -232,12 +233,40 @@ pub const FLD_MISSING: &str = "fld_missing";
 /// The `worker.failed` reason of a worker whose `claude` the daemon did not find on the `PATH` it gives workers. The daemon reads that `PATH` from the user's login shell once at its start, so a restart is what makes a newly installed Claude Code or a changed shell file count.
 pub const CLAUDE_NOT_FOUND: &str = "claude_not_found";
 
+/// The `worker.failed` reason of a Claude Code worker that reported another permission mode than the `auto` mode fold starts it with. In another mode each edit waits for a person, so fold stops the worker at its turn's start instead. Claude Code falls back so when it runs as the child of another Claude Code session, or when the user's settings or account turn auto mode off.
+pub const CLAUDE_PERMISSION_MODE: &str = "claude_permission_mode";
+
+/// The `worker.failed` reason of a worker whose files fold could not write because the disk or the user's quota is full. Any other write error of those files fails it with [`FILES`].
+pub const DISK_FULL: &str = "disk_full";
+
+/// The `worker.failed` reason of a worker whose files fold could not write for any cause but a full disk.
+pub const FILES: &str = "files";
+
+/// What a person does about a worker that failed with [`DISK_FULL`] or [`FILES`]; `None` for any other reason. fold keeps the start of a queued worker that failed so in the queue and tries it again once it can write a file in the workers' folder, until repeated failed launches stop the tries until a person starts or queues a worker. A worker that failed so outside the queue, such as a lead or a resume, starts again only through a restart.
+pub fn files_hint(reason: &str) -> Option<&'static str> {
+    match reason {
+        DISK_FULL => Some(
+            "the disk or the quota that holds the project is full: free space on the host. fold tries the queued worker starts again by itself once it can write their files, and after repeated failed launches only once a person starts or queues a worker; restart a worker that failed outside the queue",
+        ),
+        FILES => Some(
+            "fold could not write the worker's files in .fold/workers: check that folder's permissions and free space on the host. fold tries the queued worker starts again by itself once it can write there, and after repeated failed launches only once a person starts or queues a worker; restart a worker that failed outside the queue",
+        ),
+        _ => None,
+    }
+}
+
 /// The `worker.failed` reason of an omp reviewer whose `omp --version` is not a release at or above the oldest omp fold supports.
 pub const OMP_UNSUPPORTED: &str = "omp_unsupported";
 
-/// A worker that failed for `reason` cannot reach fold or cannot run Claude Code, and starting it again fails the same way until the daemon starts again. Such a worker keeps its claims, as in a pause, and a daemon start resumes it in its own session: its cause lies outside the agent, and a start of the installed fld, which reads the shell's `PATH` again, removes it.
+/// The `worker.failed` reason of an omp worker whose adapter refused what omp sent, or could not answer it. The row's last error names the last frame and its tool, and omp's own error output is in `omp-stderr.log` in the worker's folder.
+pub const OMP_PROTOCOL: &str = "omp_protocol";
+
+/// A worker that failed for `reason` cannot reach fold, cannot run Claude Code or cannot run it in auto mode, and starting it again fails the same way until the daemon starts again. Such a worker keeps its claims, as in a pause, and a daemon start resumes it in its own session: its cause lies outside the agent, and a start of the installed fld, which reads the shell's `PATH` again, removes it.
 pub fn needs_restart(reason: &str) -> bool {
-    reason == MCP_UNAVAILABLE || reason == FLD_MISSING || reason == CLAUDE_NOT_FOUND
+    reason == MCP_UNAVAILABLE
+        || reason == FLD_MISSING
+        || reason == CLAUDE_NOT_FOUND
+        || reason == CLAUDE_PERMISSION_MODE
 }
 
 /// What a human does about a failure that [`needs_restart`] accepts, or about a worker that could not start with the project's account; `None` for any other reason.
@@ -250,10 +279,16 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
             "the project's account for the role's provider has no login of the role's harness: add that login to the account on the host (`fld account login <name>` for Claude Code, with `--provider <provider> --runtime omp` for omp) or select default (the harness's own login) in Settings → Accounts, then message the worker to resume it",
         ),
         codes::OMP_ROUTE_CHANGED => Some(
-            "omp now sends this assignment's model to another API or address than at its first launch: check omp's login and model for the provider; when the new destination is expected, stop this reviewer so that the review lead assigns a new one, which records the new destination",
+            "omp now sends this assignment's model to another API or address than at its first launch: check omp's login and model for the provider; when the new destination is expected, stop this worker so that its lead starts a new one, which records the new destination",
         ),
         codes::OMP_MODEL_NOT_LISTED => Some(
             "omp lists no such model for the selected login: choose a model that `omp models` lists in Settings → Agents, then message the worker to resume it",
+        ),
+        codes::OMP_EFFORT_NOT_LISTED => Some(
+            "omp does not run the role's model at the role's effort for the selected login: choose an effort that `omp models` lists for the model, or another model, in Settings → Agents, then message the worker to resume it",
+        ),
+        OMP_PROTOCOL => Some(
+            "fold's omp adapter refused what omp sent: read the worker's last error and omp-stderr.log in its folder, then message the worker to resume it in its session, or restart it in a new session",
         ),
         OMP_UNSUPPORTED => Some(
             "install omp 19.8.2 or later on the host PATH, then message the worker to resume it",
@@ -261,6 +296,9 @@ pub fn restart_hint(reason: &str) -> Option<&'static str> {
         MCP_UNAVAILABLE => Some("run `fld restart`; the daemon then resumes the worker"),
         FLD_MISSING => Some(
             "install fld and run `fld restart`; the daemon then resumes the worker, or an agent resumes it with `resume_worker`",
+        ),
+        CLAUDE_PERMISSION_MODE => Some(
+            "Claude Code did not run the worker in auto mode: check that `claude --permission-mode auto` works for the host's login and that no Claude Code setting turns auto mode off, then run `fld restart` from a terminal outside any Claude Code session; the daemon then resumes the worker",
         ),
         CLAUDE_NOT_FOUND => Some(
             "install Claude Code or add its folder to PATH in your shell's startup files, then run `fld restart`; the daemon then resumes the worker, and `fld doctor` shows where it looks for claude",
@@ -694,6 +732,17 @@ mod tests {
         assert!(needs_restart(MCP_UNAVAILABLE));
         assert!(needs_restart(FLD_MISSING));
         assert!(needs_restart(CLAUDE_NOT_FOUND));
+        assert!(needs_restart(CLAUDE_PERMISSION_MODE));
+        assert!(!needs_restart(OMP_PROTOCOL));
+        assert!(
+            restart_hint(OMP_PROTOCOL).is_some_and(|hint| hint.contains("omp-stderr.log")
+                && hint.contains("message the worker to resume it in its session")
+                && !hint.contains("login"))
+        );
+        assert!(
+            restart_hint(CLAUDE_PERMISSION_MODE)
+                .is_some_and(|hint| hint.contains("auto mode") && hint.contains("fld restart"))
+        );
         for reason in ["exited", "spawn", "daemon_restart"] {
             assert!(!needs_restart(reason), "{reason}");
         }
@@ -712,6 +761,12 @@ mod tests {
                 .is_some_and(|hint| hint.contains("fld restart") && hint.contains("fld doctor"))
         );
         assert_eq!(restart_hint("exited"), None);
+        for reason in [codes::OMP_MODEL_NOT_LISTED, codes::OMP_EFFORT_NOT_LISTED] {
+            assert!(
+                restart_hint(reason).is_some_and(|hint| hint.contains("Settings → Agents")),
+                "{reason}"
+            );
+        }
         assert!(
             restart_hint(codes::ACCOUNT_RUNTIME_MISMATCH).is_some_and(|hint| hint.starts_with(
                 "the project's account for the role's provider has no login of the role's harness"
@@ -1177,7 +1232,7 @@ mod tests {
         for wanted in [
             "When fold asks for a hand-off note, call `write_handoff` with the open decisions, the plan state and what waits, in at most 8,000 characters, then follow the `next` step it returns. Never send yourself a message as a hand-off. Ask the user to run `/clear` only when fold's note asks for it, and only once; never tell the user about a note you write for another reason.",
             "give each feature a parent task with `feature` true whose acceptance is the whole user flow, with its work as children. Put the local preview stack, the `[preview]` section of `fold-checks.toml`, early in the plan.",
-            "When fold says a feature is ready to test, give the test to a Claude Code subagent, not a fold worker: it starts the stack from `[preview]`, tests the whole user flow once in a browser, and reports. Record its result with `record_flow_test`.",
+            "When fold says a feature is ready to test, run the test through a subagent or yourself, never a fold worker: it starts the stack from `[preview]`, tests the whole user flow once with headless Playwright, and reports. Record its result with `record_flow_test`.",
             "After a failed test, create fix tasks under the parent, or reopen the task at fault with the user's words",
             "Reopen a Done code task only with the user's words: call `reopen_task` with `user_words`, the defect, how it was found, the evidence and `description`, the whole corrected text with a new dated Decisions entry with By and Source. A human task takes only `user_words`. A Done parent and its linked children do not reopen: create a new task for the missing work. While the parent is open, reopen the child at fault.",
             "Never write text in `start_worker` instructions, an area profile or a task description that tells a lead or a worker not to ask the humans, or to ask you instead.",

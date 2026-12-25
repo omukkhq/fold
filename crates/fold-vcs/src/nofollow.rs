@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use crate::atomic::{temp_mode, temp_name};
 use crate::paths::RepoPath;
-use crate::platform::{DirHandle, file_mode};
+use crate::platform::{DirHandle, EntryMeta, file_mode};
 
 /// What a caller notes of one file to tell a change: size, modification time and permission bits. It comes from an fstat of the open file, or from the entry itself for [`stat_file`], never from a path that could be swapped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,10 +19,11 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    fn of(meta: &Metadata) -> Self {
+    fn of(meta: impl Into<EntryMeta>) -> Self {
+        let meta = meta.into();
         Self {
             size: meta.len(),
-            modified: meta.modified().ok(),
+            modified: meta.modified(),
             mode: file_mode(meta),
         }
     }
@@ -74,7 +75,7 @@ fn parent_of<'p>(root: &Path, path: &'p RepoPath) -> Result<(DirHandle, &'p [u8]
 /// Tells a link from the other things `name` can be once a no-follow open refused it: `other` for anything that is not a link, and the file's or folder's absence when the entry went away in between.
 fn refusal(dir: &DirHandle, name: &[u8], other: NoFollowError) -> NoFollowError {
     match dir.metadata(name) {
-        Ok(meta) if meta.file_type().is_symlink() => NoFollowError::Link,
+        Ok(meta) if meta.is_symlink() => NoFollowError::Link,
         Ok(_) => other,
         Err(error) if error.kind() == io::ErrorKind::NotFound => match other {
             NoFollowError::NotADirectory => NoFollowError::MissingParent,
@@ -95,7 +96,7 @@ fn open_file(dir: &DirHandle, name: &[u8]) -> Result<(std::fs::File, Metadata), 
 }
 
 /// The metadata of the regular file `name` of `dir`, read from the entry without opening it, so a file the caller cannot read still has one; a link, a missing file and anything that is not a regular file are refused.
-fn regular_entry(dir: &DirHandle, name: &[u8]) -> Result<Metadata, NoFollowError> {
+fn regular_entry(dir: &DirHandle, name: &[u8]) -> Result<EntryMeta, NoFollowError> {
     let meta = dir.metadata(name).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             NoFollowError::MissingFile
@@ -103,7 +104,7 @@ fn regular_entry(dir: &DirHandle, name: &[u8]) -> Result<Metadata, NoFollowError
             error.into()
         }
     })?;
-    if meta.file_type().is_symlink() {
+    if meta.is_symlink() {
         Err(NoFollowError::Link)
     } else if meta.is_file() {
         Ok(meta)
@@ -136,7 +137,7 @@ pub fn read_file(
 /// The stamp of the regular file at `path` below `root`, read from the entry through its folder's handle without opening it, so a file the caller cannot read still has one. No link is followed at a folder or at the file. Blocking.
 pub fn stat_file(root: &Path, path: &RepoPath) -> Result<Stamp, NoFollowError> {
     let (dir, name) = parent_of(root, path)?;
-    Ok(Stamp::of(&regular_entry(&dir, name)?))
+    Ok(Stamp::of(regular_entry(&dir, name)?))
 }
 
 /// Replaces the regular file at `path` below `root` with `bytes`, or makes it when nothing is there, and returns the stamp of the written file. The parent folders must exist: none is made. A link at a folder or at the file is refused, never followed and never replaced.
@@ -145,7 +146,7 @@ pub fn stat_file(root: &Path, path: &RepoPath) -> Result<Stamp, NoFollowError> {
 pub fn write_file(root: &Path, path: &RepoPath, bytes: &[u8]) -> Result<Stamp, NoFollowError> {
     let (dir, name) = parent_of(root, path)?;
     let existing = match regular_entry(&dir, name) {
-        Ok(meta) => Some(file_mode(&meta)),
+        Ok(meta) => Some(file_mode(meta)),
         Err(NoFollowError::MissingFile) => None,
         Err(error) => return Err(error),
     };

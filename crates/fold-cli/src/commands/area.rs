@@ -23,12 +23,12 @@ pub struct AreaArgs {
 
 #[derive(Subcommand, Debug)]
 enum AreaCommand {
-    /// Show every area, or the area NAME: its lead, model, advisor, MCP servers and the start of its instructions
+    /// Show every area, or the area NAME: its lead, model, MCP servers and the start of its instructions
     Show {
         /// The area's name; without it, every area
         name: Option<String>,
     },
-    /// Change the model, the MCP servers or the advisor of the area NAME; a running worker gets the change at its next start, restart or resume
+    /// Change the model or the MCP servers of the area NAME; a running worker gets the change at its next start, restart or resume
     Set(SetArgs),
 }
 
@@ -48,12 +48,6 @@ struct SetArgs {
     /// Let the role's MCP servers apply again
     #[arg(long)]
     clear_mcp: bool,
-    /// The advisor model of the area's lead and task workers
-    #[arg(long, conflicts_with = "clear_advisor")]
-    advisor: Option<String>,
-    /// Let the role's advisor apply again
-    #[arg(long)]
-    clear_advisor: bool,
 }
 
 /// An area as the daemon answers it.
@@ -64,8 +58,6 @@ struct Area {
     lead: Option<String>,
     instructions: Option<String>,
     model: Option<String>,
-    #[serde(default)]
-    advisor: Option<String>,
     mcp: Option<Vec<String>>,
 }
 
@@ -84,13 +76,9 @@ impl SetArgs {
         if let Some(mcp) = &self.mcp {
             body.insert("mcp".to_owned(), json!(mcp));
         }
-        if let Some(advisor) = &self.advisor {
-            body.insert("advisor".to_owned(), json!(advisor));
-        }
         for (field, clear) in [
             ("clear_model", self.clear_model),
             ("clear_mcp", self.clear_mcp),
-            ("clear_advisor", self.clear_advisor),
         ] {
             if clear {
                 body.insert(field.to_owned(), json!(true));
@@ -101,26 +89,20 @@ impl SetArgs {
                 codes::INVALID_REQUEST,
                 "fld area set changes nothing without a field",
             )
-            .with_hint(
-                "pass --model, --mcp or --advisor, or --clear-model, --clear-mcp or --clear-advisor",
-            )
+            .with_hint("pass --model or --mcp, or --clear-model or --clear-mcp")
             .into());
         }
         Ok(Value::Object(body))
     }
 }
 
-/// The lines of one area: its name, label and lead, then its model, advisor, servers and the start of its instructions, each with what applies when the area sets none.
+/// The lines of one area: its name, label and lead, then its model, servers and the start of its instructions, each with what applies when the area sets none.
 fn area_lines(area: &Area) -> Vec<String> {
     let lead = area.lead.as_deref().unwrap_or("no lead yet");
     let mut lines = vec![format!("{} (label {}, {lead})", area.name, area.label)];
     lines.push(format!(
         "  model: {}",
         area.model.as_deref().unwrap_or("the role's model")
-    ));
-    lines.push(format!(
-        "  advisor: {}",
-        area.advisor.as_deref().unwrap_or("the role's advisor")
     ));
     lines.push(format!(
         "  mcp: {}",
@@ -217,22 +199,20 @@ mod tests {
     fn an_area_shows_what_applies_where_it_sets_nothing() {
         let read = areas(json!({"areas": [
             {"name": "web", "label": "frontend", "lead": "web-lead", "instructions": format!("{}\nmore", "x".repeat(90)),
-             "model": "opus", "advisor": "fable", "mcp": ["fold", "pencil"], "deny_commands": null},
+             "model": "opus", "mcp": ["fold", "pencil"], "deny_commands": null},
             {"name": "api", "label": "backend", "lead": null, "instructions": null,
              "model": null, "mcp": null, "deny_commands": null},
         ]}));
         let lines = shown(read, None).unwrap();
         assert_eq!(lines[0], "web (label frontend, web-lead)");
         assert_eq!(lines[1], "  model: opus");
-        assert_eq!(lines[2], "  advisor: fable");
-        assert_eq!(lines[3], "  mcp: fold, pencil");
-        assert_eq!(lines[4], format!("  instructions: {}…", "x".repeat(80)));
+        assert_eq!(lines[2], "  mcp: fold, pencil");
+        assert_eq!(lines[3], format!("  instructions: {}…", "x".repeat(80)));
         assert_eq!(
-            &lines[5..],
+            &lines[4..],
             [
                 "api (label backend, no lead yet)",
                 "  model: the role's model",
-                "  advisor: the role's advisor",
                 "  mcp: the role's servers",
                 "  instructions: none",
             ]
@@ -248,7 +228,7 @@ mod tests {
                 {"name": "api", "label": "backend", "lead": null, "instructions": null, "model": null, "mcp": null},
             ]}))
         };
-        assert_eq!(shown(read(), Some("api")).unwrap().len(), 5);
+        assert_eq!(shown(read(), Some("api")).unwrap().len(), 4);
         let error = shown(read(), Some("docs")).unwrap_err();
         assert_eq!(error.code(), Some(codes::AREA_NOT_FOUND));
         assert_eq!(
@@ -266,14 +246,10 @@ mod tests {
             json!({"model": "opus", "mcp": ["fold", "pencil"]})
         );
         assert_eq!(
-            set(&["web", "--clear-model", "--clear-mcp", "--advisor", "fable"])
+            set(&["web", "--clear-model", "--clear-mcp"])
                 .body()
                 .unwrap(),
-            json!({"advisor": "fable", "clear_model": true, "clear_mcp": true})
-        );
-        assert_eq!(
-            set(&["web", "--clear-advisor"]).body().unwrap(),
-            json!({"clear_advisor": true})
+            json!({"clear_model": true, "clear_mcp": true})
         );
         let error = set(&["web"]).body().unwrap_err();
         assert_eq!(error.code(), Some(codes::INVALID_REQUEST));

@@ -226,6 +226,32 @@ async fn the_socket_flag_reaches_a_daemon_on_a_non_default_path() {
     daemon.shutdown().await;
 }
 
+/// A worker's `fld mcp` whose daemon has ended finds no socket. It starts no daemon of its own, which would outlive the worker with the worker's identity, and it says that a person restarts fold.
+#[tokio::test]
+async fn an_fld_that_a_daemon_started_never_starts_a_daemon() {
+    let host = Host::new().await;
+    let mut mcp = host.fold(&["mcp"], &host.root);
+    mcp.env("FOLD_DAEMON_CHILD", "1")
+        .env("FOLD_AGENT", "builder")
+        .env("FOLD_SOCKET", host.default_socket());
+    let child = mcp.spawn().unwrap();
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no daemon listens on") && stderr.contains("fld restart"),
+        "{stderr}"
+    );
+    let started = daemons(&host.default_socket());
+    assert!(started.is_empty(), "a worker's fld started a daemon");
+    DaemonGuard(started).stop().await;
+    assert!(!host.default_socket().exists());
+    assert!(!host.runtime_base().join("fold").join("start.lock").exists());
+}
+
 #[tokio::test]
 async fn a_socket_path_too_long_for_the_platform_has_no_daemon() {
     let dir = TempDir::new().unwrap();

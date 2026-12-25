@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO milestone_task_moves\n             (task_number, kind, milestone_number, goal_version, from_milestone_number, plan_revision,\n              actor, reason, request_key, created_at, approval, delegation_digest)\n         VALUES (?, 'transfer', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": []
+  },
+  "hash": "ba9a6b3c64c05e4c10d28c9b212a82c9c57be89835be3dd9e7a3dfa1cf8f934f"
+}

@@ -442,6 +442,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "crossbeam-deque"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -666,6 +675,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aedcfb3409746eddb02b9e19ebda1c3394f759a152e48ee875a0844d1b955484"
 
 [[package]]
+name = "flate2"
+version = "1.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+dependencies = [
+ "crc32fast",
+ "zlib-rs",
+]
+
+[[package]]
 name = "flume"
 version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -684,7 +703,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "fold-cli"
-version = "0.13.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -695,9 +714,14 @@ dependencies = [
  "fold-store",
  "fold-vcs",
  "getrandom 0.4.3",
+ "globset",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ignore",
+ "libc",
+ "mimalloc",
+ "regex",
  "rmcp",
  "rustix",
  "serde",
@@ -717,7 +741,7 @@ dependencies = [
 
 [[package]]
 name = "fold-core"
-version = "0.13.0"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -735,12 +759,13 @@ dependencies = [
 
 [[package]]
 name = "fold-daemon"
-version = "0.13.0"
+version = "0.15.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
  "blake3",
  "fail",
+ "flate2",
  "fold-core",
  "fold-store",
  "fold-vcs",
@@ -775,7 +800,7 @@ dependencies = [
 
 [[package]]
 name = "fold-store"
-version = "0.13.0"
+version = "0.15.0"
 dependencies = [
  "fold-core",
  "fold-store",
@@ -789,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "fold-vcs"
-version = "0.13.0"
+version = "0.15.0"
 dependencies = [
  "blake3",
  "fail",
@@ -1365,9 +1390,19 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
-version = "0.2.190"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce5d3ddc6d3fa000eb1536d85e147bfe31aacaba692ed6a876f95cb7c855be78"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+
+[[package]]
+name = "libmimalloc-sys"
+version = "3.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c332fe7553efa50a4235f786c4d1c4f84c7d22ad125e0d5eeaaaf2bea28bbd2"
+dependencies = [
+ "cc",
+ "rustversion",
+]
 
 [[package]]
 name = "libsqlite3-sys"
@@ -1437,6 +1472,16 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "mimalloc"
+version = "3.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e946aba5f3f43cc5637f603fb533f7506a17908d3a0a23a9c034892fb6602217"
+dependencies = [
+ "libmimalloc-sys",
+ "rustversion",
+]
 
 [[package]]
 name = "mime"
@@ -3463,6 +3508,12 @@ dependencies = [
  "quote",
  "syn 3.0.9",
 ]
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"

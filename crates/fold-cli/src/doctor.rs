@@ -61,7 +61,7 @@ pub struct DoctorArgs {
 
 #[derive(Subcommand, Debug)]
 enum DoctorCommand {
-    /// Show what each supervised role reads at the start of a session: prompt, skill and fold tool sizes, and its model, advisor, effort and cache settings
+    /// Show what each supervised role reads at the start of a session: prompt, skill and fold tool sizes, and its model, effort and cache settings
     Context(context::ContextArgs),
 }
 
@@ -346,9 +346,6 @@ pub(crate) fn collect(
     sections[0]
         .checks
         .push(environment::daemon_claude_verdict(&report, &terminal));
-    sections[0]
-        .checks
-        .push(environment::advisor_verdict(&report));
     sections[0].checks.extend(environment::daemon_env_verdict(
         &report,
         &terminal,
@@ -1137,7 +1134,7 @@ fn project_checks(
     match project_config(&paths) {
         Ok(config) => {
             checks.push(models_check(&config, &facts));
-            checks.extend(environment::disabled_advisors(&config));
+            checks.extend(environment::ignored_keys(&config));
             checks.extend(environment::role_efforts(&config));
             checks.extend(human_review_all_check(&config));
         }
@@ -1193,8 +1190,6 @@ pub(crate) struct DatabaseFacts {
     pub(crate) git_sync: Option<bool>,
     /// The model of each area profile that names one, as `(area, model)`.
     pub(crate) area_models: Vec<(String, String)>,
-    /// The advisor of each area profile that names one, as `(area, advisor)`.
-    pub(crate) area_advisors: Vec<(String, String)>,
     /// The newest setup preflight of main and main's tree; `None` when the database cannot tell.
     pub(crate) preflight: Option<preflight::PreflightFacts>,
 }
@@ -1246,11 +1241,6 @@ async fn inspect_database(path: &Path, events_now: Option<Timestamp>) -> Databas
         .map(|rows| rows > 0);
     facts.area_models =
         sqlx::query_as("SELECT name, model FROM areas WHERE model IS NOT NULL ORDER BY name")
-            .fetch_all(&mut conn)
-            .await
-            .unwrap_or_default();
-    facts.area_advisors =
-        sqlx::query_as("SELECT name, advisor FROM areas WHERE advisor IS NOT NULL ORDER BY name")
             .fetch_all(&mut conn)
             .await
             .unwrap_or_default();
@@ -1614,33 +1604,13 @@ fn models_check(config: &ProjectConfig, facts: &DatabaseFacts) -> Check {
     let roles = config.roles.iter().filter(|(_, settings)| {
         settings.runtime.unwrap_or_default() == fold_core::config::Runtime::Claude
     });
-    let uses_area_advisor = [Role::AreaLead, Role::TaskWorker].iter().any(|role| {
-        config
-            .roles
-            .get(role.as_str())
-            .is_none_or(|settings| settings.advisor_enabled != Some(false))
-    });
     let models: Vec<(String, String)> = roles
-        .clone()
         .filter_map(|(role, settings)| Some((format!("roles.{role}"), settings.model.clone()?)))
-        .chain(roles.filter_map(|(role, settings)| {
-            Some((
-                format!("advisor of roles.{role}"),
-                settings.advisor.clone()?,
-            ))
-        }))
         .chain(
             facts
                 .area_models
                 .iter()
                 .map(|(area, model)| (format!("area {area}"), model.clone())),
-        )
-        .chain(
-            facts
-                .area_advisors
-                .iter()
-                .filter(|_| uses_area_advisor)
-                .map(|(area, advisor)| (format!("advisor of area {area}"), advisor.clone())),
         )
         .collect();
     environment::model_names_verdict(&models)

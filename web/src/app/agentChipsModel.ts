@@ -36,10 +36,13 @@ const FAILED_REASONS: Readonly<Record<string, string>> = {
   mcp_unavailable: "no fold connection",
   fld_missing: "fld not found",
   claude_not_found: "claude not found",
+  claude_permission_mode: "not in auto mode",
+  disk_full: "disk full",
   account_not_found: "account not found",
   account_runtime_mismatch: "no login of its harness",
   omp_unsupported: "omp too old",
   omp_route_changed: "model destination changed",
+  omp_protocol: "omp sent what fold refuses",
   omp_model_not_listed: "model not listed by omp",
   omp_effort_not_listed: "effort not listed for the model",
 };
@@ -103,7 +106,10 @@ function processText(agent: ProjectAgent, process: AgentProcess): string {
     case "idle":
       return withStalled(agent, "idle");
     case "failed":
-      return failedText(process.failed_reason);
+      // Its work went on without it, so the failure needs nobody.
+      return process.work_moved_on
+        ? "ended"
+        : failedText(process.failed_reason);
     default:
       return process.state;
   }

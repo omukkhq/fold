@@ -34,7 +34,7 @@ export function agentsButton(
   return { label, tone: status === "live" ? "live" : "connecting" };
 }
 
-/** The panel's dot: filled while the agent works, a ring while it is idle or not connected, red when its process failed. */
+/** The panel's dot: filled while the agent works, a ring while it is idle or not connected, red when its process failed and its work did not go on without it. */
 export type AgentDot = "work" | "idle" | "off" | "fail";
 
 export interface AgentRowLook {
@@ -50,7 +50,8 @@ export function agentRowLook(
   const process = chipProcess(agent);
   const failed =
     process !== null &&
-    (process.state === "failed" || process.model_unreachable);
+    ((process.state === "failed" && !process.work_moved_on) ||
+      process.model_unreachable);
   if (failed) return { dot: "fail", tone: "bad" };
   const presence = chipPresence(agent, paused);
   const dot: AgentDot =

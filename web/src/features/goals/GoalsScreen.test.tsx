@@ -1404,9 +1404,9 @@ describe("goal verification", () => {
     await screen.findByRole("heading", { name: "Store edits" });
     expect(
       screen
-        .getByRole("link", { name: /Open filtered board for G-7 v3 · MS-2/ })
+        .getByRole("link", { name: /Open filtered board for G-7 · MS-2/ })
         .getAttribute("href"),
-    ).toBe("/p/demo/board?goal=G-7&goalVersion=3&milestone=MS-2");
+    ).toBe("/p/demo/board?goal=G-7&milestone=MS-2");
     expect(
       screen.getByRole("link", { name: "Back to G-7 v3" }).getAttribute("href"),
     ).toBe("/p/demo/goals/G-7?version=3&tab=milestones");
@@ -1997,9 +1997,9 @@ describe("goal verification", () => {
     await screen.findByText(/Stale proof/);
     expect(
       screen
-        .getByRole("link", { name: "Open filtered board for G-7 v1" })
+        .getByRole("link", { name: "Open filtered board for G-7" })
         .getAttribute("href"),
-    ).toBe("/p/demo/board?goal=G-7&goalVersion=1");
+    ).toBe("/p/demo/board?goal=G-7");
     await click("Inspect proof for restart");
     expect(screen.getByText(entry.note)).toBeTruthy();
     expect(
@@ -2013,9 +2013,9 @@ describe("goal verification", () => {
     await screen.findByRole("heading", { name: "Store edits" });
     expect(
       screen
-        .getByRole("link", { name: /Open filtered board for G-7 v1 · MS-2/ })
+        .getByRole("link", { name: /Open filtered board for G-7 · MS-2/ })
         .getAttribute("href"),
-    ).toBe("/p/demo/board?goal=G-7&goalVersion=1&milestone=MS-2");
+    ).toBe("/p/demo/board?goal=G-7&milestone=MS-2");
     const tasks = within(
       screen.getByRole("group", { name: "Owned tasks for MS-2" }),
     );
@@ -2175,7 +2175,7 @@ describe("goal tabs", () => {
         .getAllByRole("link")
         .map((link) => [link.textContent, link.getAttribute("href")]),
     ).toEqual([
-      ["View board", "/p/demo/board?goal=G-7&goalVersion=1"],
+      ["View board", "/p/demo/board?goal=G-7"],
       ["Cost", "/p/demo/goals/G-7?tab=cost"],
     ]);
     expect(
@@ -2198,6 +2198,65 @@ describe("goal tabs", () => {
     expect(
       await screen.findByText("0 of 1 required criteria verified"),
     ).toBeTruthy();
+  });
+});
+
+describe("task transfer", () => {
+  const subject = `${base}/goals/G-7`;
+
+  it("moves a task another milestone owns after reading its owner, and waits for the reply", async () => {
+    let finish: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const calls = stubFetch({
+      ...shellRoutes(["demo"]),
+      [`GET ${subject}`]: { body: approved },
+      [`GET ${subject}/progress`]: { body: progress },
+      [`GET ${base}/milestones/MS-2/plans`]: {
+        body: { revision: 0, plans: [] },
+      },
+      [`GET ${base}/tasks/T-4/ownership`]: {
+        body: { task: "T-4", milestone: "MS-1", goal: "G-3", records: [] },
+      },
+      [`POST ${base}/milestones/MS-2/transfers`]: async () => {
+        await pending;
+        return { body: {} };
+      },
+    });
+    open("goals/G-7?version=1&milestone=MS-2");
+    await click("Move a task here");
+    const dialog = await screen.findByRole("dialog");
+    fill("Task", "t-4");
+    expect(
+      await within(dialog).findByText(
+        "T-4 belongs to MS-1 of G-3 now. It moves to MS-2.",
+      ),
+    ).toBeTruthy();
+    fill("Reason", "It serves the store.");
+    const move = within(dialog).getByRole("button", { name: "Move T-4 here" });
+    await waitFor(() => {
+      expect(move.hasAttribute("disabled")).toBe(false);
+    });
+    await userEvent.click(move);
+    expect(
+      await within(dialog).findByRole("button", { name: "Moving task…" }),
+    ).toBeTruthy();
+    finish?.();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    const sent = calls.filter(
+      (call) => call.method === "POST" && call.path.endsWith("/transfers"),
+    );
+    expect(sent.map((call) => call.body)).toEqual([
+      {
+        task: "T-4",
+        reason: "It serves the store.",
+        request_key: expect.stringMatching(/\S/) as unknown,
+        expected_human: "tanim",
+      },
+    ]);
   });
 });
 

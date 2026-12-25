@@ -1,4 +1,3 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
@@ -7,13 +6,13 @@ use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fold_core::object::ObjectHash;
-use fold_core::tree::{EntryKind, FlatEntry, TreeEntry};
+use fold_core::tree::{EntryKind, FlatEntry, FlatTree, TreeDifference};
 use fold_core::{FoldError, RevisionId, Timestamp, codes};
 use serde_json::json;
 
+use crate::compare::{load_differing, load_flat};
 use crate::git::{CommitId, Git, check_rev, failed, unexpected_output, wait_error};
 use crate::objects::{ObjectError, ObjectStore};
-use crate::snapshot::load_tree;
 
 const BUFFER_SIZE: usize = 64 * 1024;
 
@@ -285,69 +284,20 @@ fn tree_changes(
     old: Option<&ObjectHash>,
     new: &ObjectHash,
 ) -> Result<TreeChanges, FoldError> {
-    let mut changes = TreeChanges::default();
-    diff_dir(objects, old, Some(new), &[], &mut changes)?;
-    changes.deleted.sort();
-    changes.written.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(changes)
-}
-
-fn diff_dir(
-    objects: &ObjectStore,
-    old: Option<&ObjectHash>,
-    new: Option<&ObjectHash>,
-    prefix: &[u8],
-    changes: &mut TreeChanges,
-) -> Result<(), FoldError> {
-    if old == new {
-        return Ok(());
-    }
-    let entries = |tree: Option<&ObjectHash>| -> Result<BTreeMap<Vec<u8>, TreeEntry>, FoldError> {
-        Ok(match tree {
-            Some(tree) => load_tree(objects, tree)?
-                .entries
-                .into_iter()
-                .map(|entry| (entry.name.clone(), entry))
-                .collect(),
-            None => BTreeMap::new(),
-        })
+    let TreeDifference { old, new } = match old {
+        Some(old) => load_differing(objects, old, new)?,
+        None => TreeDifference {
+            old: FlatTree::new(),
+            new: load_flat(objects, new)?,
+        },
     };
-    let olds = entries(old)?;
-    let news = entries(new)?;
-    let names: BTreeSet<&Vec<u8>> = olds.keys().chain(news.keys()).collect();
-    for name in names {
-        let (before, after) = (olds.get(name), news.get(name));
-        if before == after {
-            continue;
-        }
-        let mut path = prefix.to_vec();
-        if !path.is_empty() {
-            path.push(b'/');
-        }
-        path.extend_from_slice(name);
-        let dir = |entry: Option<&TreeEntry>| {
-            entry
-                .filter(|entry| entry.kind == EntryKind::Directory)
-                .map(|entry| entry.hash)
-        };
-        let (old_dir, new_dir) = (dir(before), dir(after));
-        if old_dir.is_some() || new_dir.is_some() {
-            diff_dir(objects, old_dir.as_ref(), new_dir.as_ref(), &path, changes)?;
-        }
-        let is_file = |entry: &&TreeEntry| entry.kind != EntryKind::Directory;
-        match (before.filter(is_file), after.filter(is_file)) {
-            (_, Some(entry)) => changes.written.push((
-                path,
-                FlatEntry {
-                    kind: entry.kind,
-                    hash: entry.hash,
-                },
-            )),
-            (Some(_), None) => changes.deleted.push(path),
-            (None, None) => {}
-        }
-    }
-    Ok(())
+    Ok(TreeChanges {
+        deleted: old
+            .into_keys()
+            .filter(|path| !new.contains_key(path))
+            .collect(),
+        written: new.into_iter().collect(),
+    })
 }
 
 fn write_file(
@@ -442,7 +392,6 @@ fn check_signature(signature: &Signature) -> Result<(), FoldError> {
 #[cfg(test)]
 mod tests {
     use fold_core::object::{ObjectKind, hash_object};
-    use fold_core::tree::FlatTree;
 
     use super::*;
     use crate::revision_store::write_initial_tree;

@@ -252,6 +252,7 @@ async fn transfer_task(
         to: id(&milestone)?,
         reason: &body.reason,
         request_key: &body.request_key,
+        approval: None,
     };
     Ok(Json(
         project.tasks.transfer_task(&human.actor(), command).await?,

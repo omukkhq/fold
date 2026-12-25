@@ -41,6 +41,7 @@ import {
 import { GoalLoadState, PAGE, TITLE, versionLabel } from "./presentation";
 import { planningLabel, usageLines } from "./progress";
 import { GOAL_TAB_LABEL, GOAL_TABS, goalTabPath, type GoalTab } from "./tabs";
+import { TransferDialog } from "./TransferDialog";
 import { Link } from "@tanstack/react-router";
 
 const LINK = cn(
@@ -67,14 +68,14 @@ function BoardLink({
   value,
   milestone,
 }: Detail & { milestone?: string }) {
-  const { goal, version } = value.summary;
+  const { goal } = value.summary;
   return (
     <Link
       className={LINK}
       to="/p/$slug/board"
       params={{ slug }}
-      search={{ goal, goalVersion: version, milestone }}
-      aria-label={`Open filtered board for ${goal} v${String(version)}${milestone ? ` · ${milestone}` : ""}`}
+      search={{ goal, milestone }}
+      aria-label={`Open filtered board for ${goal}${milestone ? ` · ${milestone}` : ""}`}
     >
       Open filtered board
     </Link>
@@ -364,7 +365,7 @@ function Milestone({ slug, value, id }: Detail & { id: string }) {
   );
 }
 
-/** A signed-in person can make existing tasks the milestone's own; main can only stage that for them. */
+/** A signed-in person can make existing tasks the milestone's own, or move a task here from another milestone; main can only stage an adoption for them. */
 function Adoption({
   slug,
   goal,
@@ -377,21 +378,42 @@ function Adoption({
   const session = useQuery(sessionQuery()).data;
   const human = session?.authenticated ? session.human : null;
   const [open, setOpen] = useState(false);
+  const [moving, setMoving] = useState(false);
   if (!human) return null;
   return (
     <section className="flex flex-col items-start gap-8">
       <h2 className={SECTION}>Existing tasks</h2>
       <p className={NOTE}>
-        Tasks made before this goal can join this milestone. Nothing changes in
-        their work.
+        Tasks made before this goal can join this milestone, and an open task of
+        another milestone can move here. Nothing changes in their work.
       </p>
-      <Button
-        onClick={() => {
-          setOpen(true);
-        }}
-      >
-        Preview adoption
-      </Button>
+      <div className="flex flex-wrap gap-8">
+        <Button
+          onClick={() => {
+            setOpen(true);
+          }}
+        >
+          Preview adoption
+        </Button>
+        <Button
+          onClick={() => {
+            setMoving(true);
+          }}
+        >
+          Move a task here
+        </Button>
+      </div>
+      {moving && (
+        <TransferDialog
+          key={human}
+          slug={slug}
+          milestone={milestone}
+          human={human}
+          close={() => {
+            setMoving(false);
+          }}
+        />
+      )}
       {open && (
         <AdoptionDialog
           key={human}

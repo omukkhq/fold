@@ -17,7 +17,7 @@ use crate::services::messages::asked_proposals;
 use crate::services::reviews::held_open_batches;
 
 impl Supervisor {
-    /// Parks a reviewer whose turn ended while it waits for a person: every bound open proposal without a verdict has an open ask of its own to the humans, and it holds no open batch with a member, has no unread message and no user turn waiting in its stdin. It parks itself, so only a person's message, the answer in the ask's thread among them, fold's notice that an ask had no answer in time (see [`Supervisor::resume_owed_ask_notices`]) and, after that notice, the review lead's message (see [`Supervisor::review_lead_go`]) resume it in its own session; meanwhile it never stalls and fold sends its review lead no notice of the versions it leaves.
+    /// Parks a reviewer whose turn ended while it waits for a person: every bound open proposal without a verdict has an open ask of its own to the humans, and it holds no open batch with a member, has no unread message and no user turn waiting in its stdin. It parks itself, so only a person's message, the answer in the ask's thread among them, fold's notice that an ask had no answer in time (see [`Supervisor::resume_owed_ask_notices`]) and, after that notice or after fold sent a person's message to it on to the review lead, the review lead's message (see [`Supervisor::review_lead_go`]) resume it in its own session; meanwhile it never stalls and fold sends its review lead no notice of the versions it leaves.
     pub(super) async fn park_if_asking(&self, agent: &AgentName) {
         match self.asking_park(agent).await {
             Ok(Some((park, id))) => {
@@ -102,7 +102,7 @@ impl Supervisor {
         )))
     }
 
-    /// Whether the messages `owed` to the parked worker of `row` hold the review lead's go: the reviewer parked itself to wait for a person, one of the messages is from the project's review lead, and fold's notice told the reviewer that one of its open asks had no answer in time.
+    /// Whether the messages `owed` to the parked worker of `row` hold the review lead's go: the reviewer parked itself to wait for a person, one of the messages is from the project's review lead, and either fold's notice told the reviewer that one of its open asks had no answer in time, or fold sent a person's message to the parked reviewer on to the review lead because the reviewer could not start to answer it. That message was the go the reviewer waited for, so the review lead now holds it.
     pub(super) async fn review_lead_go(
         &self,
         row: &WorkerProcessRow,
@@ -123,9 +123,14 @@ impl Supervisor {
             return Ok(false);
         }
         let mut conn = read.acquire().await.map_err(StoreError::from)?;
-        Ok(!messages::noticed_open_asks(&mut conn, &row.agent)
+        if !messages::noticed_open_asks(&mut conn, &row.agent)
             .await?
-            .is_empty())
+            .is_empty()
+        {
+            return Ok(true);
+        }
+        let parked_at = row.park.as_ref().map_or(row.started_at, |park| park.at);
+        messages::person_message_sent_on_to(&mut conn, &row.agent, &lead, parked_at).await
     }
 
     /// Resumes each reviewer that parked itself to wait for a person and has fold's notice of an unanswered ask that nothing told it yet (see [`messages::ask_notices_owed_to_parked`]), in its own session with a turn that names the notices. A resume that a pause or the worker limits refuse leaves the notices owed, and the resume of the pause or the next stopped worker serves them. A reviewer whose session is gone starts in a new one with the same turn.

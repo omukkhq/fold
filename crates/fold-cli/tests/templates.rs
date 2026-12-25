@@ -91,7 +91,7 @@ fn skill_identifiers() -> BTreeSet<String> {
         .collect()
 }
 
-const FOLD_TOOLS: [&str; 136] = [
+const FOLD_TOOLS: [&str; 137] = [
     "register_agent",
     "list_agents",
     "define_area",
@@ -128,6 +128,7 @@ const FOLD_TOOLS: [&str; 136] = [
     "list_goals",
     "get_milestone",
     "get_goal_cost",
+    "transfer_task",
     "get_adoption_preview",
     "get_task_ownership",
     "create_task",
@@ -231,7 +232,7 @@ const FOLD_TOOLS: [&str; 136] = [
 ];
 
 /// The tools of `FOLD_TOOLS` that the MCP server lists and the skill does not teach yet. A tool leaves this list in the change that teaches it.
-const PENDING_TOOLS: [&str; 2] = ["get_replan", "get_adoption_preview"];
+const PENDING_TOOLS: [&str; 1] = ["get_replan"];
 
 /// Every code of the error table and the named `invalid_request` reasons.
 const FOLD_ERROR_CODES: [&str; 252] = [
@@ -515,7 +516,6 @@ const INVALID_REQUEST_REASONS: [&str; 55] = [
     "folder_held",
     "shared_path",
     "not_an_ask",
-    "model_in_draft",
     "fixes_mismatch",
     "queued_start_overlaps",
     "queued_start_ended",
@@ -549,9 +549,10 @@ const INVALID_REQUEST_REASONS: [&str; 55] = [
     "corrective_placement",
     "operation_not_for_kind",
     "adoption_shape",
+    "preview_required",
 ];
 
-const NON_TOOL_NAMES: [&str; 167] = [
+const NON_TOOL_NAMES: [&str; 168] = [
     "awaiting_approval",
     "preview_changed",
     "check_run",
@@ -597,7 +598,6 @@ const NON_TOOL_NAMES: [&str; 167] = [
     "last_reviewed",
     "clear_instructions",
     "clear_model",
-    "clear_advisor",
     "advisor_enabled",
     "requested_model",
     "clear_mcp",
@@ -719,6 +719,8 @@ const NON_TOOL_NAMES: [&str; 167] = [
     "timed_out",
     "exit_code",
     "cleanup_failed",
+    "expected_plan_revision",
+    "preview_digest",
 ];
 
 /// The sections of the index before the shared ones.
@@ -2004,22 +2006,20 @@ fn every_on_demand_file_is_named_by_a_role_skill_and_every_named_file_is_written
     }
 }
 
-/// The model order, the defaults and the advisor's Claude Code version come from the daemon's constants, so the text and the code stay in step; the requested model lasts until the next `start_worker` call with a model.
+/// The model order and the defaults come from the daemon's constants, so the text and the code stay in step; the requested model lasts until the next `start_worker` call with a model. fold gives no worker an advisor, and old advisor keys are named, never refused.
 #[test]
-fn the_templates_describe_the_model_and_advisor_rules() {
-    use fold_core::roles::{DEFAULT_ADVISOR, DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL};
-    use fold_daemon::services::agents::claude::MIN_ADVISOR_VERSION;
+fn the_templates_describe_the_model_rules_and_no_advisor() {
+    use fold_core::roles::{DEFAULT_LEAD_MODEL, DEFAULT_TASK_WORKER_MODEL};
     for text in [
         format!(
             "fold's default: `{DEFAULT_TASK_WORKER_MODEL}` for a task worker, `{DEFAULT_LEAD_MODEL}` for a reviewer"
         ),
-        format!("else fold's default `{DEFAULT_ADVISOR}` for every role but the supervised main"),
-        format!("only when the installed Claude Code is {MIN_ADVISOR_VERSION} or later"),
-        format!("older than {MIN_ADVISOR_VERSION} or gives no version fold can read"),
         "it lasts until the next `start_worker` call with a model; a call without `model` keeps it"
             .to_owned(),
         "the `model` of its tasks: the lowest task number that sets one".to_owned(),
-        "a running worker keeps its model and advisor until then".to_owned(),
+        "a running worker keeps its model until then".to_owned(),
+        "fold gives no worker an advisor".to_owned(),
+        "`fld doctor` names them in one `ignored config keys` warning".to_owned(),
     ] {
         assert!(REFERENCE.contains(&text), "{text}");
     }
@@ -2034,18 +2034,16 @@ fn the_templates_describe_the_model_and_advisor_rules() {
     }
     let main = role_reading(Role::Main);
     for text in [
-        "`define_area(name, label, instructions?, model?, advisor?, mcp?, deny_commands?)`",
-        "clear_advisor?",
-        "reason `model_in_draft`, so publish the draft, then call `update_task` with `model`",
+        "`define_area(name, label, instructions?, model?, mcp?, deny_commands?)`",
         "A running lead keeps its model until its next restart or resume: to change it, call `stop_worker` for it, then `start_worker` with `model`",
     ] {
         assert!(main.contains(text), "{text}");
     }
+    assert!(!main.contains("advisor?"));
     let errors = skill_text(claude_files::ERRORS_FILE);
     for row in ["| `task_models_differ` |", "| `worker_exists` |"] {
         assert!(errors.contains(row), "{row}");
     }
-    assert!(errors.contains("With `model_in_draft` from `create_task_plan`"));
     for file in skill_files() {
         assert!(!file.1.contains("first model"), "{}", file.0);
     }
@@ -2297,7 +2295,7 @@ const REFERENCE_SECTIONS: [&str; 8] = [
 ];
 
 /// Backticked names of the reference that are neither tools, codes, config or checks keys nor run states, but the values and fields it explains.
-const REFERENCE_NAMES: [&str; 78] = [
+const REFERENCE_NAMES: [&str; 79] = [
     "in_progress",
     "turns_without_cost",
     "owned_micro_usd",
@@ -2376,6 +2374,7 @@ const REFERENCE_NAMES: [&str; 78] = [
     "max_spend_micro_usd",
     "external_resources",
     "spend_micro_usd",
+    "task_transferred",
 ];
 
 /// Every key of `.fold/config.toml` as `(section, key)`, from the serialised form of a config that sets every optional key, so a new field of the config structs fails the reference test until the reference shows it. A section of named tables, such as `[remotes.<name>]`, is its name with a `.` after it.
@@ -2401,8 +2400,6 @@ fn config_keys() -> BTreeSet<(String, String)> {
         RoleConfig {
             runtime: Some(fold_core::config::Runtime::Claude),
             model: Some("sonnet".to_owned()),
-            advisor: Some("opus".to_owned()),
-            advisor_enabled: Some(true),
             cache_ttl: Some(fold_core::roles::CacheTtl::FiveMinutes),
             effort: Some(fold_core::effort::Effort::Medium),
             idle_minutes: Some(1),
@@ -2769,7 +2766,7 @@ fn the_skills_carry_the_rules_on_asks_and_work_flow() {
         let skill = role_skill(role);
         for rule in [
             one_command,
-            "with the Read, Grep and Glob tools",
+            "with its file tools (the Read, Grep and Glob tools in Claude Code)",
             search_first,
             standards,
         ] {
@@ -3091,7 +3088,7 @@ fn the_templates_describe_the_deny_of_a_waited_permission_question() {
         "The event is `{}` with actor `{fold}` and `timed_out: true`, and the HTTP API gives the question's `answered_by` as `{fold}`.",
         types::WORKER_PERMISSION_ANSWERED.as_str()
     )));
-    let denied = "When fold denies a call because nobody answered its permission question in `permission_wait_minutes`, never repeat it: use single commands of that form without `$( )` or redirects, Read and Grep, or go on without it.";
+    let denied = "When fold denies a call because nobody answered its permission question in `permission_wait_minutes`, never repeat it: use single commands of that form without `$( )` or redirects, the file tools, or go on without it.";
     for role in Role::ALL {
         assert_eq!(role_skill(role).matches(denied).count(), 1, "{role}");
     }
@@ -3382,9 +3379,9 @@ fn the_handoff_denied_row_names_who_writes_a_note_and_a_step_for_each_refused_ca
     assert!(!row.contains("send yourself"), "{row}");
 }
 
-/// The flow test of a feature parent is a rare procedure of the main agent: its file reads on its own, gives the subagent's prompt, and only the main skill names it, with when to read it.
+/// The flow test of a feature parent is a rare procedure of the main agent: its file reads on its own, gives the test's prompt, and only the main skill names it, with when to read it.
 #[test]
-fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() {
+fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_tests_prompt() {
     assert_eq!(ON_DEMAND_FILES[14], ".claude/skills/fold/FLOW_TEST.md");
     let flow = skill_text(ON_DEMAND_FILES[14]);
     let heading = "## Flow test\n";
@@ -3411,7 +3408,9 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
         "\"#T-12 is ready to test. Every child is Done. Call create_main_copy and work only in that copy. Start the preview with `docker compose up -d`. Seed it with `make seed`. Open it at http://localhost:8080. Run the whole user flow, then call record_flow_test with its copy and origin, the result and the evidence.\"",
         "the notice says so in place of the commands",
         "The notice comes again when a fix child is Done after a failed test.",
-        "Give the test to a Claude Code subagent, not to a fold worker: make no task for it and start no worker.",
+        "3. Never give the test to a fold worker: make no task for it and start no worker.",
+        "When your runtime offers subagents, as Claude Code does, give the prompt to a subagent.",
+        "When your runtime has no subagents, follow the filled-in prompt yourself as your own instructions, and write its report before step 4. Your shell then runs in the project folder, never with the copy as its folder, so run each command from there as `cd '<path>' && <one command>`.",
         "Read `down`, the command that stops the stack, from the `[preview]` section of main's `fold-checks.toml`; the notice does not give it.",
         "Record the result with `record_flow_test(task, copy, origin, passed, evidence)`.",
         "not empty and at most 20000 characters",
@@ -3422,10 +3421,19 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
         "Create a fix task under the parent with `create_task_plan` and `parent`",
         "reopen the Done child at fault with `reopen_task`",
         "`invalid_request` with `details.reason` `evidence_empty` or `evidence_too_long`",
-        "### The subagent's prompt\n\n```text\n",
-        "Test one user flow of this app in a browser, once, and report the result. Change no file of the project.",
-        "5. Report: passed or failed and the revision <revision>, then each step with what you did and what you saw.",
-        "2. Make the copy of main with `create_main_copy` before you start the subagent. The stack runs only in a separate copy of main at one fixed revision (other integrations continue during the test), never in the project folder or in the main workspace.",
+        "### The test's prompt\n\n```text\n",
+        "Test one user flow of this app once with a Playwright script in headless Chromium, run from the shell, and report the result. Never open the app in a browser by hand or with a browser tool. Change no file of the project.",
+        "3. Make the scratch folder for the test's own files with: cd '<path>' && mkdir -p .flow-test. Every file of the test goes there, never elsewhere in the copy.",
+        "4. When the copy already has Playwright and its Chromium installed, the script uses them. Otherwise install Playwright in the scratch folder as a package of its own, with the project's package manager, one command at a time as cd '<path>/.flow-test' && <one command>.",
+        "It goes into Playwright's own cache in your home folder, outside the project, where a later test finds it again.",
+        "When an install command fails, or the script cannot start Chromium in step 5, stop the test there: run step 6, then report a tool problem with that command and its error text, never a passed or failed flow.",
+        "A tool problem, where Playwright or Chromium could not install or start, is no failed flow: record no result and create no fix task. Tell the person what is missing, with the command and its error, such as system libraries that `playwright install --with-deps` adds with root.",
+        "test again from step 1 when the person says the tools are ready.",
+        "First make its own manifest, so the install never changes the copy's manifest or lockfile: npm init -y, or bun init -y.",
+        "5. Write a small Playwright script in the scratch folder that runs the whole flow once against <url> in headless Chromium, step by step, as a user does. After each step it saves a screenshot in the scratch folder, and it writes the console errors and page errors of the app to a file there.",
+        "7. Report: passed or failed and the revision <revision>, then each step with what you did, what you saw and the path of its screenshot, then the path of the error file and the errors in it.",
+        "4. Check the report yourself. Each step of the flow has a result and the path of its screenshot, and a failed step names",
+        "2. Make the copy of main with `create_main_copy` before you start the test. The stack runs only in a separate copy of main at one fixed revision (other integrations continue during the test), never in the project folder or in the main workspace.",
         "Keep `copy`, the name such as `r812-1`, and `origin`, the opaque test reference, together from this exact call.",
         "The result also gives `path`, its absolute folder, `revision`, the revision of main that it holds, and `holds`",
         "no other ignored file, such as installed dependencies, so the `up` command must install the dependencies.",
@@ -3441,8 +3449,8 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
         "The stack runs only in a separate copy of main at revision <revision>, in the folder <path>, never in the project folder or in the main workspace. Run each command there as cd '<path>' && <one command>. Claude Code can ask for permission the first time",
         "1. Start the stack with: cd '<path>' && <up>",
         "2. Seed it with: cd '<path>' && <seed>.",
-        "4. Stop the stack with: cd '<path>' && <down>. Run this step also when an earlier step failed.",
-        "When `[preview]` has a `down` command, remove the copy only after it ran there: when the report does not show that the subagent ran it, run it in the copy yourself first.",
+        "6. Stop the stack with: cd '<path>' && <down>. Run this step also when an earlier step failed.",
+        "When `[preview]` has a `down` command, remove the copy only after it ran there: when the report does not show that the test ran it, run it in the copy yourself first.",
     ] {
         assert_eq!(flow.matches(rule).count(), 1, "{rule}");
     }
@@ -3450,6 +3458,9 @@ fn the_flow_test_file_gives_the_main_agent_the_steps_and_the_subagents_prompt() 
         "Write down that revision",
         "`evidence` names the revision of the copy that the subagent tested",
         "so the copy stays at the revision it started with",
+        "Claude Code subagent",
+        "Open <url> in a browser",
+        "in a browser, once",
     ] {
         assert!(!flow.contains(old), "{old}");
     }
@@ -3468,7 +3479,7 @@ fn the_main_skill_plans_feature_parents_a_local_first_run_and_starts_leads_last(
         "Start no lead until the docs, the plan and the checks are complete: the plan is published, and its docs and `fold-checks.toml` are on main.",
         "never write text in `start_worker` instructions, an area profile or a task description that tells a lead or a worker not to ask the humans, or to ask you instead.",
         "When fold says a feature is ready to test, read `.claude/skills/fold/FLOW_TEST.md` first and follow it",
-        "make a copy of main with `create_main_copy`, then give the test to a Claude Code subagent, not a fold worker; it starts the stack from `[preview]` in that copy",
+        "make a copy of main with `create_main_copy`, then give the test to a subagent when your runtime offers them, as Claude Code does, or run it yourself when it does not, never to a fold worker; the test starts the stack from `[preview]` in that copy",
         "Record its result with `record_flow_test`, then remove the copy with `remove_main_copy`, also after a failed test. After a failed test, create fix tasks under the parent, or reopen the child at fault with the user's words.",
         "`reopen_task(task, user_words, defect?, how_found?, evidence?, description?)`",
         "A human task that was marked Done by mistake takes only `task` and `user_words`.",

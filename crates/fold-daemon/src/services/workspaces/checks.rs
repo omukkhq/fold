@@ -4,10 +4,10 @@ use std::sync::{Arc, OnceLock};
 
 use fold_core::object::{ObjectHash, ObjectKind};
 use fold_core::reviews::checks::{CHECKS_FILE, ChecksFile, Cleanup, FolderKind};
-use fold_core::tree::{EntryKind, FlatEntry, FlatTree};
+use fold_core::tree::{FlatEntry, FlatTree};
 use fold_core::{FoldError, ProjectPaths, codes};
 use fold_store::workspaces::WorkspaceRow;
-use fold_vcs::compare::load_flat;
+use fold_vcs::compare::{Comparison, FileChange, load_differing, load_flat, load_root_entry};
 use fold_vcs::ignore::{Cover, IgnoreRules};
 use fold_vcs::index::StatIndex;
 use fold_vcs::materialise::MaterialiseOptions;
@@ -18,6 +18,7 @@ use fold_vcs::scan::{ScanOptions, changes, scan};
 use fold_vcs::shared::read_shared;
 use serde_json::json;
 
+use super::compare::MergeCache;
 use super::{WorkspaceError, WorkspaceService, blocking, capabilities, open_objects};
 use crate::services::projects::load_config;
 
@@ -51,38 +52,152 @@ pub struct ChecksInput {
     pub changed: Vec<String>,
 }
 
+/// The `fold-checks.toml` of one stored tree.
+#[derive(Debug)]
+pub(crate) struct StoredChecks {
+    entry: Option<FlatEntry>,
+    /// The text; `None` without a file. A file that is not UTF-8 text is given lossily, so the parser refuses it.
+    text: Option<String>,
+    /// The parsed text; `None` without a file and for an invalid one, which [`StoredChecks::is_invalid`] tells apart.
+    pub(crate) file: Option<ChecksFile>,
+}
+
+impl StoredChecks {
+    pub(crate) fn is_invalid(&self) -> bool {
+        self.text.is_some() && self.file.is_none()
+    }
+}
+
+/// How many pairs of trees [`TreeReads`] keeps the changed paths of. One read of the lanes asks for the pair of each open proposal, so a bound below the open proposals of a busy project would evict every pair before the next read.
+const CHANGED_PATHS_ENTRIES: usize = 1024;
+
+/// The most memory the changed paths of one project take, since one change can touch every file of the project.
+const CHANGED_PATHS_BYTES: usize = 16 * 1024 * 1024;
+
+/// How many trees [`TreeReads`] keeps the checks file of. Most reads ask for main's; the rest are proposal versions.
+const CHECKS_FILES_ENTRIES: usize = 16;
+
+/// The most text the checks files of one project take, since a file in that place can be as large as any other.
+const CHECKS_FILES_BYTES: usize = 4 * 1024 * 1024;
+
+/// How many pairs of trees [`TreeReads`] keeps the comparison of: the versions that people and reviewers read at the same time.
+const COMPARISONS_ENTRIES: usize = 256;
+
+/// The most memory the comparisons of one project take.
+const COMPARISONS_BYTES: usize = 16 * 1024 * 1024;
+
+/// What the project's reads keep of its stored trees, so a read of the lanes loads no tree that an earlier one loaded. A moved main or a new proposal version is another tree and so another key.
+#[derive(Debug)]
+pub struct TreeReads {
+    /// The paths that differ between two trees, in path order.
+    changed: MergeCache<(ObjectHash, ObjectHash), Vec<String>>,
+    checks: MergeCache<ObjectHash, StoredChecks>,
+    /// The changed files with their line counts, which a comparison reads from both sides of every changed file.
+    pub(super) compared: MergeCache<(ObjectHash, ObjectHash), Comparison>,
+}
+
+impl Default for TreeReads {
+    fn default() -> Self {
+        Self {
+            changed: MergeCache::weighted(CHANGED_PATHS_ENTRIES, CHANGED_PATHS_BYTES, |paths| {
+                paths
+                    .iter()
+                    .map(|path| size_of::<String>() + path.capacity())
+                    .sum()
+            }),
+            checks: MergeCache::weighted(CHECKS_FILES_ENTRIES, CHECKS_FILES_BYTES, |checks| {
+                checks.text.as_ref().map_or(0, String::capacity)
+            }),
+            compared: MergeCache::weighted(COMPARISONS_ENTRIES, COMPARISONS_BYTES, |comparison| {
+                comparison.files.iter().map(file_change_bytes).sum()
+            }),
+        }
+    }
+}
+
+fn file_change_bytes(file: &FileChange) -> usize {
+    let old_path = file
+        .old_path
+        .as_ref()
+        .map_or(0, |path| path.as_bytes().len());
+    size_of::<FileChange>() + file.path.as_bytes().len() + old_path
+}
+
 impl WorkspaceService {
-    /// The checks file of `tree` and the paths that differ between `base` and `tree`, read from the object store in one blocking task. A symlink or directory in the file's place counts as a file of its target text or as no file, as Git would show it.
+    /// The checks file of `tree` and the paths that differ between `base` and `tree`. A symlink or directory in the file's place counts as a file of its target text or as no file, as Git would show it.
     pub(crate) async fn checks_input(
         &self,
         base: ObjectHash,
         tree: ObjectHash,
     ) -> Result<ChecksInput, WorkspaceError> {
+        let checks = self.stored_checks(tree).await?;
+        let (base_entry, changed) = if base == tree {
+            (checks.entry, Vec::new())
+        } else {
+            (
+                self.stored_checks(base).await?.entry,
+                self.tree_changes(base, tree).await?.to_vec(),
+            )
+        };
+        Ok(ChecksInput {
+            file: checks.text.clone(),
+            base_entry,
+            tree_entry: checks.entry,
+            changed,
+        })
+    }
+
+    /// Every path added, modified or deleted from `base` to `tree`, in path order, from the project's [`TreeReads`].
+    pub(crate) async fn tree_changes(
+        &self,
+        base: ObjectHash,
+        tree: ObjectHash,
+    ) -> Result<Arc<Vec<String>>, WorkspaceError> {
+        let key = (base, tree);
+        if let Some(changed) = self.tree_reads.changed.get(&key) {
+            return Ok(changed);
+        }
         let paths = self.paths.clone();
+        let reads = Arc::clone(&self.tree_reads);
         blocking(move || {
-            let objects = open_objects(&paths)?;
-            let before = load_flat(&objects, &base)?;
-            let after = load_flat(&objects, &tree)?;
-            let changed = changes(&before, &after)
-                .into_iter()
-                .map(|change| String::from_utf8_lossy(&change.path).into_owned())
-                .collect();
-            let key = CHECKS_FILE.as_bytes();
-            let tree_entry = after.get(key).copied();
-            let file = match tree_entry {
-                Some(entry) if entry.kind != EntryKind::Directory => {
-                    let blob = objects
-                        .read_expecting(&entry.hash, ObjectKind::Blob)
-                        .map_err(fold_core::FoldError::from)?;
-                    Some(String::from_utf8_lossy(&blob.payload).into_owned())
-                }
-                _ => None,
-            };
-            Ok(ChecksInput {
-                file,
-                base_entry: before.get(key).copied(),
-                tree_entry,
-                changed,
+            reads.changed.get_or_build(key, || {
+                let differing = load_differing(&open_objects(&paths)?, &base, &tree)?;
+                Ok(changes(&differing.old, &differing.new)
+                    .into_iter()
+                    .map(|change| String::from_utf8_lossy(&change.path).into_owned())
+                    .collect())
+            })
+        })
+        .await
+    }
+
+    /// The checks file of `tree`, from the project's [`TreeReads`]. It loads the root folder of the tree and the file, and no other part of the tree.
+    pub(crate) async fn stored_checks(
+        &self,
+        tree: ObjectHash,
+    ) -> Result<Arc<StoredChecks>, WorkspaceError> {
+        if let Some(checks) = self.tree_reads.checks.get(&tree) {
+            return Ok(checks);
+        }
+        let paths = self.paths.clone();
+        let reads = Arc::clone(&self.tree_reads);
+        blocking(move || {
+            reads.checks.get_or_build(tree, || {
+                let objects = open_objects(&paths)?;
+                let entry = load_root_entry(&objects, &tree, CHECKS_FILE.as_bytes())?;
+                let text = match entry {
+                    Some(entry) => {
+                        let blob = objects
+                            .read_expecting(&entry.hash, ObjectKind::Blob)
+                            .map_err(FoldError::from)?;
+                        Some(String::from_utf8_lossy(&blob.payload).into_owned())
+                    }
+                    None => None,
+                };
+                let file = text
+                    .as_deref()
+                    .and_then(|text| ChecksFile::parse(text).ok());
+                Ok(StoredChecks { entry, text, file })
             })
         })
         .await
@@ -204,12 +319,13 @@ impl WorkspaceService {
         tree: ObjectHash,
         kind: FolderKind,
     ) -> Result<Option<Cleanup>, WorkspaceError> {
-        let input = self.checks_input(tree, tree).await?;
-        Ok(input
+        let checks = self.stored_checks(tree).await?;
+        Ok(checks
             .file
-            .and_then(|text| ChecksFile::parse(&text).ok())
-            .and_then(|file| file.cleanup)
-            .filter(|cleanup| cleanup.folders.contains(&kind)))
+            .as_ref()
+            .and_then(|file| file.cleanup.as_ref())
+            .filter(|cleanup| cleanup.folders.contains(&kind))
+            .cloned())
     }
 
     /// The directory of a workspace's files.

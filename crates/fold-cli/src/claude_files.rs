@@ -124,6 +124,8 @@ pub const SKILL_FILES: [&str; 24] = [
 const AGENTS_SECTION: &str = include_str!("../templates/agents_section.md");
 const REFERENCE: &str = include_str!("../templates/REFERENCE.md");
 const ERRORS: &str = include_str!("../templates/ERRORS.md");
+/// The note that an omp worker's prompt holds between its role skill and the project's instructions: omp runs with none of Claude Code's tools or skills, so the note maps the Claude Code tools that the role texts name to the host tools and says where the skill's other files are.
+pub const OMP_TOOL_NOTE: &str = include_str!("../templates/omp_tools.md");
 
 /// Joins the sections of one skill, so that an agent loads one skill for its role while each section has one source that several skills share. The first section holds the skill's frontmatter, and the shared rules always come last.
 macro_rules! skill {
@@ -232,9 +234,9 @@ pub fn worker_fingerprints() -> BTreeMap<Role, String> {
         .collect()
 }
 
-/// The fingerprint of the skill texts a session of `role` reads: its role skill, whose sections include the shared rules, the shared `fold` skill, reference and error list, and the on-demand files, so a change of a rule in any of them sends the reload note. The main agent's own session that `fld claude` starts reads the skills of [`Role::Main`].
+/// The fingerprint of the skill texts a session of `role` reads: its role skill, whose sections include the shared rules, the shared `fold` skill, reference and error list, the on-demand files and the [`OMP_TOOL_NOTE`] of an omp worker's prompt, so a change of a rule in any of them sends the reload note. The daemon keeps one fingerprint for each role whatever its runtime, so a change of the note alone reloads Claude Code workers too. The main agent's own session that `fld claude` starts reads the skills of [`Role::Main`].
 pub fn role_fingerprint(role: Role) -> String {
-    let texts: Vec<&str> = [role_skill(role), SKILL, REFERENCE, ERRORS]
+    let texts: Vec<&str> = [role_skill(role), SKILL, REFERENCE, ERRORS, OMP_TOOL_NOTE]
         .into_iter()
         .chain(ON_DEMAND_TEXTS)
         .collect();
@@ -294,6 +296,18 @@ pub fn instructions_file(root: &Path) -> &'static str {
         Ok(meta) if !meta.file_type().is_symlink() => CLAUDE_FILE,
         _ => AGENTS_FILE,
     }
+}
+
+/// The name and text of the root instructions file that Claude Code reads in the project at `root`, see [`instructions_file`], for a session that gets the project's instructions in its prompt instead. A link is read only when it leads to a regular file inside the project folder, as [`write`] requires; no file gives `None`. Blocking.
+pub fn instructions_text(root: &Path) -> Result<Option<(&'static str, String)>, ClaudeFileError> {
+    let project = std::fs::canonicalize(root).map_err(|source| ClaudeFileError::Io {
+        path: root.to_owned(),
+        source,
+    })?;
+    let name = instructions_file(root);
+    let path = root.join(name);
+    let end = in_project(&project, &path)?;
+    Ok(read_text(&path, &end)?.map(|text| (name, text)))
 }
 
 /// The root instructions file that does not get the section.
@@ -1005,13 +1019,62 @@ mod tests {
         let fingerprints = worker_fingerprints();
         assert_eq!(fingerprints.len(), Role::ALL.len());
         for role in Role::ALL {
-            let mut texts = vec![role_skill(role), SKILL, REFERENCE, ERRORS];
+            let mut texts = vec![role_skill(role), SKILL, REFERENCE, ERRORS, OMP_TOOL_NOTE];
             texts.extend(ON_DEMAND_TEXTS);
             assert_eq!(fingerprints[&role], session_fingerprint(&texts), "{role}");
             assert_eq!(fingerprints[&role], role_fingerprint(role), "{role}");
         }
         assert_eq!(role_skill(Role::Main), MAIN_SKILL);
         assert_ne!(fingerprints[&Role::AreaLead], fingerprints[&Role::Reviewer]);
+    }
+
+    #[test]
+    fn the_omp_tool_note_is_part_of_every_role_fingerprint() {
+        for role in Role::ALL {
+            let mut without_note = vec![role_skill(role), SKILL, REFERENCE, ERRORS];
+            without_note.extend(ON_DEMAND_TEXTS);
+            assert_ne!(
+                role_fingerprint(role),
+                session_fingerprint(&without_note),
+                "{role}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_instructions_text_is_the_file_claude_code_reads() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(instructions_text(root.path()).unwrap().is_none());
+        std::fs::write(root.path().join(AGENTS_FILE), "agents rules\n").unwrap();
+        assert_eq!(
+            instructions_text(root.path()).unwrap(),
+            Some((AGENTS_FILE, "agents rules\n".to_owned()))
+        );
+        std::fs::write(root.path().join(CLAUDE_FILE), "claude rules\n").unwrap();
+        assert_eq!(
+            instructions_text(root.path()).unwrap(),
+            Some((CLAUDE_FILE, "claude rules\n".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_instructions_text_follows_a_link_only_inside_the_project() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir_all(project.join("docs")).unwrap();
+        std::fs::write(project.join("docs/rules.md"), "inside\n").unwrap();
+        std::fs::write(root.path().join("secret.md"), "outside\n").unwrap();
+        std::os::unix::fs::symlink(project.join("docs/rules.md"), project.join(AGENTS_FILE))
+            .unwrap();
+        assert_eq!(
+            instructions_text(&project).unwrap(),
+            Some((AGENTS_FILE, "inside\n".to_owned()))
+        );
+        std::fs::remove_file(project.join(AGENTS_FILE)).unwrap();
+        std::os::unix::fs::symlink(root.path().join("secret.md"), project.join(AGENTS_FILE))
+            .unwrap();
+        let error = instructions_text(&project).unwrap_err();
+        assert_eq!(error.code(), Some(codes::INVALID_PATH));
     }
 
     #[test]

@@ -20,7 +20,7 @@ The installer puts `fld` in `~/.local/bin`. If your shell cannot find `fld`, add
 Set `FOLD_INSTALL_DIR` to choose a different folder or `FOLD_VERSION` to pin a release. Pass these settings to `sh`, for example:
 
 ```bash
-curl -fsSL https://omukk.dev/fold/install.sh | FOLD_VERSION=v0.13.0 sh
+curl -fsSL https://omukk.dev/fold/install.sh | FOLD_VERSION=v0.15.0 sh
 ```
 
 You can also download a [release](https://github.com/omukkhq/fold/releases) or [build from source](../CONTRIBUTING.md#build-from-source).
@@ -54,13 +54,39 @@ fold keeps your history and adds instructions for agents. If Git tracks the inst
 2. The first time you run `fld claude` or `fld setup`, review the prompt to add the fold connection and hooks to your Claude Code user configuration.
 3. [Describe the work](using-fold.md#describe-the-work) in the main agent session. Run `fld web` in another terminal and open the sign-in link to follow progress.
 
-To return later, run `fld claude` in the project folder. Use `fld new` for a fresh conversation.
+To return later, run `fld claude` in the project folder. Use `fld new` for a fresh conversation. If you [configure the main role for omp](accounts.md#omp-roles-on-any-provider), use `fld omp` or `fld new omp` instead.
 
 ## Start the daemon at login
 
 The daemon is the background process that manages projects and serves the web app. `fld claude` starts it when needed. To start it at login, run `fld setup` once. This installs a systemd user service on Linux or a launchd agent on macOS.
 
 Run `fld` without arguments to see the daemon's status, version, web address, and current project. For suggested fixes, run `fld doctor`.
+
+## What fold uses
+
+One daemon serves all your projects. These measurements are for fold 0.15.0 on a 32-core x86_64 Linux machine. The project had 20 open proposals and no active agents.
+
+| Process and workload | Memory |
+| --- | ---: |
+| Daemon with no project | About 45 MiB |
+| Daemon with the project open and no requests | About 85 MiB |
+| Daemon after 16 screens read the project concurrently | 160–190 MiB |
+| Each `fld mcp` process, one per agent session | About 13 MiB |
+
+Up to 45 MiB comes from the binary itself, which `fld` processes share. Allow a few hundred MiB for the daemon with several busy projects. More cores and active agents can increase memory use. Budget separately for each Claude Code or omp session and your checks. These processes can use much more memory than fold.
+
+The binary takes about 86 MB on disk. When the browser accepts gzip, fold compresses the web app and API responses. The main script transfers about 230 KB rather than 767 KB.
+
+## Read the daemon's log
+
+| How you started the daemon | Where to look |
+| --- | --- |
+| `fld setup` on Linux | Run `journalctl --user -u fold.service`. |
+| `fld setup` on macOS | Open `~/Library/Logs/fold.log`. |
+| `fld serve` | Check standard error in that terminal. |
+| Another command, such as `fld claude` | There is no saved log. Use `fld setup` to enable service logging. |
+
+Each line is a JSON object. The log identifies items by ID and excludes file contents, messages, and tokens. For performance reports, include the `slow request` warnings. These record the status, duration, route, and project for requests that take at least 500 ms. Set `RUST_LOG=warn` in the daemon's environment for warnings and errors only.
 
 ## Remove or reopen a project
 

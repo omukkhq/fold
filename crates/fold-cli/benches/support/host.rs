@@ -73,6 +73,10 @@ impl Host {
             .env_remove("FOLD_HUMAN")
             .env_remove(CLAUDE_INBOX_ENV[0])
             .env_remove(CLAUDE_INBOX_ENV[1])
+            // The inbox of an omp main window, and the person's folders that its `fld` puts back.
+            .env_remove("FOLD_OMP_INBOX")
+            .env_remove("FOLD_OMP_INBOX_KEY")
+            .env_remove("FOLD_OMP_HOST_DIRS")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

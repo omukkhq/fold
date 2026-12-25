@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE message_recipients SET stop_named_at = ?1\n         WHERE id IN (SELECT value FROM json_each(?2)) AND stop_named_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "57e7c693db471b35fa868a746378f1f04f02384f7345e6438f18c7bf28262c81"
+}

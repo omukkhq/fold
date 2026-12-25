@@ -20,7 +20,10 @@ pub const V0_12_PROJECT_ROWS: &str = include_str!("v0_12_0_project.sql");
 pub const V0_12_REGISTRY_ROWS: &str = include_str!("v0_12_0_registry.sql");
 
 /// What the project migrations after fold v0.12.0 change on purpose in rows an older database holds. A migration that rewrites, drops or renames something an older database holds adds it here with its reason, and every upgrade test of the store and the daemon allows it.
-pub const PROJECT_CHANGES: &[Allowed] = &[];
+pub const PROJECT_CHANGES: &[Allowed] = &[Allowed::Trigger {
+    name: "plan_decisions_adoption_human",
+    reason: "the main agent adopts tasks into a milestone itself, with the user's words or under the goal's granted delegation, so an adoption decision is not held to a human",
+}];
 
 /// What the registry migrations after fold v0.12.0 change on purpose in the rows that release wrote.
 pub const REGISTRY_CHANGES: &[Allowed] = &[];

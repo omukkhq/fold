@@ -68,6 +68,8 @@ Edit the original in the project folder. The main agent can also update shared t
 
 **A shared link is not a security boundary.** fold blocks worker edits through the link and shell commands that name it as a write target. It checks command text only. A relative path with `..` can still reach the project folder, and a check command can write through a shared link unchecked.
 
+The Claude Code sandbox does not apply to [omp workers](accounts.md#omp-roles-on-any-provider). Their shell commands run with fold's checks only, without an operating system sandbox.
+
 To restrict Claude Code workers to their own folders, enable the sandbox in `~/.claude/settings.json`. On Linux, install `bubblewrap` and `socat` first. Merge this setting into your existing configuration:
 
 ```json

@@ -118,4 +118,4 @@ fld doctor
 fld gc --dry-run
 ```
 
-With a complete `.fold/`, `fld init` checks main's revision and its objects before registering the project. It may report finishing an interrupted initialization. A paused copy stays paused. Check for a clean database and zero missing objects, then stop the rehearsal daemon with Ctrl+C in terminal 1.
+With a complete `.fold/`, `fld init` checks main's revision and its objects before registering the project. It reports that it used the existing data. It records no files and leaves main at the restored revision. A paused copy stays paused. Check for a clean database and zero missing objects, then stop the rehearsal daemon with Ctrl+C in terminal 1.

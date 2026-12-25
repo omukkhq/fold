@@ -589,6 +589,8 @@ pub struct InboxRow {
     pub worker: WorkerName,
     pub addressed_as: AddressedAs,
     pub delivered_at: Option<Timestamp>,
+    /// The first time a Stop hook kept the recipient's turn going for the message; `None` while no stop named it.
+    pub stop_named_at: Option<Timestamp>,
     /// Dispatched individually by the supervised main, never batched into another notice.
     pub main_conversation: bool,
     pub message: MessageRow,
@@ -597,7 +599,8 @@ pub struct InboxRow {
 /// The worker inbox, including wakes recovered after a daemon restart, sees
 /// only messages within a private review's current claim. Keep the receipt
 /// predicate identical: a hidden row must not be acknowledged by id or range.
-/// `r` is the recipient and `m` the message. An ordinary worker has no filter.
+/// `r` is the recipient and `m` the message. Any other worker, an omp task
+/// worker among them, has no filter.
 macro_rules! inbox_query {
     ($query:ident, $select:literal, $tail:literal, $($arg:expr),+ $(,)?) => {
         sqlx::$query!(
@@ -605,7 +608,7 @@ macro_rules! inbox_query {
             AND NOT EXISTS (
                 SELECT 1 FROM workers recipient
                 JOIN worker_processes wp ON wp.agent_id = recipient.agent_id
-                WHERE recipient.id = r.worker_id
+                WHERE recipient.id = r.worker_id AND wp.role = 'reviewer'
                   AND (wp.planned_runtime = 'omp' OR (
                       SELECT runtime FROM worker_session_routes
                       WHERE worker_process_id = wp.id AND session_id = wp.session_id
@@ -667,7 +670,7 @@ pub async fn inbox(
     let rows = inbox_query!(
         query,
         r#"SELECT r.id AS "row!: i64", rw.name AS recipient, r.addressed_as, r.delivered_at,
-                  m.number, EXISTS(SELECT 1 FROM main_conversations c
+                  r.stop_named_at, m.number, EXISTS(SELECT 1 FROM main_conversations c
                       WHERE c.message_number = m.number) AS "direct!: bool"
            FROM message_recipients r
            JOIN workers rw ON rw.id = r.worker_id
@@ -706,6 +709,10 @@ pub async fn inbox(
                     .delivered_at
                     .map(|millis| time(millis, "message_recipients.delivered_at"))
                     .transpose()?,
+                stop_named_at: row
+                    .stop_named_at
+                    .map(|millis| time(millis, "message_recipients.stop_named_at"))
+                    .transpose()?,
                 message,
             })
         })
@@ -729,6 +736,25 @@ pub async fn mark_delivered(
     .execute(tx.conn())
     .await?;
     Ok(())
+}
+
+/// Sets `stop_named_at` on the rows `rows` that have none: a Stop hook kept their recipient's turn going for them. A row keeps its first time. Returns how many rows it set.
+pub async fn mark_stop_named(
+    tx: &mut WriteTx,
+    rows: &[i64],
+    now: Timestamp,
+) -> Result<u64, StoreError> {
+    let ids = id_list(rows)?;
+    let now = now.as_millis();
+    let done = sqlx::query!(
+        "UPDATE message_recipients SET stop_named_at = ?1
+         WHERE id IN (SELECT value FROM json_each(?2)) AND stop_named_at IS NULL",
+        now,
+        ids
+    )
+    .execute(tx.conn())
+    .await?;
+    Ok(done.rows_affected())
 }
 
 /// Sets `pushed_at` on the rows of `agent`'s workers for `message`, where they have none, and returns how many rows it set. A row keeps the time of the first notice that got through.
@@ -1583,6 +1609,34 @@ pub async fn record_ask_notice(
     .execute(tx.conn())
     .await?;
     Ok(done.rows_affected() == 1)
+}
+
+/// Whether fold sent a person's message to `agent` on to `lead` at or after `since`, because `agent` could not start to answer it.
+pub async fn person_message_sent_on_to(
+    conn: &mut SqliteConnection,
+    agent: &AgentName,
+    lead: &AgentName,
+    since: Timestamp,
+) -> Result<bool, StoreError> {
+    let (agent, lead, since) = (agent.as_str(), lead.as_str(), since.as_millis());
+    let found = sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM message_recipients r
+               JOIN messages m ON m.id = r.message_id
+               JOIN workers w ON w.id = r.worker_id
+               JOIN agents a ON a.id = w.agent_id
+               JOIN workers fw ON fw.id = r.forwarded_to
+               JOIN agents fa ON fa.id = fw.agent_id
+               WHERE a.name = ?1 AND fa.name = ?2 AND m.sender_kind = 'human'
+                 AND r.forwarded_at >= ?3
+           ) AS "found!: bool""#,
+        agent,
+        lead,
+        since
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok(found)
 }
 
 /// The open asks of `agent` to the humans, by the rule of the `open_human_questions` view, that fold's notice of no answer told it of, in number order.

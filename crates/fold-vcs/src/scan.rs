@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::fs::Metadata;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -9,7 +8,7 @@ use fold_core::tree::{ChangeCounts, EntryKind, FlatEntry, FlatTree};
 use crate::ignore::{Cover, FOLDIGNORE, GITIGNORE, IgnoreRules, tracked_names};
 use crate::index::{StatEntry, StatIndex, mtime_ns};
 use crate::paths::{RepoPath, WorkspaceError, is_reserved_name, open_parent};
-use crate::platform::{Capabilities, DirHandle, is_executable};
+use crate::platform::{Capabilities, DirHandle, EntryMeta, is_executable};
 
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 52_428_800;
 const READ_BUFFER: usize = 64 * 1024;
@@ -251,7 +250,7 @@ struct Walk<'a, 'o> {
 }
 
 pub(crate) enum Reading {
-    Hashed(ObjectHash, Box<Metadata>),
+    Hashed(ObjectHash, EntryMeta),
     Unstable,
     Gone,
     Denied,
@@ -287,7 +286,7 @@ impl<'a, 'o> Walk<'a, 'o> {
                 Err(error) => return Err(error.into()),
             }
         };
-        let rules = (!covered).then(|| self.opts.rules.dir_rules(prefix));
+        let rules = (!covered).then(|| self.opts.rules.listed_rules(prefix, dir, &names));
         for name in names {
             if is_reserved_name(&name) {
                 continue;
@@ -318,7 +317,7 @@ impl<'a, 'o> Walk<'a, 'o> {
         parent: &DirHandle,
         name: &[u8],
         path: &RepoPath,
-        meta: &Metadata,
+        meta: &EntryMeta,
         covered: bool,
     ) -> Result<(), WorkspaceError> {
         if !meta.is_dir() {
@@ -407,14 +406,13 @@ impl<'a, 'o> Walk<'a, 'o> {
         parent: &DirHandle,
         name: &[u8],
         path: &RepoPath,
-        meta: &Metadata,
+        meta: &EntryMeta,
     ) -> io::Result<()> {
-        let kind = meta.file_type();
-        if kind.is_symlink() {
+        if meta.is_symlink() {
             return self.symlink(parent, name, path, meta);
         }
         self.seen.insert(path.clone());
-        if !kind.is_file() {
+        if !meta.is_file() {
             self.skip(path.clone(), SkipReason::Special);
             return Ok(());
         }
@@ -426,7 +424,7 @@ impl<'a, 'o> Walk<'a, 'o> {
         let emulated = !self.opts.caps.symlinks;
         if emulated
             && known.is_some_and(|old| old.kind == EntryKind::Symlink)
-            && let Some(hash) = self.index.is_fresh(path, meta)
+            && let Some(hash) = self.index.is_fresh(path, *meta)
         {
             self.keep(path, EntryKind::Symlink, hash);
             return Ok(());
@@ -438,16 +436,16 @@ impl<'a, 'o> Walk<'a, 'o> {
             })
             .or_else(|| self.opts.recorded?.get(path.as_bytes()).copied());
         let recorded_kind = recorded.map_or(EntryKind::File, |entry| entry.kind);
-        let kind = if is_executable(meta, recorded_kind, &self.opts.caps) {
+        let kind = if is_executable(*meta, recorded_kind, &self.opts.caps) {
             EntryKind::Executable
         } else {
             EntryKind::File
         };
         let cached = known
             .filter(|old| old.kind != EntryKind::Symlink)
-            .and_then(|_| self.index.is_fresh(path, meta));
+            .and_then(|_| self.index.is_fresh(path, *meta));
         let (hash, meta) = match cached {
-            Some(hash) => (hash, meta.clone()),
+            Some(hash) => (hash, *meta),
             None => match read_stable_into(
                 parent,
                 name,
@@ -457,7 +455,7 @@ impl<'a, 'o> Walk<'a, 'o> {
             )? {
                 Reading::Hashed(hash, meta) => {
                     self.out.hashed += 1;
-                    (hash, *meta)
+                    (hash, meta)
                 }
                 Reading::Unstable => {
                     self.index.remove(path);
@@ -494,13 +492,13 @@ impl<'a, 'o> Walk<'a, 'o> {
         parent: &DirHandle,
         name: &[u8],
         path: &RepoPath,
-        meta: &Metadata,
+        meta: &EntryMeta,
     ) -> io::Result<()> {
         self.seen.insert(path.clone());
         let known = self.index.lookup(path).copied();
         let cached = known
             .filter(|old| old.kind == EntryKind::Symlink)
-            .and_then(|_| self.index.is_fresh(path, meta));
+            .and_then(|_| self.index.is_fresh(path, *meta));
         let hash = match cached {
             Some(hash) => hash,
             None => {
@@ -525,10 +523,10 @@ impl<'a, 'o> Walk<'a, 'o> {
         Ok(())
     }
 
-    fn record(&mut self, path: &RepoPath, kind: EntryKind, hash: ObjectHash, meta: &Metadata) {
+    fn record(&mut self, path: &RepoPath, kind: EntryKind, hash: ObjectHash, meta: &EntryMeta) {
         self.index.upsert(
             path.clone(),
-            StatEntry::from_metadata(meta, kind, hash, &self.opts.caps),
+            StatEntry::from_metadata(*meta, kind, hash, &self.opts.caps),
         );
         self.keep(path, kind, hash);
     }
@@ -544,7 +542,7 @@ impl<'a, 'o> Walk<'a, 'o> {
 pub(crate) enum Entered {
     Dir(DirHandle),
     /// Something other than a directory took its place since it was listed; its metadata now.
-    Replaced(Box<Metadata>),
+    Replaced(EntryMeta),
     Gone,
     Denied,
     /// It kept changing between a directory and something else over three tries.
@@ -569,7 +567,7 @@ pub(crate) fn enter_dir(parent: &DirHandle, name: &[u8]) -> io::Result<Entered> 
             Err(error) => return Err(error),
         };
         if !now.is_dir() {
-            return Ok(Entered::Replaced(Box::new(now)));
+            return Ok(Entered::Replaced(now));
         }
     }
     Ok(Entered::Unstable)
@@ -708,25 +706,24 @@ fn read_stable_into(
                 hook(name, &file);
             }
         });
-        let after = file.metadata()?;
+        let (before, after) = (EntryMeta::from(&before), EntryMeta::from(&file.metadata()?));
         let end = match dir.metadata(name) {
             Ok(end) => end,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Reading::Gone),
             Err(error) => return Err(error),
         };
-        let same = |a: &Metadata, b: &Metadata| {
-            a.len() == b.len() && mtime_ns(a) == mtime_ns(b) && same_identity(a, b)
+        let same = |a: &EntryMeta, b: &EntryMeta| {
+            a.len() == b.len() && mtime_ns(*a) == mtime_ns(*b) && same_identity(a, b)
         };
         if end.is_file() && same(&before, &after) && same(&after, &end) && after.len() == total {
-            return Ok(Reading::Hashed(hasher.finish(), Box::new(end)));
+            return Ok(Reading::Hashed(hasher.finish(), end));
         }
     }
     Ok(Reading::Unstable)
 }
 
 /// Whether both describe the same file: an atomic replace can keep the size and modification time while the name now holds another inode. A side without an inode number matches anything, as in the stat index.
-fn same_identity(a: &Metadata, b: &Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
+fn same_identity(a: &EntryMeta, b: &EntryMeta) -> bool {
     a.ino() == 0 || b.ino() == 0 || (a.dev() == b.dev() && a.ino() == b.ino())
 }
 

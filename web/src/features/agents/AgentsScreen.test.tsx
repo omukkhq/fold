@@ -56,7 +56,6 @@ const launched = {
   native: true,
   running: true,
   model: "sonnet",
-  advisor: "opus",
   effort: "medium",
 } satisfies NonNullable<WorkerProcess["route"]>;
 
@@ -79,6 +78,7 @@ const team = workerList({
     {
       role: "area_lead",
       runtime: "claude",
+      runtime_choices: ["claude"],
       cache_ttl: "1h",
       effort: null,
       model: null,
@@ -86,6 +86,7 @@ const team = workerList({
     {
       role: "review_lead",
       runtime: "claude",
+      runtime_choices: ["claude"],
       cache_ttl: "1h",
       effort: null,
       model: null,
@@ -122,6 +123,7 @@ async function setup(
   queryClient.setQueryData(keys.agents("demo"), agents);
   queryClient.setQueryData(keys.session(), session);
   queryClient.setQueryData(keys.workers("demo"), workers);
+  queryClient.setQueryData(keys.areas("demo"), workers);
   const root = createRootRoute();
   const index = createRoute({
     getParentRoute: () => root,
@@ -283,7 +285,6 @@ describe("AgentsScreen", () => {
       "Running on work-a (Claude Code)",
       "Runtime Claude Code",
       "Launch model sonnet",
-      "Advisor opus",
       "Effort medium (set by fold)",
       "Model override haiku",
       "Sign-in Separate profile",
@@ -389,6 +390,7 @@ describe("AgentsScreen", () => {
         {
           role: "reviewer",
           runtime: "omp",
+          runtime_choices: ["claude", "omp"],
           model: astra,
           cache_ttl: "1h",
           effort: null,
@@ -470,6 +472,7 @@ describe("AgentsScreen", () => {
           {
             role: "area_lead",
             runtime: "claude",
+            runtime_choices: ["claude"],
             model: "opus",
             cache_ttl: "1h",
             effort: null,
@@ -477,13 +480,20 @@ describe("AgentsScreen", () => {
         ],
         workers: [
           worker,
-          { ...worker, name: "busy", state: "working" },
+          {
+            ...worker,
+            name: "busy",
+            state: "working",
+            pending_move: { runtime: "claude", model: "opus" },
+          },
           { ...worker, name: "pinned", requested_model: "sonnet" },
         ],
       }),
     );
     await screen.findByText("Answer the permission request first.");
-    expect(row("busy").textContent).toContain("Wait until the worker is idle.");
+    expect(row("busy").textContent).toContain(
+      "The move waits for the worker's next safe boundary.",
+    );
     expect(row("pinned").textContent).toContain(
       "A model override takes precedence.",
     );
@@ -1116,19 +1126,20 @@ describe("AgentsScreen", () => {
       panel.getByText("Cost reports: 36 of 40 · Token reports: 39 of 40"),
     ).toBeTruthy();
     expect(
-      panel.getByText(
-        /Advisor: Breakdown unavailable · Native subagent: Breakdown unavailable/,
-      ),
+      panel.getByText(/^Native subagent: Breakdown unavailable/),
     ).toBeTruthy();
+    expect(panel.queryByText(/Advisor:/)).toBeNull();
     const runtimes = panel.getByRole("list", { name: "Usage by runtime" });
     expect(within(runtimes).getByText("Unknown runtime")).toBeTruthy();
     expect(
       within(runtimes).getByText("omp").closest("li")?.textContent,
-    ).toContain("Tokens: 300.0k (partial) · Cost: $1.50 (partial)");
+    ).toContain(
+      "Tokens: 300.0k (partial) · Model calls: Unavailable · Cost: $1.50 (partial)",
+    );
     await userEvent.click(panel.getByRole("button", { name: "Milestone" }));
     expect(
-      panel.getByRole("link", { name: /G-2 v3 · MS-5/ }).getAttribute("href"),
-    ).toBe("/p/demo/goals/G-2?version=3&milestone=MS-5");
+      panel.getByRole("link", { name: /G-2 · MS-5/ }).getAttribute("href"),
+    ).toBe("/p/demo/milestones/MS-5");
     expect(panel.getByText("Shared")).toBeTruthy();
     expect(panel.getByText("Unattributed")).toBeTruthy();
     await userEvent.click(panel.getByRole("button", { name: "Proposal" }));
@@ -1165,7 +1176,7 @@ describe("AgentsScreen", () => {
               cost_micro_usd: null,
               cost_reports: 0,
               tokens: zero,
-              advisor: helper("measured", { reports: entry.turns }),
+              subagent: helper("measured", { reports: entry.turns }),
             })),
           },
         },
@@ -1181,7 +1192,7 @@ describe("AgentsScreen", () => {
     const runtimes = screen.getByRole("list", { name: "Usage by runtime" });
     expect(
       within(runtimes).getByText("omp").closest("li")?.textContent,
-    ).toContain("Advisor: 0 calls · 0 tokens · 6 of 6 reports");
+    ).toContain("Native subagent: 0 requests · 0 tokens · 6 of 6 reports");
   });
 
   it("shows the Tokens panel's empty state while no turn reported its tokens", async () => {

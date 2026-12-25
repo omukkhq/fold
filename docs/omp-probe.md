@@ -1,6 +1,6 @@
 # Check an omp installation offline
 
-Start with the standalone probe. It checks the installed binary without signing in, starting a fold worker, or changing the project's runtime. For project setup, see [omp reviewers](accounts.md#omp-reviewers-on-any-provider).
+Start with the standalone probe. It checks the installed binary without signing in, starting a fold worker, or changing the project's runtime. For project setup, see [omp roles](accounts.md#omp-roles-on-any-provider).
 
 | Check | What it tests | Provider access |
 | --- | --- | --- |
@@ -51,15 +51,24 @@ Run `fld dev seed --omp-review --dir PATH --socket SOCKET` with the disposable d
 ### Prepare the host
 
 1. Build `fold-cli` with the `dev-seed` feature. Start a private daemon with that binary and an empty registry.
-2. Connect the [approved accounts](accounts.md#omp-reviewers-on-any-provider) on that host.
-3. Run `python3 -I scripts/mixed_review.py --help` for the required arguments. Set `--reviewer-model` and `--author-model` explicitly. There are no default models. fold refuses a model the selected login cannot run.
+2. Connect the [approved accounts](accounts.md#omp-roles-on-any-provider) on that host.
+3. Run `python3 -I scripts/mixed_review.py --help` for the required arguments. Choose a pairing below. There are no default models. fold refuses a model the selected login cannot run.
 4. Configure the watchdog to send `OK` followed by a newline through a pipe before launch and at intervals shorter than 25 seconds. Closing the pipe stops the exercise. The harness limits the run to 30 minutes and requests a project pause on exit.
+
+| Builder and reviewer | Arguments |
+| --- | --- |
+| Claude Code builds, omp reviews (default) | Set `--author-model` for Claude Code and `--reviewer-model` for omp. |
+| omp builds, Claude Code reviews | Set `--builder-runtime omp`, `--builder-model`, `--builder-account`, and the Claude Code `--reviewer-model`. |
+
+`--max-usd` stops the exercise when the two workers' completed turns exceed the API-price limit or a completed turn has no price. It cannot count a turn in progress. Use the watchdog's time limit to bound long turns.
 
 ### Interpret the result
 
-Scripts handle only the two dispatch leads. Claude Code writes the proposal. The omp reviewer must inspect the proposal and each changed file before submitting its decision.
+Scripts handle only the two dispatch leads. The task worker writes the proposal. The reviewer must inspect the proposal and each changed file before submitting its decision. A worker record can show a dated model name such as `claude-haiku-4-5-20251001` for the alias `claude-haiku-4-5`.
 
-Use `--legacy-port` to give the author an initial pagination algorithm for a regression exercise. The reviewer gets the requirements and diff without a verdict. A first-pass approval does not demonstrate a correction cycle.
+- `--legacy-port` gives the author an initial pagination algorithm for a regression exercise. The reviewer gets the requirements and diff without a verdict. A first-pass approval does not demonstrate a correction cycle. The reviewer can fix v1 in its own checkout. Its approval alone can then integrate the corrected v2 under its name.
+- `--smoke` gives the builder a one-line task. The first approved version can integrate.
+- `--probe-unknown-tool` asks only the builder to call an unavailable tool named `eval`. omp returns an error to the model and continues the turn.
 
 After a failure, inspect the current claim and proposal before using `--resume-interrupted-review`. Never start a second exercise to replay a committed decision.
 

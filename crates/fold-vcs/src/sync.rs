@@ -468,14 +468,14 @@ fn matches(
         Err(error) => return Err(error.into()),
     };
     let caps = index.capabilities();
-    let link = meta.file_type().is_symlink();
+    let link = meta.is_symlink();
     let kind = if link {
         EntryKind::Symlink
     } else if !meta.is_file() {
         return Ok(false);
     } else if expected.kind == EntryKind::Symlink && !caps.symlinks {
         EntryKind::Symlink
-    } else if is_executable(&meta, expected.kind, caps) {
+    } else if is_executable(meta, expected.kind, caps) {
         EntryKind::Executable
     } else {
         EntryKind::File
@@ -483,7 +483,7 @@ fn matches(
     if kind != expected.kind {
         return Ok(false);
     }
-    if let Some(hash) = index.is_fresh(path, &meta) {
+    if let Some(hash) = index.is_fresh(path, meta) {
         return Ok(hash == expected.hash);
     }
     let hash = if link {

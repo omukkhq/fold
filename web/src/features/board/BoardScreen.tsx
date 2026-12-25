@@ -2,7 +2,7 @@ import { useContext, useLayoutEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { TaskStatus } from "@/api/board";
 import { boardCards, boardQuery } from "@/api/board";
-import { workersQuery } from "@/api/queries";
+import { areasQuery } from "@/api/queries";
 import { EmptyPanel } from "@/components/states/EmptyPanel";
 import { ErrorBanner } from "@/components/states/ErrorBanner";
 import { ReconnectingBanner } from "@/components/states/ReconnectingBanner";
@@ -49,10 +49,10 @@ export interface BoardScreenProps {
 export function BoardScreen({ slug, search, onSearch }: BoardScreenProps) {
   const { scope, filters } = useMemo(() => splitBoardSearch(search), [search]);
   const board = useQuery(boardQuery(slug, scope));
-  const workers = useQuery(workersQuery(slug));
+  const areas = useQuery(areasQuery(slug));
   const owners = useMemo(
-    () => (workers.data ? ownersOf(workers.data) : null),
-    [workers.data],
+    () => (areas.data ? ownersOf(areas.data) : null),
+    [areas.data],
   );
   const status = useLiveStatus();
   const retry = useLiveRetry();
@@ -66,8 +66,8 @@ export function BoardScreen({ slug, search, onSearch }: BoardScreenProps) {
     [board.data],
   );
   const goals = useMemo(
-    () => goalOptions(board.data?.ownership, search.goal, search.goalVersion),
-    [board.data?.ownership, search.goal, search.goalVersion],
+    () => goalOptions(board.data?.ownership, search.goal),
+    [board.data?.ownership, search.goal],
   );
   const local = isFiltered(filters);
   const filtered = scope !== undefined || local;
@@ -80,11 +80,11 @@ export function BoardScreen({ slug, search, onSearch }: BoardScreenProps) {
       ),
     [all, board.data, local, filters, owners],
   );
-  // Main agent and the area leads are told by the workers answer, so the board waits for it instead of showing no card.
+  // Main agent and the area leads are told by the areas, so the board waits for it instead of showing no card.
   const ownersWanted = needsOwners(search.owner);
-  const ownersWaiting = ownersWanted && workers.isPending;
+  const ownersWaiting = ownersWanted && areas.isPending;
   const ownersFailed =
-    ownersWanted && workers.isError && workers.data === undefined;
+    ownersWanted && areas.isError && areas.data === undefined;
   const asOf = reconnectAsOf(status, board.dataUpdatedAt);
   const isPhone = useMediaQuery(PHONE_LAYOUT);
   const position = useContext(BoardPositionContext);
@@ -137,7 +137,7 @@ export function BoardScreen({ slug, search, onSearch }: BoardScreenProps) {
         <ErrorBanner
           title="The owners could not load."
           message="The daemon did not answer, so the Owner filter matches only human tasks."
-          onRetry={() => void workers.refetch()}
+          onRetry={() => void areas.refetch()}
         />
       ) : null}
       <BoardToolbar
