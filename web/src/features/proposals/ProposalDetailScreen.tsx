@@ -26,7 +26,7 @@ import {
   proposalQuery,
   proposalThreadsQuery,
   proposalVersionQuery,
-  workersQuery,
+  areasQuery,
 } from "@/api/queries";
 import { olderNotListed } from "@/api/pages";
 import { revisionsQuery } from "@/api/repositoryQueries";
@@ -133,7 +133,7 @@ export function ProposalDetailScreen({
     ...proposalThreadsQuery(slug, id),
     enabled: data !== null,
   });
-  const workers = useQuery({ ...workersQuery(slug), enabled: data !== null });
+  const areas = useQuery({ ...areasQuery(slug), enabled: data !== null });
   const current = data?.summary.current_version ?? 0;
   // The proposal read carries the check runs of one version only, so each earlier version is read for its runs.
   const earlier = (data?.versions ?? [])
@@ -365,7 +365,7 @@ export function ProposalDetailScreen({
             failedVersions={failedVersions}
             comments={comments.data ?? []}
             threads={conversation}
-            area={authorArea(workers.data, summary.author)}
+            area={authorArea(areas.data, summary.author)}
             tabHref={tabHref}
           />
         </RadixTabs.Content>

@@ -10,7 +10,7 @@ import {
   type ProjectCost,
 } from "@/api/cost";
 import { apiErrorCode } from "@/api/errors";
-import { workersQuery } from "@/api/queries";
+import { areasQuery } from "@/api/queries";
 import { HrefLink } from "@/app/HrefLink";
 import { Button } from "@/components/button/Button";
 import { Tooltip } from "@/components/overlay/Tooltip";
@@ -104,8 +104,8 @@ export function CostTab({
   const now = useNow(true, 60_000);
   const since = rangeSince(range, now);
   const query = useQuery(projectCostQuery(slug, range, since));
-  const workers = useQuery(workersQuery(slug));
-  const note = mainAgentNote(workers.data?.main_supervised);
+  const areas = useQuery(areasQuery(slug));
+  const note = mainAgentNote(areas.data?.main_supervised);
   if (query.isError) {
     return (
       <FailurePanel

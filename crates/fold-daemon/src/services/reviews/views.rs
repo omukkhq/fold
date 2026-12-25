@@ -186,19 +186,22 @@ impl ReviewService {
             main_task: facts.main_task,
             prerequisites: &facts.prerequisites,
         });
-        let lane = self
-            .lane_places()
-            .await?
-            .into_iter()
-            .find(|place| place.proposal == proposal);
-        // Only an open proposal whose latest verdict is an approval has a standing, so the others skip the read.
-        let queue = if detail.summary.state == ProposalState::Open
-            && detail.summary.latest_verdict == Some(Verdict::Approve)
-        {
-            self.integration_queue().await?.standing(proposal).cloned()
+        // Only an open proposal has a place in a lane, and only one whose latest verdict is an approval has a standing, so the others skip the reads.
+        let open = detail.summary.state == ProposalState::Open;
+        let lanes = if open {
+            self.lane_places().await?
+        } else {
+            Vec::new()
+        };
+        let queue = if open && detail.summary.latest_verdict == Some(Verdict::Approve) {
+            self.integration_queue_in(&lanes)
+                .await?
+                .standing(proposal)
+                .cloned()
         } else {
             None
         };
+        let lane = lanes.into_iter().find(|place| place.proposal == proposal);
         let comparison = self
             .workspaces
             .compare_states(

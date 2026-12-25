@@ -10,7 +10,7 @@ Install fold on **Linux AMD64 (x86_64)**, **Linux ARM64 (aarch64)**, or **macOS 
 curl -fsSL https://omukk.dev/fold/install.sh | sh
 ```
 
-The script installs `fld` into `~/.local/bin`. Run it again to update fold, then run `fld restart` so a running daemon uses the new version. When an update changes fold's skills, each agent that still holds the older skill is told on its next turn to load it again, and the **Agents** screen marks such a worker **older fold** until then. To choose another folder or a specific release, set `FOLD_INSTALL_DIR` or `FOLD_VERSION`, for example `FOLD_VERSION=v0.14.0`.
+The script installs `fld` into `~/.local/bin`. Run it again to update fold, then run `fld restart` so a running daemon uses the new version. When an update changes fold's skills, each agent that still holds the older skill is told on its next turn to load it again, and the **Agents** screen marks such a worker **older fold** until then. To choose another folder or a specific release, set `FOLD_INSTALL_DIR` or `FOLD_VERSION`, for example `FOLD_VERSION=v0.15.0`.
 
 To uninstall fold, run:
 
@@ -23,6 +23,32 @@ On a terminal, the script asks before it removes each part: `fld` with the daemo
 Check [Releases](https://github.com/omukkhq/fold/releases) for published binaries. You can also [build fold from source](../CONTRIBUTING.md#build-from-source).
 
 The `fld` binary includes the web application.
+
+## What fold uses
+
+One daemon serves all your projects. These are the values of fold 0.15.0 for x86_64 Linux on a 32-core computer, with a copy of a real project that has 20 open proposals and no agent at work:
+
+| Part | Memory |
+| --- | --- |
+| Daemon with no project | about 45 MiB |
+| Daemon with that project open and no requests | about 85 MiB |
+| Daemon after 16 screens at a time read the project | 160 to 190 MiB |
+| Each `fld mcp`, one for each agent session | about 13 MiB |
+
+Up to about 45 MiB of the daemon's memory is the `fld` file itself, which every fld process on the computer shares. More projects, agents at work and more processor cores add to the daemon's memory: plan some hundreds of MiB for a daemon that runs several busy projects. Claude Code, omp and your project's checks are separate processes and use much more than fold does, and each worker that runs is one more agent session.
+
+The `fld` file takes about 86 MB on disk. Over HTTP, fold sends the web interface and its data compressed when the browser accepts gzip; the main script is then about 230 KB instead of 767 KB.
+
+## Read the daemon's log
+
+Where the log is depends on how the daemon started:
+
+- **As a service on Linux** (`fld setup`): `journalctl --user -u fold.service`.
+- **As a service on macOS** (`fld setup`): `~/Library/Logs/fold.log`.
+- **In a terminal** (`fld serve`): on its standard error.
+- **By another fld command**, such as `fld claude`: there is no log. Run `fld setup` to get one.
+
+Each line is one JSON object. The log names ids and never holds file content, messages or tokens. A request that takes 500 ms or longer is one warning, `slow request`, with its status, its duration, the route and the project; send those lines with a report that fold is slow. `RUST_LOG=warn` in the daemon's environment keeps only warnings and errors.
 
 ## Open a project
 

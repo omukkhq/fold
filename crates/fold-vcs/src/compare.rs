@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use fold_core::merge::carry_change;
 use fold_core::object::{ObjectHash, ObjectKind, hash_object};
 pub use fold_core::tree::ChangeKind;
-use fold_core::tree::{EntryKind, FlatEntry, FlatTree, flatten, flatten_below};
+use fold_core::tree::{
+    EntryKind, FlatEntry, FlatTree, TreeDifference, flatten, flatten_below, flatten_differing,
+};
 use fold_core::{FoldError, codes};
 use serde_json::json;
 
@@ -150,6 +152,31 @@ pub fn carried_state(
 /// Every file and symlink of a stored tree.
 pub fn load_flat(objects: &ObjectStore, tree: &ObjectHash) -> Result<FlatTree, FoldError> {
     flatten(tree, &|hash| load_tree(objects, hash))
+}
+
+/// The files and symlinks in which two stored trees differ, loading only the directories that differ. Each side as a [`State::recorded`] compares as the whole trees do, because a comparison reads no entry that both sides share.
+pub fn load_differing(
+    objects: &ObjectStore,
+    old: &ObjectHash,
+    new: &ObjectHash,
+) -> Result<TreeDifference, FoldError> {
+    flatten_differing(old, new, &|hash| load_tree(objects, hash))
+}
+
+/// The entry of the file or symlink `name` in the root folder of a stored tree, loading only that folder; `None` without one and for a directory.
+pub fn load_root_entry(
+    objects: &ObjectStore,
+    tree: &ObjectHash,
+    name: &[u8],
+) -> Result<Option<FlatEntry>, FoldError> {
+    Ok(load_tree(objects, tree)?
+        .entries
+        .into_iter()
+        .find(|entry| entry.name == name && entry.kind != EntryKind::Directory)
+        .map(|entry| FlatEntry {
+            kind: entry.kind,
+            hash: entry.hash,
+        }))
 }
 
 /// The files and symlinks of a stored tree below the folder `dir`, loading only the trees on the way there and below it.
@@ -739,7 +766,7 @@ fn read_working(root: &Path, path: &RepoPath, expected: &ObjectHash) -> Result<V
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(changed()),
         Err(error) => return Err(failed(error)),
     };
-    let (bytes, hash) = if meta.file_type().is_symlink() {
+    let (bytes, hash) = if meta.is_symlink() {
         let target = match dir.read_link(name) {
             Ok(Some(target)) => target,
             Ok(None) => return Err(changed()),

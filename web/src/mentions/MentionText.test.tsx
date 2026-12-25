@@ -19,7 +19,7 @@ function client(): QueryClient {
     agent("main", { tags: ["main"] }),
   ]);
   queryClient.setQueryData(
-    keys.workers("demo"),
+    keys.areas("demo"),
     workerList({ areas: [areaEntry("web", "frontend", { lead: "web-lead" })] }),
   );
   return queryClient;

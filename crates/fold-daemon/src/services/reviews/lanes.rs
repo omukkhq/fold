@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use fold_core::events::types;
 use fold_core::object::ObjectHash;
 use fold_core::reviews::Verdict;
@@ -13,50 +15,57 @@ use super::queue::IntegrationQueue;
 use super::{ProposalFilter, ProposalListing, ProposalSummary, ReviewError, ReviewService};
 use crate::services::events::EventBuffer;
 use crate::services::tasks::recompute;
+use crate::services::workspaces::StoredChecks;
 
 impl ReviewService {
-    /// The lanes of main's own `fold-checks.toml`; empty when main has no checks file, an invalid one or no `[[serial]]` table. Every member is placed by main's lanes, so one definition orders a lane whatever a proposal's own copy of the file says.
-    async fn main_lanes(&self) -> Result<Option<ChecksFile>, ReviewError> {
+    /// main's own `fold-checks.toml`, whose [`lanes_of`] place every member, so one definition orders a lane whatever a proposal's own copy of the file says.
+    async fn main_checks(&self) -> Result<Arc<StoredChecks>, ReviewError> {
         let head = workspaces::head(self.store.read())
             .await?
             .ok_or(StoreError::Corrupt("refs.main"))?;
-        let input = self
-            .workspaces
-            .checks_input(head.tree_hash, head.tree_hash)
-            .await?;
-        let file = input
-            .file
-            .and_then(|text| ChecksFile::parse(&text).ok())
-            .filter(|file| !file.lanes.is_empty());
-        Ok(file)
+        Ok(self.workspaces.stored_checks(head.tree_hash).await?)
     }
 
     /// The place of every open proposal whose current version changes a path of one of main's lanes, from the paths the version changes against its own base and the time of the proposal's first approval on any version.
     pub(crate) async fn lane_places(&self) -> Result<Vec<LanePlace>, ReviewError> {
-        let Some(file) = self.main_lanes().await? else {
+        let checks = self.main_checks().await?;
+        let Some(file) = lanes_of(&checks) else {
             return Ok(Vec::new());
         };
         let read = self.store.read();
-        let open = reviews::list_proposals(read, Some(ProposalState::Open), None).await?;
-        let mut members = Vec::new();
-        for row in open {
-            let Some(target) = reviews::review_target(read, row.id).await? else {
-                continue;
-            };
-            let Some(lane) = self
-                .lane_of_change(&file, target.base_tree, target.tree)
+        let mut targets = Vec::new();
+        {
+            // One connection for the rows of every proposal, given back before any tree is read.
+            let mut conn = read.acquire().await.map_err(StoreError::from)?;
+            for row in reviews::list_proposals(&mut *conn, Some(ProposalState::Open), None).await? {
+                if let Some(target) = reviews::review_target(&mut *conn, row.id).await? {
+                    targets.push((row.id, target));
+                }
+            }
+        }
+        let mut placed = Vec::new();
+        for (proposal, target) in targets {
+            if let Some(lane) = self
+                .lane_of_change(file, target.base_tree, target.tree)
                 .await?
-            else {
-                continue;
-            };
-            let first_approval = reviews::list_reviews(read, row.id)
+            {
+                placed.push((proposal, lane));
+            }
+        }
+        if placed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut members = Vec::with_capacity(placed.len());
+        let mut conn = read.acquire().await.map_err(StoreError::from)?;
+        for (proposal, lane) in placed {
+            let first_approval = reviews::list_reviews(&mut *conn, proposal)
                 .await?
                 .into_iter()
                 .filter(|review| review.verdict == Verdict::Approve)
                 .map(|review| review.created_at)
                 .min();
             members.push(LaneMember {
-                proposal: row.id,
+                proposal,
                 lane: lane.name.clone(),
                 first_approval,
             });
@@ -70,7 +79,7 @@ impl ReviewService {
         base: ObjectHash,
         tree: ObjectHash,
     ) -> Result<Option<&'a Lane>, ReviewError> {
-        let changed = self.workspaces.checks_input(base, tree).await?.changed;
+        let changed = self.workspaces.tree_changes(base, tree).await?;
         Ok(file.lane_of(&changed))
     }
 
@@ -116,23 +125,23 @@ impl ReviewService {
         proposal: ProposalId,
         head_tree: ObjectHash,
     ) -> Result<Option<MovedLane>, ReviewError> {
-        let Some(file) = self.main_lanes().await? else {
+        let checks = self.main_checks().await?;
+        let Some(file) = lanes_of(&checks) else {
             return Ok(None);
         };
         let Some(target) = reviews::review_target(self.store.read(), proposal).await? else {
             return Ok(None);
         };
         let Some(lane) = self
-            .lane_of_change(&file, target.base_tree, target.tree)
+            .lane_of_change(file, target.base_tree, target.tree)
             .await?
         else {
             return Ok(None);
         };
         let moved = self
             .workspaces
-            .checks_input(target.base_tree, head_tree)
-            .await?
-            .changed;
+            .tree_changes(target.base_tree, head_tree)
+            .await?;
         Ok(moved
             .iter()
             .any(|path| lane.matches(path))
@@ -141,6 +150,11 @@ impl ReviewService {
                 refresh: lane.refresh.clone(),
             }))
     }
+}
+
+/// The checks file of `checks` when it names a lane; `None` without a file, for an invalid one and for one without a `[[serial]]` table.
+fn lanes_of(checks: &StoredChecks) -> Option<&ChecksFile> {
+    checks.file.as_ref().filter(|file| !file.lanes.is_empty())
 }
 
 /// A lane that main moved in since a version's base.
@@ -158,11 +172,9 @@ impl ReviewService {
         filter: ProposalFilter,
     ) -> Result<(Vec<ProposalSummary>, Vec<LanePlace>, IntegrationQueue), ReviewError> {
         let proposals = self.list_proposals(filter).await?;
-        Ok((
-            proposals,
-            self.lane_places().await?,
-            self.integration_queue().await?,
-        ))
+        let lanes = self.lane_places().await?;
+        let queue = self.integration_queue_in(&lanes).await?;
+        Ok((proposals, lanes, queue))
     }
 
     /// [`ReviewService::list_proposals_for`] with the place of each lane member among all open proposals and the reason of each listed open proposal flagged `conflicted`.
@@ -186,7 +198,7 @@ impl ReviewService {
             }
         }
         read.commit().await.map_err(StoreError::from)?;
-        let queue = self.integration_queue().await?;
+        let queue = self.integration_queue_in(&lanes).await?;
         Ok(LaneListing {
             listing,
             lanes,
@@ -227,18 +239,14 @@ impl ReviewService {
         let head = workspaces::head(self.store.read())
             .await?
             .ok_or(StoreError::Corrupt("refs.main"))?;
-        let input = self
-            .workspaces
-            .checks_input(head.tree_hash, head.tree_hash)
-            .await?;
-        let file = match input.file.map(|text| ChecksFile::parse(&text)) {
-            Some(Ok(file)) => Some(file),
-            Some(Err(_)) => return Ok(Vec::new()),
-            None => None,
-        };
+        let checks = self.workspaces.stored_checks(head.tree_hash).await?;
+        if checks.is_invalid() {
+            return Ok(Vec::new());
+        }
         let mut ended = Vec::new();
         for hold in holds {
-            let lane = file
+            let lane = checks
+                .file
                 .as_ref()
                 .and_then(|file| file.lanes.iter().find(|lane| lane.name == hold.lane));
             let due = self

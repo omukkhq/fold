@@ -76,15 +76,15 @@ cargo nextest run -p <crate> --test integration -E 'test(/^<module>::/)'
 - `FOLD_BENCH_DIR=<dir>` selects the disk for the test repository and the large project.
 - Each run writes `target/bench/results.json` and `target/bench/results.md`, with the host, the date and the fold version.
 
-These are the results of `make bench` on 2026-10-15. The computer had a 13th Gen Intel Core i7-13620H with 16 logical cores, 15.3 GiB of memory and Zorin OS 18 with Linux 7.0. Other fold builds ran on the same computer during the test. Each time is the median of a number of runs.
+These are the results of two runs of `make bench` for fold 0.15.0 on 2026-12-25. The computer had an AMD Ryzen 9 7950X with 32 logical cores, 93.4 GiB of memory and Ubuntu 22.04 with Linux 5.15. Each time is the median of a number of samples in one run. The disk decides most of the time to make a workspace, so compare two versions only on the same computer. `make bench` measures a build for the host; [What fold uses](docs/install.md#what-fold-uses) has the memory of the release binary.
 
 | Target | What it measures | Value |
 |---|---|---|
-| `idle_memory` | Memory of the daemon with three sessions and three workspaces that do not change | 33.7 MB |
-| `workspace_creation` | Time to make a workspace of the full repository | 16.582 s |
-| `full_stat_scan` | Time to examine all files of a workspace for changes | 0.099 s |
-| `change_visibility` | Time from a file change to the live event that shows it | 0.504 s |
-| `integration` | Time to integrate a proposal that needs a three-way merge | 0.348 s |
+| `idle_memory` | Memory of the daemon with three sessions and three workspaces that do not change | 102 to 107 MB |
+| `workspace_creation` | Time to make a workspace of the full repository | 28.2 to 34.7 s |
+| `full_stat_scan` | Time to examine all files of a workspace for changes | 0.09 to 0.13 s |
+| `change_visibility` | Time from a file change to the live event that shows it | 0.50 to 0.51 s |
+| `integration` | Time to integrate a proposal that needs a three-way merge | 0.29 to 0.82 s |
 
 To keep the large project for profiling or for the web application, start `make dev-daemon`, then run `make seed-spotlight`. It builds the project in `target/dev/projects/spotlight` through the dev daemon, which keeps it open, and writes the folder and the counts. `DIVIDE=<n>` divides the counts by `n`.
 

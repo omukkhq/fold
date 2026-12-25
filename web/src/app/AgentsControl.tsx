@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { agentBarQuery } from "../api/agentBar";
-import { projectQuery, sessionQuery, workersQuery } from "../api/queries";
+import { projectQuery, sessionQuery, areasQuery } from "../api/queries";
 import { agentHref, agentLinksOf } from "../features/board/agentLink";
 import { buttonClasses } from "../components/button/buttonStyles";
 import { cn } from "../lib/cn";
@@ -59,9 +59,9 @@ export function AgentsControl({ slug }: { slug: string }) {
   const [open, setOpen] = useState(false);
   const paused = isPaused(project.data?.overview?.paused_since);
   const list = agents.data ?? [];
-  // Only the open panel links its rows, so a closed one does not read the workers again on each of their turns.
-  const workers = useQuery({ ...workersQuery(slug), enabled: open });
-  const links = agentLinksOf(workers.data, agents.data);
+  // Only the open panel links its rows, so a closed one does not read the areas.
+  const areas = useQuery({ ...areasQuery(slug), enabled: open });
+  const links = agentLinksOf(areas.data, agents.data);
   const note = listNote(listState(agents), list.length, {
     loading: "Loading the agents",
     failed: "The agents could not load.",

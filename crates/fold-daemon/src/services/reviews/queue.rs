@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use fold_core::policy::GateRefusal;
 use fold_core::reviews::checks::Stage;
+use fold_core::reviews::lanes::LanePlace;
 use fold_core::reviews::{ProposalStanding, Verdict};
 use fold_core::{CheckRunId, HumanName, ProposalId, ReviewBatchId, TaskId, TaskStatus, Timestamp};
 use fold_store::StoreError;
@@ -285,8 +286,16 @@ fn gate_reason(refusal: GateRefusal) -> WaitReason {
 impl ReviewService {
     /// The automatic integration queue as the job would take it now: the ready review batches first, in number order, then the ready proposals in number order, as [`ReviewService::integrate_ready`] takes them, with the item whose integration checks run now moved to the front. Every other approved open proposal gets the reason the job skips it. A read: it writes nothing.
     pub async fn integration_queue(&self) -> Result<IntegrationQueue, ReviewError> {
+        self.integration_queue_in(&self.lane_places().await?).await
+    }
+
+    /// [`ReviewService::integration_queue`] for a caller that has read the lanes as `lanes`, so one request computes them once.
+    pub(super) async fn integration_queue_in(
+        &self,
+        lanes: &[LanePlace],
+    ) -> Result<IntegrationQueue, ReviewError> {
         let now = self.clock.now();
-        let holds = self.batch_holds().await?;
+        let holds = self.batch_holds_in(lanes).await?;
         let (turns, standings) = self
             .automatic_turns(&holds, &HashSet::new(), &HashSet::new(), false)
             .await?;
@@ -329,8 +338,7 @@ impl ReviewService {
         .into_iter()
         .collect();
         let lane_of = |proposal: ProposalId| {
-            holds
-                .lanes
+            lanes
                 .iter()
                 .find(|place| place.proposal == proposal && place.held())
         };

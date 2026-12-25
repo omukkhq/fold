@@ -45,6 +45,8 @@ import {
   listOmpModels,
   listWorkerQuestions,
   listWorkers,
+  type WorkerList,
+  type WorkerProcess,
 } from "./workers";
 import { getWorkspace } from "./workspaces";
 
@@ -294,6 +296,31 @@ export const workersQuery = (slug: string) =>
   queryOptions({
     queryKey: keys.workers(slug),
     queryFn: ({ signal }) => listWorkers(slug, signal),
+    staleTime: Infinity,
+  });
+
+/** The part of the workers answer that only the areas, a start of a worker and the settings of the project change. */
+export type AreaList = Pick<
+  WorkerList,
+  "areas" | "main_label" | "main_supervised"
+> & {
+  /** The area of each worker. */
+  workers: Pick<WorkerProcess, "name" | "area">[];
+};
+
+/** Who leads which area, for the screens that show nothing else of the workers: under its own key, the turns of the workers do not read it again. */
+export const areasQuery = (slug: string) =>
+  queryOptions({
+    queryKey: keys.areas(slug),
+    queryFn: async ({ signal }): Promise<AreaList> => {
+      const list = await listWorkers(slug, signal);
+      return {
+        areas: list.areas,
+        main_label: list.main_label,
+        main_supervised: list.main_supervised,
+        workers: list.workers.map(({ name, area }) => ({ name, area })),
+      };
+    },
     staleTime: Infinity,
   });
 

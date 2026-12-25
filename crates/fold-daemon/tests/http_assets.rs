@@ -251,9 +251,9 @@ async fn a_directory_is_not_a_file() {
     assert_eq!(text(site.get("/assets").await).await, INDEX);
 }
 
-#[tokio::test]
-async fn the_embedded_source_serves_the_folder_it_was_built_from() {
-    let dir = TempDir::new().unwrap();
+/// A daemon that serves the web build compiled into the binary.
+#[cfg(test)]
+async fn embedded(dir: &TempDir) -> RunningDaemon {
     let config = DaemonConfig {
         listen: "127.0.0.1:0".parse().unwrap(),
         socket: dir.path().join("run").join("fold.sock"),
@@ -262,9 +262,15 @@ async fn the_embedded_source_serves_the_folder_it_was_built_from() {
         web_dir: None,
         session_lifetime: fold_daemon::services::projects::DEFAULT_SESSION_LIFETIME,
     };
-    let daemon = Daemon::start(config, Arc::new(ManualClock::new()))
+    Daemon::start(config, Arc::new(ManualClock::new()))
         .await
-        .unwrap();
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_embedded_source_serves_the_folder_it_was_built_from() {
+    let dir = TempDir::new().unwrap();
+    let daemon = embedded(&dir).await;
     let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist/index.html");
     let response = router(daemon.state().clone())
         .oneshot(Request::get("/board").body(Body::empty()).unwrap())
@@ -276,5 +282,94 @@ async fn the_embedded_source_serves_the_folder_it_was_built_from() {
             assert_eq!(text(response).await, index);
         }
         Err(_) => assert_eq!(response.status(), StatusCode::NOT_FOUND),
+    }
+}
+
+#[tokio::test]
+async fn a_text_asset_is_compressed_for_a_client_that_takes_gzip_and_a_font_is_not() {
+    let script = "console.log('fold');\n".repeat(500);
+    let site = Site::new(&[
+        ("index.html", INDEX),
+        ("assets/app-1.js", &script),
+        ("assets/face-1.woff2", &script),
+    ])
+    .await;
+    let router = crate::common::signed_in_router(site.daemon.state(), "ana").await;
+    let get = async |uri: &str, accept: &str, etag: Option<&str>| {
+        let mut request = Request::get(uri).header(header::ACCEPT_ENCODING, accept);
+        if let Some(etag) = etag {
+            request = request.header(header::IF_NONE_MATCH, etag);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        router.clone().oneshot(request).await.unwrap()
+    };
+
+    let plain = site.get("/assets/app-1.js").await;
+    assert!(!plain.headers().contains_key(header::CONTENT_ENCODING));
+    assert_eq!(header_of(&plain, header::VARY), "accept-encoding");
+    let strong = header_of(&plain, header::ETAG).to_owned();
+    assert!(!strong.starts_with("W/"), "{strong}");
+    assert_eq!(text(plain).await, script);
+
+    let packed = get("/assets/app-1.js", "gzip, deflate", None).await;
+    assert_eq!(header_of(&packed, header::CONTENT_ENCODING), "gzip");
+    assert_eq!(header_of(&packed, header::VARY), "accept-encoding");
+    assert_eq!(
+        header_of(&packed, header::CONTENT_TYPE),
+        "text/javascript; charset=utf-8"
+    );
+    // The two forms have different bytes, so they cannot share a strong tag.
+    let weak = header_of(&packed, header::ETAG).to_owned();
+    assert!(weak.starts_with("W/"), "{weak}");
+    let bytes = packed.into_body().collect().await.unwrap().to_bytes();
+    assert!(bytes.len() < script.len() / 2);
+    let mut unpacked = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut unpacked)
+        .unwrap();
+    assert_eq!(unpacked, script);
+
+    for (accept, etag) in [("gzip", &strong), ("gzip", &weak), ("identity", &weak)] {
+        let response = get("/assets/app-1.js", accept, Some(etag)).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_MODIFIED,
+            "{accept} {etag}"
+        );
+        assert_eq!(header_of(&response, header::VARY), "accept-encoding");
+        assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+    }
+
+    let font = get("/assets/face-1.woff2", "gzip", None).await;
+    assert!(!font.headers().contains_key(header::CONTENT_ENCODING));
+    assert!(!font.headers().contains_key(header::VARY));
+    assert_eq!(text(font).await, script);
+}
+
+/// The built entry script comes from the embedded source, which compresses a file once and keeps the bytes. A tree without a web build has none to serve.
+#[tokio::test]
+async fn the_embedded_entry_script_is_the_same_after_decompression() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist/assets");
+    let Ok(files) = std::fs::read_dir(&assets) else {
+        return;
+    };
+    let entry = files
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .find(|name| name.starts_with("index-") && name.ends_with(".js"))
+        .unwrap();
+    let dir = TempDir::new().unwrap();
+    let daemon = embedded(&dir).await;
+    let router = router(daemon.state().clone());
+    for _ in 0..2 {
+        let request = Request::get(format!("/assets/{entry}"))
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(header_of(&response, header::CONTENT_ENCODING), "gzip");
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let mut unpacked = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut unpacked)
+            .unwrap();
+        assert!(unpacked == std::fs::read(assets.join(&entry)).unwrap());
     }
 }
