@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fold_core::events::types;
-use fold_core::tasks::evidence::{self, Latest, Progress, Stage, Verdict, WorkRow};
+use fold_core::tasks::evidence::{self, Latest, Progress, Stage, Verdict, Waits, WorkRow};
 use fold_core::tasks::goals::{ProofKind, check_request_key};
 use fold_core::{
     Actor, AddressedAs, CheckRunId, EventActor, FoldError, GoalId, MessageBody, MessageId,
@@ -186,13 +186,36 @@ fn stale() -> FoldError {
     .with_hint("read the current evidence and tested revision, then verify the affected work again")
 }
 
-fn blocked() -> FoldError {
+/// Names what holds the criterion back; the message shows the first few ids and the details hold them all.
+fn blocked(waits: &Waits) -> FoldError {
+    const SHOWN: usize = 5;
+    let tasks: Vec<String> = waits.tasks.iter().map(ToString::to_string).collect();
+    let unplanned: Vec<String> = waits.unplanned.iter().map(ToString::to_string).collect();
+    let mut causes = Vec::new();
+    if !tasks.is_empty() {
+        let more = match tasks.len().saturating_sub(SHOWN) {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        let shown = &tasks[..tasks.len().min(SHOWN)];
+        causes.push(format!("unfinished tasks {}{more}", shown.join(", ")));
+    }
+    if !unplanned.is_empty() {
+        causes.push(format!(
+            "milestones without planned work {}",
+            unplanned.join(", ")
+        ));
+    }
     FoldError::new(
         codes::GOAL_EVIDENCE_BLOCKED,
-        "the work for this criterion is not complete",
+        format!(
+            "the work for this criterion is not complete: {}",
+            causes.join("; ")
+        ),
     )
+    .with_details([("tasks", json!(tasks)), ("unplanned", json!(unplanned))])
     .with_hint(
-        "inspect the criterion's milestones and complete the outstanding tasks before verification",
+        "finish or archive the tasks in details.tasks and plan the milestones in details.unplanned, then link the evidence again",
     )
 }
 
@@ -329,7 +352,7 @@ impl LinkEvidence {
             }
             EvidenceSource::Human { revision, passed } if kind == ProofKind::Human => {
                 if !criterion.ready {
-                    return Err(blocked().into());
+                    return Err(blocked(&criterion.waits).into());
                 }
                 if *revision != head {
                     return Err(stale().into());
@@ -368,7 +391,7 @@ impl LinkEvidence {
             .into());
         }
         if !criterion.ready && source.passed {
-            return Err(blocked().into());
+            return Err(blocked(&criterion.waits).into());
         }
         if row.origin.is_some()
             && status.work.iter().any(|work| {
