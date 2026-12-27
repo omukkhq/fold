@@ -25,11 +25,14 @@ use crate::services::random_secret;
 /// The folder below the daemon's data folder that holds each project's copies of main, one subfolder per project slug, outside every project folder, so tools that search parent folders, such as Node's module lookup or Git, never find the project's own files.
 pub const MAIN_COPIES_DIR: &str = "main-copies";
 
-/// How long a copy of main lives: a create and a project open remove the copies made longer ago than this.
+/// How long a copy of main lives: a create, a project open and the daily collection remove the copies made longer ago than this, each after the copy's `[preview]` `down` ran.
 pub const MAIN_COPY_LIFETIME_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The ending of the file beside a copy that holds its creation time in UTC milliseconds.
 const CREATED_SUFFIX: &str = ".created";
+
+/// The ending of the file beside a copy that says its `[preview]` `down` was tried, so an expired copy may go: a preview stack that still runs in a removed folder can never be stopped by its own command again.
+const STOPPED_SUFFIX: &str = ".stopped";
 
 /// The beginnings of the names of the folders that a make uses before the copy has its name: the staging folder and the capabilities probe.
 const STAGING_PREFIX: &str = ".new-";
@@ -42,6 +45,8 @@ static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub struct MainCopies {
     dir: OnceLock<PathBuf>,
     lock: Arc<tokio::sync::Mutex<()>>,
+    /// Held while the `[preview]` `down` of the expired copies runs, apart from `lock`, so a create or a removal never waits for a stack to stop.
+    stops: tokio::sync::Mutex<()>,
 }
 
 impl MainCopies {
@@ -60,7 +65,7 @@ impl MainCopies {
         })
     }
 
-    /// Removes the copies made longer ago than [`MAIN_COPY_LIFETIME_MS`] before `now`, and what a make that stopped part way left, when the daemon opens the project. The open starts it in its own task, because the removal of a copy that holds a stack's installed dependencies can take long and the open holds the lock of every project's open. A failure is logged by copy name.
+    /// Removes the copies made longer ago than [`MAIN_COPY_LIFETIME_MS`] before `now` whose `[preview]` `down` was tried, and what a make that stopped part way left. The open starts it in its own task, because the removal of a copy that holds a stack's installed dependencies can take long and the open holds the lock of every project's open. A failure is logged by copy name.
     pub async fn sweep(self: Arc<Self>, store: Store, now: Timestamp) {
         let Ok(dir) = self.dir() else {
             return;
@@ -229,6 +234,44 @@ impl WorkspaceService {
         .await?;
         tracing::info!(copy = %name, "a copy of main was removed");
         Ok(())
+    }
+
+    /// The expired copies of main whose `[preview]` `down` was not tried yet, each with its folder, for the stop that comes before their removal. Empty when the daemon keeps no copies for the project.
+    pub(crate) async fn copies_awaiting_stop(
+        &self,
+    ) -> Result<Vec<(MainCopyName, PathBuf)>, WorkspaceError> {
+        let Ok(dir) = self.main_copies.dir() else {
+            return Ok(Vec::new());
+        };
+        let now = self.clock.now();
+        let files = CopyFiles::read(dir).await?;
+        Ok(files
+            .awaiting_stop(now)
+            .into_iter()
+            .map(|copy| (copy, files.dir.join(copy.to_string())))
+            .collect())
+    }
+
+    /// The lock that one stop of the expired copies holds at a time.
+    pub(crate) fn main_copy_stops(&self) -> &tokio::sync::Mutex<()> {
+        &self.main_copies.stops
+    }
+
+    /// Records that the `[preview]` `down` of `copy` was tried, whatever its outcome, so the next sweep removes the copy once it expired.
+    pub(crate) async fn mark_copy_stopped(&self, copy: MainCopyName) -> Result<(), WorkspaceError> {
+        let dir = self.main_copies.dir()?;
+        blocking(move || {
+            fs::write(stopped_path(&dir, copy), b"").map_err(io_error)?;
+            sync_dir(&dir).map_err(io_error)
+        })
+        .await
+    }
+
+    /// Removes the expired copies of main whose stop was tried, and what a stopped make left; the daemon's open and the daily collection call it after the stop.
+    pub(crate) async fn sweep_main_copies(&self) {
+        Arc::clone(&self.main_copies)
+            .sweep(self.store.clone(), self.clock.now())
+            .await;
     }
 
     async fn check_main_copy_actor(&self, actor: &Actor) -> Result<(), WorkspaceError> {
@@ -468,6 +511,10 @@ fn created_path(dir: &Path, name: MainCopyName) -> PathBuf {
     dir.join(format!("{name}{CREATED_SUFFIX}"))
 }
 
+fn stopped_path(dir: &Path, name: MainCopyName) -> PathBuf {
+    dir.join(format!("{name}{STOPPED_SUFFIX}"))
+}
+
 /// Removes the copy `name` and then its creation time. Blocking; the caller holds the project's lock of the copies.
 fn remove(dir: &Path, name: MainCopyName) -> Result<(), FoldError> {
     let path = dir.join(name.to_string());
@@ -484,7 +531,7 @@ fn remove(dir: &Path, name: MainCopyName) -> Result<(), FoldError> {
     sync_dir(dir).map_err(io_error)
 }
 
-/// Removes the folder of the copy `name`, then its creation time; on a failure, the path that failed with its error.
+/// Removes the folder of the copy `name`, then its creation time and its stop record; on a failure, the path that failed with its error.
 fn remove_copy(dir: &Path, name: MainCopyName) -> Result<(), (PathBuf, io::Error)> {
     let path = dir.join(name.to_string());
     match fs::remove_dir_all(&path) {
@@ -492,12 +539,14 @@ fn remove_copy(dir: &Path, name: MainCopyName) -> Result<(), (PathBuf, io::Error
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err((path, error)),
     }
-    let record = created_path(dir, name);
-    match fs::remove_file(&record) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err((record, error)),
+    for record in [created_path(dir, name), stopped_path(dir, name)] {
+        match fs::remove_file(&record) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err((record, error)),
+        }
     }
+    Ok(())
 }
 
 /// The same scan drives allocation and cleanup. Even a lone marker or a folder due for
@@ -533,6 +582,9 @@ impl CopyFiles {
                 files.partial.push(entry.path());
                 continue;
             }
+            if name.ends_with(STOPPED_SUFFIX) {
+                continue;
+            }
             let name = name.strip_suffix(CREATED_SUFFIX).unwrap_or(name);
             if let Ok(copy) = name.parse::<MainCopyName>() {
                 let max = files.observed.entry(copy.revision).or_default();
@@ -543,6 +595,21 @@ impl CopyFiles {
         Ok(files)
     }
 
+    /// The expired copies whose folder is there and whose `[preview]` `down` was not tried yet.
+    fn awaiting_stop(&self, now: Timestamp) -> Vec<MainCopyName> {
+        self.copies
+            .iter()
+            .copied()
+            .filter(|&copy| expired(&created_path(&self.dir, copy), now) && self.awaits_stop(copy))
+            .collect()
+    }
+
+    /// Whether the folder of `copy` is there without a stop record, so its preview may still run.
+    fn awaits_stop(&self, copy: MainCopyName) -> bool {
+        fs::symlink_metadata(self.dir.join(copy.to_string())).is_ok()
+            && fs::symlink_metadata(stopped_path(&self.dir, copy)).is_err()
+    }
+
     fn sweep(&self, now: Timestamp) {
         for path in &self.partial {
             if let Err(error) = fs::remove_dir_all(path) {
@@ -550,7 +617,7 @@ impl CopyFiles {
             }
         }
         for &copy in &self.copies {
-            if !expired(&created_path(&self.dir, copy), now) {
+            if !expired(&created_path(&self.dir, copy), now) || self.awaits_stop(copy) {
                 continue;
             }
             match remove_copy(&self.dir, copy) {
@@ -597,6 +664,10 @@ mod tests {
         fs::write(path.join("r812-12.created"), "unreadable").unwrap();
         fs::create_dir(path.join("r813-6")).unwrap();
         fs::write(path.join("r812-40.created.created"), "1").unwrap();
+        fs::write(path.join("r812-8.stopped"), "").unwrap();
+        fs::write(path.join("r813-6.stopped"), "").unwrap();
+        // An expired copy whose preview was not stopped yet waits for the stop.
+        fs::create_dir(path.join("r814-1")).unwrap();
         let files = CopyFiles::scan(path.to_path_buf()).unwrap();
         files.sweep(Timestamp::from_millis(1).unwrap());
         assert_eq!(files.observed[&"r812".parse::<RevisionId>().unwrap()], 12);
@@ -605,6 +676,8 @@ mod tests {
         assert!(!path.join("r812-12.created").exists());
         assert!(!path.join("r813-6").exists());
         assert!(path.join("r812-40.created.created").exists());
+        assert!(!path.join("r812-8.stopped").exists());
+        assert!(path.join("r814-1").exists());
     }
 
     #[test]

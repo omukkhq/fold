@@ -1106,9 +1106,12 @@ impl Projects {
             }
             if let Some(dir) = &self.main_copies {
                 handle.main_copies.keep_in(dir.join(&row.slug));
-                tokio::spawn(
-                    Arc::clone(&handle.main_copies).sweep(handle.store.clone(), handle.clock.now()),
-                );
+                let stops = handle.cancel_reviews();
+                let copies = WorkspaceService::for_project(handle);
+                tokio::spawn(async move {
+                    stops.stop_expired_previews().await;
+                    copies.sweep_main_copies().await;
+                });
             }
             if let Err(error) = handle.agents().restore_push_targets().await {
                 tracing::error!(project = %row.slug, code = code_of(&error), "could not restore the kept inbox sockets");

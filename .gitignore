@@ -1,5 +1,6 @@
 # fold build output and dev projects
 /target
+/target.removing-*
 /dist
 /.dev
 /web/node_modules

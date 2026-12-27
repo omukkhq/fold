@@ -49,13 +49,13 @@ The project folder follows main. With [Git enabled](git.md), each integration al
 
 Finishing the tasks does not finish the feature. The main agent runs a headless Playwright script against a local preview in a separate copy of main. For an issue tracker, that might mean creating an issue, closing it, and reloading the list. The feature reaches **Done** only after a pass.
 
-The `[preview]` section of `fold-checks.toml` tells the agent how to start, seed, and stop the preview. The daemon stores these instructions but does not execute them.
+The `[preview]` section of `fold-checks.toml` tells the agent how to start, seed, and stop the preview. fold runs only `down`, in a copy of main older than a day, before it removes that copy.
 
 ```toml
 [preview]
 up = "docker compose up -d"
 seed = "make seed"
-down = "docker compose down"
+down = "docker compose down -v --remove-orphans"
 url = "http://localhost:8080"
 ```
 

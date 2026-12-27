@@ -15,6 +15,7 @@ use fold_store::{StoreError, WriteTx, agents, workspaces};
 use serde_json::json;
 
 use super::dependencies::refusal;
+use super::evidence::settle_changed;
 use super::{TaskError, TaskService, TaskView, recompute, task_not_found};
 use crate::services::events::EventBuffer;
 use crate::services::workspaces::{self as workspace_service, ArchiveReason};
@@ -142,6 +143,7 @@ async fn delete_in_tx(
         .data(json!({"number": id.number(), "title": row.title.as_str()}))?;
     buffer.append(tx, &event, now).await?;
     buffer.extend(recompute(tx, &seeds, now).await?.events);
+    settle_changed(tx, buffer, &[id], now).await?;
     Ok(())
 }
 
@@ -211,6 +213,7 @@ async fn archive_in_tx(
     let event = NewEvent::new(types::TASK_ARCHIVED, actor.clone())?.task(id);
     buffer.append(tx, &event, now).await?;
     buffer.extend(recompute(tx, &seeds, now).await?.events);
+    settle_changed(tx, buffer, &[id], now).await?;
     Ok(Archive::Done(workspace.map(|live| live.id)))
 }
 

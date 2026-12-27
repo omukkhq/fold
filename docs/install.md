@@ -20,7 +20,7 @@ The installer puts `fld` in `~/.local/bin`. If your shell cannot find `fld`, add
 Set `FOLD_INSTALL_DIR` to choose a different folder or `FOLD_VERSION` to pin a release. Pass these settings to `sh`, for example:
 
 ```bash
-curl -fsSL https://omukk.dev/fold/install.sh | FOLD_VERSION=v0.15.0 sh
+curl -fsSL https://omukk.dev/fold/install.sh | FOLD_VERSION=v0.15.1 sh
 ```
 
 You can also download a [release](https://github.com/omukkhq/fold/releases) or [build from source](../CONTRIBUTING.md#build-from-source).

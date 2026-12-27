@@ -152,6 +152,8 @@ fold takes a final checkpoint of tracked task files it has not recorded. **This 
 
 fold runs any pending `[cleanup]` from the workspace's `fold-checks.toml` before removal. A failed cleanup does not prevent removal. `fld gc` retries failures from **Needs you** in the workspace if it exists, otherwise in fold's check folder. A successful retry clears the item.
 
+fold also runs the `[preview]` `down` command from `fold-checks.toml` in each copy of main older than a day before it removes that copy.
+
 ## Preview host routes
 
 `fld account preview` compares settings offline. It does not start the daemon, read credentials, sign in, switch accounts, or run a model. A missing account is unavailable. An unverified account does not prove sign-in or remaining quota.

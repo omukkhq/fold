@@ -19,6 +19,18 @@ pub struct WorkRow {
     pub status: Option<TaskStatus>,
 }
 
+impl WorkRow {
+    /// An archived or deleted task has no work left that anyone could finish, so it never holds a criterion back.
+    fn outstanding(&self) -> bool {
+        self.status.is_some() && !(self.complete && self.completion.is_some())
+    }
+
+    /// A milestone needs one own task that is on the board or was completed before it was archived: without it, archiving every task would leave nothing outstanding and nothing done.
+    fn plans_milestone(&self) -> bool {
+        self.owned && (self.status.is_some() || self.completion.is_some())
+    }
+}
+
 /// How many of a milestone's own tasks stand in each board column. A count of work, never a share of an outcome: only the criteria tell how far the milestone is. Each owned task that is not archived counts once; `blocked` holds the Backlog column, the unstarted tasks that wait for an unfinished prerequisite; a started task that waits for a new prerequisite stays in its own column, as on the board. A prerequisite owned elsewhere counts only in its own milestone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkCounts {
@@ -80,6 +92,25 @@ pub struct Criterion {
     pub scope: String,
     pub revision: Option<RevisionId>,
     pub owners: BTreeSet<MilestoneId>,
+    pub waits: Waits,
+}
+
+/// What keeps a criterion from being ready: the unfinished tasks, also those of prerequisite milestones, and the milestones that have no work planned.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Waits {
+    pub tasks: BTreeSet<TaskId>,
+    pub unplanned: BTreeSet<MilestoneId>,
+}
+
+impl Waits {
+    fn is_empty(&self) -> bool {
+        self.tasks.is_empty() && self.unplanned.is_empty()
+    }
+
+    fn include(&mut self, other: &Self) {
+        self.tasks.extend(&other.tasks);
+        self.unplanned.extend(&other.unplanned);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +168,8 @@ struct Scope {
     tasks: Vec<TaskId>,
     work: WorkCounts,
     revision: Option<RevisionId>,
-    complete: bool,
+    planned: bool,
+    waits: Waits,
     hash: blake3::Hasher,
 }
 
@@ -158,10 +190,7 @@ pub fn evaluate(
     let mut links = BTreeMap::<&str, BTreeSet<MilestoneId>>::new();
     for milestone in &draft.milestones {
         let id = ids[&milestone.key];
-        let mut scope = Scope {
-            complete: true,
-            ..Scope::default()
-        };
+        let mut scope = Scope::default();
         scope.hash.update(&id.number().to_le_bytes());
         scopes.insert(id, scope);
         for key in &milestone.criteria {
@@ -178,7 +207,10 @@ pub fn evaluate(
                 scope.work.add(status);
             }
         }
-        scope.complete &= row.complete && row.completion.is_some();
+        scope.planned |= row.plans_milestone();
+        if row.outstanding() {
+            scope.waits.tasks.insert(row.task);
+        }
         scope.revision = scope.revision.max(row.revision);
         scope.hash.update(&row.task.number().to_le_bytes());
         scope
@@ -192,10 +224,12 @@ pub fn evaluate(
     for m in checked.prerequisites_first() {
         let id = ids[&m.key];
         let mut scope = scopes.remove(&id).ok_or_else(missing_milestone)?;
-        scope.complete &= !scope.tasks.is_empty();
+        if !scope.planned {
+            scope.waits.unplanned.insert(id);
+        }
         for key in &m.needs {
             let needed = &scopes[&ids[key]];
-            scope.complete &= needed.complete;
+            scope.waits.include(&needed.waits);
             scope.revision = scope.revision.max(needed.revision);
             scope.hash.update(needed.hash.finalize().as_bytes());
         }
@@ -209,20 +243,24 @@ pub fn evaluate(
         let owners = linked.unwrap_or_else(|| scopes.keys().copied().collect());
         let mut hash = blake3::Hasher::new_derive_key("fold criterion scope v1");
         let mut revision = None;
-        let mut complete = true;
+        let mut waits = Waits::default();
         let mut planned = false;
         for owner in &owners {
             let scope = &scopes[owner];
             // A shared criterion can prove the first milestone before later work is planned.
             // Publishing another linked plan changes the scope and requires fresh evidence.
-            if !global && scope.tasks.is_empty() {
+            if !global && !scope.planned {
                 continue;
             }
-            planned |= !scope.tasks.is_empty();
-            complete &= scope.complete;
+            planned |= scope.planned;
+            waits.include(&scope.waits);
             revision = revision.max(scope.revision);
             hash.update(scope.hash.finalize().as_bytes());
         }
+        if !planned {
+            waits.unplanned.extend(&owners);
+        }
+        let ready = waits.is_empty() && planned;
         let scope = hash.finalize().to_hex().to_string();
         let state = match latest.get(criterion.key.as_str()) {
             None => Verdict::Missing,
@@ -230,10 +268,7 @@ pub fn evaluate(
                 row.verdict
             }
             Some(row)
-                if !complete
-                    || !planned
-                    || scope != row.scope
-                    || revision.is_some_and(|r| r > row.revision) =>
+                if !ready || scope != row.scope || revision.is_some_and(|r| r > row.revision) =>
             {
                 Verdict::Stale
             }
@@ -246,8 +281,9 @@ pub fn evaluate(
                 state,
                 scope,
                 owners,
-                ready: active && complete && planned,
+                ready: active && ready,
                 revision,
+                waits,
             },
         );
     }
@@ -279,9 +315,9 @@ pub fn evaluate(
             .any(|k| milestones[&ids[k]].stage != Stage::Verified)
         {
             Stage::Blocked
-        } else if scope.tasks.is_empty() {
+        } else if !scope.planned {
             Stage::NeedsPlan
-        } else if !scope.complete {
+        } else if !scope.waits.is_empty() {
             Stage::Working
         } else if !missing.is_empty() {
             Stage::Verifying
@@ -418,6 +454,78 @@ mod tests {
         let after = evaluate(&draft, &ids, &rows, &facts, true).unwrap();
         assert_eq!(after.criteria["C1"].state, Verdict::Stale);
         assert!(!after.achieved);
+    }
+
+    fn two_milestones() -> (GoalDraft, BTreeMap<String, MilestoneId>) {
+        let ids = BTreeMap::from([
+            ("first".into(), work(1).milestone),
+            ("second".into(), work(2).milestone),
+        ]);
+        (draft(), ids)
+    }
+
+    #[test]
+    fn a_retired_task_holds_nothing_back_while_open_work_does() {
+        let (draft, ids) = two_milestones();
+        let first = ids["first"];
+        let own = |number: u32, status: Option<TaskStatus>| WorkRow {
+            milestone: first,
+            complete: status == Some(TaskStatus::Done),
+            completion: (status == Some(TaskStatus::Done)).then_some(i64::from(number)),
+            status,
+            ..work(number)
+        };
+        let mut rows = vec![
+            own(1, Some(TaskStatus::Done)),
+            own(3, None),
+            own(4, Some(TaskStatus::Todo)),
+        ];
+        let open = evaluate(&draft, &ids, &rows, &BTreeMap::new(), true).unwrap();
+        assert!(!open.criteria["C1"].ready);
+        assert_eq!(open.criteria["C1"].waits.tasks, [rows[2].task].into());
+        assert!(open.criteria["C1"].waits.unplanned.is_empty());
+        assert_eq!(open.milestones[&first].stage, Stage::Working);
+
+        rows[2].status = None;
+        let settled = evaluate(&draft, &ids, &rows, &BTreeMap::new(), true).unwrap();
+        assert!(settled.criteria["C1"].ready);
+        assert_eq!(settled.criteria["C1"].waits, Waits::default());
+        assert_eq!(settled.milestones[&first].stage, Stage::Verifying);
+        assert_eq!(settled.milestones[&first].tasks.len(), 3);
+    }
+
+    #[test]
+    fn a_milestone_whose_tasks_all_retired_unfinished_needs_a_plan() {
+        let (draft, ids) = two_milestones();
+        let first = ids["first"];
+        let mut row = WorkRow {
+            complete: false,
+            completion: None,
+            status: None,
+            ..work(1)
+        };
+        let empty = evaluate(&draft, &ids, &[row.clone()], &BTreeMap::new(), true).unwrap();
+        assert!(!empty.criteria["C1"].ready);
+        assert_eq!(empty.criteria["C1"].waits.unplanned, [first].into());
+        assert_eq!(empty.milestones[&first].stage, Stage::NeedsPlan);
+
+        row.completion = Some(1);
+        let delivered = evaluate(&draft, &ids, &[row], &BTreeMap::new(), true).unwrap();
+        assert!(delivered.criteria["C1"].ready);
+        assert_eq!(delivered.milestones[&first].stage, Stage::Verifying);
+    }
+
+    #[test]
+    fn a_criterion_waits_for_the_open_tasks_of_a_prerequisite_milestone() {
+        let (mut draft, ids) = two_milestones();
+        draft.milestones[0].criteria = vec!["C1".into()];
+        draft.milestones[1].criteria.clear();
+        let mut rows = [work(1), work(2)];
+        rows[0].complete = false;
+        rows[0].completion = None;
+        rows[0].status = Some(TaskStatus::Review);
+        let progress = evaluate(&draft, &ids, &rows, &BTreeMap::new(), true).unwrap();
+        assert_eq!(progress.criteria["C1"].waits.tasks, [rows[0].task].into());
     }
 
     #[test]

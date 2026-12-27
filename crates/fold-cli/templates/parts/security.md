@@ -52,6 +52,8 @@ The test: can you state the concrete damage in one sentence? If you cannot, the 
 
 **Processes and the supply chain.** Look for commands built from input, a child process that inherits the full environment, and dependency, build, CI and release steps that run input from outside the project. Ask: whose code runs here, and with which secrets?
 
+**Exposed services.** Look for a container, compose file or dev server that publishes a port on every network, such as `5432:5432` or `0.0.0.0`, with a default or empty password. Bind it to `127.0.0.1:HOST:CONTAINER`. Ask: who on the network can reach this port?
+
 **Availability.** Look for unbounded input, loops and queues. Judge them by the bound in the code, never by a load test against a live shared service. Ask: what limits this, and where is that limit enforced?
 
 **Text that models and agents read.** For a product with models or tools, a prompt is not a boundary. Message text, tool text, file text and model output are untrusted input. An approval binds the exact action and its arguments, delegated work gets the least authority that does the job, and each memory or retrieval source has writers whose trust you must check. Ask: who wrote this text, and what can it make the model do?

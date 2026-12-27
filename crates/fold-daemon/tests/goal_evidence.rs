@@ -430,6 +430,75 @@ async fn completing_more_work_does_not_restore_old_scope_or_carry_proof_to_a_rep
     h.stop().await;
 }
 
+/// Archiving or deleting the last open task leaves nothing to finish, so the proof is due at once, and the refusal before it names the tasks that hold it back.
+#[tokio::test]
+async fn an_archived_or_deleted_task_holds_no_criterion_back() {
+    let mut h = Harness::start().await;
+    h.connect_tagged(MAIN, &["main"]).await;
+    activate(&h, 1, outline("human")).await;
+    let tasks: Vec<_> = ["label", "tooltip", "icon"]
+        .iter()
+        .map(|key| json!({"key":key, "kind":"human", "title":format!("Set the {key}"), "description":"Configure the offline indicator."}))
+        .collect();
+    h.call(
+        MAIN,
+        "create_task_plan",
+        plan("indicator", "MS-1", 0, json!(tasks)),
+    )
+    .await;
+    h.call(MAIN, "complete_task", json!({"id":"T-1"})).await;
+
+    let early = attestation(
+        &progress(&h).await,
+        "early",
+        true,
+        "The label reads Pending.",
+    );
+    let (status, error) = evidence(&h, "status", &early, HUMAN).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert_eq!(error["error"]["code"], codes::GOAL_EVIDENCE_BLOCKED);
+    assert_eq!(error["error"]["details"]["tasks"], json!(["T-2", "T-3"]));
+    assert_eq!(error["error"]["details"]["unplanned"], json!([]));
+
+    h.call(MAIN, "archive_task", json!({"id":"T-2"})).await;
+    assert_eq!(progress(&h).await["criteria"][0]["ready"], false);
+    h.call(MAIN, "delete_task", json!({"id":"T-3"})).await;
+    let due = progress(&h).await;
+    assert_eq!(due["criteria"][0]["ready"], true);
+    assert_eq!(due["milestones"][0]["state"], "verifying");
+    assert_eq!(due["health"], "needs_verification");
+
+    let proof = attestation(&due, "proof", true, "The label reads Pending.");
+    let verified = record(&h, &proof).await;
+    assert_eq!(verified["criteria"][0]["state"], "passed");
+    assert_eq!(verified["milestones"][0]["state"], "verified");
+    h.stop().await;
+}
+
+/// Removing the last open task tells main that a check or flow result is due, since no other change follows to tell it.
+#[tokio::test]
+async fn removing_the_last_open_task_asks_for_the_proof() {
+    for removal in ["archive_task", "delete_task"] {
+        let mut h = Harness::start().await;
+        h.connect_tagged(MAIN, &["main"]).await;
+        activate(&h, 1, outline("flow")).await;
+        publish_human_task(&h, "label", 0).await;
+        publish_human_task(&h, "tooltip", 1).await;
+        h.call(MAIN, "complete_task", json!({"id":"T-1"})).await;
+        let asked = async || {
+            h.events()
+                .await
+                .iter()
+                .filter(|e| e.kind == "goal.verification_needed")
+                .count()
+        };
+        assert_eq!(asked().await, 0, "{removal}");
+        h.call(MAIN, removal, json!({"id":"T-2"})).await;
+        assert_eq!(asked().await, 1, "{removal}");
+        h.stop().await;
+    }
+}
+
 /// Each owned task counts once in the column of its cached status, beside the criteria and never as a share: a task that waits for a prerequisite is blocked, and an archived task leaves the counts.
 #[tokio::test]
 async fn milestone_work_counts_the_own_tasks_by_column_beside_the_criteria() {
