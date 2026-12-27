@@ -1,58 +1,33 @@
 # Install and set up fold
 
+Already installed? [Open a project](#open-a-project), [update fold](#update-fold), or [uninstall fold](#uninstall-fold).
+
 ## Install fold
 
-fold uses your installed Claude Code. Before you start, sign in to Claude Code version **2.1.299 or newer**. To use Git with a project, also install Git **2.36 or newer**. See the [Claude Code installation guide](https://code.claude.com/docs/en/overview#get-started).
+Before you start:
 
-Install fold on **Linux AMD64 (x86_64)**, **Linux ARM64 (aarch64)**, or **macOS 13 or newer with Apple silicon (ARM64)**. The Linux binaries are static and run on any distribution.
+- Use Linux on x86_64 (AMD64) or ARM64 (aarch64), or macOS 13 or later on Apple silicon. The static Linux binaries work across distributions.
+- Install [Claude Code](https://code.claude.com/docs/en/overview#get-started) 2.1.299 or later and sign in.
+- For Git projects, install Git 2.36 or later.
 
 ```bash
 curl -fsSL https://omukk.dev/fold/install.sh | sh
+fld --version
 ```
 
-The script installs `fld` into `~/.local/bin`. Run it again to update fold, then run `fld restart` so a running daemon uses the new version. When an update changes fold's skills, each agent that still holds the older skill is told on its next turn to load it again, and the **Agents** screen marks such a worker **older fold** until then. To choose another folder or a specific release, set `FOLD_INSTALL_DIR` or `FOLD_VERSION`, for example `FOLD_VERSION=v0.15.0`.
+The installer puts `fld` in `~/.local/bin`. If your shell cannot find `fld`, add that folder to your `PATH`. The binary includes the web app.
 
-To uninstall fold, run:
+Set `FOLD_INSTALL_DIR` to choose a different folder or `FOLD_VERSION` to pin a release. Pass these settings to `sh`, for example:
 
 ```bash
-curl -fsSL https://omukk.dev/fold/install.sh | sh -s -- --uninstall
+curl -fsSL https://omukk.dev/fold/install.sh | FOLD_VERSION=v0.15.0 sh
 ```
 
-On a terminal, the script asks before it removes each part: `fld` with the daemon's service, fold's entries in your Claude Code configuration, and fold's settings and data. Without a terminal, it removes only `fld` and the service. Each project's `.fold` folder stays. The script looks for `fld` in `~/.local/bin`, then on your `PATH`. If you installed it into another folder, set `FOLD_INSTALL_DIR` for the uninstaller too, for example `curl -fsSL https://omukk.dev/fold/install.sh | FOLD_INSTALL_DIR=/opt/fold/bin sh -s -- --uninstall`.
-
-Check [Releases](https://github.com/omukkhq/fold/releases) for published binaries. You can also [build fold from source](../CONTRIBUTING.md#build-from-source).
-
-The `fld` binary includes the web application.
-
-## What fold uses
-
-One daemon serves all your projects. These are the values of fold 0.15.0 for x86_64 Linux on a 32-core computer, with a copy of a real project that has 20 open proposals and no agent at work:
-
-| Part | Memory |
-| --- | --- |
-| Daemon with no project | about 45 MiB |
-| Daemon with that project open and no requests | about 85 MiB |
-| Daemon after 16 screens at a time read the project | 160 to 190 MiB |
-| Each `fld mcp`, one for each agent session | about 13 MiB |
-
-Up to about 45 MiB of the daemon's memory is the `fld` file itself, which every fld process on the computer shares. More projects, agents at work and more processor cores add to the daemon's memory: plan some hundreds of MiB for a daemon that runs several busy projects. Claude Code, omp and your project's checks are separate processes and use much more than fold does, and each worker that runs is one more agent session.
-
-The `fld` file takes about 86 MB on disk. Over HTTP, fold sends the web interface and its data compressed when the browser accepts gzip; the main script is then about 230 KB instead of 767 KB.
-
-## Read the daemon's log
-
-Where the log is depends on how the daemon started:
-
-- **As a service on Linux** (`fld setup`): `journalctl --user -u fold.service`.
-- **As a service on macOS** (`fld setup`): `~/Library/Logs/fold.log`.
-- **In a terminal** (`fld serve`): on its standard error.
-- **By another fld command**, such as `fld claude`: there is no log. Run `fld setup` to get one.
-
-Each line is one JSON object. The log names ids and never holds file content, messages or tokens. A request that takes 500 ms or longer is one warning, `slow request`, with its status, its duration, the route and the project; send those lines with a report that fold is slow. `RUST_LOG=warn` in the daemon's environment keeps only warnings and errors.
+You can also download a [release](https://github.com/omukkhq/fold/releases) or [build from source](../CONTRIBUTING.md#build-from-source).
 
 ## Open a project
 
-Create a new project:
+### New project
 
 ```bash
 fld init my-project
@@ -60,15 +35,105 @@ cd my-project
 fld claude
 ```
 
-Run `fld init` without a name to make the current folder a project. For an existing Git repository, run these commands from its root. Commit or stash pending changes first, and check out a branch.
+To use the current folder, run `fld init` without a name, then `fld claude`.
+
+### Existing Git repository
+
+Commit or stash your changes and check out a branch. From the repository root, run:
 
 ```bash
 fld init --with-git
 fld claude
 ```
 
-The first time you use fld on a device, it asks for the name that fold shows for you, and keeps it for every project. Set `FOLD_HUMAN` to use another name.
+fold keeps your history and adds instructions for agents. If Git tracks the instructions file, fold commits that change to the current branch. See [Work with Git](git.md) for details.
 
-`fld init` adds fold's section to the project's agent instructions and fold's skills to the project: the `fold` skill and one skill for each agent role. `fld claude` and the daemon write those skills again whenever they differ from the ones of the installed fld; `fld init --refresh` also updates the section. fold's skills stay out of main and Git: the main agent's session starts in the project folder and reads them there, each worker reads the copy fold makes in its own start folder, and an update changes them. The project's `.fold/exclude` leaves out `.claude/skills/fold/`, the skill folder of each role, such as `.claude/skills/fold-main/`, and your personal `.claude/settings.local.json`; the rest of `.claude`, such as `settings.json` and your own skills, agents and commands, is tracked as usual. In a project whose main still tracks fold's skills, the daemon's next start makes one revision, "Stop tracking fold's skill files", that removes them from main and leaves them in the folder; while the folder is not ready, such as when it holds changes that main also changed, the revision waits for a later start and `fld status` names the `fld untrack` command that does it at once. With Git sync on, the revision is one commit that removes the files from the branch and the index, and a teammate's pull of it removes them from their folder until fold writes them there again. A tracked `.claude/settings.local.json` stays tracked, and `fld status` names the `fld untrack` command that stops tracking it. fold adds its lines back to `.fold/exclude` at each start; to track one of these paths, add a `!` line for it to `.foldignore`, such as `!/.claude/skills/fold/`. The first `fld claude` or `fld setup` asks once to add the fold connection and hooks to your Claude Code user configuration. `fld claude` starts the daemon when needed and opens your main agent session. To start the daemon at login instead, run `fld setup` once: it installs a systemd user service on Linux and a launchd agent on macOS. Run `fld` alone to see the daemon's state, its version and web address, and the project of the current folder.
+### First session
 
-The **Projects** page lists the projects in fold, and a search by name, slug, or folder also finds the removed ones. **Remove** takes a project off fold while no worker of the project runs, and leaves its data in its folder; `fld claude`, `fld new`, or `fld init` in that folder, or **Add back** in the search, brings it back.
+1. Enter the name that fold should display for you. fold remembers it across projects on this device. Set `FOLD_HUMAN` to use a different name.
+2. The first time you run `fld claude` or `fld setup`, review the prompt to add the fold connection and hooks to your Claude Code user configuration.
+3. [Describe the work](using-fold.md#describe-the-work) in the main agent session. Run `fld web` in another terminal and open the sign-in link to follow progress.
+
+To return later, run `fld claude` in the project folder. Use `fld new` for a fresh conversation. If you [configure the main role for omp](accounts.md#omp-roles-on-any-provider), use `fld omp` or `fld new omp` instead.
+
+## Start the daemon at login
+
+The daemon is the background process that manages projects and serves the web app. `fld claude` starts it when needed. To start it at login, run `fld setup` once. This installs a systemd user service on Linux or a launchd agent on macOS.
+
+Run `fld` without arguments to see the daemon's status, version, web address, and current project. For suggested fixes, run `fld doctor`.
+
+## What fold uses
+
+One daemon serves all your projects. These measurements are for fold 0.15.0 on a 32-core x86_64 Linux machine. The project had 20 open proposals and no active agents.
+
+| Process and workload | Memory |
+| --- | ---: |
+| Daemon with no project | About 45 MiB |
+| Daemon with the project open and no requests | About 85 MiB |
+| Daemon after 16 screens read the project concurrently | 160–190 MiB |
+| Each `fld mcp` process, one per agent session | About 13 MiB |
+
+Up to 45 MiB comes from the binary itself, which `fld` processes share. Allow a few hundred MiB for the daemon with several busy projects. More cores and active agents can increase memory use. Budget separately for each Claude Code or omp session and your checks. These processes can use much more memory than fold.
+
+The binary takes about 86 MB on disk. When the browser accepts gzip, fold compresses the web app and API responses. The main script transfers about 230 KB rather than 767 KB.
+
+## Read the daemon's log
+
+| How you started the daemon | Where to look |
+| --- | --- |
+| `fld setup` on Linux | Run `journalctl --user -u fold.service`. |
+| `fld setup` on macOS | Open `~/Library/Logs/fold.log`. |
+| `fld serve` | Check standard error in that terminal. |
+| Another command, such as `fld claude` | There is no saved log. Use `fld setup` to enable service logging. |
+
+Each line is a JSON object. The log identifies items by ID and excludes file contents, messages, and tokens. For performance reports, include the `slow request` warnings. These record the status, duration, route, and project for requests that take at least 500 ms. Set `RUST_LOG=warn` in the daemon's environment for warnings and errors only.
+
+## Remove or reopen a project
+
+On **Projects**, choose **Remove** when no workers are running in that project. fold keeps the files and project data in the project folder, but deletes the project's [notification targets](notifications.md).
+
+Search by name, slug, or folder to find removed projects and choose **Add back**. You can also run `fld claude`, `fld new`, or `fld init` in the project folder.
+
+## Update fold
+
+[Back up your data](backup.md) first. Run the installer again, then restart the daemon to use the new binary:
+
+```bash
+curl -fsSL https://omukk.dev/fold/install.sh | sh
+fld restart
+```
+
+If you installed into a custom folder, use the same `FOLD_INSTALL_DIR`. When an update changes a skill, fold asks affected agents to reload it on their next turn. **Agents** shows **older fold** until they do.
+
+## What setup changes in your project
+
+`fld init` adds a section to the agent instructions and installs the `fold` skill and one skill per role. The main agent reads skills in the project folder. Workers read copies in their own start folders. `fld claude` and the daemon refresh files that differ from the installed skills. Use `fld init --refresh` to update the instructions section too.
+
+By default, `.fold/exclude` keeps these paths out of main and Git:
+
+- `.claude/skills/fold/` and role folders such as `.claude/skills/fold-main/`
+- `.claude/settings.local.json`, your personal settings
+
+Normal tracking rules apply to the rest of `.claude/`, including `settings.json` and your own skills, agents, and commands. fold restores its exclusion lines at startup. To override one, add a line such as `!/.claude/skills/fold/` to `.foldignore`.
+
+### If Git already tracks these files
+
+At startup, the daemon removes tracked fold skills from main in one revision, **Stop tracking fold's skill files**. It leaves your local files in place. With Git sync, this creates one commit. When teammates pull it, Git removes their copies until fold writes them again.
+
+If local changes prevent the revision, fold tries again at a later startup. `fld status` shows how to use `fld untrack` yourself. An already tracked `.claude/settings.local.json` stays tracked until you [untrack it](your-changes.md#stop-tracking-a-file).
+
+## Uninstall fold
+
+[Back up your data](backup.md) before removing settings or host data. The uninstaller leaves each project's `.fold/` folder in place.
+
+```bash
+curl -fsSL https://omukk.dev/fold/install.sh | sh -s -- --uninstall
+```
+
+In a terminal, the script asks separately about the binary and service, Claude Code configuration entries, and fold settings and data. Without a terminal, it removes only the binary and service.
+
+The script looks in `~/.local/bin` and then on `PATH`. For a custom install, specify the folder again:
+
+```bash
+curl -fsSL https://omukk.dev/fold/install.sh | FOLD_INSTALL_DIR=/opt/fold/bin sh -s -- --uninstall
+```

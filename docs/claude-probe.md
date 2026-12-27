@@ -1,36 +1,74 @@
 # Check what Claude Code reports about cost
 
-fold measures the cost of a supervised Claude Code worker from the stream-json lines that Claude Code writes on stdout. It never reads transcript files for cost. This page records what **Claude Code 2.1.352** writes for each model and for subagents, and how fold uses each field. The recorded lines are the fixtures in `crates/fold-daemon/tests/fixtures/claude/` whose `system/init` line names `claude_code_version` 2.1.352: `advisor_consult`, `advisor_resume` and `subagent_background`. The first two record a turn that consulted an advisor and its resume; fold gives no worker an advisor and starts each Claude Code worker but the supervised main with `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`, so they serve as recorded turns of two models. The probe that records them replaces every path, account, process id and UUID, and keeps only names and numbers of the metering lines.
+fold measures supervised workers from Claude Code's `stream-json` output on stdout, not from transcripts. These observations apply to **Claude Code 2.1.352**. For everyday usage reports, see [`fld cost`](commands.md#cost-and-token-usage).
+
+**An unknown cost is not zero.** If two participants use the same model, Claude Code can combine their costs in a single row. You can inspect the recorded fixtures without running a paid probe.
 
 ## Observed fields
 
-**`system/init`** names `claude_code_version` and the `model` of the session. The fixtures keep only these and the session id. The probe prints every other init key whose name contains "effort", so a re-run shows whether a newer Claude Code adds one.
+### Session totals and individual turns
 
-**Result `total_cost_usd`** is the running total of the session in US dollars, at list price. A `--resume` goes on from the total that the session had, so fold charges a turn with what the total grew by, and a total of 0, such as the answer to an interrupt, changes nothing.
+| Field | What Claude Code reports | How fold uses it |
+| --- | --- | --- |
+| `system/init` | `claude_code_version` and the session's `model` | Identifies the version and model. The fixtures also keep the session ID. |
+| `total_cost_usd` | Cumulative session cost in US dollars at list price, including earlier turns after `--resume` | Charge the increase since the previous total. A zero total, such as an interrupt response, changes nothing. |
+| `usage` | Only the caller's requests | Use these token counts for the turn. Do not add advisor or subagent tokens. |
+| `modelUsage` | Counts and `costUSD` per model across the session | Read each model's context window. On resume, earlier rows can lack `canonicalModel`, `costBasis`, and `provider`. |
+| `model_usage_since_last_result` | Counts and `costUSD` per model since the previous result in this process | Save the rows only if their costs add up to the turn's cost. After resume, the first result covers only the new process. |
 
-**Result `usage`** counts only the caller's own requests. In `advisor_consult` the caller's `input_tokens` is 4 while the advisor read 31,914 input tokens.
+The per-result rows contain `inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens`, `thinkingTokens`, and `webSearchRequests`. Cache writes split into `cacheCreationEphemeral5mInputTokens` and `cacheCreationEphemeral1hInputTokens`. Model details include `contextWindow`, `maxOutputTokens`, `canonicalModel`, `provider`, and `costBasis` (`list`).
 
-**Result `usage.iterations`** lists the requests of the turn, and fold does not read it. The advisor counts that stored turns hold came from this list, and the cost history shows them.
+### Costs across models
 
-**Result `modelUsage`** holds each model's counts and `costUSD` for the whole session. A resumed process restores the rows of the models that the session used before, such as the advisor's model, with fewer keys (no `canonicalModel`, `costBasis` or `provider`). fold reads it only for each model's context window.
+The historical `advisor_consult` fixture shows how Claude Code accounts for two models in one turn. The caller's `usage.input_tokens` is 4. The advisor reads 31,914 input tokens and writes 94 output tokens.
 
-**Result `model_usage_since_last_result`** holds each model's counts and `costUSD` since the previous result of the same process: `inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens` with its split into `cacheCreationEphemeral5mInputTokens` and `cacheCreationEphemeral1hInputTokens`, `thinkingTokens`, `webSearchRequests`, `contextWindow`, `maxOutputTokens`, `canonicalModel`, `provider` and `costBasis` (`list`). A helper on its own model gets its own row: in `advisor_consult` the `claude-haiku-5-5` caller has $0.00384047 and the `claude-opus-5-5` advisor $0.12953600 of the turn's $0.13337647. The first result of a resumed process counts from the start of that process, not from the last result of the session. fold stores these rows with the turn only when their dollars add up to the turn's cost, and takes a helper's own dollars from them only when the helper's model has a row that is neither the caller's model nor the other helper's model.
+| Model | Role | Reported cost |
+| --- | --- | ---: |
+| `claude-haiku-5-5` | Caller | $0.00384047 |
+| `claude-opus-5-5` | Advisor | $0.12953600 |
+| Both | Turn total | $0.13337647 |
 
-**Result `subagent_stats`** counts the subagents of the session, not of the turn: `spawned`, `completed`, `failed`, `killed` by `parent`, `system` and `user`, `started_in_background`, `spawned_by_subagents`, `max_depth`, `requested`, `refused` and `by_type`. In `subagent_background` one background subagent stays counted as spawned and not ended across two results and is completed at the third. fold counts the subagent requests of a turn only when every spawned subagent has ended at the result and none was still running at the previous one.
+fold attributes costs to a helper only when its model row is separate from the caller's and any other helper's. fold does not read `usage.iterations`. Historical advisor counts from that list remain visible in cost reports.
 
-**Nested assistant frames.** A subagent's requests arrive as assistant frames with `parent_tool_use_id`. Claude Code writes one frame for each content block, so one request can appear in several frames with the same `message.id`. fold counts one request for each message id and model, and leaves a turn's subagent requests unknown when one id names two models or a frame has no id. Their tokens are never added to the turn: the turn's tokens are the result's `usage`.
+fold assigns no worker an advisor. It sets `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` for Claude Code workers except supervised main.
 
-**Lines written while a turn starts or runs.** Recorded with Claude Code 2.1.355 and `claude-haiku-5-5` in the fixture `queued_before_init`: two user lines written one after the other, before Claude Code reported the first turn's `system/init`, ran as two turns, each with its own `system/init` and result, and the first answer answered only the first line. A line written after a turn's `system/init` and before its result, in a turn without a tool call, also ran as a turn of its own after that result. In a turn with a tool call, `system/init` came only at the turn's start, and the tool result came as a user frame inside the turn. fold's turn ledger follows this: a turn's own start shows the model only the line that opened it, and a joined line that no later request showed keeps the worker's turn open until Claude Code starts the turn for it.
+### Messages that arrive during a turn
 
-**Effort.** No fixture holds an effort level, because Claude Code writes none on the wire, so fold cannot measure the level a turn ran at. fold passes `--effort` at each launch: the role's or the experiment arm's effort, or fold's default `medium` when neither sets one. Only a Claude Code too old for `--effort` runs at its own default. The `effort` run of the probe starts the same prompt at the same and at different levels and compares their prompt caches, since only a start at the same level reads the cache of another, and it prints the lines of Claude Code's stderr that name an effort. No fixture of this run is checked in, so which carrier wins (`--effort`, `effortLevel` in a settings file, or a per-model `effortLevel` under `modelSettings`) is known only from a re-run. The run tries no value that Claude Code does not know, so what such a value does is not measured.
+The `queued_before_init` fixture records Claude Code 2.1.355 with `claude-haiku-5-5`:
+
+- Two user lines sent before the first `system/init` produced two turns, each with its own `system/init` and result. The first answer addressed only the first line.
+- In a turn without a tool call, a line sent between `system/init` and the result started a separate turn after that result.
+- In a turn with a tool call, the tool result arrived as a user frame, not a new `system/init`.
+
+fold treats only the opening line as visible to the model at the start of a turn. If no subsequent request showed a joined line to the model, fold keeps the worker's turn open until Claude Code starts a turn for that line.
+
+### Subagents
+
+`subagent_stats` covers the session, not one turn. It reports `spawned`, `completed`, `failed`, `killed` (by `parent`, `system`, or `user`), `started_in_background`, `spawned_by_subagents`, `max_depth`, `requested`, `refused`, and `by_type`.
+
+In `subagent_background`, one background subagent remains active across two results and finishes at the third. fold counts subagent requests for a turn only if no subagent was running at the previous result and all have finished by the current one.
+
+Nested assistant frames have a `parent_tool_use_id`. Claude Code sends one frame per content block, so multiple frames can share a `message.id`. fold counts each message ID and model once. If a frame lacks an ID or an ID names two models, the turn's subagent request count stays unknown.
+
+### Effort
+
+The stream contains no measured effort level. At launch, fold passes `--effort` from the role or experiment arm. If neither sets it, fold passes `medium`. Claude Code versions too old for `--effort` use their own default.
+
+The `effort` probe compares prompt cache reads for identical prompts at matching and different effort levels. It also prints stderr lines that mention effort. Only a start at the same level reads the earlier cache.
+
+There is no checked-in fixture for this experiment. To compare precedence between `--effort`, settings-file `effortLevel`, and per-model `modelSettings` entries, rerun it. The probe does not test unsupported values.
+
+## Inspect the fixtures
+
+The [Claude fixtures](../crates/fold-daemon/tests/fixtures/claude/) for 2.1.352 are `advisor_consult`, `advisor_resume`, and `subagent_background`. The first two preserve a two-model turn and its resume. Check `system/init` for the version. The probe replaces paths, accounts, process IDs, and UUIDs. Metering lines retain only names and numbers.
 
 ## Re-run the probe
 
-The probes are ignored tests in `crates/fold-daemon/tests/claude_probe.rs`. They start the installed `claude` with the user's existing login in a fresh temporary project and harmless prompts, remove `CLAUDE*` variables and `ANTHROPIC_API_KEY` from the child's environment, and stop every process they start.
+**Every run uses paid subscription capacity or API credit.** Get the account owner's authorization and set a spend limit first. Never run this in a production project or save production transcripts or credentials as fixtures.
 
-`claude_probe` records the stream fixtures of an ordinary turn, a resume, an error, a 5-minute cache and a question. `metering_probe` records the metering of subagents (`subagent`) and effort carriers (`effort`). It prints field names and numbers only, never model text or tool input.
+The [ignored tests](../crates/fold-daemon/tests/claude_probe.rs) start the installed `claude` with the current login in a temporary project. They clear `ANTHROPIC_API_KEY` and `CLAUDE*` variables from the child environment. They stop the processes they start.
 
-From the checkout, run:
+From the checkout, run the metering probe:
 
 ```sh
 FOLD_PROBE_RUNS=subagent,effort FOLD_PROBE_OUT=/tmp/claude-probe \
@@ -38,6 +76,14 @@ FOLD_PROBE_RUNS=subagent,effort FOLD_PROBE_OUT=/tmp/claude-probe \
   --run-ignored only --no-capture -E 'test(=claude_probe::metering_probe)'
 ```
 
-`--no-capture` shows what the probe prints. `FOLD_PROBE_CLAUDE` names the binary (default `claude` on `PATH`), `FOLD_PROBE_MODEL` the caller (default `haiku`), `FOLD_PROBE_EFFORT_MODEL` and `FOLD_PROBE_EFFORT_CANONICAL` the model of the `effort` run, and `FOLD_PROBE_OUT` the folder for the redacted fixtures. For `claude_probe`, use the filter `test(=claude_probe::claude_probe)`; its `FOLD_PROBE_RUNS` chooses among `main`, `resume`, `error`, `5m` and `question`, and `FOLD_PROBE_OUT` defaults to the fixture folder.
+`--no-capture` shows field names and numbers, not model text or tool inputs. The probe also prints init keys containing `effort` so you can spot changes between releases.
 
-**Every probe run is paid.** It uses the signed-in account's subscription or API credit. Run a probe only with the owner's authorisation and a spend limit, never in a production project and never with production transcripts or credentials as fixtures.
+| Variable | Purpose |
+| --- | --- |
+| `FOLD_PROBE_RUNS` | For `metering_probe`: `subagent`, `effort`, or both, separated by a comma. |
+| `FOLD_PROBE_OUT` | Destination for redacted fixtures. Use a separate folder to inspect a run before replacing saved fixtures. |
+| `FOLD_PROBE_CLAUDE` | Binary to run. Defaults to `claude` on `PATH`. |
+| `FOLD_PROBE_MODEL` | Caller model. Defaults to `haiku`. |
+| `FOLD_PROBE_EFFORT_MODEL` and `FOLD_PROBE_EFFORT_CANONICAL` | Model and canonical name for the effort comparison. |
+
+For ordinary stream fixtures, change the filter to `test(=claude_probe::claude_probe)` and choose from `main`, `resume`, `error`, `5m`, and `question` in `FOLD_PROBE_RUNS`. This test defaults to the fixture folder if you omit `FOLD_PROBE_OUT`.
