@@ -768,7 +768,7 @@ fn a_tracked_file_below_an_ignored_directory_is_watched_and_the_rest_is_not() {
         ws(1),
         root,
         rules(root),
-        Arc::new(fold_vcs::ignore::TrackedSet::new(tracked)),
+        Arc::new(fold_vcs::ignore::TrackedSet::new(Arc::new(tracked))),
     );
     assert_eq!(
         hub.watched_dirs(ws(1)),
@@ -807,7 +807,7 @@ fn a_moved_tracked_set_picks_the_watches_below_an_ignored_directory_again() {
 
     // A sync brings a tracked file below the ignored directory: its directories get watches, and its edit is seen at once.
     let before = tracked.get();
-    tracked.set(
+    tracked.set(Arc::new(
         [(
             b"build/keep/version.txt".to_vec(),
             fold_core::tree::FlatEntry {
@@ -816,7 +816,7 @@ fn a_moved_tracked_set_picks_the_watches_below_an_ignored_directory_again() {
             },
         )]
         .into(),
-    );
+    ));
     hub.retrack(ws(1), before);
     assert_eq!(
         hub.watched_dirs(ws(1)),
@@ -839,7 +839,7 @@ fn a_moved_tracked_set_picks_the_watches_below_an_ignored_directory_again() {
 
     // Once nothing below it is tracked, the ignored directory loses its watches again.
     let before = tracked.get();
-    tracked.set(fold_core::tree::FlatTree::new());
+    tracked.set(Arc::default());
     hub.retrack(ws(1), before);
     assert_eq!(hub.watched_dirs(ws(1)), vec![root.to_path_buf()]);
     // An id the hub does not hold is left alone, and the call still returns.
