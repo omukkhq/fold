@@ -23,6 +23,7 @@ use fold_vcs::objects::ObjectStore;
 use fold_vcs::paths::RepoPath;
 use fold_vcs::platform::Capabilities;
 use fold_vcs::scan::ScanOptions;
+use fold_vcs::shared_trees::SharedTrees;
 use fold_vcs::snapshot::{Warning, WarningReason};
 use fold_vcs::watch::{
     DegradedReason, WatchBackend, WatchConfig, WatchEvent, WatchHub, WatchRefused,
@@ -620,6 +621,8 @@ struct Shared {
     waiting: Mutex<Waiting>,
     /// The project's capabilities probe (`ProjectHandle::capabilities`), shared with its workspace services.
     caps: Arc<OnceLock<Capabilities>>,
+    /// The recorded trees that the scanners hold, one list for each tree.
+    trees: Arc<SharedTrees>,
     /// Attach and detach of the project run one at a time.
     lifecycle: tokio::sync::Mutex<()>,
     /// Stall decisions run one at a time, so a decision from older store facts never lands after a newer one.
@@ -1039,6 +1042,7 @@ impl LiveState {
                 watch_start: OnceLock::new(),
                 waiting: Mutex::default(),
                 caps,
+                trees: Arc::default(),
                 lifecycle: tokio::sync::Mutex::new(()),
                 stalls: tokio::sync::Mutex::new(()),
                 streams: OnceLock::new(),
@@ -1314,6 +1318,7 @@ impl LiveState {
             version,
             max_file_bytes: shared.config.max_file_bytes,
             tracked: Arc::default(),
+            trees: Arc::clone(&shared.trees),
         };
         let (caps, opened) = {
             let shared = Arc::clone(shared);
@@ -1858,6 +1863,8 @@ struct Seed {
     max_file_bytes: u64,
     /// The base tree's paths, which the scanner and the watcher keep although an ignore rule matches them.
     tracked: Arc<TrackedSet>,
+    /// The project's shared lists of recorded trees.
+    trees: Arc<SharedTrees>,
 }
 
 struct Pipeline {
@@ -2281,9 +2288,11 @@ struct Scanner {
     rules: Arc<IgnoreRules>,
     /// Shared with the watcher; it holds the base's entries.
     tracked: Arc<TrackedSet>,
+    trees: Arc<SharedTrees>,
     index: StatIndex,
-    base: State,
-    current: FlatTree,
+    base: Arc<FlatTree>,
+    /// The entries of the last scan: the list of the base or of a version tree when they are equal to it, else the scanner's own.
+    current: Arc<FlatTree>,
     version: Version,
     scanned: bool,
     warnings: BTreeMap<RepoPath, WarningReason>,
@@ -2301,9 +2310,9 @@ impl Scanner {
             ));
         }
         let objects = ObjectStore::open_existing(&paths.fold_dir()).map_err(FoldError::from)?;
-        let base = vcs::load_flat(&objects, &seed.base_tree)?;
-        seed.tracked.set(base.clone());
-        let version = Version::load(&objects, &seed.version);
+        let base = seed.trees.load(&objects, &seed.base_tree)?;
+        seed.tracked.set(Arc::clone(&base));
+        let version = Version::load(&seed.trees, &objects, &seed.version);
         let index = StatIndex::load(&paths.workspace_index(seed.workspace), caps);
         let boundary_dir = paths.index();
         fold_vcs::platform::create_dir_below(&paths.fold_dir(), &boundary_dir)
@@ -2315,9 +2324,10 @@ impl Scanner {
             caps,
             rules: Arc::new(IgnoreRules::new(&seed.root)),
             tracked: Arc::clone(&seed.tracked),
+            trees: Arc::clone(&seed.trees),
             index,
-            base: State::recorded(base),
-            current: FlatTree::new(),
+            base,
+            current: Arc::default(),
             version,
             scanned: false,
             warnings: BTreeMap::new(),
@@ -2328,14 +2338,22 @@ impl Scanner {
 
     /// Compares against `tree` from the next scan on. The stat index and the line counts stay: both are keyed by content.
     fn rebase(&mut self, tree: &ObjectHash) -> Result<(), FoldError> {
-        let base = vcs::load_flat(&self.objects, tree)?;
-        self.tracked.set(base.clone());
-        self.base = State::recorded(base);
+        let base = self.trees.load(&self.objects, tree)?;
+        self.tracked.set(Arc::clone(&base));
+        self.base = base;
         Ok(())
     }
 
     fn set_version(&mut self, trees: &[ObjectHash]) {
-        self.version = Version::load(&self.objects, trees);
+        self.version = Version::load(&self.trees, &self.objects, trees);
+    }
+
+    /// The list that holds `scanned`: the base's or a version's when it is equal to one, so an unedited workspace keeps no list of its own.
+    fn settled(&self, scanned: FlatTree) -> Arc<FlatTree> {
+        std::iter::once(&self.base)
+            .chain(self.version.trees())
+            .find(|held| ***held == scanned)
+            .map_or_else(|| Arc::new(scanned), Arc::clone)
     }
 
     /// Scans `touched`, or the whole workspace when it is `None` or nothing was scanned yet, and compares the result to the base tree. A partial scan that fails is repeated as a full one.
@@ -2344,27 +2362,31 @@ impl Scanner {
             return Ok(Scan::Missing);
         }
         let touched = touched.filter(|_| self.scanned);
-        let before = self.scanned.then(|| self.current.clone());
+        // A full scan replaces every entry, so only a partial one starts from a copy of the last.
+        let mut current = if touched.is_some() {
+            FlatTree::clone(&self.current)
+        } else {
+            FlatTree::new()
+        };
         let opts = ScanOptions {
             rules: &self.rules,
             max_file_bytes: self.max_file_bytes,
             caps: self.caps,
             recorded: None,
         };
-        let base = self.base.entries();
         let refreshed = match vcs::refresh_working(
             &self.root,
             &mut self.index,
-            &mut self.current,
-            base,
+            &mut current,
+            &self.base,
             touched,
             &opts,
         ) {
             Err(_) if touched.is_some() => vcs::refresh_working(
                 &self.root,
                 &mut self.index,
-                &mut self.current,
-                base,
+                &mut current,
+                &self.base,
                 None,
                 &opts,
             )?,
@@ -2385,12 +2407,16 @@ impl Scanner {
         for path in refreshed.unstable {
             self.warnings.insert(path, WarningReason::Unstable);
         }
-        let moved = before
-            .and_then(|before| first_difference(&before, &self.current))
+        let moved = self
+            .scanned
+            .then(|| first_difference(&self.current, &current))
+            .flatten()
             .map(|path| String::from_utf8_lossy(&path).into_owned());
+        self.current = self.settled(current);
         self.scanned = true;
-        let working = State::working(self.root.clone(), self.current.clone());
-        let comparison = vcs::compare_cached(&self.objects, &self.base, &working, &mut self.cache)?;
+        let recorded = State::recorded(Arc::clone(&self.base));
+        let working = State::working(self.root.clone(), Arc::clone(&self.current));
+        let comparison = vcs::compare_cached(&self.objects, &recorded, &working, &mut self.cache)?;
         Ok(Scan::Done(Scanned {
             files: comparison.files,
             moved,
@@ -2432,19 +2458,19 @@ fn is_authors(version: &reviews::VersionRow) -> bool {
 #[derive(Debug)]
 enum Version {
     None,
-    Trees(Vec<FlatTree>),
+    Trees(Vec<Arc<FlatTree>>),
     /// No tree could be read, so every scan counts as an edit after the version.
     Unreadable,
 }
 
 impl Version {
-    fn load(objects: &ObjectStore, trees: &[ObjectHash]) -> Self {
+    fn load(shared: &SharedTrees, objects: &ObjectStore, trees: &[ObjectHash]) -> Self {
         if trees.is_empty() {
             return Self::None;
         }
         let mut flats = Vec::with_capacity(trees.len());
         for tree in trees {
-            match vcs::load_flat(objects, tree) {
+            match shared.load(objects, tree) {
                 Ok(flat) => flats.push(flat),
                 Err(error) => {
                     tracing::warn!(
@@ -2461,11 +2487,18 @@ impl Version {
         }
     }
 
+    fn trees(&self) -> &[Arc<FlatTree>] {
+        match self {
+            Self::Trees(flats) => flats,
+            Self::None | Self::Unreadable => &[],
+        }
+    }
+
     /// Exact entries, kinds included: the files a recording of the workspace would put in the version.
     fn differs_from(&self, current: &FlatTree) -> Option<bool> {
         match self {
             Self::None => None,
-            Self::Trees(flats) => Some(flats.iter().all(|flat| flat != current)),
+            Self::Trees(flats) => Some(flats.iter().all(|flat| **flat != *current)),
             Self::Unreadable => Some(true),
         }
     }
@@ -2542,6 +2575,65 @@ mod tests {
         let last = flat(&[("a", 1, File), ("c", 2, File)]);
         assert_eq!(first_difference(&before, &last), Some(b"e".to_vec()));
         assert_eq!(first_difference(&last, &before), Some(b"e".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn workspaces_on_one_tree_share_its_list_and_a_change_stays_in_its_workspace() {
+        let project = TestProject::new().await;
+        let paths = project.paths();
+        let objects = ObjectStore::open(&paths.fold_dir()).unwrap();
+        let tree = |content: &[u8]| {
+            let hash = objects
+                .write(fold_core::object::ObjectKind::Blob, content)
+                .unwrap();
+            let entry = fold_core::tree::FlatEntry {
+                kind: fold_core::tree::EntryKind::File,
+                hash,
+            };
+            write_initial_tree(&objects, FlatTree::from([(b"a.txt".to_vec(), entry)])).unwrap()
+        };
+        let (old, new) = (tree(b"old"), tree(b"new"));
+        let caps = capabilities(&OnceLock::new(), paths).unwrap();
+        let trees = Arc::new(SharedTrees::default());
+        let open = |id: &str| {
+            let root = paths.root().join(id);
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("a.txt"), b"old").unwrap();
+            let seed = Seed {
+                workspace: id.parse().unwrap(),
+                root,
+                base_tree: old,
+                version: Vec::new(),
+                max_file_bytes: 1024,
+                tracked: Arc::default(),
+                trees: Arc::clone(&trees),
+            };
+            Scanner::open(paths, caps, &seed).unwrap()
+        };
+        let files = |scanner: &mut Scanner, touched: Option<&[RepoPath]>| match scanner
+            .scan(touched)
+            .unwrap()
+        {
+            Scan::Done(scanned) => scanned.files.len(),
+            Scan::Missing => panic!("the directory is there"),
+        };
+        let (mut one, mut two) = (open("ws-1"), open("ws-2"));
+        assert_eq!((files(&mut one, None), files(&mut two, None)), (0, 0));
+        for held in [&one.current, &two.base, &two.current, &two.tracked.get()] {
+            assert!(Arc::ptr_eq(&one.base, held));
+        }
+
+        std::fs::write(one.root.join("a.txt"), b"new").unwrap();
+        assert_eq!(files(&mut one, Some(&[path("a.txt")])), 1);
+        assert_eq!(files(&mut two, Some(&[path("a.txt")])), 0);
+        assert!(Arc::ptr_eq(&two.current, &two.base));
+
+        one.rebase(&new).unwrap();
+        assert_eq!((files(&mut one, None), files(&mut two, None)), (0, 0));
+        assert!(Arc::ptr_eq(&one.current, &one.base));
+        for held in [&two.base, &two.current, &two.tracked.get()] {
+            assert_eq!(**held, vcs::load_flat(&objects, &old).unwrap());
+        }
     }
 
     #[test]

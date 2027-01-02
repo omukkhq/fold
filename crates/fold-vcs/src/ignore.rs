@@ -411,12 +411,14 @@ pub(crate) fn tracked_names(
 pub struct TrackedSet(Mutex<Arc<FlatTree>>);
 
 impl TrackedSet {
-    pub fn new(tree: FlatTree) -> Self {
-        Self(Mutex::new(Arc::new(tree)))
+    pub fn new(tree: Arc<FlatTree>) -> Self {
+        Self(Mutex::new(tree))
     }
 
-    pub fn set(&self, tree: FlatTree) {
-        *lock(&self.0) = Arc::new(tree);
+    pub fn set(&self, tree: Arc<FlatTree>) {
+        let before = std::mem::replace(&mut *lock(&self.0), tree);
+        // A last holder frees a whole list here, after the lock is free again.
+        drop(before);
     }
 
     pub fn get(&self) -> Arc<FlatTree> {

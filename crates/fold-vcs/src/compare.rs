@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fold_core::merge::carry_change;
 use fold_core::object::{ObjectHash, ObjectKind, hash_object};
@@ -69,25 +70,25 @@ pub struct FileDiff {
 /// One side of a comparison: the entries of a recorded tree, or the scanned working files of a workspace. A working side reads a file from the object store when the store holds its blob, and otherwise from the workspace with the scanner's stable read. Content that no longer has the hash the scan recorded is reported as changed, so the caller scans and compares again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
-    entries: FlatTree,
+    entries: Arc<FlatTree>,
     working: Option<PathBuf>,
     /// Content that the store may not hold, by hash: the line-merged files of a carried state.
     blobs: BTreeMap<ObjectHash, Vec<u8>>,
 }
 
 impl State {
-    pub fn recorded(entries: FlatTree) -> Self {
+    pub fn recorded(entries: impl Into<Arc<FlatTree>>) -> Self {
         Self {
-            entries,
+            entries: entries.into(),
             working: None,
             blobs: BTreeMap::new(),
         }
     }
 
     /// `root` is the workspace directory the entries were scanned from.
-    pub fn working(root: PathBuf, entries: FlatTree) -> Self {
+    pub fn working(root: PathBuf, entries: impl Into<Arc<FlatTree>>) -> Self {
         Self {
-            entries,
+            entries: entries.into(),
             working: Some(root),
             blobs: BTreeMap::new(),
         }
@@ -96,7 +97,7 @@ impl State {
     /// Recorded entries some of whose content, by hash, lives only in `blobs`.
     pub(crate) fn with_blobs(entries: FlatTree, blobs: BTreeMap<ObjectHash, Vec<u8>>) -> Self {
         Self {
-            entries,
+            entries: Arc::new(entries),
             working: None,
             blobs,
         }
@@ -137,7 +138,7 @@ pub fn carried_state(
     let carried = carry_change(&base, &ours, &theirs, &blob)?;
     Ok(CarriedState {
         state: State {
-            entries: carried.tree,
+            entries: Arc::new(carried.tree),
             working: None,
             blobs: carried.new_blobs.into_iter().collect(),
         },
@@ -265,21 +266,16 @@ pub fn refresh_working(
     let scope = touched.and_then(scan::rescan_scope);
     let scanned = match &scope {
         Some(targets) => {
-            let scanned = scan::rescan_targets(root, index, targets, &opts)?;
+            let mut scanned = scan::rescan_targets(root, index, targets, &opts)?;
             for target in targets {
                 remove_below(current, target);
             }
-            current.extend(
-                scanned
-                    .entries
-                    .iter()
-                    .map(|(path, entry)| (path.clone(), *entry)),
-            );
+            current.extend(std::mem::take(&mut scanned.entries));
             scanned
         }
         None => {
-            let scanned = scan::scan(root, index, &opts)?;
-            current.clone_from(&scanned.entries);
+            let mut scanned = scan::scan(root, index, &opts)?;
+            *current = std::mem::take(&mut scanned.entries);
             scanned
         }
     };

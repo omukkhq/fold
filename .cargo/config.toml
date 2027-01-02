@@ -1,2 +1,4 @@
 [env]
 SQLX_OFFLINE = "true"
+# jemalloc fixes its page size at build time and refuses to start on a system with larger pages. ARM64 Linux has pages of 4, 16 or 64 KiB, so its release takes the largest, 2^16 bytes, whatever the build machine has.
+AARCH64_UNKNOWN_LINUX_MUSL_JEMALLOC_SYS_WITH_LG_PAGE = "16"
