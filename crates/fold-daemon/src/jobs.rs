@@ -124,16 +124,18 @@ pub async fn reconcile_workspaces(handle: &ProjectHandle) -> Vec<Reconciliation>
     done
 }
 
-/// When the daily collection is due: every [`GC_INTERVAL`] of clock time after the start, never at the start itself. A clock that jumps past several due times runs once, and the next due time stays on the grid of the start.
+/// When repeated work is due: every `interval` of clock time after the start, never at the start itself. A clock that jumps past several due times runs once, and the next due time stays on the grid of the start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DailySchedule {
+pub struct Schedule {
     next: Option<Timestamp>,
+    interval: Duration,
 }
 
-impl DailySchedule {
-    pub fn starting_at(start: Timestamp) -> Self {
+impl Schedule {
+    pub fn starting_at(start: Timestamp, interval: Duration) -> Self {
         Self {
-            next: start.checked_add(GC_INTERVAL),
+            next: start.checked_add(interval),
+            interval,
         }
     }
 
@@ -143,7 +145,7 @@ impl DailySchedule {
             return false;
         };
         while next <= now {
-            match next.checked_add(GC_INTERVAL) {
+            match next.checked_add(self.interval) {
                 Some(later) => next = later,
                 None => {
                     self.next = None;
@@ -1024,7 +1026,7 @@ async fn gc_daily(
     mut stop: watch::Receiver<bool>,
     progress: watch::Sender<JobProgress>,
 ) {
-    let mut schedule = DailySchedule::starting_at(state.clock.now());
+    let mut schedule = Schedule::starting_at(state.clock.now(), GC_INTERVAL);
     let mut ticks = tokio::time::interval(tick);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -1394,7 +1396,7 @@ mod tests {
 
     #[test]
     fn runs_every_24_hours_after_the_start_and_never_at_it() {
-        let mut schedule = DailySchedule::starting_at(at(0));
+        let mut schedule = Schedule::starting_at(at(0), GC_INTERVAL);
         assert!(!schedule.take_due(at(0)));
         assert!(!schedule.take_due(at(23)));
         assert!(schedule.take_due(at(24)));
@@ -1405,7 +1407,7 @@ mod tests {
 
     #[test]
     fn a_jump_over_several_days_runs_once_and_keeps_the_grid() {
-        let mut schedule = DailySchedule::starting_at(at(0));
+        let mut schedule = Schedule::starting_at(at(0), GC_INTERVAL);
         assert!(schedule.take_due(at(100)));
         assert!(!schedule.take_due(at(119)));
         assert!(schedule.take_due(at(120)));
@@ -1414,10 +1416,10 @@ mod tests {
     #[test]
     fn the_end_of_time_stops_the_schedule() {
         let last = Timestamp::from_millis(253_402_300_799_999).unwrap();
-        let mut never = DailySchedule::starting_at(last);
+        let mut never = Schedule::starting_at(last, GC_INTERVAL);
         assert!(!never.take_due(last));
         let near_end = last.checked_sub(GC_INTERVAL).unwrap();
-        let mut once = DailySchedule::starting_at(near_end);
+        let mut once = Schedule::starting_at(near_end, GC_INTERVAL);
         assert!(once.take_due(last));
         assert!(!once.take_due(last));
     }

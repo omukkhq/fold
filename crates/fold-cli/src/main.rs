@@ -9,6 +9,7 @@ mod guard;
 mod hook;
 mod init;
 mod mcp;
+mod memory;
 mod news;
 mod omp_agent;
 mod omp_main;
@@ -31,10 +32,6 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use clap::{Parser, Subcommand};
-
-/// The release is a static musl binary, and musl's own allocator holds one lock for every thread, so parallel requests wait on each other.
-#[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[derive(Parser)]
 #[command(name = "fld", version)]
@@ -426,8 +423,6 @@ fn failure_message(error: &(impl Coded + 'static)) -> anyhow::Error {
 }
 
 fn main() -> anyhow::Result<()> {
-    // By default mimalloc keeps freed memory for a time and gives it back only when a thread allocates again, so an idle daemon would hold what its last burst of requests used.
-    mimalloc::option_set(mimalloc::sys::mi_option_purge_delay, 0);
     omp_main::restore_host_dirs();
     // Not locked here: `fld mcp` writes stdout from a tokio blocking thread, which would wait forever for a lock that this thread holds.
     match run(std::env::args_os(), &mut io::stdout()) {
