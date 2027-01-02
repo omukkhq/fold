@@ -8,15 +8,16 @@ use fold_daemon::jobs::Schedule;
 use tikv_jemalloc_sys::mallctl;
 use tikv_jemallocator::Jemalloc;
 
-/// The release is a static musl binary, and musl's own allocator holds one lock for every thread, so parallel requests wait on each other.
+/// The release is a static musl binary, and musl's own allocator holds one lock for every thread, so parallel requests wait on each other. On Linux the crate feature `unprefixed_malloc_on_supported_platforms` also gives jemalloc the C names `malloc`, `free` and the rest of that family, so SQLite and zstd use it too, and SQLite's caches are in the bytes that [`log`] reports. On macOS the C libraries keep the system's allocator.
 #[global_allocator]
 static ALLOCATOR: Jemalloc = Jemalloc;
 
 /// Freed pages go back to the system a second after their last use. By default jemalloc makes four arenas for each processor, and each arena keeps its own partly used pages, so a large machine would hold more memory for the same data.
 const OPTIONS: &CStr = c"narenas:8,dirty_decay_ms:1000";
 
-/// jemalloc reads this symbol at the first allocation, before `main`.
-#[unsafe(export_name = "_rjem_malloc_conf")]
+/// jemalloc reads this symbol at the first allocation, before `main`. It has the prefix of jemalloc's other names where they have one, and under a wrong name jemalloc would run with its defaults and say nothing.
+#[cfg_attr(target_os = "macos", unsafe(export_name = "_rjem_malloc_conf"))]
+#[cfg_attr(not(target_os = "macos"), unsafe(export_name = "malloc_conf"))]
 // SAFETY: the pointer comes from a NUL-terminated string with static storage, which nothing writes.
 static MALLOC_CONF: Option<&'static c_char> = Some(unsafe { &*OPTIONS.as_ptr() });
 
@@ -145,6 +146,19 @@ mod tests {
         assert!(used >= held.len());
         assert!(statistic(c"stats.resident").unwrap() >= used);
         assert!(process_resident().unwrap() >= held.len() as u64);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_c_libraries_allocate_from_jemalloc() {
+        const SIZE: usize = 64 << 20;
+        let before = statistic(c"stats.allocated").unwrap();
+        // SAFETY: `malloc` has no preconditions.
+        let held = std::hint::black_box(unsafe { libc::malloc(SIZE) });
+        let used = statistic(c"stats.allocated").unwrap();
+        // SAFETY: the pointer comes from `malloc` and is not used again.
+        unsafe { libc::free(held) };
+        assert!(used >= before + SIZE / 2, "{before} then {used}");
     }
 
     #[test]
